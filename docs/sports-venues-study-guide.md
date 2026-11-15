@@ -186,13 +186,15 @@ with a key of their own".
 3. Two real tickets off the tape, one that lost and one that won, and the lock as a customer
    would see it for any finished game at any moment of it (or a game on the board now).
 4. The replay's three main rows, how long the chance lasted, and what it costs the winners.
-5. The calculator: how many lock in 100, Prospect's share of the exchange, what Prospect earns
+5. What comes after the button: a loss limit, a lock set once in advance, and choices that fit
+   the ticket. Measured, not built into any platform. See "The next version" below.
+6. The calculator: how many lock in 100, Prospect's share of the exchange, what Prospect earns
    per contract.
-6. One line: the exchange's best price nearly always has far more behind it than a retail
+7. One line: the exchange's best price nearly always has far more behind it than a retail
    ticket needs.
-7. What a pilot would answer.
+8. What a pilot would answer.
 
-"Guide" steps through six of those with a short note at each for what the number means to
+"Guide" steps through seven of those with a short note at each for what the number means to
 Prospect. Arrow keys move it, Escape closes it. "Show all notes" opens them all, and they print.
 
 **What the page holds back, and what to say if asked.** The page shows results and not how they
@@ -218,6 +220,47 @@ ask; the page does not hand it over.
   holders do get out by hand today. Use it if they doubt the demand. It also invites "so they
   can already do it", which is why it is not written down for them.
 
+**The next version: what to pitch after the button.** The button is version one. The same
+record measures three more things, and they are the part a competitor cannot copy from a
+screenshot. None is built into any platform. You can pitch them as measured.
+
+1. **A loss limit.** About two thirds of the retail tickets that finish at $0 never could take
+   their stake back, so the button never reaches them. A limit the customer sets when they buy
+   ("if it falls to half of what I paid, close it") does. On the first 84 games: 61% of retail
+   tickets fell that far, 81% of those went on to lose, and the limit left them 41¢ on each
+   dollar. It is not 50¢, because a falling price moves in jumps.
+2. **Set once, in advance.** The chance to take the stake back closed again within two minutes
+   23% of the time, and for 22% of tickets it was gone for good twenty minutes after it came. A
+   customer who is not looking misses it. A lock chosen at the moment of buying does not.
+3. **Choices that fit the ticket.** 15% of retail tickets are bought at a price from which
+   stake back can never happen. In play the card now works the choices out for the ticket and
+   names them by what comes back: a quarter, half, the stake, a stake and a half or twice, or
+   all of it. Only the ones that are real for that ticket are shown.
+4. **It learns.** Which choice to show first, by league and by the point of the game, is read
+   off the record. The record grows every night. That is the part that needs the data.
+
+The three figures to say in order, retail tickets that finish at $0: **52% today, 35% with
+stake back, 2% with stake back and the loss limit.** (DraftKings' files: 54%, 35%, 1%.)
+
+Say the cost before they ask. The limit closes tickets that would have come back: 19% of the
+ones it closed went on to win. It is the customer's choice, and it creates no money. Quote how
+many tickets each rule reaches, not which rule left customers with more dollars: over this few
+games that is mostly which teams won.
+
+What each one is on the exchange, for when they ask how it is built (the brief, section 9): a
+stake back set in advance is an ordinary order resting on the book at a price, which adds
+depth; a loss limit is a stop, so the exchange or the platform has to trigger it. Ask which
+they have. Selling everything is allowed on the menu: it is the customer's order and the
+exchange earns on it. It is shown last.
+
+Keep back before an NDA: the "way down" rule (stake back taken when the price turns, not while
+it is rising; internal page and brief only), how a level is worked out, and which choice is
+shown first when.
+
+Two things to know. The card on Prospect's page changed for a game in play: it now shows the
+choices by what comes back and a "Set once, in advance" line. The demonstration at
+event.earnandprotect.xyz still shows the three fixed sizes.
+
 The rest of this section describes the full tables (`/lockin`, internal).
 
 **What the replay is.** Crypto.com's exchange publishes every trade. Each taker buy is a real
@@ -237,6 +280,9 @@ hindsight: in play each option is taken the first time it is possible.
   paid, with the rest riding free, and how many of those then lost.
 - Section 4: every lock is a sell order on the exchange's own book that would not otherwise be
   placed. Shown for 10 in 100 holders, because nobody should plan on all of them.
+- Section 5, what comes after the first lock: each rule of the next version on retail tickets,
+  with the share of tickets that still finish at $0 under it, and how the stake-back chance
+  ended (closed again within two and five minutes, gone for good after five and twenty).
 
 **The first 31 games** (9 to 11 November 2026: 16 NBA, 14 NHL, 1 NFL; priced at takers' sales
 only, since the book was not yet being kept beside the tape):
@@ -272,8 +318,10 @@ number of cents is now covered as it was charged, rounded up to the cent.)
 **The lock card.** Pick a game and a side, type a position, and it shows the floor, the cash now
 and the cap for each option. For a game on the board, at the bid on Crypto.com's book this
 minute. For a finished game, at a bid that was there at the moment picked, with how the side
-finished beside each option. Before the start it shows the three sizes; in play, once the bid
-is high enough, stake back comes first.
+finished beside each option. Before the start it shows the three sizes. In play it shows the
+choices that are real for that position, named by what comes back, stake back first, and what
+could be set in advance on it: the price stake back would be taken at and the price a loss
+limit at half would close it at.
 
 **What not to say about the book.** Do not claim a third party can pay a holder more than
 Crypto.com's own bid. Measured against the other US exchanges after every fee, there is room
@@ -288,16 +336,31 @@ exchange (DKeX), from the files it publishes every day. Mechanics are in
 `docs/sports-venues-report.md` under "DraftKings' exchange, from its daily files".
 
 **What it is built on.** Every trade on a team to win a game in DKeX's files, which start in
-June: 4,389 finished games across 11 leagues, 4.7 million retail tickets. That is a much bigger
+June: 4,563 finished games across 11 leagues, 4.8 million retail tickets. That is a much bigger
 sample than Prospect's page has, and it includes a full run of NFL, college football and MLB.
 
-**The numbers to know (through 13 November 2026).**
+**The numbers to know (through 14 November 2026).**
 
 - 54% of retail tickets finished at $0.
 - 56% of those were ahead at some point in the game.
 - 54% of all retail tickets could have taken their whole stake back in play.
-- 896,905 of those then lost. They paid $23.4 million and got $0. With the lock, $23.4 million back.
-- If 10 in 100 lock: 256,669 more orders and 12.7 million more contracts on DKeX.
+- 904,862 of those then lost. They paid $23.6 million and got $0. With the lock, $23.6 million back.
+- If 10 in 100 lock: 259,402 more orders and 12.9 million more contracts on DKeX.
+
+**The next version, on DraftKings' files (section 6 of the page).**
+
+- 67% of retail tickets fell to half of what was paid at some point in play. 78% of those
+  finished at $0. A loss limit there leaves them 45¢ on each dollar paid.
+- Retail tickets that finish at $0: 54% today, 35% with stake back, 1% with stake back and the
+  loss limit together. The page has the same three figures league by league.
+- The cost: 713,364 tickets the limit closed went on to win.
+- The chance to take the stake back closed again within five minutes 49% of the time (the
+  files' times are to the minute, so five minutes is as fine as they go).
+- 12% of retail tickets were bought where stake back can never happen.
+- For the exchange, the volume line: with stake back alone, 54% of retail tickets place a
+  second order and 129 million contracts trade; with stake back and the limit, 90% do and 265
+  million trade, against 320 million bought. That is every customer using it. Nobody knows how
+  many will, which is what the calculator's box is for.
 
 **Three things that are different from Prospect's page, and why.**
 
@@ -307,7 +370,7 @@ sample than Prospect's page has, and it includes a full run of NFL, college foot
    "ahead at some point", by 2 points. The page's notes say all of this.
 2. There is no live price to read, so the lock card works on numbers typed in. Use it in a
    meeting: put in their ticket and the price now.
-3. DraftKings owns the broker, the exchange and a market maker. So section 6 speaks of orders
+3. DraftKings owns the broker, the exchange and a market maker. So section 7 speaks of orders
    and volume on DKeX, and the fee box is what DraftKings earns on a contract in all.
 
 **It does not update by itself. You update it with one button.** The page reads a record that
@@ -335,7 +398,7 @@ button the day before, not five minutes before.
 **What to say if asked.**
 
 - "How do you know these are customers?" We do not, and the page says so. The files hold every
-  member's trades. Their own records answer it, which is the ask in section 7.
+  member's trades. Their own records answer it, which is the ask in section 8.
 - "How do you know a trade was a buy?" From its price, checked on a tape where the answer is
   published. It undercounts.
 - "Why only game winners?" That is where a lock is simplest to show. Combos are most of their
