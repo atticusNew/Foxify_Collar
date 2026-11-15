@@ -1157,3 +1157,107 @@ test("onchain demo: each venue in its own colours and words, names only, and not
   }
   assert.ok(!html.includes("undefined") && !html.includes("NaN"));
 });
+
+/** One function of the demo page's own script, lifted out of the page and run here with stand-ins for what it reads. */
+function pageFunction(name: string, given: Record<string, unknown> = {}): (...args: unknown[]) => unknown {
+  const html = renderOnchainDemoHtml();
+  const from = html.indexOf(`  function ${name}(`);
+  assert.ok(from > 0, `the page has ${name}()`);
+  const to = html.indexOf("\n  }\n", from);
+  assert.ok(to > from);
+  const source = html.slice(from, to + 4);
+  return new Function(...Object.keys(given), `${source}\nreturn ${name};`)(...Object.values(given)) as (...args: unknown[]) => unknown;
+}
+
+test("onchain demo: on a phone every line of a row is one line inside the row, and the four figures never touch", () => {
+  const html = renderOnchainDemoHtml();
+  const css = /<style>([\s\S]*?)<\/style>/.exec(html)![1];
+  // the pick and its start time on one line, the opponent and the league on the next, each cut with three dots before it leaves the row
+  assert.ok(html.includes(`'<div class="c name"><div class="nm"><b>'+esc(p.pick)+'</b>'+(at?'<span class="wn">'+at+'</span>':'')+'</div>'`));
+  assert.ok(html.includes(`'<span class="meta"><span class="g">'+esc(versus(p))+'</span>`));
+  for (const rule of [
+    ".nm b{flex:0 1 auto;min-width:0;font-weight:650;font-size:15.5px;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+    ".wn{flex:none;margin-left:auto;",
+    ".meta .g{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}",
+    // the four figures: one row, each as wide as its own text, none allowed to shrink into its neighbour
+    ".stats{display:flex;justify-content:space-between;gap:8px;min-width:0}",
+    ".c.f{flex:none;",
+    "html{-webkit-text-size-adjust:100%;text-size-adjust:100%}",
+  ]) {
+    assert.ok(css.includes(rule), rule);
+  }
+  assert.match(css, /\.c\.f b\{[^}]*white-space:nowrap/);
+  assert.ok(!/grid-template-columns:repeat\(4/.test(css), "the figures are not four equal columns");
+  // no rule lets a row's text run to a second line
+  assert.ok(!/-webkit-line-clamp|white-space:normal/.test(css));
+  // the table has its own columns, and only where a window has room for them
+  assert.ok(css.includes('.shell[data-view="desktop"] .stats{display:contents}'));
+  assert.ok(css.includes("@media (min-width:1280px){\n  .viewseg{display:inline-flex}"));
+  assert.ok(html.includes("var roomy=function(){return !!(window.matchMedia&&window.matchMedia('(min-width:1280px)').matches)};"));
+  assert.ok(html.includes("if(S.view==='desktop'&&!roomy()){S.view='mobile';render()}else{fitTop();fit()}"));
+
+  // the line under the pick names the opponent, whichever side of "vs" the pick is on
+  const versus = pageFunction("versus") as (p: { pick: string; game: string }) => string;
+  assert.equal(versus({ pick: "Indiana Pacers", game: "Philadelphia 76ers vs Indiana Pacers" }), "vs Philadelphia 76ers");
+  assert.equal(versus({ pick: "Florida State Seminoles", game: "Florida State Seminoles vs Pittsburgh Panthers" }), "vs Pittsburgh Panthers");
+  assert.equal(versus({ pick: "Draw", game: "Cyprus vs Montenegro" }), "Cyprus vs Montenegro");
+  assert.equal(versus({ pick: "Cyprus", game: "Cyprus vs " }), "Cyprus vs ", "a game with no opponent is left as it is");
+
+  // fit(): a list whose figures are wider than the row steps down until they are inside it
+  const listOf = (room: number, rows: number[][]) => {
+    const vars = new Map<string, string>();
+    const k = () => Number(vars.get("--k") ?? "1");
+    const stats = rows.map((row) => ({ clientWidth: room, children: row.map((w) => ({ getBoundingClientRect: () => ({ width: w * k() }) })) }));
+    const list = {
+      style: { setProperty: (n: string, v: string) => void vars.set(n, v), removeProperty: (n: string) => void vars.delete(n) },
+      querySelectorAll: () => stats,
+    };
+    return { list, vars };
+  };
+  const run = (view: string, room: number, rows: number[][]) => {
+    const { list, vars } = listOf(room, rows);
+    (pageFunction("fit", { $: () => list, S: { view } }) as () => void)();
+    return vars;
+  };
+  const px = (vars: Map<string, string>) => [0, 1, 2, 3].map((i) => Number.parseFloat(vars.get(`--w${i}`) ?? "x"));
+  // an iPhone SE row is 319 points; figures that need less are left at full size, each column as wide as its widest figure
+  const fits = run("mobile", 319, [[75, 71, 74, 73], [60, 50, 74, 52], [75, 44, 51, 48]]);
+  assert.equal(fits.get("--k"), "1");
+  assert.deepEqual(px(fits), [75, 71, 74, 73]);
+  // a wider font, or the largest amounts, on the same phone: stepped down, and the four with their gaps are inside the row
+  const tight = run("mobile", 319, [[86, 82, 85, 84], [70, 60, 85, 60]]);
+  assert.ok(Number(tight.get("--k")) < 1 && Number(tight.get("--k")) >= 0.7, `stepped down to ${tight.get("--k")}`);
+  assert.ok(px(tight).reduce((a, b) => a + b, 0) + 3 * 8 <= 319, "four figures and three gaps fit the row");
+  // the smallest phone
+  const small = run("mobile", 264, [[75, 71, 74, 73]]);
+  assert.ok(px(small).reduce((a, b) => a + b, 0) + 3 * 8 <= 264);
+  // it never goes below seven tenths, and the table is left alone
+  assert.equal(run("mobile", 100, [[75, 71, 74, 73]]).get("--k"), "0.7");
+  const table = run("desktop", 319, [[86, 82, 85, 84]]);
+  assert.equal(table.get("--k"), "1");
+  assert.equal(table.get("--w0"), undefined);
+
+  // fitTop(): the venue switch and the contact pill stay on one line, stepping down while they are wider than the screen
+  // (the view switch is not shown on a phone, so it takes no room; the screen keeps its 12 points each side)
+  const top = (screen: number, pills: number[]) => {
+    const vars = new Map<string, string>();
+    const c = () => Number(vars.get("--c") ?? "1");
+    const ctl = {
+      clientWidth: screen,
+      children: [0, ...pills].map((w) => ({ getBoundingClientRect: () => ({ width: w * c() }) })),
+      style: { setProperty: (n: string, v: string) => void vars.set(n, v) },
+    };
+    const getComputedStyle = () => ({ columnGap: "10px", paddingLeft: "12px", paddingRight: "12px" });
+    (pageFunction("fitTop", { $: () => ctl, getComputedStyle }) as () => void)();
+    return { c: c(), wide: Math.ceil(pills.reduce((a, b) => a + b, 0) * c() + 10 * (pills.length - 1)) };
+  };
+  assert.deepEqual(top(375, [245, 94]), { c: 1, wide: 349 });
+  const stepped = top(375, [262, 104]);
+  assert.ok(stepped.c < 1 && stepped.c >= 0.7 && stepped.wide <= 375 - 24, `one line at ${stepped.c}, ${stepped.wide} points`);
+  assert.ok(css.includes(".ctl{display:flex;align-items:center;justify-content:center;gap:10px;padding:12px 12px 4px;--c:1}"), "the row has no rule that lets it wrap");
+  assert.ok(html.includes("fitTop();fit();"));
+
+  // the lock's notice is two short lines, never one long one that leaves the screen
+  assert.ok(html.includes("toast('Locked in '+usd(b.p.lockCents),'Demonstration: nothing was bought.')"));
+  assert.ok(css.includes("max-width:calc(100vw - 24px)"));
+});

@@ -23,8 +23,20 @@
  * The founder's contact (email and Telegram) is on the page: beside the screen on a desktop,
  * under it on a phone, with a "Talk to us" link at the top of a phone that jumps to it.
  *
- * It opens on the phone. Links: ?view=desktop opens on the desktop table (on a wide screen);
+ * It opens on the phone. Links: ?view=desktop opens on the desktop table (on a wide window);
  * ?venue=polymarket, sx_bet or limitless opens on that host.
+ *
+ * Every line of a row is one line and stays inside the row. The pick has the start time beside
+ * it; under it the opponent and the league ("vs Dallas Cowboys · NFL"), since the pick already
+ * names its own team. On a phone, at any width from 320 points up and in whatever font the phone
+ * has, each of the four figures takes the room its widest value on the list needs, so they stand
+ * at the same place in every row, and they share what room is left between them; when a phone's
+ * font makes them wider than the row, fit() steps the figures of every row down together until
+ * they are inside it.
+ *
+ * The desktop table needs a window 1280 points wide or more to hold its columns. On a narrower
+ * window the page is the phone alone: the Mobile and Desktop switch is not shown and
+ * ?view=desktop is not followed.
  */
 
 import { VENUES, VENUE_SHORT, type Venue } from "./types";
@@ -79,15 +91,16 @@ export function renderOnchainDemoHtml(): string {
 [data-host="sx_bet"]{--bg:#12161f;--card:#191e2a;--card2:#212736;--line:#2b3245;--ink:#f0f3f9;--dim:#828ba1;--faint:#5f6880;--accent:#2196f3;--accent-ink:#fff;--tab:#2196f3;--up:#36c98e;--down:#ff4d4d;--upwash:rgba(54,201,142,.1);--r:10px;--font:Poppins,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
 [data-host="limitless"]{--bg:#fff;--card:#fff;--card2:#f5f5f5;--line:#e5e5e5;--ink:#000;--dim:#737373;--faint:#a3a3a3;--accent:#c3ff00;--accent-ink:#000;--tab:#000;--up:#16a34a;--down:#ef4444;--upwash:rgba(22,163,74,.08);--r:8px;--font:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
 *{box-sizing:border-box;margin:0;padding:0}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 html,body{min-height:100%}
 body{background:var(--bg);color:var(--ink);font:15px/1.45 var(--font);-webkit-font-smoothing:antialiased}
 button{font:inherit}
 .pitch{display:none}
-.ctl{display:flex;align-items:center;justify-content:center;gap:10px;padding:12px 12px 4px;flex-wrap:wrap}
+.ctl{display:flex;align-items:center;justify-content:center;gap:10px;padding:12px 12px 4px;--c:1}
 .seg{display:inline-flex;border:1px solid var(--line);border-radius:999px;padding:2px;background:var(--card2);gap:2px}
-.seg button{appearance:none;border:0;border-radius:999px;background:transparent;color:var(--dim);font-size:12.5px;font-weight:600;padding:5px 12px;cursor:pointer;white-space:nowrap}
+.seg button{appearance:none;border:0;border-radius:999px;background:transparent;color:var(--dim);font-size:calc(12.5px*var(--c,1));font-weight:600;padding:5px calc(12px*var(--c,1));cursor:pointer;white-space:nowrap}
 .seg button[aria-pressed="true"]{background:var(--ink);color:var(--bg)}
-.viewseg{display:none}
+.viewseg,.vw{display:none}
 .shell{background:var(--bg);color:var(--ink);font-family:var(--font);position:relative}
 .top{padding:14px 16px 0;display:flex;align-items:center;gap:8px 22px;flex-wrap:wrap}
 .brand{font-weight:750;font-size:18px;letter-spacing:-.01em}
@@ -102,20 +115,29 @@ button{font:inherit}
 .ttl span{font-size:13px;color:var(--dim);font-variant-numeric:tabular-nums}
 .ttl span b{color:var(--ink);font-weight:650}
 .thead{display:none}
-.list{padding:4px 12px 8px}
+.list{padding:4px 12px 8px;--k:1}
 .pos{background:var(--card);border:1px solid var(--line);border-radius:calc(var(--r) + 4px);padding:12px;margin:8px 0}
-.row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 12px}
-.c.name{grid-column:1/-1;min-width:0}
-.c.name b{display:block;font-weight:650;font-size:15.5px;line-height:1.25}
-.meta{display:block;color:var(--dim);font-size:12px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.meta em{font-style:normal;color:var(--down);font-weight:700}
-.c.f{font-size:12px;color:var(--faint);font-variant-numeric:tabular-nums;min-width:0}
+.row{display:flex;flex-direction:column;gap:10px;min-width:0}
+.c.name{min-width:0}
+.nm{display:flex;align-items:baseline;gap:10px;min-width:0}
+.nm b{flex:0 1 auto;min-width:0;font-weight:650;font-size:15.5px;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wn{flex:none;margin-left:auto;color:var(--dim);font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.meta{display:flex;color:var(--dim);font-size:12px;margin-top:2px;min-width:0;white-space:nowrap}
+.meta .g{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.meta .k{flex:none;max-width:60%;overflow:hidden;text-overflow:ellipsis}
+.wn em,.meta em{font-style:normal;color:var(--down);font-weight:700}
+.stats{display:flex;justify-content:space-between;gap:8px;min-width:0}
+.c.f{flex:none;font-size:calc(12px*var(--k));color:var(--faint);font-variant-numeric:tabular-nums}
+.c.f:nth-child(1){min-width:var(--w0,0)}
+.c.f:nth-child(2){min-width:var(--w1,0)}
+.c.f:nth-child(3){min-width:var(--w2,0)}
+.c.f:nth-child(4){min-width:var(--w3,0);text-align:right}
 .c.f label{display:block;white-space:nowrap}
-.c.f b{display:block;color:var(--ink);font-weight:600;font-size:13.5px;white-space:nowrap}
-.c.f i{display:block;font-style:normal;font-size:11.5px;font-weight:600;white-space:nowrap}
+.c.f b{display:block;color:var(--ink);font-weight:600;font-size:calc(13.5px*var(--k));white-space:nowrap}
+.c.f i{display:block;font-style:normal;font-size:calc(11.5px*var(--k));font-weight:600;white-space:nowrap}
 .up{color:var(--up)}
 .down{color:var(--down)}
-.c.act{grid-column:1/-1;min-width:0}
+.c.act{min-width:0}
 .btns{display:flex;gap:8px;align-items:stretch}
 .go{appearance:none;flex:1;min-width:0;display:inline-flex;align-items:center;justify-content:center;gap:7px;border:1px solid transparent;border-radius:var(--r);padding:10px 14px;font-size:14.5px;font-weight:700;background:var(--accent);color:var(--accent-ink);cursor:pointer;white-space:nowrap;font-variant-numeric:tabular-nums}
 .go svg{width:14px;height:14px;flex:none}
@@ -130,11 +152,13 @@ button{font:inherit}
 .tg{appearance:none;flex:none;width:40px;border:1px solid var(--line);border-radius:var(--r);background:transparent;color:var(--dim);cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
 .tg svg{width:14px;height:14px;transition:transform .15s}
 .pos.open .tg svg{transform:rotate(180deg)}
-.sub{margin-top:6px;font-size:12px;color:var(--dim);display:flex;gap:10px;justify-content:space-between;font-variant-numeric:tabular-nums}
+.sub{margin-top:6px;font-size:12px;color:var(--dim);display:flex;gap:10px;justify-content:space-between;font-variant-numeric:tabular-nums;white-space:nowrap}
+.sub span{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .sub .more{color:var(--up);font-weight:600}
 .sub a{color:var(--dim);cursor:pointer;text-decoration:underline;text-underline-offset:2px}
 .det{margin-top:12px;padding:10px 12px;border-radius:var(--r);background:var(--card2);font-size:13px;font-variant-numeric:tabular-nums}
 .det div{display:flex;justify-content:space-between;gap:12px;padding:5px 0;border-bottom:1px solid var(--line);color:var(--dim)}
+.det dt{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .det dd{color:var(--ink);font-weight:600;white-space:nowrap}
 .det dd.up{color:var(--up)}
 .det p{padding-top:8px;color:var(--dim);font-size:12.5px;line-height:1.45}
@@ -142,8 +166,8 @@ button{font:inherit}
 .pow b{font-family:Georgia,"Times New Roman",serif;font-weight:400;color:var(--gold);font-size:13px;letter-spacing:.01em}
 .empty{padding:38px 18px;color:var(--dim);text-align:center;font-size:14px;line-height:1.5}
 .note{padding:10px 16px calc(22px + env(safe-area-inset-bottom));text-align:center;color:var(--faint);font-size:11.5px;line-height:1.55}
-.note span{display:block}
-.ask{display:inline-flex;align-items:center;font-size:12.5px;font-weight:650;color:var(--ink);text-decoration:none;border:1px solid var(--line);border-radius:999px;padding:7px 12px;white-space:nowrap}
+.note span{display:block;text-wrap:balance}
+.ask{display:inline-flex;align-items:center;flex:none;font-size:calc(12.5px*var(--c,1));font-weight:650;color:var(--ink);text-decoration:none;border:1px solid var(--line);border-radius:999px;padding:7px calc(12px*var(--c,1));white-space:nowrap}
 .contact{margin:6px 12px calc(26px + env(safe-area-inset-bottom));padding:16px;border:1px solid var(--line);border-radius:calc(var(--r) + 4px);background:var(--card2);text-align:center}
 .contact b{display:block;font-size:16px;font-weight:700}
 .contact p{margin-top:2px;font-size:13px;color:var(--dim)}
@@ -151,8 +175,17 @@ button{font:inherit}
 .cbtns a{flex:1;display:inline-flex;align-items:center;justify-content:center;border-radius:var(--r);padding:10px 12px;font-size:14px;font-weight:700;text-decoration:none;background:var(--ink);color:var(--bg);border:1px solid var(--ink)}
 .cbtns a.alt{background:transparent;color:var(--ink);border-color:var(--line)}
 .contact small{display:block;margin-top:10px;font-size:12px;color:var(--dim);overflow-wrap:anywhere}
-.toast{position:fixed;left:50%;bottom:28px;transform:translate(-50%,8px);background:#0f1115;color:#fff;font-size:12.5px;font-weight:600;padding:8px 14px;border-radius:999px;opacity:0;pointer-events:none;transition:opacity .16s,transform .16s;white-space:nowrap;z-index:5}
+.toast{position:fixed;left:50%;bottom:28px;transform:translate(-50%,8px);background:#0f1115;color:#fff;font-size:12.5px;line-height:1.35;font-weight:500;padding:9px 16px;border-radius:14px;opacity:0;pointer-events:none;transition:opacity .16s,transform .16s;white-space:nowrap;text-align:center;max-width:calc(100vw - 24px);z-index:5}
+.toast b{display:block;font-weight:700;font-size:13.5px;font-variant-numeric:tabular-nums}
 .toast.on{opacity:.96;transform:translate(-50%,0)}
+/* a narrow phone: the venue tabs and the contact pill start smaller; fitTop() keeps them on one line in any font */
+@media (max-width:359px){
+  .ctl{gap:6px;padding:12px 8px 4px}
+  .seg button{padding:5px calc(8px*var(--c,1));font-size:calc(11.5px*var(--c,1))}
+  .ask{padding:6px calc(9px*var(--c,1));font-size:calc(11.5px*var(--c,1))}
+  .list{padding:4px 8px 8px}
+  .top,.ttl{padding-left:12px;padding-right:12px}
+}
 
 /* a phone drawn on a desktop: the same card rows, inside a frame */
 @media (min-width:900px){
@@ -175,7 +208,6 @@ button{font:inherit}
   .ctl .seg{background:#fff;border-color:#dfe2e8}
   .ctl .seg button{color:var(--stage-dim)}
   .ctl .seg button[aria-pressed="true"]{background:var(--stage-ink);color:#fff}
-  .viewseg{display:inline-flex}
   .shell{margin:0 auto;border-radius:16px;box-shadow:0 18px 50px rgba(15,17,21,.16);border:1px solid rgba(15,17,21,.08);overflow:hidden}
   .shell[data-view="mobile"]{width:400px;border-radius:38px;border:0;outline:8px solid #0b0c0f}
   .shell[data-view="mobile"] .scroll{height:740px;overflow-y:auto}
@@ -186,17 +218,27 @@ button{font:inherit}
   .shell[data-view="desktop"] .nav span{padding:6px 0}
   .shell[data-view="desktop"] .ttl{padding:22px 24px 6px}
   .shell[data-view="desktop"] .ttl h2{font-size:24px}
-  .shell[data-view="desktop"] .thead,.shell[data-view="desktop"] .row{display:grid;grid-template-columns:minmax(0,2.1fr) minmax(0,1.05fr) minmax(0,.8fr) minmax(0,.8fr) minmax(0,.95fr) 214px;gap:14px;align-items:center}
+  .shell[data-view="desktop"] .thead,.shell[data-view="desktop"] .row{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,1.05fr) minmax(0,.85fr) minmax(0,.85fr) minmax(0,.95fr) 214px;gap:14px;align-items:center}
+  .shell[data-view="desktop"] .stats{display:contents}
+  .shell[data-view="desktop"] .stats .c.f{min-width:0;text-align:left}
+  .shell[data-view="desktop"] .wn{margin-left:0}
   .shell[data-view="desktop"] .thead{padding:14px 24px 8px;font-size:11px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--faint);border-bottom:1px solid var(--line)}
   .shell[data-view="desktop"] .list{padding:0 12px 8px}
   .shell[data-view="desktop"] .pos{background:transparent;border:0;border-bottom:1px solid var(--line);border-radius:0;margin:0;padding:14px 12px}
-  .shell[data-view="desktop"] .c.name,.shell[data-view="desktop"] .c.act{grid-column:auto}
   .shell[data-view="desktop"] .c.f label{display:none}
   .shell[data-view="desktop"] .c.f b{font-size:14px;font-weight:500}
   .shell[data-view="desktop"] .go{padding:9px 10px;font-size:13.5px}
   .shell[data-view="desktop"] .tg{width:34px}
   .shell[data-view="desktop"] .det{margin-left:auto;max-width:440px}
   .toast{bottom:40px}
+}
+/* the table's columns need this much window; under it the page is the phone alone */
+@media (min-width:1280px){
+  .viewseg{display:inline-flex}
+  .vw{display:inline}
+}
+@media (min-width:1280px) and (max-width:1399px){
+  .stage{grid-template-columns:264px minmax(0,1fr);gap:32px;padding-left:24px;padding-right:24px}
 }
 </style>
 </head>
@@ -206,12 +248,12 @@ button{font:inherit}
   <div class="wm">Atticus</div>
   <h1>One tap. Any on-chain market.</h1>
   <p class="lede">Lock in sits on every open position, on your own page. One tap fixes what the position pays, win or lose, and your trader never leaves.</p>
-  <p class="try">Tap <b>Lock in</b> on any row. Switch the venue or the view above the screen.</p>
+  <p class="try">Tap <b>Lock in</b> on any row. Switch the venue<span class="vw"> or the view</span> above the screen.</p>
   <p class="small">Demonstration. Positions are simulated at live prices and nothing is bought. Atticus's fee is not included. Not affiliated with or endorsed by any venue.</p>
   ${contactHtml("")}
 </aside>
 <main class="demo">
-  <div class="ctl">
+  <div class="ctl" id="ctl">
     <div class="seg viewseg" role="group" aria-label="View"><button type="button" data-view="mobile" aria-pressed="false">Mobile</button><button type="button" data-view="desktop" aria-pressed="false">Desktop</button></div>
     <div class="seg homeseg" role="group" aria-label="Venue" id="homeseg"></div>
     <a class="ask" href="#contact">Talk to us</a>
@@ -256,6 +298,13 @@ button{font:inherit}
     if(t<=Date.now())return '<em>Live</em>';
     try{return esc(new Date(t).toLocaleString([], {weekday:'short',hour:'numeric',minute:'2-digit'}))}catch(e){return ''}
   }
+  /* the pick names its own team, so the line under it names the opponent; a draw keeps both */
+  function versus(p){
+    var a=p.pick+' vs ',b=' vs '+p.pick,g=p.game;
+    if(g.indexOf(a)===0&&g.length>a.length)return 'vs '+g.slice(a.length);
+    if(g.length>b.length&&g.lastIndexOf(b)===g.length-b.length)return 'vs '+g.slice(0,g.length-b.length);
+    return g;
+  }
   function price(h,p){
     if(h.odds)return (100/p.entryCents).toFixed(2)+' \\u2192 '+(100/p.nowCents).toFixed(2);
     return p.entryCents+'\\u00a2 \\u2192 '+Math.round(p.nowCents)+'\\u00a2';
@@ -299,22 +348,59 @@ button{font:inherit}
     if(!rows.length){$('total').innerHTML='';$('list').innerHTML='<div class="empty">No open positions on '+esc(h.name)+' right now.</div>';return}
     var html='',total=0;
     for(var k=0;k<rows.length;k++){
-      var p=rows[k],pl=p.valueCents-p.stakeCents,lk=S.locked[p.id],open=S.open===p.id&&!S.busy[p.id]&&(!!lk||p.lockCents!==null);
+      var p=rows[k],pl=p.valueCents-p.stakeCents,lk=S.locked[p.id],open=S.open===p.id&&!S.busy[p.id]&&(!!lk||p.lockCents!==null),at=when(p.startsAt);
       total+=p.valueCents;
       html+='<div class="pos'+(open?' open':'')+'" data-id="'+esc(p.id)+'"><div class="row">'+
-        '<div class="c name"><b>'+esc(p.pick)+'</b><span class="meta">'+esc(p.game)+' · '+esc(p.competition)+' · '+when(p.startsAt)+'</span></div>'+
+        '<div class="c name"><div class="nm"><b>'+esc(p.pick)+'</b>'+(at?'<span class="wn">'+at+'</span>':'')+'</div>'+
+        '<span class="meta"><span class="g">'+esc(versus(p))+'</span><span class="k">\u00a0· '+esc(p.competition)+'</span></span></div>'+
+        '<div class="stats">'+
         '<div class="c f"><label>'+esc(h.cols[1])+'</label><b>'+price(h,p)+'</b></div>'+
         '<div class="c f"><label>'+esc(h.cols[2])+'</label><b>'+usd(p.stakeCents)+'</b></div>'+
         '<div class="c f"><label>'+esc(h.cols[3])+'</label><b>'+usd(p.payoutCents)+'</b></div>'+
         '<div class="c f"><label>'+esc(h.cols[4])+'</label><b>'+usd(p.valueCents)+'</b><i class="'+(pl<0?'down':'up')+'">'+(pl<0?'':'+')+usd(pl)+'</i></div>'+
+        '</div>'+
         '<div class="c act">'+action(p)+'</div></div>'+(open?(lk?receipt(h,lk):details(h,p)):'')+'</div>';
     }
     $('total').innerHTML=rows.length+' open · <b>'+usd(total)+'</b>';
     $('list').innerHTML=html;
+    fitTop();fit();
+  }
+  /* the four figures of a row are never clipped and never touch, and they stand at the same place in every row:
+     each column is as wide as its widest figure on the list, and when a phone's font makes the four wider than
+     a row, every row steps down together */
+  function fit(){
+    var list=$('list'),k=1,GAP=8,i;
+    for(i=0;i<4;i++)list.style.removeProperty('--w'+i);
+    list.style.setProperty('--k','1');
+    if(S.view!=='mobile')return;
+    var st=list.querySelectorAll('.stats');
+    if(!st.length)return;
+    var room=st[0].clientWidth,w;
+    var widest=function(){
+      var m=[0,0,0,0];
+      for(var r=0;r<st.length;r++){var c=st[r].children;for(var j=0;j<4&&j<c.length;j++)m[j]=Math.max(m[j],Math.ceil(c[j].getBoundingClientRect().width))}
+      return m;
+    };
+    w=widest();
+    while(k>0.7&&w[0]+w[1]+w[2]+w[3]+3*GAP>room){k=Math.round((k-0.03)*100)/100;list.style.setProperty('--k',String(k));w=widest()}
+    for(i=0;i<4;i++)list.style.setProperty('--w'+i,w[i]+'px');
+  }
+  /* the venue switch and the contact pill are one line: they step down together until they are inside the screen */
+  function fitTop(){
+    var c=$('ctl'),k=1;
+    c.style.setProperty('--c','1');
+    var cs=getComputedStyle(c),gap=parseFloat(cs.columnGap)||0;
+    var room=c.clientWidth-(parseFloat(cs.paddingLeft)||0)-(parseFloat(cs.paddingRight)||0);
+    var need=function(){
+      var w=0,n=0,ch=c.children;
+      for(var i=0;i<ch.length;i++){var x=ch[i].getBoundingClientRect().width;if(x){w+=x;n++}}
+      return Math.ceil(w+gap*(n-1));
+    };
+    while(k>0.7&&need()>room){k=Math.round((k-0.03)*100)/100;c.style.setProperty('--c',String(k))}
   }
   function find(id){var rows=rowsOf(S.home);for(var i=0;i<rows.length;i++)if(rows[i].id===id)return rows[i];return null}
   var toastT=null;
-  function toast(text){var t=$('toast');t.textContent=text;t.className='toast on';clearTimeout(toastT);toastT=setTimeout(function(){t.className='toast'},2400)}
+  function toast(head,text){var t=$('toast');t.innerHTML='<b>'+esc(head)+'</b>'+esc(text);t.className='toast on';clearTimeout(toastT);toastT=setTimeout(function(){t.className='toast'},2400)}
 
   /* the lock, in stages the button reports in words; the amount is the one that was on the button when it was tapped */
   function startLock(id,p){
@@ -324,7 +410,7 @@ button{font:inherit}
       b.i++;
       if(b.i<STAGES.length){render();return}
       clearInterval(t);delete S.busy[id];S.locked[id]=b.p;
-      toast('Locked in '+usd(b.p.lockCents)+'. Demonstration: nothing was bought.');
+      toast('Locked in '+usd(b.p.lockCents),'Demonstration: nothing was bought.');
       render();
     },${DEMO_STAGE_MS}+Math.floor(Math.random()*250));
   }
@@ -358,11 +444,14 @@ button{font:inherit}
     }).catch(function(){S.failed=true;render()});
   }
   var qs=location.search;
-  var wide=window.matchMedia&&window.matchMedia('(min-width:900px)').matches;
+  var roomy=function(){return !!(window.matchMedia&&window.matchMedia('(min-width:1280px)').matches)};
+  var wide=roomy();
   S.view=wide&&/[?&]view=desktop\\b/i.test(qs)?'desktop':'mobile';
   S.home=HOSTS[0].venue;
   var m=/[?&]venue=([a-z_]+)/i.exec(qs);
   if(m)for(var i=0;i<HOSTS.length;i++)if(HOSTS[i].venue===m[1].toLowerCase()){S.home=HOSTS[i].venue;S.asked=true}
+  var fitT=null;
+  window.addEventListener('resize',function(){clearTimeout(fitT);fitT=setTimeout(function(){if(S.view==='desktop'&&!roomy()){S.view='mobile';render()}else{fitTop();fit()}},120)});
   render();load();setInterval(load,${DEMO_REFRESH_SEC * 1000});
 })();
 </script>
