@@ -21,6 +21,7 @@ import { DKEX_FEE, DKEX_STORIES_KEPT, dkexLeague, dkexRecordOf, loadDkexRecord, 
 import { EXCHANGE_DEFAULTS, EXCHANGE_OPTIONS, EXCHANGE_SCRIPT, exchangeRows, storiesToTell } from "../src/sportsVenues/draftkingsHtml";
 import { lockAtPrice } from "../src/sportsVenues/lockNow";
 import type { BrokerBase } from "../src/sportsVenues/prospectHtml";
+import { pageDom } from "./sportsPageDom";
 import { TAPE_SEED_DIR } from "../src/sportsVenues/tape";
 import { REPLAY_VERSION, lockTallyOf, openTallyOf, parseCapsule, replayGame, sumReplays, type Capsule, type GameReplay, type StoryRow } from "../src/sportsVenues/tapeReplay";
 
@@ -351,26 +352,53 @@ test("the page made for DraftKings: under its own key and no other, the record's
   const big: BrokerBase = { orders: 256_669, contracts: 12_705_788, fees: 254_116, saved: 89_691, returned: 2_341_759 };
   assert.deepEqual(exchangeRows(big, 10, 2), { orders: 25_667, contracts: 1_270_579, fees: 25_412, saved: 8969, returned: 234_176 });
   assert.deepEqual(exchangeRows(big, 25, 3.5).fees, 111_176);
-  const cell = (id: string) => new RegExp(`id="d-${id}">([^<]*)<`).exec(html)![1];
+  const cell = (id: string) => new RegExp(`id="r-${id}">([^<]*)<`).exec(html)![1];
   const first = exchangeRows(base.all.stake_back, EXCHANGE_DEFAULTS.adoption, EXCHANGE_DEFAULTS.feeCents);
   assert.deepEqual([cell("orders"), cell("contracts"), cell("fees"), cell("saved"), cell("returned")], [String(first.orders), String(first.contracts), `$${first.fees}`, String(first.saved), `$${first.returned}`]);
-  const el = (id: string) => ({ id, value: "", textContent: "", oninput: null as null | (() => void), onchange: null as null | (() => void), getAttribute: (name: string) => (name === "data-base" ? JSON.stringify({ all: { games: 31, stake_back: big, half_back: big, before_start: big }, nfl: { games: 4, stake_back: { ...big, orders: 100 }, half_back: big, before_start: big } }) : null) });
-  const ids = new Map<string, ReturnType<typeof el>>();
-  const byId = (id: string) => ids.get(id) ?? (ids.set(id, el(id)), ids.get(id)!);
-  Object.assign(byId("d-league"), { value: "all" });
-  Object.assign(byId("d-option"), { value: "stake_back" });
-  Object.assign(byId("d-adoption"), { value: "25" });
-  Object.assign(byId("d-fee"), { value: "3.5" });
-  vm.runInNewContext(EXCHANGE_SCRIPT, { document: { getElementById: byId }, JSON, Number, Math, isFinite });
-  for (const id of ["g-start", "g-all", "dk-calc", "d-league", "d-option", "d-adoption", "d-fee", "d-games", "d-orders", "d-orders-g", "d-fees", "d-returned-g"]) assert.ok(html.includes(`id="${id}"`), `the page has #${id}`);
-  byId("d-adoption").oninput!();
-  const want = exchangeRows(big, 25, 3.5);
+  // the mean per game is divided before it is rounded, as the script does it
+  assert.deepEqual(exchangeRows({ ...big, orders: 25, contracts: 250 }, 10, 2, 6), { orders: 0, contracts: 4, fees: 0, saved: 1495, returned: 39_029 });
+
+  // no id is on two elements of any view: a script asking for an id gets the first element that has it
+  for (const [name, view] of Object.entries({ html, sum: get(`/draftkings?k=${KEY}&n=250&paid=40&price=70`)!.body })) assert.deepEqual(pageDom(view).duplicates(), [], `${name}: an id on two elements`);
+
+  // the script, run against the page's own elements as a browser finds them
+  const dom = pageDom(html);
+  const byId = (id: string) => dom.only(id);
+  assert.deepEqual(["d-league", "d-option", "d-adoption", "d-fee"].map((id) => byId(id).tag), ["select", "select", "input", "input"]);
+  assert.deepEqual([byId("d-league").value, byId("d-option").value, byId("d-adoption").value, byId("d-fee").value], ["all", "stake_back", String(EXCHANGE_DEFAULTS.adoption), String(EXCHANGE_DEFAULTS.feeCents)]);
+  const CELLS = ["orders", "contracts", "fees", "saved", "returned"] as const;
+  for (const k of CELLS) assert.deepEqual([byId(`r-${k}`).tag, byId(`r-${k}-g`).tag], ["b", "td"]);
+  assert.equal(byId("r-games").tag, "span");
+  for (const id of ["g-start", "g-all", "dk-calc"]) byId(id);
+  const bases: Record<string, { games: number } & Record<string, BrokerBase | number>> = { all: { games: 31, stake_back: big, half_back: { ...big, contracts: 6_000_000 }, before_start: big }, nfl: { games: 4, stake_back: { ...big, orders: 100 }, half_back: big, before_start: big } };
+  byId("dk-calc").setAttribute("data-base", JSON.stringify(bases));
+  vm.runInNewContext(EXCHANGE_SCRIPT, { document: { getElementById: dom.getElementById }, JSON, Number, Math, isFinite });
   const usd = (v: number) => `$${v.toLocaleString("en-US")}`;
-  assert.deepEqual(["orders", "contracts", "fees", "saved", "returned"].map((k) => byId(`d-${k}`).textContent), [want.orders.toLocaleString("en-US"), want.contracts.toLocaleString("en-US"), usd(want.fees), want.saved.toLocaleString("en-US"), usd(want.returned)]);
-  assert.deepEqual([byId("d-orders-g").textContent, byId("d-games").textContent], [Math.round((big.orders * 0.25) / 31).toLocaleString("en-US"), "31"]);
-  Object.assign(byId("d-league"), { value: "nfl" });
-  byId("d-league").onchange!();
-  assert.deepEqual([byId("d-orders").textContent, byId("d-orders-g").textContent, byId("d-games").textContent], ["25", "6", "4"]);
+  const shown = (suffix: "" | "-g") => CELLS.map((k) => byId(`r-${k}${suffix}`).textContent);
+  const words = (r: ReturnType<typeof exchangeRows>) => [r.orders.toLocaleString("en-US"), r.contracts.toLocaleString("en-US"), usd(r.fees), r.saved.toLocaleString("en-US"), usd(r.returned)];
+  const boxes = { league: "all", option: "stake_back", adoption: 10, fee: 2 };
+  const check = (why: string) => {
+    const b = bases[boxes.league][boxes.option] as BrokerBase;
+    assert.deepEqual(shown(""), words(exchangeRows(b, boxes.adoption, boxes.fee)), `${why}: totals`);
+    assert.deepEqual(shown("-g"), words(exchangeRows(b, boxes.adoption, boxes.fee, bases[boxes.league].games)), `${why}: per game`);
+    assert.equal(byId("r-games").textContent, String(bases[boxes.league].games), `${why}: games`);
+  };
+  // every cell, total and per game, after each box is changed in turn
+  dom.type("d-adoption", String((boxes.adoption = 25)));
+  check("25 in 100 lock");
+  dom.type("d-fee", String((boxes.fee = 3.5)));
+  check("3.5 cents a contract");
+  assert.deepEqual([byId("r-fees").textContent, byId("r-fees-g").textContent, byId("d-fee").value, byId("d-fee").textContent], ["$111,176", "$3,586", "3.5", ""]);
+  dom.type("d-option", (boxes.option = "half_back"));
+  check("another lock");
+  assert.equal(byId("r-fees").textContent, "$52,500");
+  dom.type("d-league", (boxes.league = "nfl"));
+  check("one league");
+  dom.type("d-option", (boxes.option = "stake_back"));
+  check("one league, the first lock");
+  assert.deepEqual([byId("r-orders").textContent, byId("r-orders-g").textContent, byId("r-games").textContent], ["25", "6", "4"]);
+  dom.type("d-fee", "");
+  assert.deepEqual([byId("r-fees").textContent, byId("r-fees-g").textContent], ["$0", "$0"]);
 
   // with no record the page says so and shows no figure
   const bare = getFrom(make(null), `/draftkings?k=${KEY}`)!;
