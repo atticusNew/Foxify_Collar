@@ -5,11 +5,16 @@
  * venue's fee on the sale, is theirs whatever happens: the floor. The cap is that cash plus $1
  * on each of the N - k still held. Nobody else is in it: no counterparty of ours, no hedge.
  *
- * Two ways to pick k:
+ * Three ways to pick k:
  *   a tier        the three sizes the product offers (eventCollar/crossVenue/memberSale.ts):
  *                 Max upside sells 40% of the position, Balanced 60%, Max floor 80%.
  *   stake back    the fewest contracts whose cash covers everything the position cost, the fee
  *                 paid to open it included. What is left rides at no cost.
+ *   by outcome    the same for any share of the stake (backSold): half of it, the whole, the
+ *                 stake and a half. The size follows from the position and the bid, so the
+ *                 choice is named by what comes back and not by how much is sold.
+ * And one sale of everything: the limit (limitNet), the bid at which the whole position is worth
+ * a set share of what it cost or less.
  *
  * Units, all integers:
  *   quantity   hundredths of a contract (Crypto.com's exchange trades to 0.01 of a contract)
@@ -116,6 +121,33 @@ export interface LockTerms {
   cap: number;
   stake: number;
   fullWin: number;
+}
+
+/**
+ * The fewest hundredths of a contract whose sale at `net` each returns `percent` of the stake;
+ * null when the whole position does not. At 100 this is stakeBackSold.
+ */
+export function backSold(pos: Position, net: number, fee: FeeTerms, percent: number): number | null {
+  if (percent === 100) return stakeBackSold(pos, net, fee);
+  if (!(net > 0) || pos.qty < 1 || !(percent > 0)) return null;
+  const k = Math.max(1, Math.ceil((stakeCharged(pos, fee) * percent) / (100 * net)));
+  return k <= pos.qty ? k : null;
+}
+
+/**
+ * The lowest bid after the fee at which `percent` of the stake comes back by selling no more
+ * than `maxSharePercent` of the position. Null when that share is less than the venue's
+ * smallest size. At 100 this is stakeBackNet.
+ */
+export function backNet(pos: Position, fee: FeeTerms, percent: number, maxSharePercent: number): number | null {
+  if (percent === 100) return stakeBackNet(pos, fee, maxSharePercent);
+  const most = Math.floor((pos.qty * maxSharePercent) / 100);
+  return most >= 1 ? Math.ceil((stakeCharged(pos, fee) * percent) / (100 * most)) : null;
+}
+
+/** The highest bid after the fee at which the whole position sells for `percent` of the stake or less; 0 when there is none. */
+export function limitNet(pos: Position, fee: FeeTerms, percent: number): number {
+  return pos.qty >= 1 ? Math.floor((stakeCharged(pos, fee) * percent) / (100 * pos.qty)) : 0;
 }
 
 /** The terms of selling `sold` of the position at `bid`. Null when there is nothing to sell or the fee eats the bid. */

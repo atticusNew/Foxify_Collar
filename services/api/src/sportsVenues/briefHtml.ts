@@ -11,10 +11,10 @@
 import type { FeeTerms } from "./analytics";
 import { CASES, MIN_GAMES, caseOf, perThousand, seasonOf, baseOf, type BriefBase, type CaseInput, type CaseResult } from "./brief";
 import { MICRO_PER_CENT, centsOf, lockTerms, netBid, stakeBackSold } from "./lockMath";
-import { PAGE_STYLE, type BookCount } from "./prospectHtml";
+import { PAGE_STYLE, nextFigures, type BookCount } from "./prospectHtml";
 import { SMALL_USD, dollars, esc, et, league, mean, num, pct, usd, type RecordingRow } from "./replayHtml";
 import { SPORTS_PAGE_STYLE } from "./reportHtml";
-import { lockTallyOf, openTallyOf, type ReplayReport } from "./tapeReplay";
+import { SLIP_PERCENT, backStories, lockTallyOf, openTallyOf, type LockTally, type ReplayReport } from "./tapeReplay";
 
 /** The meeting this brief is for. */
 export const MEETING = { who: "Johnny Chen, CEO, Prospect Markets", when: "Tuesday 17 November 2026", reader: "Prospect", company: "Prospect Markets", readerPage: "/prospect" };
@@ -180,7 +180,8 @@ ${mid.lockFeeShare === null ? "" : `<li><b>Locks add about ${(mid.lockFeeShare *
 <p><b>Do not commit to:</b> a price, exclusivity, a share of each trade, or a date for going live.</p>`;
 
   // 8 · lock in and selling out, on the ticket the reader's page tells
-  const st = r.stories.find((s) => !s.won) ?? r.stories[0];
+  const told = backStories(r.stories);
+  const st = told.find((s) => !s.won) ?? told[0];
   let versus = "";
   if (st) {
     const pos = { qty: st.qty, price: st.price };
@@ -204,12 +205,52 @@ ${mid.lockFeeShare === null ? "" : `<li><b>Locks add about ${(mid.lockFeeShare *
   const liveTrades = t.tape.live.buys + t.tape.live.sells;
   const versusWords = `<ul class="say">
 <li><b>The price is the same.</b> Both are at the market's price for a contract. Selling everything brings more cash now only because every contract is sold. It ends the position.</li>
-<li><b>Lock in sells part.</b> Stake back sells just enough to return what was paid. From then on the worst case is break even and the rest of the position rides for free. The other choices sell 40%, 60% or 80%.</li>
+<li><b>Lock in sells part.</b> Stake back sells just enough to return what was paid. From then on the worst case is break even and the rest of the position rides for free. Before the start the other choices sell 40%, 60% or 80%. In play they are worked out for the ticket: half the stake back, the stake, more than the stake, or all of it (section 9).</li>
 <li><b>A sportsbook's cash-out is different again.</b> It is the house's price, with the house's margin, and the house is on the other side. Here the price is the market's and nobody is on the other side.</li>
 <li><b>If he asks "is this just the customer selling part of the position?"</b> Yes. It is their own order. What is new is that it is one tap inside the platform, sized for them, shown at the moment it is possible (the chance lasts ${mean(back.heldMinutesSum, back.n)} minutes on average), and measured. Customers do get out by hand today: ${pct(t.tape.live.sells, liveTrades)} of trades in play are a holder's sale. Nothing shows them the part that returns the stake. Keep that figure for when he doubts the demand; it is not on his page.</li>
 </ul>`;
 
-  // 9 · integration
+  // 9 · the next version
+  const nx = nextFigures(t);
+  const slip = lockTallyOf(t, "live_back_slip", "all", "small");
+  const everything = lockTallyOf(t, "live_all", "all", "small");
+  const nextRow = (name: string, x: LockTally | null, say: string): string =>
+    `<tr><td class="lbl">${name}</td><td class="r">${x ? pct(x.n, x.eligible) : "–"}</td><td class="r"><b>${pct(retail.lost - (x ? x.lost : 0), retail.n)}</b></td><td class="r">${x ? num(x.lost) : "–"}</td><td class="r">${x ? num(x.won) : "–"}</td><td class="r">${x ? whole(x.sold / 100) : "–"}</td><td class="say">${say}</td></tr>`;
+  const nextTable = `<div class="tbl"><table><tr><th>Rule, set in advance</th><th class="r">Tickets that use it</th><th class="r">Finish at $0</th><th class="r">Losers it reaches</th><th class="r">Winners it costs</th><th class="r">Contracts sold</th><th>How to say it</th></tr>
+${nextRow("Hold: no rule", null, `${num(retail.lost)} of ${num(retail.n)} retail tickets end with nothing. Contracts bought: ${whole(retail.qty / 100)}.`)}
+${nextRow("Stake back, the first time it is there", back, "The button of today, taken every time. The line the others are measured against.")}
+${nextRow("Loss limit at half the stake", nx.limit, `Closes the ticket when it is worth half of what was paid. ${pct(nx.limit.lost, nx.limit.n)} of the tickets that fall that far go on to lose.${nx.limitCentsOnDollar === null ? "" : ` It returns ${nx.limitCentsOnDollar}¢ on each $1 paid, not 50¢: a falling price moves in jumps.`}`)}
+${nextRow("Stake back or the loss limit, whichever comes first", nx.both, "The whole of the next version on one ticket. Nearly every ticket ends with something.")}
+${nextRow("Stake and a half back, a fifth or more riding", nx.plus, "The choice above stake back, for a ticket that has run.")}
+${nextRow("Everything, when stake back first comes", everything, "Selling out at that moment. It is on the menu as the last choice, never the first.")}
+${nextRow(`Stake back on the way down (${SLIP_PERCENT}% slip)`, slip, "Ours. Waits while the price keeps rising and takes the stake back when it turns. Fewer winners pay for it, and fewer losers are reached. Not on any reader's page.")}
+</table></div>`;
+  const nextWords = `<ul class="say">
+<li><b>The line.</b> "The button is the first version. On the same tickets we have measured the next three things it should do, and nobody else has."</li>
+<li><b>One: a loss limit.</b> ${pct(retail.lost - back.lost, retail.lost)} of the retail tickets that finish at $0 never could take the stake back, so the button never reaches them. A limit set at the moment of buying does. ${pct(nx.limit.n, nx.limit.eligible)} of retail tickets fall to half of what was paid at some point in play.</li>
+<li><b>Two: set once, in advance.</b> The chance to take the stake back closes again within two minutes ${pct(back.heldUnder2, back.n)} of the time, and for ${pct(back.gone20, back.n)} of tickets it is gone for good twenty minutes after it comes. A customer who is not looking misses it. A lock chosen when they buy does not.</li>
+<li><b>Three: choices that fit the ticket.</b> ${pct(nx.retail.noBack, nx.retail.n)} of retail tickets are bought at a price from which stake back can never happen. A fixed menu shows it to them anyway. Ours names each choice by what comes back and shows only the ones that are real for that ticket.</li>
+<li><b>Four: it learns.</b> Every night adds games. Which choice to show first, by league and by the point of the game, is read off the record and not guessed. This is the part that is hard to copy: it needs the record.</li>
+<li><b>Together:</b> retail tickets that finish at $0 go from ${pct(nx.zeroHold, nx.retail.n)} to ${pct(nx.zeroBack, nx.retail.n)} with stake back and to ${pct(nx.zeroBoth, nx.retail.n)} with stake back and the limit. Say the three figures in that order.</li>
+</ul>
+<h3>What each one is on the exchange</h3>
+<ul class="say">
+<li><b>A stake back set in advance is an ordinary resting order</b> at a price, placed when the customer buys. It sits in the exchange's book, adds depth to it, and is filled when the price gets there. Nothing has to watch for it.</li>
+<li><b>A loss limit is a stop.</b> Something has to send the order when the price falls: the exchange's own stop order if it has one, or the platform watching the price. Ask which they have (section 11). It is the customer's instruction and the customer's order either way.</li>
+<li><b>For an exchange, say volume.</b> With stake back alone, ${pct(back.n, back.eligible)} of retail tickets place a second order and ${whole(back.sold / 100)} contracts trade. With stake back and the limit, ${pct(nx.both.n, nx.both.eligible)} do and ${whole(nx.both.sold / 100)} trade, against ${whole(retail.qty / 100)} bought. Those are the figures if every customer used it; nobody knows how many will.</li>
+<li><b>For a broker, still say customers, not fees.</b> The fees stay small. What changes is how many customers end a night with something.</li>
+<li><b>Selling everything is allowed to be on the menu.</b> It is the customer's order on the exchange like any other, and the exchange earns on it. It is the last choice shown.</li>
+</ul>
+<h3>What to be straight about</h3>
+<ul class="say">
+<li><b>None of it is built into a platform.</b> The figures are the replay's, and the card on the reader's page already shows the choices and the two levels for any ticket in play. The demonstration at event.earnandprotect.xyz still shows the three fixed choices.</li>
+<li><b>The limit costs winners.</b> ${num(nx.limit.won)} of the ${num(nx.limit.n)} tickets it closes (${pct(nx.limit.won, nx.limit.n)}) went on to win, and collect ${usd(nx.limit.wonGaveUp)} less. Say it before he asks. It is the customer's choice.</li>
+<li><b>Quote the rates, not the dollars.</b> Over this few games, which rule left customers with more money in total is mostly which teams happened to win. How many tickets each rule reaches is solid.</li>
+<li><b>No rule here predicts the price.</b> We looked for a best moment to lock and the record does not show one yet. Do not claim one.</li>
+<li><b>Hold back before an NDA:</b> the way down rule and its ${SLIP_PERCENT}%, how a level is worked out, and which choice is shown first when.</li>
+</ul>`;
+
+  // 10 · integration
   const integration = `<h3>What exists today</h3>
 <ul class="say">
 <li><b>The figures.</b> The replay on the exchange's public trade tape. It runs by itself and grows every night.</li>
@@ -254,6 +295,7 @@ ${mid.lockFeeShare === null ? "" : `<li><b>Locks add about ${(mid.lockFeeShare *
 <li><b>How is ${esc(who)} paid on an order:</b> a share of the exchange's fee, or a charge on top? This tells you what a lock is worth to them directly.</li>
 <li><b>What is a customer who stays worth in a year, and how many first-time customers never come back?</b> His numbers are the business case.</li>
 <li><b>Can a customer close part of a position in the app today, during a game?</b> With a limit price? In fractions of a contract?</li>
+<li><b>Can an order rest in the book, and is there a stop order,</b> on the exchange or in the app? This decides how a lock set in advance and a loss limit are built (section 9).</li>
 <li><b>Does a new feature in the app need Crypto.com's sign-off?</b> Its clearing firm guarantees ${esc(who)}'s brokerage. Who decides, and how long does it take?</li>
 <li><b>Can fills with scrambled account numbers be shared under an NDA,</b> or does that need Crypto.com's consent too?</li>
 <li><b>Is ${esc(who)} exclusive to Crypto.com's exchange,</b> and for how long?</li>
@@ -263,6 +305,7 @@ ${mid.lockFeeShare === null ? "" : `<li><b>Locks add about ${(mid.lockFeeShare *
 
   const qa = `<dl class="qa">
 <dt>"Is this not just selling part of the position?"</dt><dd>Yes, and it is the customer's own order. Section 8 has the rest of the answer.</dd>
+<dt>"What comes after the button?"</dt><dd>A loss limit for the ticket that goes the wrong way, a lock the customer sets once when they buy, and choices worked out for each ticket. All three are measured on the same tickets, on your page. Section 9.</dd>
 <dt>"Why would we not build it ourselves?"</dt><dd>You can. What we bring is that it is built and measured on your exchange today, the rules for when to show it and how much to sell, and the measurement of whether customers come back. It is months you do not spend, in your first season.</dd>
 <dt>"What does it cost?"</dt><dd>The shadow step is free. After that a flat monthly platform fee that steps up with usage. Numbers once the shadow step shows your volume.</dd>
 <dt>"How many customers will use it?"</dt><dd>Nobody knows. The cases use 3, 10 and 25 in 100 of those who could, and they are assumptions. That is what a pilot measures.</dd>
@@ -282,7 +325,8 @@ ${mid.lockFeeShare === null ? "" : `<li><b>Locks add about ${(mid.lockFeeShare *
 <li><b>Other venues, hedging, anything across venues.</b> Not for this meeting.</li>
 <li><b>ParlayX's terms or volumes.</b> Andrew made the introduction and you may name ParlayX. Nothing more.</li>
 <li><b>"Guaranteed", "protect", "risk-free".</b></li>
-<li><b>How a lock is sized,</b> beyond "enough to return the stake", before an NDA.</li>
+<li><b>How a lock is sized,</b> beyond "enough to return the stake", before an NDA. The same for the next version: say what the customer ends up with, not how a level is worked out.</li>
+<li><b>That the next version is built.</b> It is measured. "Measured on the same tickets, and next to build."</li>
 <li><b>A price, exclusivity, a share of each trade, a date for going live.</b></li>
 </ul>
 <h3>Before Tuesday</h3>
@@ -302,7 +346,7 @@ ${thinNote}
 <li><b>It opened to the public on 12 November 2026,</b> after an invitation-only start in September. The games on the page are the exchange's customers, almost none of them ${esc(who)}'s. Say so first.</li>
 <li><b>Its product is a "second screen":</b> live data beside the market while the game is on. A button that appears in play fits that.</li>
 <li><b>Other platforms send orders to the same exchange,</b> with the same contracts at the same prices. The line: "Everyone on this exchange has the same book. What does a customer get on ${esc(who)} that they do not get next door?" Do not name the others.</li>
-<li><b>How ${esc(who)} is paid on an order is not public.</b> Ask (section 10).</li>
+<li><b>How ${esc(who)} is paid on an order is not public.</b> Ask (section 11).</li>
 <li><b>No NDA is in place.</b></li>
 </ul></section>
 <section>${h2(3, "The numbers to know cold")}
@@ -320,11 +364,13 @@ ${thinNote}
 <p>Three assumptions set each case. <b>None of them is data.</b> Nobody knows ${esc(who)}'s share a year from now, or how many customers lock. Use the cases to show a range, never as a forecast, and put in his numbers when he gives them.</p>${caseTable}${caseWords}</section>
 <section>${h2(7, "What we charge")}${charge}</section>
 <section>${h2(8, "Lock in and selling out")}${versus}${versusWords}</section>
-<section>${h2(9, "Integration: what exists, what is needed, how to proceed")}${integration}</section>
-<section>${h2(10, "Questions to ask him")}
+<section id="s-next">${h2(9, "The next version: what to pitch after the button")}
+<p>Retail tickets, the same replay. Each rule is one the customer could set when they buy, taken at the first real price that meets it. "Finish at $0" is the share of all retail tickets that still end with nothing under that rule.</p>${nextTable}${nextWords}</section>
+<section>${h2(10, "Integration: what exists, what is needed, how to proceed")}${integration}</section>
+<section>${h2(11, "Questions to ask him")}
 <p>In order of what they are worth to you.</p>${ask}</section>
-<section>${h2(11, "Questions he may ask")}${qa}</section>
-<section>${h2(12, "Do not say, and before Tuesday")}${hold}</section>`;
+<section>${h2(12, "Questions he may ask")}${qa}</section>
+<section>${h2(13, "Do not say, and before Tuesday")}${hold}</section>`;
   return page(body);
 }
 

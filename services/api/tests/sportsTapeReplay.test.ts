@@ -19,7 +19,7 @@ import { lockTerms, stakeBackNet, stakeBackSold, stakeCharged, stakeOf, tierBack
 import { lockChoices, lockNow } from "../src/sportsVenues/lockNow";
 import type { HistoryCell, HistoryPoint } from "../src/sportsVenues/store";
 import { TAPE_SEED_DIR, TapeRecord, tradeMs } from "../src/sportsVenues/tape";
-import { BUCKETS, LIVE_OPTIONS, OPENED, OPTION_IDS, PRE_OPTIONS, lockTallyOf, openTallyOf, parseCapsule, replayGame, sumReplays, winnerFromLastPrices } from "../src/sportsVenues/tapeReplay";
+import { BUCKETS, LIVE_OPTIONS, NEXT_OPTIONS, OPENED, OPTION_IDS, PRE_OPTIONS, lockTallyOf, openTallyOf, parseCapsule, replayGame, sumReplays, winnerFromLastPrices } from "../src/sportsVenues/tapeReplay";
 import type { Game, Side, VenueListing } from "../src/sportsVenues/types";
 
 const FEE = { theta: 0, flat: 2 };
@@ -101,8 +101,8 @@ test("the replay of one game: each buy is a position, locked only at a bid that 
   // the 97¢ and 99¢ buys are on the tape and are not positions
   assert.equal(r.outside, 2);
   // ahead at some point: the away position bought at 40¢ (42¢ with the fee) saw 52¢ after the fee, the one bought at 50¢ saw 54¢; the home one never saw more than 56¢ against 62¢
-  assert.deepEqual(r.open.pre.small, { n: 2, qty: 2500, stake: 11_500_000, lost: 1, lostStake: 8_400_000, won: 1, atStart: 2, aheadAtStart: 0, aheadEver: 1, lostAheadEver: 1, lostAheadStake: 8_400_000 });
-  assert.deepEqual(r.open.live.small, { n: 1, qty: 1000, stake: 5_200_000, lost: 1, lostStake: 5_200_000, won: 0, atStart: 0, aheadAtStart: 0, aheadEver: 1, lostAheadEver: 1, lostAheadStake: 5_200_000 });
+  assert.deepEqual(r.open.pre.small, { n: 2, qty: 2500, stake: 11_500_000, lost: 1, lostStake: 8_400_000, won: 1, atStart: 2, aheadAtStart: 0, aheadEver: 1, lostAheadEver: 1, lostAheadStake: 8_400_000, noBack: 0 });
+  assert.deepEqual(r.open.live.small, { n: 1, qty: 1000, stake: 5_200_000, lost: 1, lostStake: 5_200_000, won: 0, atStart: 0, aheadAtStart: 0, aheadEver: 1, lostAheadEver: 1, lostAheadStake: 5_200_000, noBack: 0 });
   assert.equal(r.open.pre.large.n + r.open.live.large.n, 0);
 
   // before the start: the away position at the 41¢ sale half an hour before, the home one at the 58¢ book bid
@@ -138,6 +138,13 @@ test("the replay of one game: each buy is a position, locked only at a bid that 
   assert.deepEqual([halfLive.heldMinutesSum, r.locks.live_back80.live.small.heldMinutesSum, r.locks.live_back80.live.small.held10], [30, 30, 1]);
   // no ticket here cost $20 to $100, so there is none to tell
   assert.deepEqual(r.stories, []);
+  // the rules set in advance: no bid in range fell to half of what either away ticket cost (the 2¢ sale is outside 5 to 95),
+  // so stake back or the limit is stake back, and everything at that moment is all 20 at 54¢ and all 10 at 68¢ after the fee
+  assert.deepEqual([lockTallyOf(r, "live_limit50").eligible, lockTallyOf(r, "live_limit50").n, lockTallyOf(r, "live_limit33").n], [3, 0, 0]);
+  assert.deepEqual([r.locks.live_back_or_limit.pre.small.cash, r.locks.live_back_or_limit.live.small.cash], [8_402_400, 5_202_000]);
+  assert.deepEqual([r.locks.live_all.pre.small.sold, r.locks.live_all.pre.small.cash, r.locks.live_all.live.small.cash], [2000, 10_800_000, 6_800_000]);
+  // a stake and a half from 80% or less needs 78.75¢ after the fee on the first and 97.5¢ on the second: never there
+  assert.equal(lockTallyOf(r, "live_plus50").n, 0);
 
   // a game with no result counts its tape and nothing after it
   const open = replayGame(parseCapsule(GAME_LINES.slice(0, -1).concat(result(null)))!, FEE);
@@ -385,8 +392,10 @@ test("the games shipped with the code: copied in once, every one closed with a r
     assert.ok(t.n > 0 && t.n <= t.eligible, id);
     assert.equal(t.lost + t.won, t.n, id);
     assert.ok(t.sold <= t.qty && t.cash > 0 && t.fee === t.sold * 200, id);
-    // a lock never leaves a loser with more than everyone paid plus a rounding step each, and never gives up more than $1 a contract sold
-    assert.ok(t.lostCash <= t.lostStake + t.lost * 10_000 || PRE_OPTIONS.includes(id), id);
+    // a lock never leaves a loser with more than everyone paid plus a rounding step each (a stake and a half is one and a half
+    // times that, and selling everything has no such limit), and never gives up more than $1 a contract sold
+    if (id === "live_plus50") assert.ok(t.lostCash >= 1.5 * t.lostStake && t.lostCash <= 1.5 * t.lostStake + t.lost * 25_000, id);
+    else assert.ok(t.lostCash <= t.lostStake + t.lost * 10_000 || PRE_OPTIONS.includes(id) || id === "live_all", id);
     assert.ok(t.wonGaveUp >= 0 && t.wonGaveUp <= t.sold * 10_000, id);
   }
   // stake back returns the stake, to within the smallest size sold
@@ -395,14 +404,29 @@ test("the games shipped with the code: copied in once, every one closed with a r
   // the three stake-back rows nest, and the positions before the start are the same positions under every tier
   assert.ok(lockTallyOf(r.all, "live_back40").n <= lockTallyOf(r.all, "live_back60").n && lockTallyOf(r.all, "live_back60").n <= back.n);
   assert.equal(lockTallyOf(r.all, "pre_wide").n, lockTallyOf(r.all, "pre_tight").n);
-  for (const id of LIVE_OPTIONS) for (const o of OPENED) for (const b of BUCKETS) assert.equal(r.all.locks[id][o][b].eligible, r.all.open[o][b].n);
+  for (const id of [...LIVE_OPTIONS, ...NEXT_OPTIONS]) for (const o of OPENED) for (const b of BUCKETS) assert.equal(r.all.locks[id][o][b].eligible, r.all.open[o][b].n);
+  // the rules set in advance: a limit sells the whole position for half the stake or less; the lower limit is reached by fewer
+  const limit = lockTallyOf(r.all, "live_limit50");
+  const third = lockTallyOf(r.all, "live_limit33");
+  const both = lockTallyOf(r.all, "live_back_or_limit");
+  assert.ok(limit.sold === limit.qty && limit.lostCash * 2 <= limit.lostStake && third.n <= limit.n && third.lostCash * 3 <= third.lostStake);
+  // stake back or the limit: every ticket either rule reaches, each once
+  assert.ok(both.n >= back.n && both.n >= limit.n && both.n <= back.n + limit.n);
+  // everything at the stake-back moment is the same tickets as stake back; the way down and a stake and a half are some of them
+  assert.equal(lockTallyOf(r.all, "live_all").n, back.n);
+  assert.ok(lockTallyOf(r.all, "live_back_slip").n <= back.n && lockTallyOf(r.all, "live_plus50").n <= back.n);
+  // how the chance ended: under two minutes is under five, gone at five is gone at twenty, and none of them more than the tickets
+  assert.ok(back.heldUnder2 <= back.heldUnder5 && back.heldUnder5 + back.held10 <= back.n && back.gone5 <= back.gone20 && back.gone20 <= back.n);
+  // a ticket bought where the stake cannot come back never took it
+  const open = openTallyOf(r.all);
+  assert.ok(open.noBack > 0 && open.noBack + back.n <= open.n);
 });
 
 // ---------------------------------------------------------------------------
 // Lock in now, and the pages
 // ---------------------------------------------------------------------------
 
-test("lock in now: the three sizes before the start, stake back first in play, and in words when there is nothing to sell into", () => {
+test("lock in now: the three sizes before the start, the choices by what comes back in play, and in words when there is nothing to sell into", () => {
   const before = S - 60 * MIN;
   const pre = lockNow([gameOf(cdc([40, 41], [58, 59]))], { game: `${KEY}|away`, contracts: "20" }, FEE, before)!;
   // no price given: the ask now, 41¢, so $8.60 with the fee
@@ -417,10 +441,15 @@ test("lock in now: the three sizes before the start, stake back first in play, a
 
   const live = lockNow([gameOf(cdc([61, 62], [37, 38]))], { game: `${KEY}|away`, contracts: "20", paid: "40" }, FEE, S + 30 * MIN)!;
   assert.equal(live.inPlay, true);
-  assert.deepEqual(live.options.map((o) => o.id), ["back", "wide", "balanced", "tight"]);
+  // in play the choices are named by what comes back: the stake, half of it, and everything. Twice the stake would take 28.48 contracts of 20
+  assert.deepEqual(live.options.map((o) => o.id), ["back", "half", "all"]);
   // 14.24 contracts at 59¢ after the fee: $8.40 back, 5.76 riding
   assert.deepEqual({ sold: live.options[0].sold, kept: live.options[0].kept, floor: live.options[0].floorCents, cap: live.options[0].capCents, fee: live.options[0].feeCents, back: live.options[0].backPercent }, { sold: 14.24, kept: 5.76, floor: 840, cap: 1416, fee: 29, back: 100 });
-  assert.deepEqual({ floor: live.options[1].floorCents, cap: live.options[1].capCents, back: live.options[1].backPercent }, { floor: 472, cap: 1672, back: 56 });
+  // half the stake: 7.12 contracts at 59¢ is $4.2008, and $1 on the 12.88 kept; everything: 20 at 59¢
+  assert.deepEqual({ sold: live.options[1].sold, floor: live.options[1].floorCents, cap: live.options[1].capCents, back: live.options[1].backPercent }, { sold: 7.12, floor: 420, cap: 1708, back: 50 });
+  assert.deepEqual({ sold: live.options[2].sold, floor: live.options[2].floorCents, cap: live.options[2].capCents, name: live.options[2].name }, { sold: 20, floor: 1180, cap: 1180, name: "Take it all: sells the whole position" });
+  // before the start nothing changes: the three sizes
+  assert.equal(pre.options.some((o) => o.id === "half" || o.id === "all"), false);
   assert.equal(live.stakeBackOpensAtCents, undefined);
   assert.equal(live.stakeBackFromCents, undefined);
   // shown, but selling more than the 80% the replay counts: 50 at 60¢ cost $31.00, a 72¢ bid returns it from 44.29 contracts (89%);

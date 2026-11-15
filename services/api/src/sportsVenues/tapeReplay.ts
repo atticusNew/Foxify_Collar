@@ -28,6 +28,20 @@
  *                than 80, 60 or 40 percent of the position, so 20, 40 or 60 percent rides free.
  * "First" is the rule, not hindsight: a holder who waited may have done better or lost the chance.
  *
+ * WHAT COMES AFTER THE FIRST LOCK. The same positions under the rules of the next version, each
+ * one a rule a holder could set in advance, none of them hindsight:
+ *   the limit        everything sold at the first bid at which the whole position is worth half
+ *                    of what it cost or less (and the same at a third);
+ *   back or limit    stake back as above, or the limit at half, whichever comes first;
+ *   on the way down  stake back, but not while the bid is still rising: taken at the first bid 5%
+ *                    or more under the best seen since it became possible, if it is still
+ *                    possible there, and otherwise the next time it is;
+ *   stake and a half the fewest contracts whose sale returns one and a half times the stake, once
+ *                    that is no more than 80 percent of the position;
+ *   everything       the whole position sold at the moment stake back first becomes possible.
+ * And of the stake-back chance itself: how often it closed again within two and within five
+ * minutes, and how often it had gone for good five and twenty minutes after it first came.
+ *
  * THE RESULT. Read from each side's last trade once the game is over (tape.ts decides when):
  * the side that last printed at 97 cents or more while the other's was 50 or less, or, the same
  * statement from the loser's contract, the side whose opponent last printed at 3 cents or less
@@ -38,11 +52,11 @@
  */
 
 import type { FeeTerms } from "./analytics";
-import { type Tier, buyFee, lockTerms, netBid, priceOf, priceOfDollars, quantityOf, stakeBackNet, stakeBackSold, stakeOf, tierBackNet, tierSold, MICRO_PER_DOLLAR } from "./lockMath";
+import { type Tier, backNet, backSold, buyFee, limitNet, lockTerms, netBid, priceOf, priceOfDollars, quantityOf, stakeBackNet, stakeBackSold, stakeOf, tierBackNet, tierSold, MICRO_PER_DOLLAR } from "./lockMath";
 import { SIDES, type Side } from "./types";
 
 /** Raised whenever the arithmetic below changes: a stored summary of another version is worked out again from the game's file. */
-export const REPLAY_VERSION = 2;
+export const REPLAY_VERSION = 3;
 
 export const LOCK_MIN_BID = 500;
 export const LOCK_MAX_BID = 9500;
@@ -180,15 +194,25 @@ export const OPENED: readonly Opened[] = ["pre", "live"];
 export type Bucket = "small" | "large";
 export const BUCKETS: readonly Bucket[] = ["small", "large"];
 
-export type OptionId = "pre_wide" | "pre_balanced" | "pre_tight" | "live_half" | "live_back80" | "live_back60" | "live_back40";
+export type OptionId = "pre_wide" | "pre_balanced" | "pre_tight" | "live_half" | "live_back80" | "live_back60" | "live_back40" | "live_limit50" | "live_limit33" | "live_back_or_limit" | "live_back_slip" | "live_plus50" | "live_all";
 export const PRE_OPTIONS: readonly OptionId[] = ["pre_wide", "pre_balanced", "pre_tight"];
 export const LIVE_OPTIONS: readonly OptionId[] = ["live_half", "live_back80", "live_back60", "live_back40"];
-export const OPTION_IDS: readonly OptionId[] = [...PRE_OPTIONS, ...LIVE_OPTIONS];
+/** the rules of the next version, in play: the limit, the two together, stake back on the way down, stake and a half, everything */
+export const NEXT_OPTIONS: readonly OptionId[] = ["live_limit50", "live_limit33", "live_back_or_limit", "live_back_slip", "live_plus50", "live_all"];
+export const OPTION_IDS: readonly OptionId[] = [...PRE_OPTIONS, ...LIVE_OPTIONS, ...NEXT_OPTIONS];
 const PRE_TIER: Record<string, Tier> = { pre_wide: "wide", pre_balanced: "balanced", pre_tight: "tight" };
 /** the most of the position a stake-back option sells, percent */
 export const BACK_SHARE: Record<string, number> = { live_back80: 80, live_back60: 60, live_back40: 40 };
 /** the share of the stake Max upside must return in play before it is taken, percent */
 export const HALF_BACK_PERCENT = 50;
+/** the share of the stake at or under which a limit sells the whole position, percent */
+export const LIMIT_PERCENT: Record<string, number> = { live_limit50: 50, live_limit33: 33 };
+/** the limit that runs beside stake back */
+export const LIMIT_WITH_BACK = LIMIT_PERCENT.live_limit50;
+/** how far under the best bid seen the bid must be before stake back on the way down is taken, percent */
+export const SLIP_PERCENT = 5;
+/** the share of the stake "stake and a half" returns, percent */
+export const PLUS_PERCENT = 150;
 
 /** One side of the tape in one phase. */
 export interface PhaseTape {
@@ -215,6 +239,8 @@ export interface OpenTally {
   aheadEver: number;
   lostAheadEver: number;
   lostAheadStake: number;
+  /** positions bought at a price from which no bid up to 95 cents returns the stake with a fifth of the position left */
+  noBack: number;
 }
 export interface LockTally {
   /** positions the option was open to */
@@ -248,11 +274,21 @@ export interface LockTally {
    */
   heldMinutesSum: number;
   held10: number;
+  /**
+   * The same chance, for the options that have one (the three stake backs and half back): lockers
+   * for whom a bid below what it needs came within two, and within five, minutes of the first;
+   * and lockers for whom it had gone for good five, and twenty, minutes after the first: no later
+   * bid in range was high enough, and the side did not go on to win from above 95 cents.
+   */
+  heldUnder2: number;
+  heldUnder5: number;
+  gone5: number;
+  gone20: number;
 }
 
 const emptyPhaseTape = (): PhaseTape => ({ buys: 0, buyQty: 0, sells: 0, sellQty: 0 });
-export const emptyOpen = (): OpenTally => ({ n: 0, qty: 0, stake: 0, lost: 0, lostStake: 0, won: 0, atStart: 0, aheadAtStart: 0, aheadEver: 0, lostAheadEver: 0, lostAheadStake: 0 });
-export const emptyLock = (): LockTally => ({ eligible: 0, n: 0, qty: 0, stake: 0, sold: 0, cash: 0, fee: 0, lost: 0, lostStake: 0, lostCash: 0, won: 0, wonGaveUp: 0, atBook: 0, covered: 0, backShareSum: 0, soldShareSum: 0, minutesSum: 0, heldMinutesSum: 0, held10: 0 });
+export const emptyOpen = (): OpenTally => ({ n: 0, qty: 0, stake: 0, lost: 0, lostStake: 0, won: 0, atStart: 0, aheadAtStart: 0, aheadEver: 0, lostAheadEver: 0, lostAheadStake: 0, noBack: 0 });
+export const emptyLock = (): LockTally => ({ eligible: 0, n: 0, qty: 0, stake: 0, sold: 0, cash: 0, fee: 0, lost: 0, lostStake: 0, lostCash: 0, won: 0, wonGaveUp: 0, atBook: 0, covered: 0, backShareSum: 0, soldShareSum: 0, minutesSum: 0, heldMinutesSum: 0, held10: 0, heldUnder2: 0, heldUnder5: 0, gone5: 0, gone20: 0 });
 
 const perOpened = <T>(make: () => T): Record<Opened, T> => ({ pre: make(), live: make() });
 const perBucket = <T>(make: () => T): Record<Bucket, T> => ({ small: make(), large: make() });
@@ -284,7 +320,11 @@ export interface GameReplay extends ReplayCounts {
   /** bids the locks could be priced at: the collector's book readings, and takers' sales on the tape */
   bookPoints: number;
   salePoints: number;
-  /** one real position that took stake back and then lost, and one that then won; absent when the game has none of that size */
+  /**
+   * Real positions to tell, of an ordinary size; absent when the game has none. One that took
+   * stake back and then lost and one that then won; and, with `kind: "limit"`, one that fell to
+   * the limit at half and then lost and one that then won.
+   */
   stories?: Story[];
 }
 
@@ -304,6 +344,8 @@ export interface Story {
   bidQty: number;
   fromBook: boolean;
   won: boolean;
+  /** absent: the bid first returned the stake. "limit": at `atMs` the bid first left the whole position worth half its cost or less */
+  kind?: "limit";
 }
 /** a story is a ticket of an ordinary size: what it cost, with the fee, is between these */
 export const STORY_MIN_STAKE = 20 * MICRO_PER_DOLLAR;
@@ -356,6 +398,31 @@ class FirstAtLeast {
     }
     return -1;
   }
+  /** The last index whose value is at least `min`; -1 with none. */
+  findLast(min: number): number {
+    for (let block = this.blockMax.length - 1; block >= 0; block -= 1) {
+      if (this.blockMax[block] < min) continue;
+      for (let i = Math.min(this.values.length, (block + 1) << 6) - 1; i >= block << 6; i -= 1) if (this.values[i] >= min) return i;
+    }
+    return -1;
+  }
+}
+
+/**
+ * Stake back on the way down. `j` is the first bid at which it is possible (`least` or more
+ * after the fee). The index it is taken at: the first later bid SLIP_PERCENT or more under the
+ * best seen from `j` on, when stake back is still possible there; when that bid is already too
+ * low, the next one at which it is possible again. -1 when the bid never turns in range (the
+ * holder rode) or never comes back.
+ */
+export function slipIndex(net: number[], j: number, least: number, nets: { find(from: number, min: number): number }): number {
+  let peak = net[j];
+  for (let i = j + 1; i < net.length; i += 1) {
+    const n = net[i];
+    if (n > peak) peak = n;
+    else if (n * 100 <= peak * (100 - SLIP_PERCENT)) return n >= least ? i : nets.find(i + 1, least);
+  }
+  return -1;
 }
 
 export interface Points {
@@ -443,6 +510,8 @@ export function replayGame(game: Capsule, fee: FeeTerms): GameReplay {
   let bookPoints = 0;
   let salePoints = 0;
   const told: { lost?: Story & { stake: number }; won?: Story & { stake: number } } = {};
+  const toldLimit: { lost?: Story & { stake: number }; won?: Story & { stake: number } } = {};
+  const nearer = (a: number, b: number) => Math.abs(a - STORY_NEAR_STAKE) < Math.abs(b - STORY_NEAR_STAKE);
   for (const side of SIDES) {
     const trades = game.trades[side];
     for (const tr of trades) {
@@ -467,6 +536,9 @@ export function replayGame(game: Capsule, fee: FeeTerms): GameReplay {
     // the same search turned over: the first bid after the fee below a level
     const below = new FirstAtLeast(points.net.map((x) => -x));
     const lastT = points.t.length ? points.t[points.t.length - 1] : 0;
+    const lastIndex = points.t.length - 1;
+    // the most a bid in range leaves after the fee: what stake back needs is compared with it
+    const topNet = netBid(fee, LOCK_MAX_BID);
     for (const tr of trades) {
       if (!tr.buy) continue;
       if (tr.price < LOCK_MIN_BID || tr.price > LOCK_MAX_BID) {
@@ -494,6 +566,8 @@ export function replayGame(game: Capsule, fee: FeeTerms): GameReplay {
           open.lostAheadStake += stake;
         }
       }
+      const least80 = stakeBackNet(pos, fee, BACK_SHARE.live_back80);
+      if (least80 === null || least80 > topNet) open.noBack += 1;
 
       if (opened === "pre") {
         const readable = preIdx >= 0 && points.t[preIdx] > tr.t;
@@ -523,14 +597,71 @@ export function replayGame(game: Capsule, fee: FeeTerms): GameReplay {
         const held = ((end >= 0 ? points.t[end] : lastT) - points.t[j]) / 60_000;
         tally.heldMinutesSum += held;
         if (held >= 10) tally.held10 += 1;
+        if (end >= 0 && held < 2) tally.heldUnder2 += 1;
+        if (end >= 0 && held < 5) tally.heldUnder5 += 1;
+        // gone for good: from the first bid after the last one high enough; with none after it, from that last one unless the side won
+        const lastOk = nets.findLast(least);
+        const goneAt = lastOk < lastIndex ? points.t[lastOk + 1] : won ? Infinity : points.t[lastOk];
+        if (goneAt - points.t[j] <= 5 * 60_000) tally.gone5 += 1;
+        if (goneAt - points.t[j] <= 20 * 60_000) tally.gone20 += 1;
         if (id === "live_back80" && stake >= STORY_MIN_STAKE && stake <= STORY_MAX_STAKE && pos.price >= STORY_MIN_PRICE && pos.price <= STORY_MAX_PRICE) {
           const key = won ? "won" : "lost";
           const have = told[key];
-          const nearer = (a: number, b: number) => Math.abs(a - STORY_NEAR_STAKE) < Math.abs(b - STORY_NEAR_STAKE);
           if (!have || nearer(stake, have.stake) || (stake === have.stake && tr.t < have.openedMs)) {
             told[key] = { side, team: side === "away" ? game.awayName : game.homeName, qty: pos.qty, price: pos.price, openedMs: tr.t, atMs: points.t[j], bid: points.bid[j], bidQty: points.qty[j], fromBook: points.book[j], won, stake };
           }
         }
+      }
+
+      // what comes after the first lock: each a rule set in advance, taken at the first bid that meets it
+      const minutesAt = (i: number): number => (points.t[i] - game.startMs) / 60_000;
+      const next = (id: OptionId): LockTally => {
+        const tally = counts.locks[id][opened][bucket];
+        tally.eligible += 1;
+        return tally;
+      };
+      const jBack = least80 === null ? -1 : nets.find(from, least80);
+      const limitAt = (percent: number): number => {
+        const level = limitNet(pos, fee, percent);
+        return level > 0 ? below.find(from, -level) : -1;
+      };
+      for (const id of ["live_limit50", "live_limit33"] as const) {
+        const tally = next(id);
+        const j = limitAt(LIMIT_PERCENT[id]);
+        if (j < 0 || !record(tally, pos, pos.qty, points, j, minutesAt(j), won, fee)) continue;
+        // told only where the stake could not come back first: the ticket the limit is for
+        if (id === "live_limit50" && (jBack < 0 || j < jBack) && stake >= STORY_MIN_STAKE && stake <= STORY_MAX_STAKE && pos.price >= STORY_MIN_PRICE && pos.price <= STORY_MAX_PRICE) {
+          const key = won ? "won" : "lost";
+          const have = toldLimit[key];
+          if (!have || nearer(stake, have.stake) || (stake === have.stake && tr.t < have.openedMs)) {
+            toldLimit[key] = { side, team: side === "away" ? game.awayName : game.homeName, qty: pos.qty, price: pos.price, openedMs: tr.t, atMs: points.t[j], bid: points.bid[j], bidQty: points.qty[j], fromBook: points.book[j], won, kind: "limit", stake };
+          }
+        }
+      }
+      {
+        const tally = next("live_back_or_limit");
+        const jLimit = limitAt(LIMIT_WITH_BACK);
+        if (jBack >= 0 && (jLimit < 0 || jBack < jLimit)) {
+          const sold = stakeBackSold(pos, points.net[jBack], fee);
+          if (sold !== null) record(tally, pos, sold, points, jBack, minutesAt(jBack), won, fee);
+        } else if (jLimit >= 0) record(tally, pos, pos.qty, points, jLimit, minutesAt(jLimit), won, fee);
+      }
+      {
+        const tally = next("live_back_slip");
+        const j = jBack >= 0 && least80 !== null ? slipIndex(points.net, jBack, least80, nets) : -1;
+        const sold = j >= 0 ? stakeBackSold(pos, points.net[j], fee) : null;
+        if (sold !== null) record(tally, pos, sold, points, j, minutesAt(j), won, fee);
+      }
+      {
+        const tally = next("live_plus50");
+        const least = backNet(pos, fee, PLUS_PERCENT, BACK_SHARE.live_back80);
+        const j = least === null ? -1 : nets.find(from, least);
+        const sold = j >= 0 ? backSold(pos, points.net[j], fee, PLUS_PERCENT) : null;
+        if (sold !== null) record(tally, pos, sold, points, j, minutesAt(j), won, fee);
+      }
+      {
+        const tally = next("live_all");
+        if (jBack >= 0) record(tally, pos, pos.qty, points, jBack, minutesAt(jBack), won, fee);
       }
     }
   }
@@ -546,7 +677,7 @@ export function replayGame(game: Capsule, fee: FeeTerms): GameReplay {
     bookPoints,
     salePoints,
     ...counts,
-    stories: [told.lost, told.won].flatMap((x) => {
+    stories: [told.lost, told.won, toldLimit.lost, toldLimit.won].flatMap((x) => {
       if (!x) return [];
       const { stake: _stake, ...story } = x;
       return [story];
@@ -589,7 +720,7 @@ export interface ReplayReport {
   v: number;
   all: ReplayTotals;
   byLeague: Record<string, ReplayTotals>;
-  /** real positions to tell, the latest game first, within a game the one that lost first */
+  /** real positions to tell, the latest game first; within a game the stake-back ones before the limit ones, and of each the one that lost first */
   stories: StoryRow[];
   games: ReplayGameRow[];
   /** games that ended with no result the tape could give: listed, not counted */
@@ -633,9 +764,13 @@ export function sumReplays(replays: Iterable<GameReplay>): ReplayReport {
     }
   }
   const byStart = (a: ReplayGameRow, b: ReplayGameRow) => b.startMs - a.startMs || a.event.localeCompare(b.event);
-  stories.sort((a, b) => b.startMs - a.startMs || a.event.localeCompare(b.event) || Number(a.won) - Number(b.won));
+  stories.sort((a, b) => b.startMs - a.startMs || a.event.localeCompare(b.event) || Number(Boolean(a.kind)) - Number(Boolean(b.kind)) || Number(a.won) - Number(b.won));
   return { v: REPLAY_VERSION, all, byLeague: Object.fromEntries(Object.entries(byLeague).sort(([a], [b]) => a.localeCompare(b))), stories, games: games.sort(byStart), noResult: noResult.sort(byStart) };
 }
+
+/** The stories of a stake back, and those of the limit, in the order they are kept. */
+export const backStories = <T extends Story>(stories: readonly T[]): T[] => stories.filter((s) => !s.kind);
+export const limitStories = <T extends Story>(stories: readonly T[]): T[] => stories.filter((s) => s.kind === "limit");
 
 /** One option's tally over the positions asked for: opened before the start, in play or either; small stakes, large or either. */
 export function lockTallyOf(counts: ReplayCounts, id: OptionId, opened: Opened | "all" = "all", bucket: Bucket | "all" = "all"): LockTally {

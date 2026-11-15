@@ -24,7 +24,7 @@ export const DKEX_FEE_WORDS = "2¢ a contract";
 
 export const DKEX_RECORD_VERSION = 1;
 export const DKEX_RECORD_PATH = fileURLToPath(new URL("./dkexSeed/record.json", import.meta.url));
-/** how many stories the file keeps of each league: the latest games' */
+/** how many stories the file keeps of each league, of a stake back and again of the limit: the latest games' */
 export const DKEX_STORIES_KEPT = 8;
 
 export interface DkexRecord {
@@ -83,12 +83,13 @@ export function dkexRecordOf(games: Iterable<DkexGame>, given: Omit<DkexRecord, 
   };
 }
 
-/** The latest stories of each league, so a page can tell one of the league it wants. */
+/** The latest stories of each league, of each kind, so a page can tell one of the league it wants. */
 function storiesKept(stories: StoryRow[]): StoryRow[] {
   const perLeague = new Map<string, number>();
   return stories.filter((s) => {
-    const n = perLeague.get(s.league) ?? 0;
-    perLeague.set(s.league, n + 1);
+    const key = `${s.league}|${s.kind ?? ""}`;
+    const n = perLeague.get(key) ?? 0;
+    perLeague.set(key, n + 1);
     return n < DKEX_STORIES_KEPT;
   });
 }

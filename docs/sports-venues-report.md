@@ -243,9 +243,41 @@ side then lost with what they had paid.
 to the next bid seen below what the option needs, or to the last bid between 5¢ and 95¢ when
 none was. Summed per option, with the count that lasted ten minutes or more.
 
+**What comes after the first lock** (`NEXT_OPTIONS`). The same positions under rules a holder
+could set once, in advance. Each is taken at the first bid that meets it, in play, so none uses
+hindsight:
+
+| Rule | What it does |
+| --- | --- |
+| Loss limit at half the stake (`live_limit50`) | sells everything the first time the whole position is worth 50% of the stake or less (`limitNet`) |
+| Loss limit at a third (`live_limit33`) | the same, at 33% |
+| Stake back, or the loss limit at half (`live_back_or_limit`) | whichever comes first: stake back with 20% or more riding, or the limit |
+| Stake back, on the way down (`live_back_slip`) | stake back, not taken while the bid is rising: at the first bid 5% (`SLIP_PERCENT`) or more under the best seen since it became possible, if it is still possible there, else the next time it is (`slipIndex`) |
+| Stake and a half back (`live_plus50`) | sells the fewest contracts whose cash covers 150% of the stake, the first time that is 80% or less (`backSold`, `backNet`) |
+| Everything (`live_all`) | sells the whole position at the first bid at which stake back is possible |
+
+"Finish at $0 under a rule" is the positions that lost less the ones the rule had already sold
+for (`open.lost - tally.lost`). A loss limit never returns its level: a falling price moves in
+steps, so the sale is at the first bid at or under it, and a position whose price falls under
+5¢ in one step is not reached. No rule makes holders money as a group, since every sale is at
+the market's price less the fee. The counts hold from night to night; the dollar columns
+follow which sides won.
+
+**How the chance ended.** On each stake-back tally: `heldUnder2` and `heldUnder5` (a lower bid
+followed within two and five minutes), `gone5` and `gone20` (no later bid in range was high
+enough: the chance was gone for good five and twenty minutes after it came). `OpenTally.noBack`
+counts positions bought at a price from which no bid up to 95¢ returns the stake with a fifth
+of the position left: stake back is never a choice for them.
+
+`REPLAY_VERSION` is 3 with these. A stored replay or DKeX record of an earlier version is not
+read: the tape's is worked out again from the games' files on start-up, and the DKeX record is
+rebuilt by `scripts/sportsDkexBuild.ts`.
+
 **Tickets told.** Per game, one real position that took stake back and lost and one that took
-it and won: cost $20 to $100, bought at 25¢ to 75¢, the one nearest $50. The report lists them
-latest game first.
+it and won: cost $20 to $100, bought at 25¢ to 75¢, the one nearest $50. The same for the loss
+limit at half (`kind: "limit"`), only among positions whose stake had not been able to come
+back before the limit was reached. The report lists them latest game first; `backStories` and
+`limitStories` split them.
 
 **The result** is read from the tape once a game is over (four and a half hours after its start
 and half an hour with no trade): the side whose last trade printed at 97¢ or more while the
@@ -256,14 +288,21 @@ with no such result 30 hours after its start is closed, listed, and not counted.
 **The replay page** (`/replay` on its own port, `/lockin` under the internal key in production): the strip and six tiles; §1 the positions by league; §2 before
 the start; §3 in play; §4 what it adds in orders (every lock is a sell order on the exchange's
 book that would not otherwise be placed; shown for every holder who could and scaled to 10 in
-100); §5 the same for stakes of $500 or less, by league, and game by game. "Kept less given
+100); §5 what comes after the first lock (the rules above on retail tickets, and how the
+stake-back chance ended); §6 the same for stakes of $500 or less, by league, and game by game. "Kept less given
 up" is what losers kept minus what winners gave up: over enough games it tends to the fees and
 the spread, and over a few nights it swings with which sides won.
 
 **Lock in now** (`/lock` on its own port; the same card is on the reader's page): pick a game and side, a number of contracts and the price
 paid (blank: the ask now). It shows the floor, the cash now and the cap for each option at the
-bid on Crypto.com's book this minute: the three sizes before the start, with stake back first
-once the game is in play and the bid is high enough. Stake back is shown whenever it leaves
+bid on Crypto.com's book this minute. Before the start: the three sizes. In play the choices
+are worked out for the position and named by what comes back: stake back first, the nearest
+real choice under it (half the stake; a quarter when neither the stake nor half can come back),
+the highest real one over it (twice the stake, else a stake and a half) when stake back is
+there, and everything ("Take it all", or "Take what is left" when that is less than was paid).
+A choice is real when it sells 80% of the position or less. The quote also carries `plan`
+(`planOf`): the bid at which a stake back set in advance would be taken, and the bid at which a
+loss limit at half would close the position. Stake back is shown whenever it leaves
 something riding. The replay counts it only once it sells 80% or less, so a card that sells
 more says so and gives the bid at which the replay would count it; when stake back cannot be
 shown, the page gives the bid at which it appears and the bid at which it is counted. Quotes only.
@@ -295,7 +334,10 @@ retail tickets, how many of 100 customers who could lock do, and the exchange's 
 today's). `CASES` holds bear (1%, 3, 1x), base (3%, 10, 2x) and bull (10%, 25, 4x); a fourth is
 read from `?share=&adoption=&growth=`. A league with fewer than `MIN_GAMES` (8) games is shown
 and left out of every season total and case, and the page says so at its top. No price for our
-own fee is printed anywhere on it.
+own fee is printed anywhere on it. Section 9 of the brief is the next version: every rule above
+in one table on retail tickets, how to say each, what each is on the exchange (a stake back set
+in advance is a resting order; a loss limit is a stop that the exchange or the platform has to
+trigger), and what is kept back before an NDA.
 
 - An entry is on only when its key is set, is 16 characters or more, and is not `BTC_CURVE_TOKEN`,
   `SPORTS_VENUES_TOKEN` or another entry's key. Otherwise every address under it answers 404,
@@ -310,9 +352,12 @@ own fee is printed anywhere on it.
 **What the reader's page shows** (`prospectHtml.ts`), retail-size tickets ($500 or less) first:
 where customers are lost (finished at $0; of those, ahead at some point); what Lock in is for
 the customer and that nobody takes the other side; two real tickets off the tape, and the lock
-as a customer would see it for any game and moment; the replay's three main rows; a calculator
+as a customer would see it for any game and moment; the replay's three main rows; what comes
+after the button (a loss limit with a real ticket it closed, the share of retail tickets that
+finish at $0 today, with stake back, and with stake back and the limit; how short the chance is;
+choices that fit the ticket); a calculator
 (how many lock in 100, the reader's share of the exchange, what the reader earns per contract: three
-boxes that scale counts already on the page); one line on the depth behind the exchange's best
+boxes that scale counts already on the page, for five rules including the two new ones); one line on the depth behind the exchange's best
 price; what a pilot would answer; notes and limits. It is one address: no tables behind it, no
 JSON, no link off it.
 
@@ -324,6 +369,11 @@ JSON, no link off it.
   what threshold. The words "sell", "sale", "sold" and "bid" are not on it, nor the tiers'
   percentages. Each figure is defined by what the customer ends up with ("the whole stake back
   with a fifth of the position or more still riding"), which is enough to check it.
+- The next version is held to the same rule. A loss limit and a lock set in advance are said by
+  what the customer ends up with. A level the customer picks is theirs to see (half of what was
+  paid; a price in cents on their own ticket). What order rests on the book, what watches the
+  price, the way-down rule and its 5%, and which choice is shown first when are not on the
+  page. `tests/sportsLockNext.test.ts` fails if they appear.
 - It names no other venue and says nothing of comparing or covering across venues. Of the
   holder count it is given one figure: how often the exchange's own best price had 1,000
   contracts or more behind it.
@@ -340,7 +390,7 @@ None of that is denied if asked. The page does not volunteer it. `tests/sportsPr
 fails if those words come back. Anything added to the page should pass the same test: does the
 reader need it to believe a number, or does it only tell them how to make the number themselves?
 
-"Guide" walks six stops with a short note at each for what the number means to the reader; "Show
+"Guide" walks seven stops with a short note at each for what the number means to the reader; "Show
 all notes" opens every note at once; "Print or save as PDF" prints the page as it stands, notes
 included when they are open. The only script on the page is that and the calculator.
 
@@ -458,8 +508,11 @@ page says nothing of the size behind a price. Times are to the minute.
 **The page** (`draftkingsHtml.ts`) is the Prospect page's twin with what applies to an exchange
 that is also the broker: the two told tickets come from DKeX's own file; the lock card is
 worked out at a price typed in (`lockAtPrice` in `lockNow.ts`), since there is no live book to
-read; section 6 counts orders and contracts on DKeX with a box for what DraftKings earns per
-contract; there is no depth line. It holds back the same things as the Prospect page.
+read; section 6 is what comes after the button, with the loss limit and the share of tickets
+that finish at $0 league by league, and "within five minutes" where the tape's page says two,
+since the files' times are to the minute; section 7 counts orders and contracts on DKeX with a
+box for what DraftKings earns per contract; there is no depth line. It holds back the same
+things as the Prospect page.
 
 ## Storage and ops
 

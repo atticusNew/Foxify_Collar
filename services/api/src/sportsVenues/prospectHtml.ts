@@ -11,6 +11,11 @@
  * trade tape". Each figure is defined by what the customer ends up with, which is enough to
  * check it. The full tables and the method are the internal pages (audiences.ts), not this one.
  *
+ * The next version (section 5) is held to the same rule: a loss limit, a lock set in advance and
+ * choices that fit the ticket are each said by what the customer ends up with. A level the
+ * customer picks is theirs to see (half of what was paid, a price in cents on their ticket).
+ * When a lock waits and for how long is not on this page.
+ *
  * Every figure is read from the replay report, the lock quote or the book count it is given.
  * The only script is the guide (which note is shown) and the boxes the reader types in, which
  * scale counts that are already on the page.
@@ -22,7 +27,7 @@ import { MICRO_PER_DOLLAR, TIER_NAME, centsOf, lockTerms, netBid, stakeBackSold 
 import type { LockChoice, LockOption, LockQuote, PastMoment } from "./lockNow";
 import { LOCK_STYLE, SMALL_USD, contracts, dollars, esc, et, league, mean, momentWords, num, pct, usd } from "./replayHtml";
 import { SPORTS_PAGE_STYLE } from "./reportHtml";
-import { LOCK_MAX_BID, LOCK_MIN_BID, lockTallyOf, openTallyOf, type LockTally, type OptionId, type ReplayReport, type StoryRow } from "./tapeReplay";
+import { LOCK_MAX_BID, LOCK_MIN_BID, backStories, limitStories, lockTallyOf, openTallyOf, type LockTally, type OptionId, type ReplayCounts, type ReplayReport, type StoryRow } from "./tapeReplay";
 
 export interface ProspectLock {
   /** the sides with a price on the board now */
@@ -74,6 +79,8 @@ export const BROKER_OPTIONS: ReadonlyArray<{ key: string; id: OptionId; label: s
   { key: "stake_back", id: "live_back80", label: "In play: stake back" },
   { key: "half_back", id: "live_half", label: "In play: half the stake back" },
   { key: "before_start", id: "pre_wide", label: "Before the start: Max upside" },
+  { key: "loss_limit", id: "live_limit50", label: "Next version: the loss limit" },
+  { key: "back_or_limit", id: "live_back_or_limit", label: "Next version: stake back or the loss limit" },
 ];
 export const BROKER_DEFAULTS = { adoption: 10, share: 100, commission: 0 };
 
@@ -120,12 +127,87 @@ ${end}
 <p class="more"><a href="${esc(href)}">See every choice on this ticket</a></p></div>`;
 }
 
+/**
+ * A real ticket that fell to half of what it cost, told by what its holder had: what it cost,
+ * what a loss limit there gave back, how it ended. `price` is how the page says the price of
+ * that moment, `fee` how it names the fee in the stake.
+ */
+export function limitStoryHtml(st: StoryRow, fee: FeeTerms, words: { league: string; price: string; fee: string; href?: string }): string {
+  const pos = { qty: st.qty, price: st.price };
+  const terms = lockTerms(pos, pos.qty, st.bid, fee);
+  if (!terms) return "";
+  const stake = centsOf(terms.stake, "up");
+  const cash = centsOf(terms.cash, "down");
+  const full = centsOf(terms.fullWin, "down");
+  const end = st.won
+    ? `<p class="then"><b>${esc(st.team)} came back and won.</b> Held to the end as it was: ${dollars(full)}. With the limit: <b>${dollars(cash)}</b>. The limit cost ${dollars(full - cash)} of the win.</p>`
+    : `<p class="then"><b>${esc(st.team)} lost.</b> Held to the end as it was: <b class="bad">$0.00</b>. With the limit: <b class="ok">${dollars(cash)}</b>.</p>`;
+  return `<div class="opt"><h3>${st.won ? "A ticket that fell, and then won" : "A ticket that fell, and lost"}</h3>
+<p class="dim">${esc(words.league)} · ${esc(st.label)}</p>
+<p>${et(st.openedMs)}: someone buys ${num(st.qty / 100, 2)} contracts of ${esc(st.team)} to win at ${num(st.price / 100, 2)}¢. That is <b>${dollars(stake)}</b> with ${esc(words.fee)}.</p>
+<p>${momentWords(st.atMs, st.startMs)} ${words.price} The ticket is worth half of what was paid or less. A loss limit closes it there: <b>${dollars(cash)}</b> back in cash.</p>
+${end}${words.href ? `
+<p class="more"><a href="${esc(words.href)}">See this ticket at that moment</a></p>` : ""}</div>`;
+}
+
+/** The lost ticket and the won one of the latest game that has both; else the latest of each. */
+export function pairToTell(stories: StoryRow[]): StoryRow[] {
+  const lost = stories.find((s) => !s.won);
+  const won = (lost && stories.find((s) => s.won && s.event === lost.event)) ?? stories.find((s) => s.won);
+  return [lost, won].flatMap((s) => (s ? [s] : []));
+}
+
+/** The figures of the next version over a set of games, retail tickets only. */
+export function nextFigures(c: ReplayCounts) {
+  const retail = openTallyOf(c, "all", "small");
+  const back = lockTallyOf(c, "live_back80", "all", "small");
+  const limit = lockTallyOf(c, "live_limit50", "all", "small");
+  const both = lockTallyOf(c, "live_back_or_limit", "all", "small");
+  return {
+    retail,
+    back,
+    limit,
+    both,
+    back60: lockTallyOf(c, "live_back60", "all", "small"),
+    plus: lockTallyOf(c, "live_plus50", "all", "small"),
+    /** retail tickets that finish at $0: as it is, with stake back, and with stake back and the limit */
+    zeroHold: retail.lost,
+    zeroBack: retail.lost - back.lost,
+    zeroBoth: retail.lost - both.lost,
+    /** what the limit leaves on each dollar paid for the tickets it closed that then lost, cents */
+    limitCentsOnDollar: limit.lostStake > 0 ? Math.round((limit.lostCash / limit.lostStake) * 100) : null,
+  };
+}
+
 export const READER_OPTION: Record<LockOption["id"], [string, string]> = {
   back: ["Stake back", "Everything paid comes back now. What is left rides at no cost."],
   wide: [TIER_NAME.wide, "The least cash now, the most left to win."],
   balanced: [TIER_NAME.balanced, "Between the two."],
   tight: [TIER_NAME.tight, "The most cash now, the least left to win."],
+  quarter: ["A quarter back", "A quarter of what was paid comes back now. Most of the position keeps riding."],
+  half: ["Half back", "Half of what was paid comes back now. More of the position keeps riding."],
+  plus50: ["Stake and a half", "Everything paid comes back now, and half as much again. The rest still rides."],
+  double: ["Double", "Twice what was paid comes back now. The rest still rides."],
+  all: ["Take it all", "The whole position, at this price. Nothing is left riding."],
 };
+/** A choice's name and line on a reader's card; closing a position that is behind is "what is left", not "it all". */
+export function readerOption(o: LockOption, q: LockQuote): [string, string] {
+  return o.id === "all" && o.floorCents < q.stakeCents ? ["Take what is left", READER_OPTION.all[1]] : READER_OPTION[o.id];
+}
+
+/**
+ * What the holder could set once on the ticket, by what they end up with: the price at which
+ * the stake comes back for them, and the price at which a loss limit closes the ticket.
+ */
+export function readerPlanHtml(q: LockQuote): string {
+  const plan = q.plan;
+  if (!plan) return "";
+  const back = plan.back
+    ? `<b>Stake back:</b> taken for the customer the moment the price reaches ${plan.back.atCents}¢. ${dollars(plan.back.floorCents)} back in cash, ${dollars(plan.back.capCents - plan.back.floorCents)} still to win.`
+    : "<b>Stake back:</b> out of reach on this ticket at the price paid. The other choices are the ones that fit it.";
+  const limit = plan.limit ? ` <b>Loss limit:</b> if the price falls to ${plan.limit.atCents}¢, the ticket is closed for ${dollars(plan.limit.floorCents)} and does not ride to $0.00. A falling price can jump past it, and the ticket then closes for less.` : "";
+  return `<div class="note"><b>Set once, in advance.</b> The customer does not have to be watching. ${back}${limit}</div>`;
+}
 
 /**
  * The lock on a position as its holder would see it: for each choice the cash now, the total if
@@ -141,7 +223,7 @@ export function readerLockHtml(q: LockQuote): string {
   const riding = p && p.won !== null ? `<span>Held to the end with no lock <b>${p.won ? dollars(q.fullWinCents) : "$0.00"}</b></span>` : `<span>Riding with no lock <b>${dollars(q.fullWinCents)} or $0.00</b></span>`;
   const head = `<div class="strip"><span>${esc(league(q.league))} · ${esc(q.label)} <b>${esc(q.team)} to win</b> <small>${when}</small></span>${price}<span>Position <b>${num(q.contracts, 2)} contracts at ${q.paidCents}¢</b> <small>${q.paidAssumed ? `no price given: ${p ? "the last trade before the start" : "the price to buy now"} · ` : ""}paid ${dollars(q.stakeCents)} with the fee</small></span>${riding}</div>`;
   const card = (o: LockOption): string => {
-    const [name, words] = READER_OPTION[o.id];
+    const [name, words] = readerOption(o, q);
     const then =
       p && p.won !== null
         ? p.won
@@ -167,7 +249,7 @@ export function readerLockHtml(q: LockQuote): string {
       }</p>`;
   const from = q.stakeBackFromCents;
   const back = !q.options.length || from === undefined ? "" : from === null ? '<p class="dim">Stake back is not available on this position.</p>' : `<p class="dim">Stake back is not available at this price. On this position it opens at ${from}¢.</p>`;
-  return `${head}${none}<div class="opts">${q.options.map(card).join("")}</div>${q.options.length ? `<p class="dim">Cash figures are after the exchange's fee.</p>` : ""}${back}`;
+  return `${head}${none}<div class="opts">${q.options.map(card).join("")}</div>${q.options.length ? `<p class="dim">Cash figures are after the exchange's fee.</p>` : ""}${back}${readerPlanHtml(q)}`;
 }
 
 /**
@@ -259,10 +341,14 @@ export function renderProspectHtml(input: ProspectInput): string {
   if (!t.games) return page(input, `${head}<p class="lead">No game has finished yet. A game is counted once it is over and its result is on the tape.</p>`, false);
 
   // one game with a ticket that lost and one that won, the latest such; else the latest of either
-  const lostStory = r.stories.find((s) => !s.won);
-  const wonStory = (lostStory && r.stories.find((s) => s.won && s.event === lostStory.event)) ?? r.stories.find((s) => s.won);
-  const ticket = (s: StoryRow) => storyHtml(s, fee, `${home}&game=${encodeURIComponent(`${PAST_PREFIX}${s.event}|${s.side}`)}&at=${s.atMs}&n=${s.qty / 100}&paid=${s.price / 100}#lock`);
-  const stories = [lostStory, wonStory].flatMap((s) => (s ? [ticket(s)] : [])).join("");
+  const ticketHref = (s: StoryRow) => `${home}&game=${encodeURIComponent(`${PAST_PREFIX}${s.event}|${s.side}`)}&at=${s.atMs}&n=${s.qty / 100}&paid=${s.price / 100}#lock`;
+  const stories = pairToTell(backStories(r.stories))
+    .map((s) => storyHtml(s, fee, ticketHref(s)))
+    .join("");
+  const limitTold = pairToTell(limitStories(r.stories))
+    .map((s) => limitStoryHtml(s, fee, { league: league(s.league), price: `the price is ${num(s.bid / 100, 2)}¢.`, fee: "the exchange fee", href: ticketHref(s) }))
+    .join("");
+  const nx = nextFigures(t);
 
   // the lock card
   const lock = input.lock;
@@ -377,22 +463,39 @@ ${why(`For ${who}`, `<p>${num(back.lost)} customers in these games left with $0 
 <div class="note"><b>What it costs the winners.</b> The ${num(back.won)} who locked and then won would have collected ${usd(back.wonGaveUp)} less than by riding. A lock moves money from the games a customer wins to the games they lose. Over many games the two come close, and the difference is the exchange's fees and the spread. What changes is how many customers end a night with nothing.</div>
 </section>
 
-<section data-stop id="s-adds">${h2(5, `What it adds for ${who}`)}
+<section data-stop id="s-next">${h2(5, "What comes after the button")}
+${why(`For ${who}`, `<p>The button reaches a ticket that could take its stake back. ${pct(retail.lost - back.lost, retail.lost)} of the retail tickets that finished at $0 never could. These three pieces are the next version, measured on the same tickets. Each is still the customer's own order on the exchange, and each is one more order through ${who}.</p>`)}
+<p>The button is the first version. The same record shows three things it should do next. None of them is in any platform yet; each is measured here the way the button is, on every retail ticket, at prices that were really there.</p>
+<h3>A loss limit, for the ticket that goes the wrong way</h3>
+<p>The customer sets it once: if the ticket falls to half of what was paid, close it and keep what is left. <span class="hl">${pct(nx.limit.n, nx.limit.eligible)} of retail tickets fell that far during the game</span>, and ${pct(nx.limit.lost, nx.limit.n)} of those finished at $0.</p>
+<p>With the limit, those ${num(nx.limit.lost)} tickets finish with ${usd(nx.limit.lostCash)} in all and not with $0${nx.limitCentsOnDollar === null ? "" : `: ${nx.limitCentsOnDollar}¢ back on each dollar paid. It is less than half because a falling price moves in jumps, and the fee comes off`}.</p>
+${limitTold ? `<div class="opts">${limitTold}</div>` : ""}
+<p><span class="hl">Retail tickets that finish at $0: ${pct(nx.zeroHold, nx.retail.n)} as it is today, ${pct(nx.zeroBack, nx.retail.n)} with stake back, ${pct(nx.zeroBoth, nx.retail.n)} with stake back and the loss limit together.</span></p>
+<div class="note"><b>What it costs.</b> A limit closes tickets that would have come back. ${num(nx.limit.won)} of the ${num(nx.limit.n)} (${pct(nx.limit.won, nx.limit.n)}) went on to win, and with the limit they collect ${usd(nx.limit.wonGaveUp)} less. It is the customer's choice, at a level the customer picks. Like the button, it creates no money: it is the market's price at that moment. What changes is how many customers end a night with nothing.</div>
+<h3>Set once, not watched for</h3>
+<p>The chance to take the stake back came ${mean(back.minutesSum, back.n)} minutes after the scheduled start on average. <span class="hl">${pct(back.heldUnder2, back.n)} of the time it closed again within two minutes, and for ${pct(back.gone20, back.n)} of tickets it had gone for good twenty minutes after it came.</span> A customer who chooses "take my stake back when it is there" at the moment they buy does not have to be looking when it comes.</p>
+<h3>Choices that fit the ticket</h3>
+<p>${pct(nx.retail.noBack, nx.retail.n)} of retail tickets were bought at a price from which the whole stake can never come back with part of the position left riding. Stake back is not a real choice for them, and a fixed menu shows it anyway. The next version works the choices out for each ticket at its price and names them by what comes back: half the stake, the stake, the stake and a half, or all of it. The card in section 3 already does, for a game in play.</p>
+<p>The first chance is not always the best one. ${pct(nx.back60.n, back.n)} of the tickets that could take their stake back could also have done it with two fifths or more of the position left riding, then or later. ${pct(nx.plus.n, nx.plus.eligible)} of retail tickets could have taken back the stake and half as much again and still had a fifth or more of the position riding. Which choice to show first, by league and by the point of the game, is what this record is kept for. It grows every night.</p>
+</section>
+
+<section data-stop id="s-adds">${h2(6, `What it adds for ${who}`)}
 ${why(`For ${who}`, `<p>Every lock is one more order through the platform. Set the share to what ${who} expects to carry: the tape shows the whole exchange and does not say whose customers are whose.</p>`)}
-<p>The counts are retail tickets on the whole exchange: at a share of 100% the table is all of it. The second box is an assumption, since nobody knows how many customers lock until it is in front of them. A ticket can take one lock, so the three choices are alternatives, not a sum.</p>
+<p>The counts are retail tickets on the whole exchange: at a share of 100% the table is all of it. The second box is an assumption, since nobody knows how many customers lock until it is in front of them. A ticket can take one lock, so the choices are alternatives, not a sum. The last one is stake back and the loss limit run together, whichever comes first.</p>
 ${calc}
 </section>
 
-<section id="s-book">${h2(6, "The prices are real")}
+<section id="s-book">${h2(7, "The prices are real")}
 ${bookHtml}
 </section>
 
-<section data-stop id="s-pilot">${h2(7, "What a pilot would answer")}
+<section data-stop id="s-pilot">${h2(8, "What a pilot would answer")}
 ${why("The ask", `<p>Step one needs no change to the platform and nothing shown to a customer. It turns the exchange-wide numbers on this page into ${who}'s own.</p>`)}
-<p>Three things this page cannot know, because they are not public:</p>
+<p>Four things this page cannot know, because they are not public:</p>
 <ul class="asks">
 <li><b>How many of ${who}'s customers lock.</b> The 10 in 100 here is a placeholder.</li>
 <li><b>Whether they come back.</b> Does a customer who got their stake back trade again sooner, and more often, than one who finished at $0? That needs account history.</li>
+<li><b>Which choice brings them back.</b> Stake back, a loss limit, or neither. Section 5 says what each does to a ticket. Only account history says what it does to the customer.</li>
 <li><b>What ${who}'s own customers do.</b> The tape shows the whole exchange and does not say whose customers are whose.</li></ul>
 <p>Two steps:</p>
 <ol class="steps">
@@ -407,6 +510,7 @@ ${why("The ask", `<p>Step one needs no change to the platform and nothing shown 
 <li><b>Real prices.</b> Every lock is worked out at a price that was really there on that contract at that moment: a trade on the tape or the exchange's own book. Nothing is estimated.</li>
 <li><b>Retail.</b> A ticket that cost $${num(SMALL_USD)} or less. The larger ones are ${pct(all.n - retail.n, all.n, 1)} of tickets and ${pct(all.stake - retail.stake, all.stake)} of the money, would move the price, and are left out of every figure below the top strip.</li>
 <li><b>Fees.</b> The exchange's fee, ${esc(input.feeWords)}, is in every figure. What ${who} earns on an order is not public and is counted only where it is put in.</li>
+<li><b>The next version.</b> Section 5 is the same replay under rules a customer could set in advance, each taken at the first real price that meets it. A loss limit is counted at the first price at or under its level, between 5¢ and 95¢; a ticket whose price fell under 5¢ in one step is not reached. It is measured, not yet built into a platform.</li>
 <li><b>What this is not.</b> A forecast of how many customers lock, or of what a lock does to whether they come back.</li>
 </ul>`;
   return page(input, body, true);

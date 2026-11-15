@@ -8,7 +8,7 @@ import { pageLinksHtml, type PageLink } from "../btcCurve/pageLinks";
 import { MICRO_PER_DOLLAR, TIER_SHARE } from "./lockMath";
 import type { LockChoice, LockQuote } from "./lockNow";
 import { SPORTS_PAGE_STYLE, sportsNavHtml, sportsPaths } from "./reportHtml";
-import { BACK_SHARE, HALF_BACK_PERCENT, LIVE_OPTIONS, OPENED, PRE_OPTIONS, SMALL_STAKE_MICRO, lockTallyOf, openTallyOf, type Bucket, type LockTally, type OptionId, type ReplayCounts, type ReplayGameRow, type ReplayReport, type ReplayTotals } from "./tapeReplay";
+import { BACK_SHARE, HALF_BACK_PERCENT, LIMIT_PERCENT, LIMIT_WITH_BACK, LIVE_OPTIONS, NEXT_OPTIONS, OPENED, PLUS_PERCENT, PRE_OPTIONS, SLIP_PERCENT, SMALL_STAKE_MICRO, lockTallyOf, openTallyOf, type Bucket, type LockTally, type OptionId, type ReplayCounts, type ReplayGameRow, type ReplayReport, type ReplayTotals } from "./tapeReplay";
 
 export const esc = (s: unknown): string =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
@@ -30,6 +30,12 @@ export const OPTION_NAME: Record<OptionId, string> = {
   live_back80: "Stake back, 20% or more rides",
   live_back60: "Stake back, 40% or more rides",
   live_back40: "Stake back, 60% or more rides",
+  live_limit50: "Loss limit at half the stake",
+  live_limit33: "Loss limit at a third of the stake",
+  live_back_or_limit: "Stake back, or the loss limit at half",
+  live_back_slip: "Stake back, on the way down",
+  live_plus50: "Stake and a half back, 20% or more rides",
+  live_all: "Everything, when stake back first comes",
 };
 export const OPTION_RULE: Record<OptionId, string> = {
   pre_wide: `sells ${TIER_SHARE.wide}% at the last bid before the start`,
@@ -39,6 +45,12 @@ export const OPTION_RULE: Record<OptionId, string> = {
   live_back80: `sells just enough to return the stake, the first time that is ${BACK_SHARE.live_back80}% of the position or less`,
   live_back60: `the same, the first time it is ${BACK_SHARE.live_back60}% or less`,
   live_back40: `the same, the first time it is ${BACK_SHARE.live_back40}% or less`,
+  live_limit50: `sells everything the first time the whole position is worth ${LIMIT_PERCENT.live_limit50}% of the stake or less`,
+  live_limit33: `the same, at ${LIMIT_PERCENT.live_limit33}% of the stake or less`,
+  live_back_or_limit: `whichever comes first: stake back with ${100 - BACK_SHARE.live_back80}% or more riding, or everything sold at ${LIMIT_WITH_BACK}% of the stake or less`,
+  live_back_slip: `stake back, not taken while the bid is rising: at the first bid ${SLIP_PERCENT}% or more under the best seen since it became possible, if it is still possible there, else the next time it is`,
+  live_plus50: `sells just enough to return ${PLUS_PERCENT}% of the stake, the first time that is ${BACK_SHARE.live_back80}% of the position or less`,
+  live_all: "sells the whole position at the first bid at which stake back is possible",
 };
 
 export const mean = (sum: number, n: number, scale = 1, digits = 0): string => (n > 0 ? ((sum / n) * scale).toFixed(digits) : "–");
@@ -63,6 +75,31 @@ export function liveTable(c: ReplayCounts, bucket: Bucket | "all"): string {
     return `<tr><td class="lbl">${esc(OPTION_NAME[id])}<small>${esc(OPTION_RULE[id])}</small></td><td><b>${num(t.n)}</b> · ${pct(t.n, t.eligible)}<small>of ${num(t.eligible)} positions · ${split}</small></td><td>${mean(t.soldShareSum, t.n, 100)}%<small>floor ${mean(t.backShareSum, t.n, 100)}% of the stake</small></td><td>${mean(t.minutesSum, t.n)} min<small>after the scheduled start, mean</small></td><td><b>${num(t.lost)}</b> · ${pct(t.lost, t.n)}<small>had paid ${usd(t.lostStake)} and got $0</small></td><td><b class="ok">${usd(t.lostCash)}</b><small>instead of $0</small></td><td>${num(t.won)}<small>${pct(t.won, t.n)} of them</small></td><td>${usd(t.wonGaveUp)}<small>against riding to the full $1</small></td><td>${usd(net)}</td><td>${usd(t.fee)}<small>on ${contracts(t.sold)} contracts sold</small></td></tr>`;
   }).join("");
   return `<div class="tbl"><table><tr><th>Option</th><th>Positions that reached it</th><th>Sold, mean</th><th>When</th><th>Their side then lost</th><th>Kept by those</th><th>Their side won</th><th>Given up by those</th><th>Kept less given up</th><th>Exchange fees on the sales</th></tr>${rows}</table></div>`;
+}
+
+/** The rules of the next version over the same positions: who reaches each, how they end, and how many positions still finish at $0. */
+export function nextTable(c: ReplayCounts, bucket: Bucket | "all"): string {
+  const open = openTallyOf(c, "all", bucket);
+  const zero = (t: LockTally | null): string => {
+    const left = open.lost - (t ? t.lost : 0);
+    return `<b>${pct(left, open.n)}</b><small>${num(left)} of ${num(open.n)} positions</small>`;
+  };
+  const row = (id: OptionId): string => {
+    const t = lockTallyOf(c, id, "all", bucket);
+    return `<tr><td class="lbl">${esc(OPTION_NAME[id])}<small>${esc(OPTION_RULE[id])}</small></td><td><b>${num(t.n)}</b> · ${pct(t.n, t.eligible)}<small>${mean(t.minutesSum, t.n)} min after the scheduled start, mean</small></td><td>${mean(t.soldShareSum, t.n, 100)}%<small>${mean(t.backShareSum, t.n, 100)}% of the stake back, mean</small></td><td><b>${num(t.lost)}</b> · ${pct(t.lost, t.n)}<small>had paid ${usd(t.lostStake)} and got $0</small></td><td><b class="ok">${usd(t.lostCash)}</b><small>${t.lostStake > 0 ? `${((t.lostCash / t.lostStake) * 100).toFixed(0)}¢ on each $1 paid` : "–"}</small></td><td>${num(t.won)}<small>${pct(t.won, t.n)} of them</small></td><td>${usd(t.wonGaveUp)}<small>against riding to the full $1</small></td><td>${zero(t)}</td><td>${contracts(t.sold)}<small>${usd(t.fee)} in exchange fees</small></td></tr>`;
+  };
+  const hold = `<tr><td class="lbl">Hold to the end<small>no lock: what happened</small></td><td>–</td><td>–</td><td>–</td><td>–</td><td>–</td><td>–</td><td>${zero(null)}</td><td>–<small>${contracts(open.qty)} contracts bought</small></td></tr>`;
+  return `<div class="tbl"><table><tr><th>Rule</th><th>Positions that reach it</th><th>Sold, mean</th><th>Their side then lost</th><th>Kept by those</th><th>Their side won</th><th>Given up by those</th><th>Finish at $0 under the rule</th><th>Contracts sold</th></tr>${hold}${row("live_back80")}${NEXT_OPTIONS.map(row).join("")}</table></div>`;
+}
+
+/** The stake-back chance itself: how short it is, how often it is gone for good, and who can never have it. */
+export function chanceTable(c: ReplayCounts, bucket: Bucket | "all"): string {
+  const open = openTallyOf(c, "all", bucket);
+  const back = lockTallyOf(c, "live_back80", "all", bucket);
+  const back60 = lockTallyOf(c, "live_back60", "all", bucket);
+  const cell = (n: number, of: number, small: string): string => `<td><b>${pct(n, of)}</b><small>${num(n)} · ${small}</small></td>`;
+  return `<div class="tbl"><table><tr><th>Positions that could take the stake back</th><th>When it first came</th><th>Closed again within 2 minutes</th><th>Within 5 minutes</th><th>Gone for good 5 minutes after it came</th><th>Gone for good 20 minutes after</th><th>Could later keep twice as much riding</th><th>Could never take it</th></tr>
+<tr><td><b>${num(back.n)}</b> · ${pct(back.n, back.eligible)}<small>of ${num(back.eligible)} positions</small></td><td>${mean(back.minutesSum, back.n)} min<small>after the scheduled start, mean · open ${mean(back.heldMinutesSum, back.n)} min, mean</small></td>${cell(back.heldUnder2, back.n, "a lower bid followed")}${cell(back.heldUnder5, back.n, "a lower bid followed")}${cell(back.gone5, back.n, "no later bid in range was high enough")}${cell(back.gone20, back.n, "the same, twenty minutes on")}${cell(back60.n, back.n, "stake back with 40% or more riding, later or at once")}${cell(open.noBack, open.n, "of all positions: bought where no bid up to 95¢ returns the stake with a fifth left")}</tr></table></div>`;
 }
 
 export function addsTable(t: ReplayTotals): string {
@@ -153,10 +190,19 @@ ${liveTable(t, "all")}
 <p>Every lock is a sell order on the exchange's own book, from the holder's own account, that would not otherwise have been placed. The first column is every holder who could have locked doing so; nobody should plan on that. The others scale it to 10 in 100. A position can take one option, so the rows are alternatives, not a sum. A broker's own commission on those orders is not public and is not counted.</p>
 ${addsTable(t)}
 
-<h2>5 · The same, cut finer</h2>
+<h2>5 · What comes after the first lock</h2>
+<p>The same positions under the rules of the next version. Each is a rule a holder could set in advance, taken at the first bid that meets it, so none uses hindsight. Stake back is the row to compare with. The retail tickets are the ones these rules are for: $${num(SMALL_USD)} or less, the table below. Every position is in the fold in section 6.</p>
+${nextTable(t, "small")}
+<div class="note"><b>How to read it.</b> The counts and shares hold from night to night. The dollar columns do not: over a few nights they follow which sides won, and no rule here makes money for holders as a group, since every sale is at the market's price less the fee. What a rule changes is who ends a night with nothing. A loss limit never returns its level: a falling price jumps, so the sale is at the first bid at or under it. The position bought far from even, or whose price falls under 5¢ in one step, is not reached.</div>
+<h3>The stake-back chance</h3>
+<p>The first time the whole stake could come back with a fifth of the position or more left riding, on retail tickets. A chance that is short, comes late and does not return is the case for a holder setting it in advance and not waiting to be shown a button.</p>
+${chanceTable(t, "small")}
+
+<h2>6 · The same, cut finer</h2>
 <details><summary>Stakes of $${num(SMALL_USD)} or less only</summary><p class="dim">${num(openTallyOf(t, "all", "small").n)} of the ${num(all.n)} positions, ${usd(openTallyOf(t, "all", "small").stake)} of the ${usd(all.stake)} paid. The dollar columns above are carried by a few large tickets; these are the retail-size ones.</p><h3>Before the start</h3>${preTable(t, "small")}<h3>In play</h3>${liveTable(t, "small")}</details>
+<details><summary>What comes after the first lock: every position, large ones included</summary>${nextTable(t, "all")}${chanceTable(t, "all")}</details>
 ${Object.entries(r.byLeague)
-  .map(([l, x]) => `<details><summary>${esc(league(l))} only · ${x.games} game${x.games === 1 ? "" : "s"}</summary><h3>Before the start</h3>${preTable(x, "all")}<h3>In play</h3>${liveTable(x, "all")}</details>`)
+  .map(([l, x]) => `<details><summary>${esc(league(l))} only · ${x.games} game${x.games === 1 ? "" : "s"}</summary><h3>Before the start</h3>${preTable(x, "all")}<h3>In play</h3>${liveTable(x, "all")}<h3>What comes after the first lock, retail tickets</h3>${nextTable(x, "small")}${chanceTable(x, "small")}</details>`)
   .join("")}
 <details><summary>The ${num(r.games.length)} games counted</summary>${gamesTable(r.games, true)}</details>`;
   const recordingHtml = recording.length
@@ -181,7 +227,7 @@ ${recordingHtml}${noResult}
 <li><b>What a position is.</b> A taker's buy. Some buys close a short rather than open a long, some buyers are market makers, and some holders sold before the end; none of that is visible. Buys under 5¢ or over 95¢ (${num(t.outside)} here) are on the tape and are not counted as positions.</li>
 <li><b>A bid that was really there.</b> A lock is priced at one of two things on the position's own contract: the best bid of the book as this service read it that minute, with its size, or a taker's sale on the tape, which is someone selling that many at that price at that moment. Nothing is inferred from a buy. ${t.games ? `${num(t.gamesWithBook)} of the ${num(t.games)} games have book readings; the others, recorded before this service kept the book beside the tape, are priced at takers' sales only, which are fewer before the start.` : ""}</li>
 <li><b>"First" is the rule.</b> In play each option is taken the first time it is possible. A holder who waited may have got more back, or lost the chance. Nothing here uses hindsight to pick the moment.</li>
-<li><b>Sizes.</b> A lock sells at the best bid. For a retail-size ticket that is what would happen. A large ticket would walk the book and get less than shown; the fold in section 5 leaves the large ones out.</li>
+<li><b>Sizes.</b> A lock sells at the best bid. For a retail-size ticket that is what would happen. A large ticket would walk the book and get less than shown; the fold in section 6 leaves the large ones out.</li>
 <li><b>The start.</b> The exchange's scheduled start. A game tips off a few minutes after it, so the first minutes "in play" are the last minutes before.</li>
 <li><b>Fees.</b> The exchange's fee as the sports page counts it, ${esc(fee)}, on the buy that opened the position and on each sale. A broker's own commission is not public and is not counted.</li>
 <li><b>The result.</b> Read from the tape: the side whose last trade printed at 97¢ or more while the other's was at 50¢ or less, or whose opponent's last trade printed at 3¢ or less while its own was at 50¢ or more. Read once the game's tape has been quiet for half an hour and four and a half hours have passed since the start. A game with no such result is listed and not counted.</li>
@@ -261,7 +307,15 @@ export function lockQuoteHtml(q: LockQuote): string {
               ? `It appears at ${from}¢: from there, selling 80% or less returns everything paid and the rest rides at no cost.`
               : `It appears at ${from}¢, where it sells nearly all of the position. ${at80 == null ? "No bid up to 95¢ returns what was paid by selling 80% or less, which is where the replay counts it." : `From ${at80}¢ it sells 80% or less and the rest rides at no cost, which is where the replay counts it.`}`
           }</p>`;
-  return `${head}${q.note ? `<p class="lead">${esc(q.note)}</p>` : ""}<div class="opts">${q.options.map((o) => optionCard(q, o)).join("")}</div>${back}`;
+  // what could be set in advance on it, whatever the bid is now
+  const plan = q.plan
+    ? `<p class="dim"><b>Set in advance on this position.</b> ${
+        q.plan.back
+          ? `Stake back: from a bid of ${q.plan.back.atCents}¢, where selling 80% or less returns ${dollars(q.plan.back.floorCents)} and ${num(q.plan.back.kept, 2)} contracts ride to ${dollars(q.plan.back.capCents)}.`
+          : "Stake back: no bid up to 95¢ returns what was paid with a fifth of the position left."
+      }${q.plan.limit ? ` Loss limit at ${q.plan.limit.percent}% of the stake: a bid of ${q.plan.limit.atCents}¢ or less sells everything, for ${dollars(q.plan.limit.floorCents)} at that bid and less when the bid jumps past it.` : ""}</p>`
+    : "";
+  return `${head}${q.note ? `<p class="lead">${esc(q.note)}</p>` : ""}<div class="opts">${q.options.map((o) => optionCard(q, o)).join("")}</div>${back}${plan}`;
 }
 
 export function renderLockHtml(input: { choices: LockChoice[]; quote: LockQuote | null; selected: string; contracts: string; paid: string; at: string | null; refreshSec?: number; links?: PageLink[]; nav?: string }): string {
@@ -285,9 +339,9 @@ ${SPORTS_PAGE_STYLE}
 ${LOCK_STYLE}
 </style></head><body><main>
 ${input.nav ?? `${pageLinksHtml(input.links, "Sports")}${sportsNavHtml(input.links, "lock")}`}<h1>Lock in now</h1>
-<p class="lead">A position on Crypto.com's exchange, and what Lock in would show on it this minute: the holder's own sale of part of it at the bid on the book. Floor, cash now and cap, after the exchange fee. Arithmetic on a public bid; nothing here places an order.</p>
+<p class="lead">A position on Crypto.com's exchange, and what Lock in would show on it this minute: the holder's own sale at the bid on the book, of part of it or of all. Floor, cash now and cap, after the exchange fee. Arithmetic on a public bid; nothing here places an order.</p>
 ${form}
 ${body}
-<footer><p>${input.at ? `Book as of ${et(Date.parse(input.at))}. ` : ""}Before the start the three sizes the product offers are shown. In play, stake back comes first when the bid is high enough for it. It is shown whenever it leaves something riding; the replay counts it only once it sells 80% or less. A sale larger than the bid's size would fill part of it lower than shown.</p></footer>
+<footer><p>${input.at ? `Book as of ${et(Date.parse(input.at))}. ` : ""}Before the start the three sizes the product offers are shown. In play the choices are sized by what comes back: stake back first when the bid is high enough for it, then the nearest choice under it, the highest over it, and the whole position. Stake back is shown whenever it leaves something riding; the replay counts it only once it sells 80% or less, and the other sized choices are shown only when they do. A sale larger than the bid's size would fill part of it lower than shown.</p></footer>
 </main></body></html>`;
 }
