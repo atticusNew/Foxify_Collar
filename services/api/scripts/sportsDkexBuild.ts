@@ -12,14 +12,23 @@
  *
  * Run:  npx tsx services/api/scripts/sportsDkexBuild.ts
  *
+ * Nobody has to run it by hand: the "Update the DraftKings page" workflow
+ * (.github/workflows/draftkings-update.yml) runs it from a button on GitHub, checks the result
+ * and commits the record.
+ *
+ * The record is left as it is when nothing new was published (the same days and the same
+ * counts: no new file, no commit, no deploy), and when the new one would go back on the one in
+ * place (an earlier last day, fewer days or fewer games), which is an error unless --force.
+ *
  * Flags (each also as --flag=value):
  *   --cache <path>      where the kept rows go (default /tmp/dkex-cache)
  *   --from YYYY-MM-DD   first day (default: the first published)
  *   --to YYYY-MM-DD     last day (default: the last published)
  *   --out <path>        the record (default: the one that ships with the code)
  *   --offline           read the cache only; a day not in it is an error
+ *   --force             write a record that goes back on the one in place
  *
- * Exit code 0 with a record written, 2 when it could not be.
+ * Exit code 0 with a record written or already up to date, 2 when it could not be.
  */
 
 import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
@@ -28,12 +37,13 @@ import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import type { ReadableStream } from "node:stream/web";
 import { DKEX_WINNER_ROW, DkexAssembler } from "../src/sportsVenues/dkex";
-import { DKEX_RECORD_PATH, dkexRecordOf } from "../src/sportsVenues/dkexRecord";
+import { DKEX_RECORD_PATH, dkexRecordOf, dkexStepsBack, loadDkexRecord, sameDkexRecord, type DkexRecord } from "../src/sportsVenues/dkexRecord";
 import { openTallyOf } from "../src/sportsVenues/tapeReplay";
 
 const HOST = "https://railbirdexchange.com";
 const KINDS = ["time-and-sales", "daily-market", "daily-settlement"] as const;
 type Kind = (typeof KINDS)[number];
+const KIND_NAME: Record<Kind, string> = { "time-and-sales": "Time & Sales", "daily-market": "Daily Market", "daily-settlement": "Daily Settlement" };
 interface DayStat {
   date: string;
   rows: number;
@@ -51,8 +61,8 @@ function flags(argv: string[]): Map<string, string> {
     if (!a.startsWith("--")) throw new Error(`not a flag: ${a}`);
     const eq = a.indexOf("=");
     const name = eq < 0 ? a.slice(2) : a.slice(2, eq);
-    if (!["cache", "from", "to", "out", "offline"].includes(name)) throw new Error(`unknown flag --${name}`);
-    if (name === "offline") out.set(name, "1");
+    if (!["cache", "from", "to", "out", "offline", "force"].includes(name)) throw new Error(`unknown flag --${name}`);
+    if (name === "offline" || name === "force") out.set(name, "1");
     else if (eq >= 0) out.set(name, a.slice(eq + 1));
     else out.set(name, argv[(i += 1)] ?? "");
   }
@@ -142,6 +152,11 @@ async function main(): Promise<number> {
   const to = f.get("to") || "9999";
   const dates = [...days.keys()].filter((d) => d >= from && d <= to && KINDS.every((k) => days.get(d)?.[k] !== undefined)).sort();
   if (!dates.length) throw new Error("no day has all three files");
+  // a day the exchange has begun to publish: it is read once its three files are all there
+  const partial = [...days.keys()]
+    .filter((d) => d > dates[dates.length - 1] && d <= to)
+    .sort()
+    .map((d) => `${d} is not whole yet: ${KINDS.filter((k) => days.get(d)?.[k] === undefined).map((k) => KIND_NAME[k]).join(" and ")} still to come`);
 
   const jobs = dates.flatMap((date) => KINDS.map((kind) => ({ kind, date }))).filter((j) => !existsSync(join(cache, `${j.kind}-${j.date}.stat.json`)));
   if (jobs.length && offline) throw new Error(`${jobs.length} files are not in the cache`);
@@ -172,14 +187,25 @@ async function main(): Promise<number> {
   exchange.winnerContracts = Math.round(dkex.winnerQty / 100);
   const { games, listed } = dkex.games();
   const record = dkexRecordOf(games, { builtAt: new Date().toISOString(), firstDay: dates[0], lastDay: dates[dates.length - 1], days: dates.length, exchange, listed });
+
+  const line = (r: DkexRecord): string =>
+    `through ${r.lastDay} (${r.days} days from ${r.firstDay}): ${r.report.all.games.toLocaleString("en-US")} finished games, ${openTallyOf(r.report.all).n.toLocaleString("en-US")} tickets followed`;
+  const prev = loadDkexRecord(out);
+  if (prev && sameDkexRecord(prev, record)) {
+    console.log(`Nothing new. The record already runs ${line(prev)}.`);
+    console.log(partial.length ? `${partial.join(". ")}. Try again later.` : `${record.lastDay} is the latest day the exchange has published. A day's files come out the day after.`);
+    return 0;
+  }
+  const back = dkexStepsBack(prev, record);
+  if (back && !f.has("force")) throw new Error(`the record was left as it is: the new one goes back (${back}). --force writes it anyway`);
   mkdirSync(dirname(out), { recursive: true });
   writeFileSync(out, `${JSON.stringify(record)}\n`);
 
-  const t = record.report.all;
-  const tickets = openTallyOf(t);
-  console.log(`${record.firstDay} to ${record.lastDay}, ${record.days} days: ${listed} games listed, ${t.games} finished with a result, ${record.noResult} without`);
-  console.log(`${exchange.prints.toLocaleString("en-US")} trades on the exchange, ${exchange.winnerPrints.toLocaleString("en-US")} of them on game-winner contracts; ${tickets.n.toLocaleString("en-US")} tickets followed`);
-  console.log(`written: ${out}`);
+  if (prev) console.log(`Before: ${line(prev)}.`);
+  console.log(`${prev ? "Now" : "Record"}: ${line(record)}.`);
+  console.log(`${listed.toLocaleString("en-US")} games listed, ${record.noResult.toLocaleString("en-US")} of them settled without a result. ${exchange.prints.toLocaleString("en-US")} trades on the exchange, ${exchange.winnerPrints.toLocaleString("en-US")} of them on game-winner contracts.`);
+  for (const p of partial) console.log(`Not read: ${p}.`);
+  console.log(`Written: ${out}`);
   return 0;
 }
 

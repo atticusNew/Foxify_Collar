@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { AUDIENCES } from "../src/sportsVenues/audiences";
 import { SportsCollector, sportsCollectorFromEnv } from "../src/sportsVenues/collector";
 import { DKEX_MATURITY_AFTER_MS, DKEX_SALE_UNDER, DkexAssembler, capsuleOfGame, csvFields, dkexMinuteMs, maturityOf, printOf, settlementOf, sideOfPrints, winnerSymbol, type DkexGame } from "../src/sportsVenues/dkex";
-import { DKEX_FEE, DKEX_STORIES_KEPT, dkexLeague, dkexRecordOf, loadDkexRecord, replayDkexGame } from "../src/sportsVenues/dkexRecord";
+import { DKEX_FEE, DKEX_STORIES_KEPT, dkexLeague, dkexRecordOf, dkexStepsBack, loadDkexRecord, replayDkexGame, sameDkexRecord, type DkexRecord } from "../src/sportsVenues/dkexRecord";
 import { EXCHANGE_DEFAULTS, EXCHANGE_OPTIONS, EXCHANGE_SCRIPT, exchangeRows, storiesToTell } from "../src/sportsVenues/draftkingsHtml";
 import { lockAtPrice } from "../src/sportsVenues/lockNow";
 import type { BrokerBase } from "../src/sportsVenues/prospectHtml";
@@ -229,6 +229,24 @@ test("the record that ships with the code: of this replay's version, whole, and 
   const other = join(mkdtempSync(join(tmpdir(), "dkex-rec-")), "record.json");
   writeFileSync(other, JSON.stringify({ ...rec, replay: REPLAY_VERSION + 1 }));
   assert.equal(loadDkexRecord(other), null);
+});
+
+test("a rebuilt record: the same but for its date is no change, and one that reads less than the record in place does not take its place", () => {
+  const rec = loadDkexRecord()!;
+  const games = (n: number): DkexRecord => ({ ...rec, report: { ...rec.report, all: { ...rec.report.all, games: n } } });
+  // built again from the same files: only the time differs, and that is not a change to publish
+  assert.ok(sameDkexRecord(rec, { ...rec, builtAt: "2030-01-01T00:00:00.000Z" }));
+  assert.ok(!sameDkexRecord(rec, { ...rec, lastDay: "2030-01-01" }));
+  assert.ok(!sameDkexRecord(rec, games(rec.report.all.games + 1)));
+  // a day more, with more games: goes in
+  assert.equal(dkexStepsBack(rec, { ...games(rec.report.all.games + 40), lastDay: "2030-01-01", days: rec.days + 1 }), null);
+  // nothing in place, or a file of another version (read as none): goes in
+  assert.equal(dkexStepsBack(null, rec), null);
+  // an earlier last day, a later first day, fewer days, fewer games: each is said in words and does not go in
+  assert.equal(dkexStepsBack({ ...rec, lastDay: "2026-11-13" }, { ...rec, lastDay: "2026-11-10" }), "it ends on 2026-11-10 and the record in place ends on 2026-11-13");
+  assert.equal(dkexStepsBack({ ...rec, firstDay: "2026-06-11" }, { ...rec, firstDay: "2026-08-01" }), "it starts on 2026-08-01 and the record in place starts on 2026-06-11");
+  assert.equal(dkexStepsBack({ ...rec, days: 156 }, { ...rec, days: 150 }), "it reads 150 days and the record in place reads 156");
+  assert.equal(dkexStepsBack(games(4389), games(4388)), "it counts 4388 finished games and the record in place counts 4389");
 });
 
 test("the tickets told: one that lost and one that won from the same game, the NFL first", () => {
