@@ -93,6 +93,24 @@ function storiesKept(stories: StoryRow[]): StoryRow[] {
   });
 }
 
+/** The same record, whenever each was built. */
+export const sameDkexRecord = (a: DkexRecord, b: DkexRecord): boolean => JSON.stringify({ ...a, builtAt: "" }) === JSON.stringify({ ...b, builtAt: "" });
+
+/**
+ * Why `next` should not take the place of `prev`, or null when it may. A rebuilt record reads
+ * more days than the one before it and counts more games. One that reads fewer means files went
+ * missing on the way (the exchange dropped old days from its list, or a run was cut to a
+ * window), and putting it on the page would shrink what a reader was shown the day before.
+ */
+export function dkexStepsBack(prev: DkexRecord | null, next: DkexRecord): string | null {
+  if (!prev) return null;
+  if (next.lastDay < prev.lastDay) return `it ends on ${next.lastDay} and the record in place ends on ${prev.lastDay}`;
+  if (next.firstDay > prev.firstDay) return `it starts on ${next.firstDay} and the record in place starts on ${prev.firstDay}`;
+  if (next.days < prev.days) return `it reads ${next.days} days and the record in place reads ${prev.days}`;
+  if (next.report.all.games < prev.report.all.games) return `it counts ${next.report.all.games} finished games and the record in place counts ${prev.report.all.games}`;
+  return null;
+}
+
 /** The file, or null when there is none or it is of another version. */
 export function loadDkexRecord(path: string = DKEX_RECORD_PATH): DkexRecord | null {
   try {

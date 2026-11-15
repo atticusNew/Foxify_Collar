@@ -394,14 +394,38 @@ daily files, with no key, a day after the trading day:
 symbol), assembles a game from its two contracts, and turns it into the same capsule the
 Crypto.com tape replay takes, so `tapeReplay.ts` is used unchanged. `dkexRecord.ts` holds the
 fee and the record's shape. `scripts/sportsDkexBuild.ts` downloads the files (some 200 MB a day,
-streamed; the kept rows are cached at about 1 MB a day), replays every finished game and writes
+streamed; the kept rows are cached at a few MB a day), replays every finished game and writes
 `src/sportsVenues/dkexSeed/record.json` (about 160 KB: the tallies and a few told tickets, no
 trades). **The service only reads that record.** It downloads nothing and writes nothing for
-this page, so the page does not move until the record is rebuilt and deployed:
+this page, so the page does not move until the record is rebuilt and deployed.
+
+**Updating it: a button.** The workflow "Update the DraftKings page"
+(`.github/workflows/draftkings-update.yml`; GitHub, Actions, Run workflow) runs the builder,
+runs the lane's tests with the new record, and commits the record alone to the deploy branch.
+The record is on no other service's deploy list, so only `atticus-btc-curve` redeploys. Its
+summary says in words whether the page was updated, there was nothing new, or it failed. It
+commits without a pull request, on purpose: one derived data file, gated by the tests. It has
+no schedule; the file says how to add one.
+
+The builder itself, for a run by hand:
 
 ```
 npx tsx services/api/scripts/sportsDkexBuild.ts        # then commit dkexSeed/record.json
 ```
+
+Three rules keep an update from doing harm:
+
+- A rebuild from the same files changes nothing (a record equal but for its build date is not
+  written), so a run with no new day commits nothing and deploys nothing.
+- A day the exchange has only partly published is skipped and named. The three files do not
+  come out together.
+- A record that ends earlier, starts later, reads fewer days or counts fewer games than the
+  one in place is refused (`dkexStepsBack`; `--force` overrides). That is what would happen if
+  the exchange dropped old days from its list.
+
+A run with nothing kept from before reads the whole season: 11.2 GB in 468 files on 14 November
+2026, about a minute and a half on a fast line, and the record it builds is the same to the
+byte (but for its date) as one built a day at a time.
 
 `/healthz` carries the record's last day as `sports.dkexThrough`.
 
