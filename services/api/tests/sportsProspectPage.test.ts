@@ -21,6 +21,7 @@ import { lockPast, pastMoments } from "../src/sportsVenues/lockNow";
 import { BROKER_DEFAULTS, BROKER_OPTIONS, GUIDE_SCRIPT, bookCountOf, brokerBase, brokerRows, type BrokerBase } from "../src/sportsVenues/prospectHtml";
 import { lockTallyOf, openTallyOf, parseCapsule, replayGame, sumReplays } from "../src/sportsVenues/tapeReplay";
 import type { Side } from "../src/sportsVenues/types";
+import { pageDom } from "./sportsPageDom";
 
 const FEE = { theta: 0, flat: 2 };
 const S = Date.parse("2026-11-12T00:00:00Z");
@@ -235,7 +236,7 @@ test("the reader's page: the story's ticket on the card, a moment picked, the ca
     assert.equal(held, null, held ? `the reader's page says "${held[0]}"` : "");
   }
   // the reader is named, never called by its licence or addressed as a category
-  for (const view of [html, home, later, dear]) assert.equal(/\bbroker|\byou\b|\byour\b|commission/i.exec(view.replace(/<script>[\s\S]*?<\/script>/g, "").replace(/id="c-commission[^"]*"/g, "")), null);
+  for (const view of [html, home, later, dear]) assert.equal(/\bbroker|\byou\b|\byour\b|commission/i.exec(view.replace(/<script>[\s\S]*?<\/script>/g, "").replace(/id="[cr]-commission[^"]*"/g, "")), null);
   assert.equal((html.match(/<aside class="why"><b>For Prospect<\/b>/g) ?? []).length, 5);
   assert.match(html, /<h2><span class="n">5<\/span>What it adds for Prospect<\/h2>/);
   assert.match(html, /Share of the exchange's retail tickets that are Prospect's, %/);
@@ -263,28 +264,41 @@ test("the reader's page: the story's ticket on the card, a moment picked, the ca
   const big: BrokerBase = { orders: 13_789, contracts: 580_000, fees: 11_600, saved: 3141, returned: 81_970 };
   assert.deepEqual(brokerRows(big, 10, 100, 0), { orders: 1379, contracts: 58_000, fees: 1160, saved: 314, returned: 8197, commission: 0 });
   assert.deepEqual(brokerRows(big, 25, 40, 1.5), { orders: 1379, contracts: 58_000, fees: 1160, saved: 314, returned: 8197, commission: 870 });
-  const cell = (id: string) => new RegExp(`id="c-${id}">([^<]*)<`).exec(html)![1];
+  const cell = (id: string) => new RegExp(`id="r-${id}">([^<]*)<`).exec(html)![1];
   const first = brokerRows(base.stake_back, BROKER_DEFAULTS.adoption, BROKER_DEFAULTS.share, BROKER_DEFAULTS.commission);
   assert.deepEqual([cell("orders"), cell("contracts"), cell("fees"), cell("commission"), cell("saved"), cell("returned")], [String(first.orders), String(first.contracts), `$${first.fees}`, "$0", String(first.saved), `$${first.returned}`]);
+  // the mean per game is divided before it is rounded, as the script does it: 25 orders at 10 in 100 over 6 games is 2.5 / 6, which is 0; rounding the total to 3 first would say 1
+  assert.equal(brokerRows(big, 10, 100, 0, 31).orders, 44);
+  assert.deepEqual(brokerRows({ ...big, orders: 25, contracts: 250 }, 10, 100, 2, 6), { orders: 0, contracts: 4, fees: 193, saved: 52, returned: 1366, commission: 0 });
+  assert.equal(brokerRows({ ...big, contracts: 250 }, 100, 100, 2, 6).commission, 1);
 
-  // the script, run against the page's own elements: the guide steps through the stops, and the sum follows the boxes
-  const el = (id: string) => {
-    const classes = new Set<string>();
-    return { id, value: "", textContent: "", form: { at: { value: "x" }, paid: { value: "x" }, submit() {} }, onclick: null as null | (() => void), oninput: null as null | (() => void), onchange: null as null | (() => void), scrolled: 0, classList: { toggle: (c: string, on?: boolean) => ((on ?? !classes.has(c)) ? classes.add(c) : classes.delete(c), classes.has(c)), has: (c: string) => classes.has(c) }, scrollIntoView() { this.scrolled += 1; }, getAttribute: (name: string) => (name === "data-base" ? JSON.stringify({ stake_back: big, half_back: big, before_start: { ...big, orders: 100 } }) : name === "data-games" ? "31" : null) };
-  };
-  const ids = new Map<string, ReturnType<typeof el>>();
-  const byId = (id: string) => ids.get(id) ?? (ids.set(id, el(id)), ids.get(id)!);
-  const stops = (html.match(/<section data-stop/g) ?? []).map((_, i) => el(`stop${i}`));
+  // no id is on two elements, on any view of the page or of the internal ones: a script asking for
+  // an id gets the first element that has it, so a box and a cell sharing one leaves the cell stuck
+  for (const path of ["/lockin", "/lockin/lock", "/lockin/brief"]) assert.equal(get(`${path}?k=${INTERNAL}`)!.status, 200, path);
+  for (const [name, view] of Object.entries({ html, home, later, dear, lockin: get(`/lockin?k=${INTERNAL}`)!.body, lock: get(`/lockin/lock?k=${INTERNAL}`)!.body, brief: get(`/lockin/brief?k=${INTERNAL}`)!.body })) {
+    const ids = pageDom(view);
+    assert.deepEqual(ids.duplicates(), [], `${name}: an id on two elements`);
+    if (["html", "home", "later", "dear"].includes(name)) assert.ok(ids.ids().includes("c-commission") && ids.ids().includes("r-commission"), `${name}: the box and the cell are both there`);
+  }
+
+  // the script, run against the page's own elements as a browser finds them: the guide steps through the stops, and the sum follows the boxes
+  const dom = pageDom(html);
+  const byId = (id: string) => dom.only(id);
+  const stops = dom.withAttribute("data-stop");
   assert.equal(stops.length, 6);
+  assert.equal((html.match(/<section data-stop/g) ?? []).length, 6);
   assert.equal((html.match(/<aside class="why">/g) ?? []).length, 6);
+  // the boxes are boxes and the cells are cells
+  assert.deepEqual(["c-option", "c-adoption", "c-share", "c-commission"].map((id) => byId(id).tag), ["select", "input", "input", "input"]);
+  assert.deepEqual([byId("c-option").value, byId("c-adoption").value, byId("c-share").value, byId("c-commission").value], ["stake_back", String(BROKER_DEFAULTS.adoption), String(BROKER_DEFAULTS.share), String(BROKER_DEFAULTS.commission)]);
+  const CELLS = ["orders", "contracts", "fees", "commission", "saved", "returned"] as const;
+  for (const k of CELLS) assert.deepEqual([byId(`r-${k}`).tag, byId(`r-${k}-g`).tag], ["b", "td"]);
+  byId("calc").setAttribute("data-base", JSON.stringify({ stake_back: big, half_back: { ...big, contracts: 290_000 }, before_start: { ...big, orders: 100 } }));
+  byId("calc").setAttribute("data-games", "31");
   const keys: Array<(e: { key: string; target: { tagName: string }; preventDefault(): void }) => void> = [];
-  const body = el("body");
-  Object.assign(byId("c-option"), { value: "stake_back" });
-  Object.assign(byId("c-adoption"), { value: "25" });
-  Object.assign(byId("c-share"), { value: "40" });
-  Object.assign(byId("c-commission"), { value: "1.5" });
-  vm.runInNewContext(GUIDE_SCRIPT, { document: { body, querySelectorAll: () => stops, getElementById: byId, addEventListener: (_: string, fn: (typeof keys)[number]) => keys.push(fn) }, JSON, Number, Math, isFinite });
-  for (const id of ["g-start", "g-prev", "g-next", "g-close", "g-all", "lock-game", "calc", "c-option", "c-adoption", "c-share", "c-commission"]) assert.ok(html.includes(`id="${id}"`), `the page has #${id}`);
+  const body = dom.body;
+  vm.runInNewContext(GUIDE_SCRIPT, { document: { body, querySelectorAll: () => stops, getElementById: dom.getElementById, addEventListener: (_: string, fn: (typeof keys)[number]) => keys.push(fn) }, JSON, Number, Math, isFinite });
+  for (const id of ["g-start", "g-prev", "g-next", "g-close", "g-all", "lock-game", "calc"]) byId(id);
   const on = () => stops.map((s) => (s.classList.has("on") ? 1 : 0)).join("");
   assert.equal(on(), "000000");
   byId("g-start").onclick!();
@@ -304,20 +318,46 @@ test("the reader's page: the story's ticket on the card, a moment picked, the ca
   assert.deepEqual([on(), body.classList.has("guiding")], ["000000", false]);
   byId("g-all").onclick!.call(byId("g-all"));
   assert.deepEqual([body.classList.has("notes"), byId("g-all").textContent], [true, "Hide the notes"]);
-  byId("c-adoption").oninput!();
-  const want = brokerRows(big, 25, 40, 1.5);
+
+  // the calculator: every cell, total and per game, after each box is changed in turn
   const usd = (v: number) => `$${v.toLocaleString("en-US")}`;
-  assert.deepEqual(
-    ["orders", "contracts", "fees", "commission", "saved", "returned"].map((k) => byId(`c-${k}`).textContent),
-    [want.orders.toLocaleString("en-US"), want.contracts.toLocaleString("en-US"), usd(want.fees), usd(want.commission), want.saved.toLocaleString("en-US"), usd(want.returned)],
-  );
-  assert.equal(byId("c-orders-g").textContent, String(Math.round((big.orders * 0.1) / 31)));
-  Object.assign(byId("c-option"), { value: "before_start" });
-  byId("c-option").onchange!();
-  assert.equal(byId("c-orders").textContent, "10");
+  const shown = (suffix: "" | "-g") => CELLS.map((k) => byId(`r-${k}${suffix}`).textContent);
+  const words = (r: ReturnType<typeof brokerRows>) => [r.orders.toLocaleString("en-US"), r.contracts.toLocaleString("en-US"), usd(r.fees), usd(r.commission), r.saved.toLocaleString("en-US"), usd(r.returned)];
+  const bases: Record<string, BrokerBase> = { stake_back: big, half_back: { ...big, contracts: 290_000 }, before_start: { ...big, orders: 100 } };
+  const boxes = { option: "stake_back", adoption: 10, share: 100, commission: 0 };
+  const check = (why: string) => {
+    assert.deepEqual(shown(""), words(brokerRows(bases[boxes.option], boxes.adoption, boxes.share, boxes.commission)), `${why}: totals`);
+    assert.deepEqual(shown("-g"), words(brokerRows(bases[boxes.option], boxes.adoption, boxes.share, boxes.commission, 31)), `${why}: per game`);
+  };
+  // what the founder typed on the live page: 80 in 100, a 20% share, 3.9 cents a contract
+  dom.type("c-adoption", String((boxes.adoption = 80)));
+  check("80 in 100 lock");
+  dom.type("c-share", String((boxes.share = 20)));
+  check("a 20% share");
+  dom.type("c-commission", String((boxes.commission = 3.9)));
+  check("3.9 cents a contract");
+  assert.deepEqual([byId("r-commission").textContent, byId("r-commission-g").textContent], ["$3,619", "$117"]);
+  // the box keeps what was typed: the script does not write into it
+  assert.deepEqual([byId("c-commission").value, byId("c-commission").textContent], ["3.9", ""]);
+  dom.type("c-option", (boxes.option = "half_back"));
+  check("another lock");
+  assert.equal(byId("r-commission").textContent, "$1,810");
+  dom.type("c-option", (boxes.option = "before_start"));
+  check("the third lock");
+  assert.equal(byId("r-orders").textContent, "16");
+  dom.type("c-commission", String((boxes.commission = 0)));
+  check("back to nothing earned");
+  assert.equal(byId("r-commission").textContent, "$0");
+  // an empty box counts as 0 and a figure past the box's range as its end
+  dom.type("c-adoption", "");
+  assert.deepEqual(shown(""), ["0", "0", "$0", "$0", "0", "$0"]);
+  dom.type("c-adoption", "250");
+  boxes.adoption = 100;
+  check("more than 100 in 100");
+
   // picking another game clears the moment and the price, which belong to the game before
   const game = byId("lock-game");
   game.onchange!.call(game);
-  assert.deepEqual([game.form.at.value, game.form.paid.value], ["", ""]);
+  assert.deepEqual([game.form.at.value, game.form.paid.value, game.form.submitted], ["", "", 1]);
   collector.stop();
 });

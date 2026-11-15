@@ -53,9 +53,13 @@ export interface ExchangeRows {
   saved: number;
   returned: number;
 }
-/** What `adoption` in 100 of the retail holders who could lock comes to, with `feeCents` earned on each contract. The script on the page does this same sum. */
-export function exchangeRows(b: BrokerBase, adoption: number, feeCents: number): ExchangeRows {
-  const f = adoption / 100;
+/**
+ * What `adoption` in 100 of the retail holders who could lock comes to, with `feeCents` earned on
+ * each contract; `per` games for the mean per game (divided before rounding). The script on the
+ * page does this same sum.
+ */
+export function exchangeRows(b: BrokerBase, adoption: number, feeCents: number, per = 1): ExchangeRows {
+  const f = adoption / 100 / per;
   return { orders: Math.round(b.orders * f), contracts: Math.round(b.contracts * f), fees: Math.round((b.contracts * f * feeCents) / 100), saved: Math.round(b.saved * f), returned: Math.round(b.returned * f) };
 }
 
@@ -132,15 +136,15 @@ export function ticketLockHtml(q: LockQuote): string {
   return `${head}${none}<div class="opts">${q.options.map(card).join("")}</div>${q.options.length ? `<p class="dim">Cash figures are after the fee, ${esc(DKEX_FEE_WORDS)}.</p>` : ""}${back}`;
 }
 
-/** The calculator's sum in the browser: exchangeRows, per league. */
+/** The calculator's sum in the browser: exchangeRows, per league. Boxes are `d-<name>`, cells `r-<name>` (see GUIDE_SCRIPT). */
 export const EXCHANGE_SCRIPT = `(function(){var el=document.getElementById('dk-calc');if(!el)return;
 var base=JSON.parse(el.getAttribute('data-base'));
 var val=function(id,lo,hi){var v=Number(document.getElementById(id).value);return isFinite(v)?Math.max(lo,Math.min(hi,v)):lo};
-var put=function(k,v,money){var n=Math.round(v).toLocaleString('en-US');document.getElementById('d-'+k).textContent=money?'$'+n:n};
+var put=function(k,v,money){var n=Math.round(v).toLocaleString('en-US');document.getElementById('r-'+k).textContent=money?'$'+n:n};
 var run=function(){var l=base[document.getElementById('d-league').value],b=l[document.getElementById('d-option').value],g=l.games||1,f=val('d-adoption',0,100)/100,c=val('d-fee',0,1000);
 put('orders',b.orders*f);put('contracts',b.contracts*f);put('fees',b.contracts*f*c/100,1);put('saved',b.saved*f);put('returned',b.returned*f,1);
 put('orders-g',b.orders*f/g);put('contracts-g',b.contracts*f/g);put('fees-g',b.contracts*f*c/100/g,1);put('saved-g',b.saved*f/g);put('returned-g',b.returned*f/g,1);
-document.getElementById('d-games').textContent=l.games.toLocaleString('en-US')};
+document.getElementById('r-games').textContent=l.games.toLocaleString('en-US')};
 ['d-league','d-option','d-adoption','d-fee'].forEach(function(id){var e=document.getElementById(id);e.oninput=run;e.onchange=run})})();`;
 
 const DK_STYLE = `.strip.facts{grid-template-columns:1.2fr 1fr 1.2fr}.calc.four{grid-template-columns:1fr 1.2fr 1fr 1fr}`;
@@ -193,15 +197,15 @@ export function renderDraftKingsHtml(input: DraftKingsInput): string {
   const baseOf = (c: ReplayCounts & { games: number }) => ({ games: c.games, ...Object.fromEntries(EXCHANGE_OPTIONS.map((o) => [o.key, optionBase(c, o.id)])) });
   const base: Record<string, ReturnType<typeof baseOf>> = { all: baseOf(t), ...Object.fromEntries(leagues.map(([l, c]) => [l, baseOf(c)])) };
   const firstRows = exchangeRows(optionBase(t, EXCHANGE_OPTIONS[0].id), EXCHANGE_DEFAULTS.adoption, EXCHANGE_DEFAULTS.feeCents);
-  const perGame = (v: number) => Math.round(v / t.games);
+  const firstPerGame = exchangeRows(optionBase(t, EXCHANGE_OPTIONS[0].id), EXCHANGE_DEFAULTS.adoption, EXCHANGE_DEFAULTS.feeCents, t.games || 1);
   const calcRow = (k: keyof ExchangeRows, label: string, small: string, money = false) =>
-    `<tr><td class="lbl">${label}<small>${small}</small></td><td><b id="d-${k}">${money ? whole(firstRows[k]) : num(firstRows[k])}</b></td><td id="d-${k}-g">${money ? whole(perGame(firstRows[k])) : num(perGame(firstRows[k]))}</td></tr>`;
+    `<tr><td class="lbl">${label}<small>${small}</small></td><td><b id="r-${k}">${money ? whole(firstRows[k]) : num(firstRows[k])}</b></td><td id="r-${k}-g">${money ? whole(firstPerGame[k]) : num(firstPerGame[k])}</td></tr>`;
   const calc = `<div class="calc four" id="dk-calc" data-base="${esc(JSON.stringify(base))}">
 <label>League<select id="d-league"><option value="all">Every league</option>${leagues.map(([l]) => `<option value="${esc(l)}">${esc(dkexLeague(l))}</option>`).join("")}</select></label>
 <label>The lock<select id="d-option">${EXCHANGE_OPTIONS.map((o) => `<option value="${o.key}">${esc(o.label)}</option>`).join("")}</select></label>
 <label>Of 100 customers who could, how many lock<input id="d-adoption" type="number" min="0" max="100" step="1" value="${EXCHANGE_DEFAULTS.adoption}"></label>
 <label>What ${who} earns per contract, cents<input id="d-fee" type="number" min="0" step="0.1" value="${EXCHANGE_DEFAULTS.feeCents}"></label></div>
-<div class="tbl narrow"><table><tr><th>Over <span id="d-games">${num(t.games)}</span> games</th><th>Total</th><th>Per game, mean</th></tr>
+<div class="tbl narrow"><table><tr><th>Over <span id="r-games">${num(t.games)}</span> games</th><th>Total</th><th>Per game, mean</th></tr>
 ${calcRow("orders", "Orders from locks", "each one the customer's own, on DKeX")}
 ${calcRow("contracts", "Contracts traded in them", "volume on DKeX")}
 ${calcRow("fees", `${whose} earnings on them`, "at the figure put in above", true)}

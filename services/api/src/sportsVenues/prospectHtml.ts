@@ -86,9 +86,13 @@ export interface BrokerBase {
 }
 /** What every retail holder who could lock doing so comes to: whole contracts and whole dollars. */
 export const brokerBase = (t: LockTally): BrokerBase => ({ orders: t.n, contracts: Math.round(t.sold / 100), fees: Math.round(t.fee / MICRO_PER_DOLLAR), saved: t.lost, returned: Math.round(t.lostCash / MICRO_PER_DOLLAR) });
-/** The same at `adoption` in 100 holders and `share` percent of the exchange, with a commission in cents a contract. The script on the page does this same sum. */
-export function brokerRows(b: BrokerBase, adoption: number, share: number, commission: number): BrokerBase & { commission: number } {
-  const f = (adoption / 100) * (share / 100);
+/**
+ * The same at `adoption` in 100 holders and `share` percent of the exchange, with a commission in
+ * cents a contract; `per` games for the mean per game (divided before rounding). The script on
+ * the page does this same sum.
+ */
+export function brokerRows(b: BrokerBase, adoption: number, share: number, commission: number, per = 1): BrokerBase & { commission: number } {
+  const f = ((adoption / 100) * (share / 100)) / per;
   return { orders: Math.round(b.orders * f), contracts: Math.round(b.contracts * f), fees: Math.round(b.fees * f), saved: Math.round(b.saved * f), returned: Math.round(b.returned * f), commission: Math.round((b.contracts * f * commission) / 100) };
 }
 
@@ -166,7 +170,11 @@ export function readerLockHtml(q: LockQuote): string {
   return `${head}${none}<div class="opts">${q.options.map(card).join("")}</div>${q.options.length ? `<p class="dim">Cash figures are after the exchange's fee.</p>` : ""}${back}`;
 }
 
-/** The page's only script: which note is shown, and the calculator's sum (brokerRows, in the browser). */
+/**
+ * The page's only script: which note is shown, and the calculator's sum (brokerRows, in the
+ * browser). A box it reads is `c-<name>` and a cell it writes is `r-<name>`: an id used twice
+ * resolves to the first element on the page, so a box and a cell may never share one.
+ */
 export const GUIDE_SCRIPT = `(function(){
 var stops=[].slice.call(document.querySelectorAll('section[data-stop]'));
 var count=document.getElementById('g-count'),i=-1;
@@ -187,7 +195,7 @@ if(game)game.onchange=function(){var f=this.form;if(f.at)f.at.value='';f.paid.va
 var calc=document.getElementById('calc');
 if(calc){var base=JSON.parse(calc.getAttribute('data-base')),games=Number(calc.getAttribute('data-games'))||1;
 var val=function(id,lo,hi){var v=Number(document.getElementById(id).value);return isFinite(v)?Math.max(lo,Math.min(hi,v)):lo};
-var put=function(k,v,money){var n=Math.round(v).toLocaleString('en-US');document.getElementById('c-'+k).textContent=money?'$'+n:n};
+var put=function(k,v,money){var n=Math.round(v).toLocaleString('en-US');document.getElementById('r-'+k).textContent=money?'$'+n:n};
 var run=function(){var b=base[document.getElementById('c-option').value],f=val('c-adoption',0,100)/100*val('c-share',0,100)/100,c=val('c-commission',0,1000);
 put('orders',b.orders*f);put('contracts',b.contracts*f);put('fees',b.fees*f,1);put('commission',b.contracts*f*c/100,1);put('saved',b.saved*f);put('returned',b.returned*f,1);
 put('orders-g',b.orders*f/games);put('contracts-g',b.contracts*f/games);put('fees-g',b.fees*f/games,1);put('commission-g',b.contracts*f*c/100/games,1);put('saved-g',b.saved*f/games);put('returned-g',b.returned*f/games,1)};
@@ -285,9 +293,9 @@ ${momentPick}<label>Contracts held<input name="n" type="number" min="0.01" step=
   // the calculator: every figure on it is a count of the replay, scaled
   const base = Object.fromEntries(BROKER_OPTIONS.map((o) => [o.key, brokerBase(lockTallyOf(t, o.id, o.id === "pre_wide" ? "pre" : "all", "small"))]));
   const first = brokerRows(base[BROKER_OPTIONS[0].key], BROKER_DEFAULTS.adoption, BROKER_DEFAULTS.share, BROKER_DEFAULTS.commission);
-  const perGame = (v: number) => Math.round(v / t.games);
+  const firstPerGame = brokerRows(base[BROKER_OPTIONS[0].key], BROKER_DEFAULTS.adoption, BROKER_DEFAULTS.share, BROKER_DEFAULTS.commission, t.games || 1);
   const calcRow = (k: keyof typeof first, label: string, small: string, money = false) =>
-    `<tr><td class="lbl">${label}<small>${small}</small></td><td><b id="c-${k}">${money ? whole(first[k]) : num(first[k])}</b></td><td id="c-${k}-g">${money ? whole(perGame(first[k])) : num(perGame(first[k]))}</td></tr>`;
+    `<tr><td class="lbl">${label}<small>${small}</small></td><td><b id="r-${k}">${money ? whole(first[k]) : num(first[k])}</b></td><td id="r-${k}-g">${money ? whole(firstPerGame[k]) : num(firstPerGame[k])}</td></tr>`;
   const calc = `<div class="calc" id="calc" data-games="${t.games}" data-base="${esc(JSON.stringify(base))}">
 <label>The lock<select id="c-option">${BROKER_OPTIONS.map((o) => `<option value="${o.key}">${esc(o.label)}</option>`).join("")}</select></label>
 <label>Of 100 customers who could, how many lock<input id="c-adoption" type="number" min="0" max="100" step="1" value="${BROKER_DEFAULTS.adoption}"></label>
@@ -371,7 +379,7 @@ ${why(`For ${who}`, `<p>${num(back.lost)} customers in these games left with $0 
 
 <section data-stop id="s-adds">${h2(5, `What it adds for ${who}`)}
 ${why(`For ${who}`, `<p>Every lock is one more order through the platform. Set the share to what ${who} expects to carry: the tape shows the whole exchange and does not say whose customers are whose.</p>`)}
-<p>The counts are retail tickets on the whole exchange: at a share of 100% the table is all of it. The first box is an assumption, since nobody knows how many customers lock until it is in front of them. A ticket can take one lock, so the three choices are alternatives, not a sum.</p>
+<p>The counts are retail tickets on the whole exchange: at a share of 100% the table is all of it. The second box is an assumption, since nobody knows how many customers lock until it is in front of them. A ticket can take one lock, so the three choices are alternatives, not a sum.</p>
 ${calc}
 </section>
 
