@@ -26,6 +26,7 @@ import { renderDraftKingsHtml } from "./draftkingsHtml";
 import { loadDkexRecord, type DkexRecord } from "./dkexRecord";
 import { renderLockHtml, renderReplayHtml } from "./replayHtml";
 import { TapeRecord } from "./tape";
+import { backStories } from "./tapeReplay";
 import { SnapshotStore } from "./store";
 import { VENUES, type Game, type Snapshot, type VenueListing } from "./types";
 
@@ -435,7 +436,7 @@ export class SportsCollector {
     let paid = ask("paid");
     let at = ask("at");
     if (!selected) {
-      const stories = this.tape.report().stories;
+      const stories = backStories(this.tape.report().stories);
       const story = stories.find((s) => !s.won) ?? stories[0];
       if (story) {
         selected = `${PAST_PREFIX}${story.event}|${story.side}`;

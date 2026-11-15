@@ -223,8 +223,14 @@ test("the record that ships with the code: of this replay's version, whole, and 
   // a few stories of each league, and no per-game rows
   assert.deepEqual([rec.report.games, rec.report.noResult], [[], []]);
   const perLeague = new Map<string, number>();
-  for (const s of rec.report.stories) perLeague.set(s.league, (perLeague.get(s.league) ?? 0) + 1);
-  assert.ok([...perLeague.values()].every((n) => n <= DKEX_STORIES_KEPT) && (perLeague.get("nfl") ?? 0) >= 2);
+  // of each kind: the tickets that took the stake back, and the ones a loss limit closed
+  for (const s of rec.report.stories) perLeague.set(`${s.league}|${s.kind ?? ""}`, (perLeague.get(`${s.league}|${s.kind ?? ""}`) ?? 0) + 1);
+  assert.ok([...perLeague.values()].every((n) => n <= DKEX_STORIES_KEPT) && (perLeague.get("nfl|") ?? 0) >= 2 && (perLeague.get("nfl|limit") ?? 0) >= 2);
+  // the rules set in advance are in the record: a limit at half is reached by more tickets than can take the stake back, and the two together by more than either
+  const limit = lockTallyOf(t, "live_limit50", "all", "small");
+  const both = lockTallyOf(t, "live_back_or_limit", "all", "small");
+  assert.ok(limit.eligible === retail.n && limit.n > back.n && both.n > limit.n && both.n <= back.n + limit.n);
+  assert.ok(limit.lostCash * 2 <= limit.lostStake && retail.noBack > 0 && back.gone20 <= back.n);
   assert.equal(loadDkexRecord(join(tmpdir(), "no-such-record.json")), null);
   const other = join(mkdtempSync(join(tmpdir(), "dkex-rec-")), "record.json");
   writeFileSync(other, JSON.stringify({ ...rec, replay: REPLAY_VERSION + 1 }));
@@ -263,10 +269,20 @@ test("the tickets told: one that lost and one that won from the same game, the N
 test("a lock at a price someone names: the same choices as on a book's price, and words for what cannot be shown", () => {
   const q = lockAtPrice({ contracts: "100", paid: "48", price: "65" }, DKEX_FEE);
   assert.deepEqual({ n: q.contracts, paid: q.paidCents, price: q.bidCents, stake: q.stakeCents, full: q.fullWinCents }, { n: 100, paid: 48, price: 65, stake: 5000, full: 10_000 });
-  assert.deepEqual(q.options.map((o) => [o.id, o.floorCents, o.capCents, o.backPercent, o.covered]), [["back", 5000, 7063, 100, true], ["wide", 2520, 8520, 50, true], ["balanced", 3780, 7780, 75, true], ["tight", 5040, 7040, 100, true]]);
+  assert.deepEqual(q.options.map((o) => [o.id, o.floorCents, o.capCents, o.backPercent, o.covered]), [["back", 5000, 7063, 100, true], ["half", 2500, 8531, 50, true], ["all", 6300, 6300, 126, true]]);
+  // set in advance: the same stake back from the first price that does it from 80% or less, and the limit at half at 27 cents
+  assert.deepEqual(q.plan, { back: { atCents: 65, floorCents: 5000, capCents: 7063, kept: 20.63 }, limit: { atCents: 27, floorCents: 2500, percent: 50 } });
   // 53 cents leaves 51 after the fee: the $50.00 comes back with two contracts still riding; at 50 cents it does not come back
   assert.deepEqual(lockAtPrice({ contracts: "100", paid: "48", price: "53" }, DKEX_FEE).options.map((o) => [o.id, o.sold]).slice(0, 1), [["back", 98.04]]);
-  assert.deepEqual(lockAtPrice({ contracts: "100", paid: "48", price: "50" }, DKEX_FEE).options.map((o) => o.id), ["wide", "balanced", "tight"]);
+  assert.deepEqual(lockAtPrice({ contracts: "100", paid: "48", price: "50" }, DKEX_FEE).options.map((o) => [o.id, o.sold, o.floorCents]), [["half", 52.09, 2500], ["all", 100, 4800]]);
+  // further down half the stake takes more than 80% of the position, and a quarter is the choice: 20 cents leaves 18 after the fee
+  assert.deepEqual(lockAtPrice({ contracts: "100", paid: "48", price: "20" }, DKEX_FEE).options.map((o) => [o.id, o.sold, o.floorCents]), [["quarter", 69.45, 1250], ["all", 100, 1800]]);
+  // well ahead: more than the stake is a real choice. At 90 cents a stake and a half comes from 85.23 contracts: more than 80%, not shown;
+  // bought at 20 cents ($22.00), 80 cents returns twice the stake from 56.42 contracts
+  assert.deepEqual(lockAtPrice({ contracts: "100", paid: "48", price: "90" }, DKEX_FEE).options.map((o) => o.id), ["back", "half", "all"]);
+  assert.deepEqual(lockAtPrice({ contracts: "100", paid: "20", price: "80" }, DKEX_FEE).options.map((o) => [o.id, o.sold, o.floorCents, o.capCents]), [["back", 28.21, 2200, 9379], ["half", 14.11, 1100, 9689], ["double", 56.42, 4400, 8758], ["all", 100, 7800, 7800]]);
+  // and a stake and a half where twice is too much: bought at 40 cents ($42.00), 90 cents returns $63.00 from 71.6 contracts
+  assert.deepEqual(lockAtPrice({ contracts: "100", paid: "40", price: "90" }, DKEX_FEE).options.map((o) => [o.id, o.sold, o.floorCents]), [["back", 47.73, 4200], ["half", 23.87, 2100], ["plus50", 71.6, 6300], ["all", 100, 8800]]);
   for (const ask of [{ paid: "", price: "65" }, { paid: "48", price: "" }, { paid: "48", price: "99" }, { paid: "148", price: "65" }, { paid: "48", price: "-3" }]) assert.deepEqual(lockAtPrice({ contracts: "100", ...ask }, DKEX_FEE).options, [], JSON.stringify(ask));
 });
 
@@ -326,7 +342,7 @@ test("the page made for DraftKings: under its own key and no other, the record's
   assert.match(html, /name="paid" [^>]*value="48"/);
   assert.match(html, /name="price" [^>]*value="65"/);
   assert.match(html, /Position <b>100 contracts at 48¢<\/b> <small>paid \$50\.00 with the fee<\/small>/);
-  assert.deepEqual([...html.matchAll(/<div class="opt"><h3>([^<]+)<\/h3><p class="dim">/g)].map((m) => m[1]), ["A ticket that lost", "Stake back", "Max upside", "Balanced", "Max floor"].slice(1));
+  assert.deepEqual([...html.matchAll(/<div class="opt"><h3>([^<]+)<\/h3><p class="dim">/g)].map((m) => m[1]), ["Stake back", "Half back", "Take it all"]);
   assert.match(html, /<h3>Stake back<\/h3>.*?<small>Cash now<\/small><b>\$50\.00<\/b>.*?<small>Total if they win<\/small><b>\$70\.63<\/b>.*?<small>Stake returned<\/small><b>100%<\/b>/s);
   // the story's link opens the same card, and the card follows the address
   const link = /href="(\/draftkings\?k=[^"]*)#lock"/.exec(html)![1].replace(/&amp;/g, "&");
@@ -352,8 +368,9 @@ test("the page made for DraftKings: under its own key and no other, the record's
   }
   // what the files cannot say is said
   for (const told of [/<b>Which way a trade went\.<\/b>/, /<b>Whose trades\.<\/b> Every member of the exchange\./, /Every lock is worked out one cent under a price that traded/, /Combos are 2% of the contracts and are not covered/, /1 of 2 listed/, /Under 30¢ and over 94¢ the fee is less than that; 2¢ is counted there too\./]) assert.match(html, told);
-  assert.equal((html.match(/<aside class="why"><b>For DraftKings<\/b>/g) ?? []).length, 6);
-  assert.match(html, /<h2><span class="n">7<\/span>What DraftKings&#39; own records would answer<\/h2>/);
+  assert.equal((html.match(/<aside class="why"><b>For DraftKings<\/b>/g) ?? []).length, 7);
+  assert.match(html, /<h2><span class="n">6<\/span>What comes after the button<\/h2>/);
+  assert.match(html, /<h2><span class="n">8<\/span>What DraftKings&#39; own records would answer<\/h2>/);
   // two rows of the table open at the same price: the page says so where the record has them equal, and only then
   const sameTickets = lockTallyOf(rec.report.all, "live_half", "all", "small").n === lockTallyOf(rec.report.all, "live_back80", "all", "small").n;
   assert.equal(html.includes("they are two choices at one moment, not two groups of customers"), sameTickets);

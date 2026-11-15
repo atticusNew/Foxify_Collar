@@ -59,7 +59,7 @@ const GAME_LINES = [
 test("the replay: a loser that was ahead is counted, a lock's chance is timed to the next lower bid, and the tickets told are real ones of an ordinary size", () => {
   const game = parseCapsule(GAME_LINES)!;
   const r = replayGame(game, FEE);
-  assert.equal(r.v, 2);
+  assert.equal(r.v, 3);
   // the away ticket (50¢ with the fee) saw 58¢ after the fee and lost; the home one (42¢) saw 58¢ and won
   assert.deepEqual(
     [r.open.pre.small.aheadEver, r.open.pre.small.lostAheadEver, r.open.pre.small.lostAheadStake, r.open.live.small.aheadEver, r.open.live.small.lostAheadEver],
@@ -97,7 +97,12 @@ test("a lock at a moment of a finished game: the bid that was there then, the re
   const q = lockPast(game, { side: "away", atMs: S + 40 * MIN, contracts: "100", paid: "48" }, FEE)!;
   assert.deepEqual(q.past, { event: EVENT, atMs: S + 40 * MIN, startMs: S, fromBook: true, won: false, winnerName: "Indiana Pacers" });
   assert.deepEqual({ bid: q.bidCents, qty: q.bidQty, stake: q.stakeCents, inPlay: q.inPlay, assumed: q.paidAssumed }, { bid: 66, qty: 500, stake: 5000, inPlay: true, assumed: false });
-  assert.deepEqual(q.options.map((o) => o.id), ["back", "wide", "balanced", "tight"]);
+  // in play the choices are by what comes back: the stake, half of it, everything (twice the stake is more than the position)
+  assert.deepEqual(q.options.map((o) => o.id), ["back", "half", "all"]);
+  // half: $25.00 from 39.07 contracts at 64¢ after the fee, and $1 on the 60.93 kept
+  assert.deepEqual({ sold: q.options[1].sold, floor: q.options[1].floorCents, cap: q.options[1].capCents }, { sold: 39.07, floor: 2500, cap: 8593 });
+  // set in advance on this ticket: the stake back from 80% or less at 65¢ (79.37 contracts at 63¢), and the limit at half at 27¢
+  assert.deepEqual(q.plan, { back: { atCents: 65, floorCents: 5000, capCents: 7063, kept: 20.63 }, limit: { atCents: 27, floorCents: 2500, percent: 50 } });
   assert.deepEqual({ sold: q.options[0].sold, floor: q.options[0].floorCents, cap: q.options[0].capCents, covered: q.options[0].covered }, { sold: 78.13, floor: 5000, cap: 7187, covered: true });
   // a moment between two bids is the bid before it; before the first bid there is none, so the default stands
   assert.equal(lockPast(game, { side: "away", atMs: S + 45 * MIN, contracts: "100", paid: "48" }, FEE)!.bidCents, 67);
@@ -108,10 +113,13 @@ test("a lock at a moment of a finished game: the bid that was there then, the re
   // the home side: no buy before the start, so the first buy stands for the price; it won
   const home = lockPast(game, { side: "home", contracts: "80" }, FEE)!;
   assert.deepEqual({ paid: home.paidCents, at: home.past?.atMs, won: home.past?.won, sold: home.options[0].sold, covered: home.options[0].covered }, { paid: 40, at: S + 45 * MIN, won: true, sold: 57.94, covered: false });
-  // a price no bid of the game returns: the first bid in play, and the three sizes
+  // a price no bid of the game returns: the first bid in play, and what is real there: half the $9.20 from 7.94 of the 10, or what is left
   const dear = lockPast(game, { side: "away", contracts: "10", paid: "90" }, FEE)!;
   assert.equal(dear.past?.atMs, S + 20 * MIN);
-  assert.deepEqual(dear.options.map((o) => o.id), ["wide", "balanced", "tight"]);
+  assert.deepEqual(dear.options.map((o) => [o.id, o.sold, o.floorCents]), [["half", 7.94, 460], ["all", 10, 580]]);
+  assert.equal(dear.options[1].name, "Take what is left: sells the whole position");
+  // and stake back can never be set on it: 80% of the position would need $1.15 a contract
+  assert.equal(dear.plan?.back, null);
   assert.equal(lockPast(game, { side: "neither" }, FEE), null);
 });
 
@@ -207,7 +215,7 @@ test("the reader's page: the story's ticket on the card, a moment picked, the ca
   assert.match(html, /If Washington Wizards lose: <b>\$50\.00<\/b> instead of \$0\.00\. If they win: <b>\$71\.87<\/b> instead of \$100\.00\./);
   assert.match(html, /What happened: Washington Wizards lost\. Held to the end with no lock: \$0\.00\. With this lock: <b class="ok">\$50\.00<\/b>\./);
   assert.match(html, /Held to the end with no lock <b>\$0\.00<\/b>/);
-  assert.deepEqual([...html.matchAll(/<div class="opt"><h3>([^<]+)<\/h3><p class="dim">/g)].map((m) => m[1]), ["Stake back", "Max upside", "Balanced", "Max floor"]);
+  assert.deepEqual([...html.matchAll(/<div class="opt"><h3>([^<]+)<\/h3><p class="dim">/g)].map((m) => m[1]), ["Stake back", "Half back", "Take it all"]);
   assert.match(html, /Cash figures are after the exchange's fee\./);
   // the story's own link opens the same card
   const link = /href="(\/prospect\?k=[^"]*game=past[^"]*away[^"]*)#lock"/.exec(html)![1].replace(/&amp;/g, "&");
@@ -237,8 +245,9 @@ test("the reader's page: the story's ticket on the card, a moment picked, the ca
   }
   // the reader is named, never called by its licence or addressed as a category
   for (const view of [html, home, later, dear]) assert.equal(/\bbroker|\byou\b|\byour\b|commission/i.exec(view.replace(/<script>[\s\S]*?<\/script>/g, "").replace(/id="[cr]-commission[^"]*"/g, "")), null);
-  assert.equal((html.match(/<aside class="why"><b>For Prospect<\/b>/g) ?? []).length, 5);
-  assert.match(html, /<h2><span class="n">5<\/span>What it adds for Prospect<\/h2>/);
+  assert.equal((html.match(/<aside class="why"><b>For Prospect<\/b>/g) ?? []).length, 6);
+  assert.match(html, /<h2><span class="n">5<\/span>What comes after the button<\/h2>/);
+  assert.match(html, /<h2><span class="n">6<\/span>What it adds for Prospect<\/h2>/);
   assert.match(html, /Share of the exchange's retail tickets that are Prospect's, %/);
   assert.match(html, /Prospect stays what it is: the platform the customer trades on\. Nobody in this picture is the house: not Prospect, not Atticus\./);
   assert.match(html, /<title>Lock in on Crypto\.com's exchange · Prospect Markets<\/title>/);
@@ -285,9 +294,9 @@ test("the reader's page: the story's ticket on the card, a moment picked, the ca
   const dom = pageDom(html);
   const byId = (id: string) => dom.only(id);
   const stops = dom.withAttribute("data-stop");
-  assert.equal(stops.length, 6);
-  assert.equal((html.match(/<section data-stop/g) ?? []).length, 6);
-  assert.equal((html.match(/<aside class="why">/g) ?? []).length, 6);
+  assert.equal(stops.length, 7);
+  assert.equal((html.match(/<section data-stop/g) ?? []).length, 7);
+  assert.equal((html.match(/<aside class="why">/g) ?? []).length, 7);
   // the boxes are boxes and the cells are cells
   assert.deepEqual(["c-option", "c-adoption", "c-share", "c-commission"].map((id) => byId(id).tag), ["select", "input", "input", "input"]);
   assert.deepEqual([byId("c-option").value, byId("c-adoption").value, byId("c-share").value, byId("c-commission").value], ["stake_back", String(BROKER_DEFAULTS.adoption), String(BROKER_DEFAULTS.share), String(BROKER_DEFAULTS.commission)]);
@@ -300,22 +309,22 @@ test("the reader's page: the story's ticket on the card, a moment picked, the ca
   vm.runInNewContext(GUIDE_SCRIPT, { document: { body, querySelectorAll: () => stops, getElementById: dom.getElementById, addEventListener: (_: string, fn: (typeof keys)[number]) => keys.push(fn) }, JSON, Number, Math, isFinite });
   for (const id of ["g-start", "g-prev", "g-next", "g-close", "g-all", "lock-game", "calc"]) byId(id);
   const on = () => stops.map((s) => (s.classList.has("on") ? 1 : 0)).join("");
-  assert.equal(on(), "000000");
+  assert.equal(on(), "0000000");
   byId("g-start").onclick!();
-  assert.deepEqual([on(), byId("g-count").textContent, body.classList.has("guiding"), stops[0].scrolled], ["100000", "1 of 6", true, 1]);
+  assert.deepEqual([on(), byId("g-count").textContent, body.classList.has("guiding"), stops[0].scrolled], ["1000000", "1 of 7", true, 1]);
   byId("g-next").onclick!();
   byId("g-next").onclick!();
-  assert.deepEqual([on(), byId("g-count").textContent], ["001000", "3 of 6"]);
+  assert.deepEqual([on(), byId("g-count").textContent], ["0010000", "3 of 7"]);
   const press = (key: string, tagName = "BODY") => keys[0]({ key, target: { tagName }, preventDefault() {} });
   press("ArrowLeft");
-  assert.equal(on(), "010000");
+  assert.equal(on(), "0100000");
   // typing in a box does not move the guide
   press("ArrowRight", "INPUT");
-  assert.equal(on(), "010000");
+  assert.equal(on(), "0100000");
   for (let i = 0; i < 9; i += 1) press("ArrowRight");
-  assert.deepEqual([on(), byId("g-count").textContent], ["000001", "6 of 6"]);
+  assert.deepEqual([on(), byId("g-count").textContent], ["0000001", "7 of 7"]);
   press("Escape");
-  assert.deepEqual([on(), body.classList.has("guiding")], ["000000", false]);
+  assert.deepEqual([on(), body.classList.has("guiding")], ["0000000", false]);
   byId("g-all").onclick!.call(byId("g-all"));
   assert.deepEqual([body.classList.has("notes"), byId("g-all").textContent], [true, "Hide the notes"]);
 

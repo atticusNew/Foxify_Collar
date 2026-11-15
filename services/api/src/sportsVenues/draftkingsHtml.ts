@@ -7,7 +7,8 @@
  *
  * What it holds back is what the broker's page holds back: it says what a lock gives the
  * customer and that it is the customer's own order on the exchange, and not what order that is,
- * how it is sized or at what threshold. It names no other venue.
+ * how it is sized or at what threshold. It names no other venue. The next version (section 6)
+ * is held to the same rule.
  *
  * What it must say, because these files are thinner than a tape: they do not give which way a
  * trade went, so that is read from the price; times are to the minute; there is no book. The
@@ -22,10 +23,10 @@ import { DKEX_SALE_UNDER } from "./dkex";
 import { DKEX_FEE_WORDS, dkexLeague, type DkexRecord } from "./dkexRecord";
 import { centsOf, lockTerms, netBid, stakeBackSold } from "./lockMath";
 import { lockAtPrice, type LockOption, type LockQuote } from "./lockNow";
-import { GUIDE_SCRIPT, PAGE_STYLE, READER_OPTION, brokerBase, type BrokerBase } from "./prospectHtml";
+import { GUIDE_SCRIPT, PAGE_STYLE, brokerBase, limitStoryHtml, nextFigures, readerOption, readerPlanHtml, type BrokerBase } from "./prospectHtml";
 import { LOCK_STYLE, SMALL_USD, contracts, dollars, esc, et, mean, momentWords, num, pct, usd } from "./replayHtml";
 import { SPORTS_PAGE_STYLE } from "./reportHtml";
-import { LOCK_MAX_BID, LOCK_MIN_BID, lockTallyOf, openTallyOf, type LockTally, type OptionId, type ReplayCounts, type StoryRow } from "./tapeReplay";
+import { LOCK_MAX_BID, LOCK_MIN_BID, backStories, limitStories, lockTallyOf, openTallyOf, type LockTally, type OptionId, type ReplayCounts, type StoryRow } from "./tapeReplay";
 
 export interface DraftKingsInput {
   audience: { name: string; short: string; base: string };
@@ -41,6 +42,8 @@ export const EXCHANGE_OPTIONS: ReadonlyArray<{ key: string; id: OptionId; label:
   { key: "stake_back", id: "live_back80", label: "In play: stake back" },
   { key: "half_back", id: "live_half", label: "In play: half the stake back" },
   { key: "before_start", id: "pre_wide", label: "Before the start: Max upside" },
+  { key: "loss_limit", id: "live_limit50", label: "Next version: the loss limit" },
+  { key: "back_or_limit", id: "live_back_or_limit", label: "Next version: stake back or the loss limit" },
 ];
 export const EXCHANGE_DEFAULTS = { adoption: 10, feeCents: 2 };
 /** the leagues a story is told from, in this order: the first with a game that has a ticket of each kind */
@@ -114,7 +117,7 @@ ${end}
 export function ticketLockHtml(q: LockQuote): string {
   const head = `<div class="strip"><span>Position <b>${num(q.contracts, 2)} contracts at ${q.paidCents}¢</b> <small>paid ${dollars(q.stakeCents)} with the fee</small></span><span>Price now <b>${q.bidCents}¢</b></span><span>Riding with no lock <b>${dollars(q.fullWinCents)} or $0.00</b></span></div>`;
   const card = (o: LockOption): string => {
-    const [name, words] = READER_OPTION[o.id];
+    const [name, words] = readerOption(o, q);
     return `<div class="opt"><h3>${esc(name)}</h3><p class="dim">${esc(words)}</p>
 <div class="three"><div><small>Cash now</small><b>${dollars(o.floorCents)}</b></div><div><small>Total if they win</small><b>${dollars(o.capCents)}</b></div><div><small>Stake returned</small><b>${o.backPercent}%</b></div></div>
 <p>If the team loses: <b>${dollars(o.floorCents)}</b> instead of $0.00. If it wins: <b>${dollars(o.capCents)}</b> instead of ${dollars(q.fullWinCents)}.</p></div>`;
@@ -133,7 +136,7 @@ export function ticketLockHtml(q: LockQuote): string {
       }</p>`;
   const from = q.stakeBackFromCents;
   const back = !q.options.length || from === undefined ? "" : from === null ? '<p class="dim">Stake back is not available on this position.</p>' : `<p class="dim">Stake back is not available at this price. On this position it opens at ${from}¢.</p>`;
-  return `${head}${none}<div class="opts">${q.options.map(card).join("")}</div>${q.options.length ? `<p class="dim">Cash figures are after the fee, ${esc(DKEX_FEE_WORDS)}.</p>` : ""}${back}`;
+  return `${head}${none}<div class="opts">${q.options.map(card).join("")}</div>${q.options.length ? `<p class="dim">Cash figures are after the fee, ${esc(DKEX_FEE_WORDS)}.</p>` : ""}${back}${readerPlanHtml(q)}`;
 }
 
 /** The calculator's sum in the browser: exchangeRows, per league. Boxes are `d-<name>`, cells `r-<name>` (see GUIDE_SCRIPT). */
@@ -175,9 +178,13 @@ export function renderDraftKingsHtml(input: DraftKingsInput): string {
   const lead = `<p class="lead">Across ${num(t.games)} games on DKeX, ${pct(retail.lost, retail.n)} of retail tickets on a team to win finished at $0, and ${pct(retail.lostAheadEver, retail.lost)} of those were ahead at some point in the game. Lock in is one button that lets a customer take their stake back in cash, or part of it, and keep the rest of the position riding.</p>
 <p class="sub dim">Every number here is worked out from the trades in the files DKeX publishes each day, through ${day(rec.lastDay)}, each ticket followed to the result. Nothing is simulated. The files do not say which way a trade went; that is read from its price, and the notes at the foot say how far that reading can be off.</p>`;
 
-  const told = storiesToTell(rec.report.stories);
+  const told = storiesToTell(backStories(rec.report.stories));
   const ticketHref = (s: StoryRow) => `${home}&n=${s.qty / 100}&paid=${s.price / 100}&price=${s.bid / 100}#lock`;
   const stories = told.map((s) => storyHtml(s, fee, ticketHref(s))).join("");
+  const limitTold = storiesToTell(limitStories(rec.report.stories))
+    .map((s) => limitStoryHtml(s, fee, { league: dkexLeague(s.league), price: `the contract trades at ${cents(s.bid + DKEX_SALE_UNDER)}, counted a cent lower at ${cents(s.bid)}.`, fee: "the fee", href: ticketHref(s) }))
+    .join("");
+  const nx = nextFigures(t);
 
   // the card: the ticket the address names, else the first ticket told, else an ordinary one
   const first = told[0];
@@ -235,6 +242,13 @@ ${calcRow("returned", "Cash those customers keep", "instead of $0", true)}
     })
     .join("");
 
+  const nextLeagueRows = leagues
+    .map(([l, c]) => {
+      const n = nextFigures(c);
+      return `<tr><td class="lbl">${esc(dkexLeague(l))}<small>${num(c.games)} games</small></td><td>${num(n.retail.n)}</td><td><b>${pct(n.limit.n, n.limit.eligible)}</b></td><td>${pct(n.limit.lost, n.limit.n)}</td><td><b class="ok">${usd(n.limit.lostCash)}</b><small>${n.limitCentsOnDollar === null ? "" : `${n.limitCentsOnDollar}¢ on each $1 paid`}</small></td><td>${pct(n.zeroHold, n.retail.n)}</td><td>${pct(n.zeroBack, n.retail.n)}</td><td><b>${pct(n.zeroBoth, n.retail.n)}</b></td></tr>`;
+    })
+    .join("");
+
   const x = rec.exchange;
   const body = `${head}
 ${lead}
@@ -284,20 +298,38 @@ ${why(`For ${who}`, "<p>A lock is only counted at a price that traded. A league 
 <div class="tbl"><table><tr><th>League</th><th>Retail tickets</th><th>Finished at $0</th><th>Of those, ahead at some point</th><th>Could take the whole stake back in play</th><th>Of those, their team then lost</th><th>The lock returns to those</th></tr>${leagueRows}</table></div>
 </section>
 
-<section data-stop id="s-adds">${h2(6, `What it adds for ${who}`)}
+<section data-stop id="s-next">${h2(6, "What comes after the button")}
+${why(`For ${who}`, `<p>The button reaches a ticket that could take its stake back. ${pct(retail.lost - back.lost, retail.lost)} of the retail tickets that finished at $0 never could. These three pieces are the next version, measured on the same tickets. Each is still the customer's own order on DKeX.</p>`)}
+<p>The button is the first version. The same files show three things it should do next. None of them is in any product yet; each is measured here the way the button is, on every retail ticket, at prices that traded.</p>
+<h3>A loss limit, for the ticket that goes the wrong way</h3>
+<p>The customer sets it once: if the ticket falls to half of what was paid, close it and keep what is left. <span class="hl">${pct(nx.limit.n, nx.limit.eligible)} of retail tickets fell that far during the game</span>, and ${pct(nx.limit.lost, nx.limit.n)} of those finished at $0.</p>
+<p>With the limit, those ${num(nx.limit.lost)} tickets finish with ${usd(nx.limit.lostCash)} in all and not with $0${nx.limitCentsOnDollar === null ? "" : `: ${nx.limitCentsOnDollar}¢ back on each dollar paid. It is less than half because a falling price moves in jumps, and the fee comes off`}.</p>
+${limitTold ? `<div class="opts">${limitTold}</div>` : ""}
+<p><span class="hl">Retail tickets that finish at $0: ${pct(nx.zeroHold, nx.retail.n)} as it is today, ${pct(nx.zeroBack, nx.retail.n)} with stake back, ${pct(nx.zeroBoth, nx.retail.n)} with stake back and the loss limit together.</span></p>
+<div class="tbl"><table><tr><th>League</th><th>Retail tickets</th><th>Fell to half of what was paid</th><th>Of those, finished at $0</th><th>The limit returns to those</th><th>Finish at $0 today</th><th>With stake back</th><th>With stake back and the limit</th></tr>${nextLeagueRows}</table></div>
+<div class="note"><b>What it costs.</b> A limit closes tickets that would have come back. ${num(nx.limit.won)} of the ${num(nx.limit.n)} (${pct(nx.limit.won, nx.limit.n)}) went on to win, and with the limit they collect ${usd(nx.limit.wonGaveUp)} less. It is the customer's choice, at a level the customer picks. Like the button, it creates no money: it is the market's price at that moment. What changes is how many customers end a night with nothing.</div>
+<h3>Set once, not watched for</h3>
+<p>The chance to take the stake back came ${mean(back.minutesSum, back.n)} minutes after the start on average. <span class="hl">${pct(back.heldUnder5, back.n)} of the time it closed again within five minutes, and for ${pct(back.gone20, back.n)} of tickets it had gone for good twenty minutes after it came.</span> A customer who chooses "take my stake back when it is there" at the moment they buy does not have to be looking when it comes.</p>
+<h3>Choices that fit the ticket</h3>
+<p>${pct(nx.retail.noBack, nx.retail.n)} of retail tickets were bought at a price from which the whole stake can never come back with part of the position left riding. Stake back is not a real choice for them, and a fixed menu shows it anyway. The next version works the choices out for each ticket at its price and names them by what comes back: half the stake, the stake, the stake and a half, or all of it. The card in section 3 already does.</p>
+<p>The first chance is not always the best one. ${pct(nx.back60.n, back.n)} of the tickets that could take their stake back could also have done it with two fifths or more of the position left riding, then or later. ${pct(nx.plus.n, nx.plus.eligible)} of retail tickets could have taken back the stake and half as much again and still had a fifth or more of the position riding. Which choice to show first, by league and by the point of the game, is what this record is kept for. It grows with every day's files.</p>
+</section>
+
+<section data-stop id="s-adds">${h2(7, `What it adds for ${who}`)}
 ${why(`For ${who}`, `<p>Every lock is one more order on DKeX. The last box starts at the 2¢ a customer pays per contract; put in what ${who} earns on a contract in all.</p>`)}
-<p>The counts are retail tickets on the whole exchange. The third box is an assumption, since nobody knows how many customers lock until it is in front of them. A ticket can take one lock, so the three choices are alternatives, not a sum.</p>
+<p>The counts are retail tickets on the whole exchange. The third box is an assumption, since nobody knows how many customers lock until it is in front of them. A ticket can take one lock, so the choices are alternatives, not a sum. The last one is stake back and the loss limit run together, whichever comes first.</p>
 ${calc}
 </section>
 
-<section data-stop id="s-pilot">${h2(7, `What ${whose} own records would answer`)}
+<section data-stop id="s-pilot">${h2(8, `What ${whose} own records would answer`)}
 ${why("The ask", `<p>Step one needs no change to the product and nothing shown to a customer. It turns the public numbers on this page into ${whose} own.</p>`)}
-<p>Four things this page cannot know, because the public files do not carry them:</p>
+<p>Five things this page cannot know, because the public files do not carry them:</p>
 <ul class="asks">
 <li><b>Which trades are customers'.</b> The files hold every member's trades, market makers' among them.</li>
 <li><b>Which way each trade went.</b> Read here from the price. ${whose} records say it outright.</li>
 <li><b>How many customers lock.</b> The 10 in 100 here is a placeholder.</li>
-<li><b>Whether they come back.</b> Does a customer who got their stake back trade again sooner, and more often, than one who finished at $0? That needs account history.</li></ul>
+<li><b>Whether they come back.</b> Does a customer who got their stake back trade again sooner, and more often, than one who finished at $0? That needs account history.</li>
+<li><b>Which choice brings them back.</b> Stake back, a loss limit, or neither. Section 6 says what each does to a ticket. Only account history says what it does to the customer.</li></ul>
 <p>Two steps:</p>
 <ol class="steps">
 <li><b>In the shadow.</b> These same tables on ${whose} own records as customers trade, account numbers scrambled, with who came back added. Nothing changes in the product.</li>
@@ -315,6 +347,7 @@ ${why("The ask", `<p>Step one needs no change to the product and nothing shown t
 <li><b>Time.</b> Trades are stamped to the minute and kept in the file's order within it. A game's start is read from its contracts' maturity, which is thirty days after it.</li>
 <li><b>Retail.</b> A ticket that cost $${num(SMALL_USD)} or less. The larger ones are ${pct(all.n - retail.n, all.n, 1)} of tickets and ${pct(all.stake - retail.stake, all.stake)} of the money, would move the price, and are left out of every figure below the top strip.</li>
 <li><b>Fees.</b> The customer's fee, ${esc(DKEX_FEE_WORDS)}, is in every figure: on the purchase and again on the lock. Under 30¢ and over 94¢ the fee is less than that; 2¢ is counted there too. What ${who} earns beyond it is not public and is counted only where it is put in.</li>
+<li><b>The next version.</b> Section 6 is the same replay under rules a customer could set in advance, each taken at the first price that meets it. A loss limit is counted one cent under the first trade at or under its level, between 5¢ and 95¢; a ticket whose price fell under 5¢ in one step is not reached. Times are to the minute, so "within five minutes" is as fine as these files go. It is measured, not yet built into a product.</li>
 <li><b>What this is not.</b> A forecast of how many customers lock, or of what a lock does to whether they come back.</li>
 </ul>`;
   return page(input, body, true);
