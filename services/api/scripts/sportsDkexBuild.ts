@@ -7,7 +7,7 @@
  *
  * It calls one host, railbirdexchange.com, with no key, and writes two places: the cache dir
  * and the record. Each day's three files are streamed, never held: the rows about game-winner
- * contracts are kept in the cache (about 1 MB a day of some 200), with the day's totals beside
+ * contracts are kept in the cache (a few MB a day of some 200), with the day's totals beside
  * them, so a second run downloads only the days it has not seen.
  *
  * Run:  npx tsx services/api/scripts/sportsDkexBuild.ts

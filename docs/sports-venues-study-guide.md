@@ -310,9 +310,27 @@ sample than Prospect's page has, and it includes a full run of NFL, college foot
 3. DraftKings owns the broker, the exchange and a market maker. So section 6 speaks of orders
    and volume on DKeX, and the fee box is what DraftKings earns on a contract in all.
 
-**It does not update by itself.** The page reads a record that ships with the code. To bring it
-up to date someone runs the builder and deploys (one command, in the report doc). `/healthz`
-shows the record's last day.
+**It does not update by itself. You update it with one button.** The page reads a record that
+ships with the code, so it stands still until that record is rebuilt. Nothing is needed on your
+own computer:
+
+1. On GitHub, open the repository and click **Actions** (top bar).
+2. In the list on the left, click **Update the DraftKings page**.
+3. Click **Run workflow** (right side), leave the branch as it is, click the green **Run workflow**.
+4. Wait a few minutes. Click the run when it appears, and read **Summary**. It says one of
+   three things in words:
+   - **Updated: the page now runs through (a date).** The record is committed and Render
+     redeploys `atticus-btc-curve` on its own. A few minutes later the page shows the new
+     figures. Nothing else to do.
+   - **Nothing to update.** The exchange has not published a whole new day. Try later. It
+     publishes a day's files the day after, and not all three at once.
+   - **Not updated.** Something failed and the page is as it was. Nothing was committed.
+
+To check the page afterwards, open `/healthz` on the service: `dkexThrough` is the record's
+last day. Or tell the agent "update the DraftKings page" and it does the same thing.
+
+Updating restarts `atticus-btc-curve` once, as any deploy does. Before a meeting, press the
+button the day before, not five minutes before.
 
 **What to say if asked.**
 
