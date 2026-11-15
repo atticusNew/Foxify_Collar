@@ -3,16 +3,28 @@
  * exchange as the collector last read it. Arithmetic on a public bid; nothing here places an order.
  *
  * The holder says the game, the side, how many contracts and what was paid for each. Every
- * option is their own sale of part of the position at that bid (lockMath.ts): the product's three
- * tiers, and stake back when the bid is high enough for it.
+ * option is their own sale at that bid (lockMath.ts).
+ *
+ * Before the start the price is near what was paid and there is no gain to size a sale by: the
+ * product's three tiers, and stake back when the bid is high enough for it.
+ *
+ * In play the choices are sized by what comes back, not by a share of the position: stake back
+ * first, the nearest real choice under it (half the stake, or a quarter when half is not there),
+ * the highest real one over it (twice the stake, or the stake and a half), and everything. A
+ * choice is real when it leaves a fifth of the position or more riding; stake back is shown
+ * whenever it leaves anything riding. A position bought too high for stake back, or one that is
+ * behind, is shown what it can have and not what it cannot.
+ *
+ * And what the holder could set in advance on the position (`plan`): the bid at which stake back
+ * is taken for them, and the bid at which a loss limit at half the stake closes it.
  *
  * The same for a moment of a finished game (lockPast): the bid is one that was really there then,
  * a book reading or a taker's sale off the game's tape, and the result is known.
  */
 
 import type { FeeTerms } from "./analytics";
-import { TIERS, TIER_NAME, TIER_SHARE, centsOf, lockTerms, netBid, priceOf, quantityOf, stakeBackNet, stakeBackSold, stakeCharged, stakeOf, tierSold, type LockTerms, type Position, type Tier } from "./lockMath";
-import { BACK_SHARE, LOCK_MAX_BID, LOCK_MIN_BID, firstAfter, lockPoints, type Capsule } from "./tapeReplay";
+import { TIERS, TIER_NAME, TIER_SHARE, backSold as soldFor, centsOf, limitNet, lockTerms, netBid, priceOf, quantityOf, stakeBackNet, stakeBackSold, stakeCharged, stakeOf, tierSold, type LockTerms, type Position, type Tier } from "./lockMath";
+import { BACK_SHARE, LIMIT_WITH_BACK, LOCK_MAX_BID, LOCK_MIN_BID, firstAfter, lockPoints, type Capsule } from "./tapeReplay";
 import type { Game, Side } from "./types";
 
 export interface LockChoice {
@@ -23,8 +35,21 @@ export interface LockChoice {
   bidCents: number;
 }
 
+/** A choice sized by the share of the stake it returns, in play. */
+export type Rung = "quarter" | "half" | "plus50" | "double";
+/** the share of the stake each returns, percent */
+export const RUNG_PERCENT: Record<Rung, number> = { quarter: 25, half: 50, plus50: 150, double: 200 };
+const RUNG_NAME: Record<Rung, string> = {
+  quarter: "A quarter back: sells just enough to return a quarter of what you paid",
+  half: "Half back: sells just enough to return half of what you paid",
+  plus50: "Stake and a half: sells just enough to return what you paid and half again",
+  double: "Double: sells just enough to return twice what you paid",
+};
+/** the most of the position a sized choice sells, percent: a fifth or more is left riding */
+export const RUNG_MAX_SHARE = TIER_SHARE.tight;
+
 export interface LockOption {
-  id: "back" | Tier;
+  id: "back" | Tier | Rung | "all";
   name: string;
   /** contracts sold and kept */
   sold: number;
@@ -67,6 +92,18 @@ export interface LockQuote {
   stakeBackOpensAtCents?: number | null;
   /** present when stake back is not shown: the lowest bid at which it is, selling nearly all; null when no bid up to 95¢ */
   stakeBackFromCents?: number | null;
+  /**
+   * What the holder could set in advance on this position, whatever the bid is now. Present when
+   * a price was paid. `back`: the lowest whole-cent bid up to 95¢ at which the stake comes back
+   * with a fifth of the position or more left riding, and what that gives there; null when no
+   * such bid. `limit`: the highest whole-cent bid, 5¢ or more, at which the whole position is
+   * worth half the stake or less, and what the sale leaves there (less when the bid jumps past
+   * it); null when no such bid.
+   */
+  plan?: {
+    back: { atCents: number; floorCents: number; capCents: number; kept: number } | null;
+    limit: { atCents: number; floorCents: number; percent: number } | null;
+  };
   /** in words, when no option can be shown */
   note?: string;
   /** a moment of a finished game, not the book now */
@@ -164,9 +201,35 @@ export function lockNow(games: Game[], ask: LockAsk, fee: FeeTerms, nowMs: numbe
   return priced(base, pos, fee);
 }
 
+/** What could be set in advance on a position: the bid stake back is taken at, and the bid a loss limit at half closes it at. */
+export function planOf(pos: Position, fee: FeeTerms): NonNullable<LockQuote["plan"]> {
+  const most = Math.floor((pos.qty * BACK_SHARE.live_back80) / 100);
+  const least = stakeBackNet(pos, fee, BACK_SHARE.live_back80);
+  let back: NonNullable<LockQuote["plan"]>["back"] = null;
+  if (least !== null) {
+    for (let cents = LOCK_MIN_BID / 100; cents * 100 <= LOCK_MAX_BID; cents += 1) {
+      const sold = netBid(fee, priceOf(cents)) >= least ? stakeBackSold(pos, netBid(fee, priceOf(cents)), fee) : null;
+      const terms = sold !== null && sold <= most ? lockTerms(pos, sold, priceOf(cents), fee) : null;
+      if (!terms) continue;
+      back = { atCents: cents, floorCents: centsOf(terms.cash, "down"), capCents: centsOf(terms.cap, "down"), kept: terms.kept / 100 };
+      break;
+    }
+  }
+  const level = limitNet(pos, fee, LIMIT_WITH_BACK);
+  let limit: NonNullable<LockQuote["plan"]>["limit"] = null;
+  for (let cents = LOCK_MAX_BID / 100; cents * 100 >= LOCK_MIN_BID; cents -= 1) {
+    const net = netBid(fee, priceOf(cents));
+    if (!(net > 0) || net > level) continue;
+    limit = { atCents: cents, floorCents: centsOf(pos.qty * net, "down"), percent: LIMIT_WITH_BACK };
+    break;
+  }
+  return { back, limit };
+}
+
 /** The options on a position at the bid `base` carries. */
-function priced(base: LockQuote, pos: Position, fee: FeeTerms): LockQuote {
-  if (!(pos.price > 0)) return { ...base, note: "No price to work from: say what was paid per contract." };
+function priced(given: LockQuote, pos: Position, fee: FeeTerms): LockQuote {
+  if (!(pos.price > 0)) return { ...given, note: "No price to work from: say what was paid per contract." };
+  const base: LockQuote = { ...given, plan: planOf(pos, fee) };
   if (!(base.bidCents > 0)) return { ...base, note: "The book shows no bid on this side right now, so there is nothing to sell into." };
   if (!openBid(base.bidCents)) return { ...base, note: `The bid is ${base.bidCents}¢. Outside 5¢ to 95¢ the result is all but known and no lock is shown.` };
   const bid = priceOf(base.bidCents);
@@ -188,8 +251,19 @@ function priced(base: LockQuote, pos: Position, fee: FeeTerms): LockQuote {
   const opensAt = counted ? undefined : firstBid(stakeBackNet(pos, fee, TIER_SHARE.tight));
   // shown from the first bid at which one hundredth of a contract is left riding
   const from = back ? undefined : firstBid(pos.qty > 1 ? Math.ceil(stakeCharged(pos, fee) / (pos.qty - 1)) : null);
-  // in play the stake coming back is the first thing a holder who is ahead asks; before the start it is rarely there
-  const options = back ? (base.inPlay ? [back, ...tiers] : [...tiers, back]) : tiers;
+  // in play: sized by what comes back. Stake back first (the first thing a holder who is ahead asks), the nearest
+  // real choice under it, the highest real one over it, and everything
+  const net = netBid(fee, bid);
+  const rung = (id: Rung): LockOption | null => {
+    const sold = soldFor(pos, net, fee, RUNG_PERCENT[id]);
+    const terms = sold !== null && sold <= Math.floor((pos.qty * RUNG_MAX_SHARE) / 100) ? lockTerms(pos, sold, bid, fee) : null;
+    return terms ? option(id, RUNG_NAME[id], pos, terms, base.bidQty) : null;
+  };
+  const allTerms = lockTerms(pos, pos.qty, bid, fee);
+  const all = allTerms ? option("all", allTerms.cash >= stakeCharged(pos, fee) ? "Take it all: sells the whole position" : "Take what is left: sells the whole position", pos, allTerms, base.bidQty) : null;
+  const live = [back, rung("half") ?? (back ? null : rung("quarter")), back ? (rung("double") ?? rung("plus50")) : null, all].flatMap((o) => (o ? [o] : []));
+  // before the start it is rarely there, and the three sizes are floors on a price near what was paid
+  const options = base.inPlay ? live : back ? [...tiers, back] : tiers;
   return { ...base, options, ...(opensAt === undefined ? {} : { stakeBackOpensAtCents: opensAt }), ...(from === undefined ? {} : { stakeBackFromCents: from }), ...(options.length ? {} : { note: "The exchange fee is more than this bid leaves: nothing to lock." }) };
 }
 
