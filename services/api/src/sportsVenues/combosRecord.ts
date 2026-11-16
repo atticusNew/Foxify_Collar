@@ -557,7 +557,7 @@ export async function readComboData(dir: string): Promise<ComboData> {
   });
   await eachLine(join(dir, COMBO_FILES.picks), (r) => {
     if (typeof r.i !== "string" || data.names.has(r.i)) return;
-    const name: PickName = { name: pickWords(String(r.name ?? "")), event: String(r.event ?? ""), league: String(r.league ?? ""), startMs: Number(r.start) || 0 };
+    const name: PickName = { name: pickWords(String(r.name ?? "")), event: String(r.event ?? ""), league: String(r.league ?? ""), market: String(r.market ?? ""), startMs: Number(r.start) || 0 };
     data.names.set(r.i, name);
   });
   return data;

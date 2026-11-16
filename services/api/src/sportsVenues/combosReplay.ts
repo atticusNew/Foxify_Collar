@@ -37,7 +37,8 @@
  * three minutes of its purchase, whose last pick's game started at least five hours before the
  * record ends, and that has settled. That rule looks only at the schedule, never at how the
  * ticket did: a combo that lost on its first pick settles early, and counting whatever has
- * settled so far would count the losers first.
+ * settled so far would count the losers first. For the same reason a ticket with a pick on a
+ * season-long market (a future) is not counted: it would only ever settle early, as a loss.
  *
  * NOT TICKETS. A purchase sold again within a minute for more than was paid. The tape has
  * hundreds, the same size both ways, seconds apart, a steady tenth or so higher, over and over on
@@ -111,6 +112,8 @@ export interface PickName {
   /** the game it belongs to, as the exchange names it */
   event: string;
   league: string;
+  /** the exchange's kind of market: "Game Line", "Player Prop", "Team Future" */
+  market: string;
   startMs: number;
 }
 /** The record as the replay reads it. */
@@ -517,6 +520,9 @@ export function spreadOf(ratios: number[]): Spread {
   return { n: s.length, low: at(0.25), mid: at(0.5), high: at(0.75) };
 }
 
+/** A season-long market: it settles when it is decided, weeks or months on, so the day of its "game" says nothing about when. */
+export const isFuture = (pick: PickName): boolean => /future/i.test(pick.market);
+
 export type ComboGroup = "apart" | "same";
 /** The picks of a combo are in different games, or at least two share one. A pick whose game is not named counts as its own. */
 export function comboGroup(legs: ComboLeg[], names: Map<string, PickName>): ComboGroup {
@@ -589,7 +595,7 @@ export interface ComboReport {
   /** everything on the record, counted or not */
   seen: { combos: number; settled: number; buys: number; sells: number; buyQty: number; sellQty: number; buyMicro: number; sellMicro: number };
   /** purchases on the record and why some are not counted; `trips` were sold again within a minute for more than was paid */
-  tickets: { all: number; before: number; trips: number; unnamed: number; open: number; unread: number; unsettled: number; counted: number };
+  tickets: { all: number; before: number; trips: number; unnamed: number; futures: number; open: number; unread: number; unsettled: number; counted: number };
   /** counted tickets: all of them, by whether picks share a game, and by how many picks */
   all: ComboTally;
   groups: Record<ComboGroup, ComboTally>;
@@ -621,7 +627,7 @@ export function replayCombos(data: ComboData, opts: { fee?: FeeTerms; sharePerce
   for (let i = 1; i < readings.length; i += 1) longestGapMs = Math.max(longestGapMs, readings[i] - readings[i - 1]);
 
   const seen = { combos: data.combos.size, settled: 0, buys: 0, sells: 0, buyQty: 0, sellQty: 0, buyMicro: 0, sellMicro: 0 };
-  const tickets = { all: 0, before: 0, trips: 0, unnamed: 0, open: 0, unread: 0, unsettled: 0, counted: 0 };
+  const tickets = { all: 0, before: 0, trips: 0, unnamed: 0, futures: 0, open: 0, unread: 0, unsettled: 0, counted: 0 };
   const all = emptyComboTally();
   const groups: Record<ComboGroup, ComboTally> = { apart: emptyComboTally(), same: emptyComboTally() };
   const bands = Object.fromEntries(PICK_BANDS.map((b) => [b, emptyComboTally()])) as Record<PickBand, ComboTally>;
@@ -659,10 +665,12 @@ export function replayCombos(data: ComboData, opts: { fee?: FeeTerms; sharePerce
     const group = comboGroup(legs, data.names);
     let lastStart = 0;
     let named = true;
+    let future = false;
     for (const l of legs) {
       const n = data.names.get(l.symbol);
       if (!n || !(n.startMs > 0)) named = false;
       else lastStart = Math.max(lastStart, n.startMs);
+      if (n && isFuture(n)) future = true;
     }
     const sold = salesOf(fills, bought);
     // bought and sold again within a minute for more than was paid: an automated round trip, not a ticket
@@ -715,6 +723,10 @@ export function replayCombos(data: ComboData, opts: { fee?: FeeTerms; sharePerce
       }
       if (!named) {
         tickets.unnamed += 1;
+        continue;
+      }
+      if (future) {
+        tickets.futures += 1;
         continue;
       }
       if (lastStart > toMs - overAfterMs) {

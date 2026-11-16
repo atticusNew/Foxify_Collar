@@ -51,7 +51,7 @@ async function main(): Promise<void> {
   const t = r.tickets;
   console.log(`record ${new Date(r.fromMs).toISOString()} to ${new Date(r.toMs).toISOString()}: ${r.readings} readings, longest wait ${Math.round(r.longestGapMs / 1000)}s`);
   console.log(`combos ${r.seen.combos}, settled ${r.seen.settled}; taker buys ${r.seen.buys}, taker sells ${r.seen.sells}`);
-  console.log(`purchases ${t.all}: bought before the record ${t.before}, sold again within a minute for more ${t.trips}, a pick not named ${t.unnamed}, not over yet ${t.open}, no prices read at the purchase ${t.unread}, not settled ${t.unsettled}, counted ${t.counted}`);
+  console.log(`purchases ${t.all}: bought before the record ${t.before}, sold again within a minute for more ${t.trips}, a pick not named ${t.unnamed}, a pick on a future ${t.futures}, not over yet ${t.open}, no prices read at the purchase ${t.unread}, not settled ${t.unsettled}, counted ${t.counted}`);
   for (const [name, x] of [["all", r.all], ["picks in different games", r.groups.apart], ["picks sharing a game", r.groups.same]] as const) {
     console.log(
       `${name}: ${x.n} tickets; finished at $0 ${pct(x.zero, x.n)}; a minute after the purchase worth ${pct(x.soonWorth, x.soonStake)} of what was paid; stake back reached ${pct(x.back, x.n)}, then $0 ${pct(x.backZero, x.back)}; limit closed ${pct(x.limit, x.n)}, then $1 ${pct(x.limitFull, x.limit)}; end with nothing: held ${pct(x.zero, x.n)}, stake back ${pct(x.backNothing, x.n)}, limit ${pct(x.limitNothing, x.n)}, both ${pct(x.bothNothing, x.n)}; per $1 paid: held ${pct(x.hold, x.stake)}, stake back ${pct(x.backEnd, x.stake)}, limit ${pct(x.limitEnd, x.stake)}, both ${pct(x.bothEnd, x.stake)}`,

@@ -314,7 +314,7 @@ const T = Date.parse("2026-11-16T23:00:00Z");
 const MIN = 60_000;
 function dataOf(given: { readings: number; ticks: Record<string, Array<[number, number, number]>>; combos: Record<string, ComboLeg[]>; trades?: Record<string, ComboFill[]>; settled?: Record<string, [number, number]>; starts?: Record<string, number> }): ComboData {
   const names = new Map<string, { name: string; event: string; league: string; startMs: number }>();
-  for (const [symbol, startMs] of Object.entries(given.starts ?? {})) names.set(symbol, { name: `pick ${symbol.slice(10, 13)} ${symbol.split(".")[6]}`, event: symbol.slice(9).split(".O.")[0], league: "NBA", startMs });
+  for (const [symbol, startMs] of Object.entries(given.starts ?? {})) names.set(symbol, { name: `pick ${symbol.slice(10, 13)} ${symbol.split(".")[6]}`, event: symbol.slice(9).split(".O.")[0], league: "NBA", market: symbol.includes("FUT") ? "Team Future" : "Game Line", startMs });
   return {
     readings: Array.from({ length: given.readings }, (_, i) => T + i * MIN),
     ticks: new Map(Object.entries(given.ticks).map(([s, rows]) => [s, { at: rows.map((r) => r[0]), bid: rows.map((r) => Math.round(r[1] * 100)), ask: rows.map((r) => Math.round(r[2] * 100)) }])),
@@ -437,6 +437,7 @@ test("the record replayed: which tickets are counted, how they finished, what ea
   const end = 500; // readings: the record runs eight hours and twenty minutes
   const LATE = "NX.F.OPT.NBA-00009-261117-M.O.1.2.20270731";
   const NONAME = "NX.F.OPT.TENNIS-00001-261116-M.O.1.1.20270731";
+  const FUTURE = "NX.F.OPT.NBAFUT-00001-270601-M.O.1.1.20270731";
   const data = dataOf({
     readings: end,
     ticks: {
@@ -446,6 +447,7 @@ test("the record replayed: which tickets are counted, how they finished, what ea
       [A2]: [[0, 90, 92]],
       [LATE]: [[0, 50, 52]],
       [NONAME]: [[0, 50, 52]],
+      [FUTURE]: [[0, 50, 52]],
     },
     combos: {
       [C1]: LEGS,
@@ -456,8 +458,11 @@ test("the record replayed: which tickets are counted, how they finished, what ea
       unsettled: LEGS,
       old: LEGS,
       trip: LEGS,
+      future: [{ symbol: A, sell: false }, { symbol: FUTURE, sell: false }],
     },
     trades: {
+      // a pick on who wins the title: its "game" was weeks ago and it settles in June, unless the other pick misses tonight
+      future: [buy(T + 2 * MIN + 1, 2_200, 1_000)],
       // bought at the second minute at the product of the offers, and sold whole two minutes on at the product of the bids
       [C1]: [buy(T + 90_000, 2_180, 10_000), sell(T + 3 * MIN + 30_000, 2_800, 10_000)],
       // bought before the record began
@@ -484,16 +489,18 @@ test("the record replayed: which tickets are counted, how they finished, what ea
       noname: [0, T + 200 * MIN + 5],
       old: [0, T + 200 * MIN + 5],
       trip: [0, T + 200 * MIN + 5],
+      future: [0, T + 200 * MIN + 5],
     },
-    starts: { ...starts, [LATE]: T + (end - 1) * MIN - COMBO_OVER_AFTER_MS + 1 },
+    starts: { ...starts, [LATE]: T + (end - 1) * MIN - COMBO_OVER_AFTER_MS + 1, [FUTURE]: T - 30 * 24 * 60 * MIN },
   });
   const r = replayCombos(data, { builtAt: "2026-11-17T09:00:00.000Z" });
   assert.equal(r.v, COMBO_REPLAY_VERSION);
   assert.deepEqual([r.fromMs, r.toMs, r.readings, r.longestGapMs], [T, T + (end - 1) * MIN, end, MIN]);
-  assert.deepEqual(r.seen, { combos: 8, settled: 7, buys: 8, sells: 3, buyQty: 74_000, sellQty: 61_000, buyMicro: 5_000 * 2_000 + 10_000 * 2_180 + 2_000 * 3_700 + 4_000 * 2_500 + 3 * 1_000 * 2_200 + 50_000 * 2_000, sellMicro: 10_000 * 2_800 + 1_000 * 5_000 + 50_000 * 2_200 });
-  // eight purchases: one before the record, one sold again within a minute for more, one with a game that started under five hours
-  // before the record ends, one with a pick the list did not name, one over and not settled, three counted
-  assert.deepEqual(r.tickets, { all: 8, before: 1, trips: 1, unnamed: 1, open: 1, unread: 0, unsettled: 1, counted: 3 });
+  assert.deepEqual(r.seen, { combos: 9, settled: 8, buys: 9, sells: 3, buyQty: 75_000, sellQty: 61_000, buyMicro: 5_000 * 2_000 + 10_000 * 2_180 + 2_000 * 3_700 + 4_000 * 2_500 + 4 * 1_000 * 2_200 + 50_000 * 2_000, sellMicro: 10_000 * 2_800 + 1_000 * 5_000 + 50_000 * 2_200 });
+  // nine purchases: one before the record, one sold again within a minute for more, one with a game that started under five hours
+  // before the record ends, one with a pick the list did not name, one with a pick on a season-long market (it settled at $0 tonight
+  // because its other pick missed, and is still not counted), one over and not settled, three counted
+  assert.deepEqual(r.tickets, { all: 9, before: 1, trips: 1, unnamed: 1, futures: 1, open: 1, unread: 0, unsettled: 1, counted: 3 });
 
   const t = r.all;
   assert.deepEqual([t.n, t.zero, t.full, t.part], [3, 2, 1, 0]);
@@ -527,9 +534,9 @@ test("the record replayed: which tickets are counted, how they finished, what ea
   assert.deepEqual([pickBandOf(2), pickBandOf(5), pickBandOf(6), pickBandOf(20)], ["2", "5", "6", "6"]);
 
   // the estimate against the trades: C1 bought at 21.8 over 42 x 52 = 21.84, sold at 28 over 56 x 50 = 28;
-  // C2 bought at 37 over 52 x 70 = 36.4; three others bought at 22 over 21.84. The purchase before the record has no reading to be
+  // C2 bought at 37 over 52 x 70 = 36.4; four others bought at 22 over 21.84. The purchase before the record has no reading to be
   // set against, and the one sold again within a minute is not a purchase.
-  assert.deepEqual(r.check.apart.bought, { n: 5, low: 1_007, mid: 1_007, high: 1_007 });
+  assert.deepEqual(r.check.apart.bought, { n: 6, low: 1_007, mid: 1_007, high: 1_007 });
   assert.deepEqual(r.check.apart.sold, { n: 1, low: 1_000, mid: 1_000, high: 1_000 });
   assert.deepEqual(r.check.apart.soldPlain, r.check.apart.sold, "picks in different games: the quote is the product");
   // picks sharing a game: bought at 1.235 times the product; the 10 contracts sold at 50 cents are set against the quote, 60, and against the plain product, 54
@@ -551,7 +558,7 @@ test("the record replayed: which tickets are counted, how they finished, what ea
   const gap = dataOf({ readings: 3, ticks: { [A]: [[0, 40, 42]], [B]: [[0, 50, 52]] }, combos: { [C1]: LEGS }, trades: { [C1]: [buy(T + 30_000, 2_200, 1_000)] }, settled: { [C1]: [0, T + 400 * MIN] }, starts: { [A]: T - 400 * MIN, [B]: T - 400 * MIN } });
   gap.readings[1] = T + 5 * MIN;
   gap.readings[2] = T + 6 * MIN;
-  assert.deepEqual(replayCombos(gap).tickets, { all: 1, before: 0, trips: 0, unnamed: 0, open: 0, unread: 1, unsettled: 0, counted: 0 });
+  assert.deepEqual(replayCombos(gap).tickets, { all: 1, before: 0, trips: 0, unnamed: 0, futures: 0, open: 0, unread: 1, unsettled: 0, counted: 0 });
   // a ticket that leaves the fraction of a contract behind is sold whole; a second ticket on the combo and the tape cannot say whose sale it was
   const frac = (extra: ComboFill[]) => replayCombos(dataOf({ readings: 400, ticks: { [A]: [[0, 40, 42]], [B]: [[0, 50, 52]] }, combos: { [C1]: LEGS }, trades: { [C1]: [buy(T + 30_000, 2_200, 22_370), sell(T + 20 * MIN, 1_500, 22_300), ...extra] }, settled: { [C1]: [PAYOUT, T + 90 * MIN] }, starts: { [A]: T, [B]: T } })).sales;
   assert.deepEqual([frac([]).alone, frac([]).soldAll, frac([]).soldUp, frac([]).downPaid, frac([]).downSold, frac([]).soldThenFull], [1, 1, 0, 2_200, 1_500, 1]);
