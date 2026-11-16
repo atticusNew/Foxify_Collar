@@ -696,6 +696,116 @@ win, never the order or its size. The most to lose is per ticket. A limit across
 customer's open tickets is not built: the engine is told one ticket at a time and does not
 know which tickets are one customer's.
 
+## Combos on Crypto.com's exchange, kept and replayed
+
+`/lockin/combos?k=<LOCK_IN_INTERNAL_KEY>`: the two standing rules, stake back and the loss
+limit, replayed on the combo tickets bought on Crypto.com's exchange. Internal only. No reader's
+page shows it or links to it.
+
+**What the exchange publishes, and for how long.** All from `api.crypto.com/fcm/v1/public`,
+with no key, as read on 16 November 2026:
+
+| Call | What it gives |
+| --- | --- |
+| `get-instruments?inst_type=EVENT_COMBO` | every combo open now (about 38,000), each with its picks and the side each was taken on (`COMBO_LIST`) and when it was made |
+| `get-trades?instrument_name=<combo>` | the combo's trades: time, price, size and the taker's side. 150 at a time |
+| `get-tickers?instrument_names=a,b,c` | best bid, best offer, last price and contracts traded, about 100 names a call |
+| `get-expired-settlement-price` | every settlement in order: contract, $0, $1 or a part, time. About 200,000 a day |
+| `get-instruments?event_symbol=<game>` | a game's contracts with their names and the game's start |
+
+**The exchange forgets a combo the moment it settles.** Its trades answer "Invalid
+instrument_name", it is gone from the list, and only its line in the settlement feed is left.
+There is no public history of combos to go back over. So the record has to be kept while it
+happens, and it starts the day the keeper starts.
+
+**The keeper** (`src/sportsVenues/combosRecord.ts`, run by `scripts/sportsCombosRecord.ts`). It
+calls that one host and writes one directory, a line a fact:
+
+| File | A line |
+| --- | --- |
+| `combos.jsonl` | a combo: its picks and sides, when it was made, when it was first seen |
+| `trades.jsonl` | a trade on a combo: id, time, price, size, taker bought or sold |
+| `ticks.jsonl` | one reading, about once a minute: the picks whose bid, offer or last price changed |
+| `settle.jsonl` | a settlement: contract, what it paid, when |
+| `picks.jsonl` | a pick's name, game, league and the game's start |
+| `state.json` | where the settlement feed was left |
+
+A sweep reads the list of open combos, re-reads the tape of each combo whose contracts traded
+or last price moved (the ticker's own time moves without a trade and is not used), takes the
+settlement feed on from where it was left, and names picks not named yet. Beside it, once a
+minute, it reads the books of every pick of an open combo, about 7,000 contracts in a second.
+Stopped and started again it reads its own files back and writes nothing twice. The settlement
+feed's own cursor skips lines that share a millisecond with the end of a page, so each page is
+asked for from a millisecond before the last line read and the lines already written are
+passed over.
+
+```
+npx tsx services/api/scripts/sportsCombosRecord.ts --dir /path/to/record     # runs until stopped
+npx tsx services/api/scripts/sportsCombosBuild.ts  --dir /path/to/record     # then commit combosSeed/record.json
+```
+
+The keeper is not part of the deployed service. It needs a machine that stays up and a disk
+(about 150 MB a night). **The service only reads the built record**,
+`src/sportsVenues/combosSeed/record.json`, on start-up. `/healthz` gives the record's last
+reading as `sports.combosThrough`.
+
+**The replay** (`src/sportsVenues/combosReplay.ts`).
+
+- **A ticket** is a taker's buy on a combo. Fills within a second are one purchase, at what
+  they cost together.
+- **Not a ticket**: a purchase sold again within a minute for more than was paid. The tape has
+  hundreds, the same size both ways, seconds apart, about a tenth higher, over and over on the
+  same combos. That is an automated account working between two prices. The purchase and the
+  sale are both left out.
+- **The quote** for a ticket at a reading starts from the product of its picks' best bids. A
+  pick taken against counts for a dollar less its best offer. A pick that has settled counts
+  for what it paid. A pick with no bid means no quote at that reading. The quote is taken down
+  to the combo's tick of a tenth of a cent and counts from 1¢ to 99¢.
+  - *Every pick in a different game*: the product as it stands. That is what the makers quote:
+    real purchases sit at the product of the picks' offers and real sales at the product of
+    their bids.
+  - *Picks that share a game*: the product times the ticket's own ratio, which is what it paid
+    over the product of its picks' offers at the reading before the purchase, and never more
+    than the least likely pick's own bid. One pick of a game says something about another, the
+    makers price that, and such a combo trades well away from the plain product (a player to
+    score 20 and the same player to score 25 is worth the second pick, not the two multiplied).
+- **The fee** is the exchange's published fee on a combo, 0.07 × price × (1 − price) a
+  contract, on the purchase and on each sale before settlement, nothing at settlement.
+- **Stake back**: at the first reading after the purchase where selling 80% of the ticket or
+  less returns what it cost, fee included, the fewest contracts that do so are sold and the
+  rest ride.
+- **The limit**: at the first reading where the whole ticket is worth half of what it cost or
+  less after the fee, it is sold whole at that reading's quote.
+- **Both**: whichever comes first, as the standing engine does it.
+
+**Which tickets are counted.** Bought after the record began; picks' prices read within three
+minutes of the purchase; every pick named with its game's start; the last of those games
+started at least five hours before the record ends; and settled. The five hours is by the
+schedule and not by the result, on purpose: a combo with a missed pick settles at once and one
+that is still alive settles last, so counting whatever has settled so far would count the
+losers first.
+
+**The estimate, checked.** No one publishes what a maker would have bid for a combo at each
+moment. But the tape has the price of every purchase and every sale, and section 3 of the page
+sets each against the estimate at the reading before it: purchases over the product of the
+picks' offers, sales over the product of the bids, and sales over the quote the replay uses.
+A figure of 1.00 is a trade at exactly the estimate.
+
+**What holders do by hand** (section 2 of the page). The tape names no account, so this looks
+only at counted tickets that are the one ticket on their combo: every sale on that combo
+afterwards is that holder's. It counts the ones sold whole (every whole contract: a holder
+often leaves the fraction of one), for more or for less than was paid, and the ones sold in
+part with the rest kept. A sale of part is what stake back does.
+
+**What a combo costs to turn round.** The tickets table has what a ticket would sell for at
+the first reading after it was bought, on each dollar paid, fee included both ways. It is the
+picks' spreads multiplied together plus two fees, and it is far more than on a single
+contract. Stake back has to climb out of that before it can return anything.
+
+**What it cannot say.** Whose customers these are (the tape is the whole exchange), how many
+of them would set a rule, how small a part of a ticket a maker will quote, or what a broker's
+own app lets its customer do.
+
 ## Storage and ops
 
 One JSONL file per UTC day under `SPORTS_VENUES_DATA_DIR`, one line per snapshot (every listing's
