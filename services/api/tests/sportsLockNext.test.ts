@@ -187,10 +187,20 @@ test("the replay under rules set in advance: a limit sells everything at the fir
 
 test("set in advance on one position: the price stake back is taken at, the price the limit closes it at, and the choices in play by what comes back", () => {
   // A1: 100 at 50¢, $52.00. 80% or less returns it from 65¢ after the fee, a 67¢ bid: 80 contracts, $52.00, 20 kept.
-  // Half of $52.00 over 100 contracts is 26¢ after the fee, a 28¢ bid
-  assert.deepEqual(planOf({ qty: 10_000, price: 5000 }, FEE), { back: { atCents: 67, floorCents: 5200, capCents: 7200, kept: 20 }, limit: { atCents: 28, floorCents: 2600, percent: 50 } });
-  // H3: bought at 90¢, the stake can never come back from 80% or less; its limit is 46¢ after the fee, a 48¢ bid
-  assert.deepEqual(planOf({ qty: 1000, price: 9000 }, FEE), { back: null, limit: { atCents: 48, floorCents: 460, percent: 50 } });
+  // Half of $52.00 over 100 contracts is 26¢ after the fee, a 28¢ bid. A third ($17.16) is 17¢ after the fee, a 19¢ bid;
+  // two thirds ($34.84) is 34¢ after the fee, a 36¢ bid. The limit set with stake back is the one at half.
+  assert.deepEqual(planOf({ qty: 10_000, price: 5000 }, FEE), {
+    back: { atCents: 67, floorCents: 5200, capCents: 7200, kept: 20 },
+    limit: { percent: 50, atCents: 28, floorCents: 2600 },
+    limits: [{ percent: 33, atCents: 19, floorCents: 1700 }, { percent: 50, atCents: 28, floorCents: 2600 }, { percent: 67, atCents: 36, floorCents: 3400 }],
+  });
+  // H3: bought at 90¢ ($9.20), the stake can never come back from 80% or less; its limit is 46¢ after the fee, a 48¢ bid.
+  // A third ($3.036) is 30¢ after the fee, a 32¢ bid; two thirds ($6.164) is 61¢ after the fee, a 63¢ bid
+  assert.deepEqual(planOf({ qty: 1000, price: 9000 }, FEE), {
+    back: null,
+    limit: { percent: 50, atCents: 48, floorCents: 460 },
+    limits: [{ percent: 33, atCents: 32, floorCents: 300 }, { percent: 50, atCents: 48, floorCents: 460 }, { percent: 67, atCents: 63, floorCents: 610 }],
+  });
   // bought at 6¢: half of 8¢ is 4¢ after the fee, a 6¢ bid; at 5¢ paid it is 3.5¢, a 5¢ bid, the lowest there is
   assert.deepEqual([planOf({ qty: 1000, price: 600 }, FEE).limit?.atCents, planOf({ qty: 1000, price: 500 }, FEE).limit?.atCents], [6, 5]);
   // the quote carries it before the start too, and with no price paid there is nothing to set
@@ -318,8 +328,8 @@ test("the pages: the section on what comes after the button reads the replay's o
   assert.match(brief, /<td class="lbl">Stake back on the way down \(5% slip\)<\/td><td class="r">17%<\/td><td class="r"><b>33%<\/b><\/td><td class="r">1<\/td><td class="r">0<\/td><td class="r">76<\/td>/);
   assert.match(brief, /retail tickets that finish at \$0 go from 50% to 17% with stake back and to 0% with stake back and the limit/);
   assert.match(brief, /<b>A stake back set in advance is an ordinary resting order<\/b>/);
-  assert.match(brief, /<b>A loss limit is a stop\.<\/b>/);
-  assert.match(brief, /<b>None of it is built into a platform\.<\/b>/);
+  assert.match(brief, /<b>A loss limit is a stop, and our engine is what watches it\.<\/b>/);
+  assert.match(brief, /<b>It is built, and it is in no platform\.<\/b>/);
   assert.match(brief, /<b>Hold back before an NDA:<\/b> the way down rule and its 5%/);
   for (const bad of ["—", "NaN", "undefined", "Infinity"]) assert.ok(!brief.includes(bad), `the brief says "${bad}"`);
   collector.stop();

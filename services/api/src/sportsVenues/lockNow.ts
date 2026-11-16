@@ -24,7 +24,7 @@
 
 import type { FeeTerms } from "./analytics";
 import { TIERS, TIER_NAME, TIER_SHARE, backSold as soldFor, centsOf, limitNet, lockTerms, netBid, priceOf, quantityOf, stakeBackNet, stakeBackSold, stakeCharged, stakeOf, tierSold, type LockTerms, type Position, type Tier } from "./lockMath";
-import { BACK_SHARE, LIMIT_WITH_BACK, LOCK_MAX_BID, LOCK_MIN_BID, firstAfter, lockPoints, type Capsule } from "./tapeReplay";
+import { BACK_SHARE, LIMIT_LEVELS, LIMIT_WITH_BACK, LOCK_MAX_BID, LOCK_MIN_BID, firstAfter, limitFactsOf, lockPoints, type Capsule, type LimitFacts, type ReplayCounts } from "./tapeReplay";
 import type { Game, Side } from "./types";
 
 export interface LockChoice {
@@ -98,11 +98,14 @@ export interface LockQuote {
    * with a fifth of the position or more left riding, and what that gives there; null when no
    * such bid. `limit`: the highest whole-cent bid, 5¢ or more, at which the whole position is
    * worth half the stake or less, and what the sale leaves there (less when the bid jumps past
-   * it); null when no such bid.
+   * it); null when no such bid. `limits`: the same at each level followed (a third, half, two
+   * thirds), the ones with a bid. `facts`, where a record was given and has the games for it:
+   * how tickets bought near this price ended when they fell that far.
    */
   plan?: {
     back: { atCents: number; floorCents: number; capCents: number; kept: number } | null;
-    limit: { atCents: number; floorCents: number; percent: number } | null;
+    limit: PlanLimit | null;
+    limits: PlanLimit[];
   };
   /** in words, when no option can be shown */
   note?: string;
@@ -165,7 +168,7 @@ function option(id: LockOption["id"], name: string, pos: Position, terms: LockTe
 }
 
 /** The lock on the position asked for, or null when the game and side are not on the board. */
-export function lockNow(games: Game[], ask: LockAsk, fee: FeeTerms, nowMs: number): LockQuote | null {
+export function lockNow(games: Game[], ask: LockAsk, fee: FeeTerms, nowMs: number, record?: PlanRecord): LockQuote | null {
   const [key, sideRaw] = String(ask.game ?? "").split("|");
   const side: Side | null = (ask.side ?? sideRaw) === "away" ? "away" : (ask.side ?? sideRaw) === "home" ? "home" : null;
   const g = games.find((x) => x.key === key);
@@ -198,11 +201,33 @@ export function lockNow(games: Game[], ask: LockAsk, fee: FeeTerms, nowMs: numbe
     fullWinCents: qty,
     options: [],
   };
-  return priced(base, pos, fee);
+  return priced(base, pos, fee, record);
 }
 
-/** What could be set in advance on a position: the bid stake back is taken at, and the bid a loss limit at half closes it at. */
-export function planOf(pos: Position, fee: FeeTerms): NonNullable<LockQuote["plan"]> {
+export interface PlanLimit {
+  percent: number;
+  atCents: number;
+  floorCents: number;
+  facts?: LimitFacts;
+}
+
+/** The record a plan's facts are read from: the replay's counts over the games it has. */
+export type PlanRecord = Pick<ReplayCounts, "paid"> | null | undefined;
+
+/** The loss limit at `percent` of the stake: the highest whole-cent bid, 5¢ or more, that leaves the whole position worth that or less. */
+export function planLimit(pos: Position, fee: FeeTerms, percent: number, record?: PlanRecord): PlanLimit | null {
+  const level = limitNet(pos, fee, percent);
+  for (let cents = LOCK_MAX_BID / 100; cents * 100 >= LOCK_MIN_BID; cents -= 1) {
+    const net = netBid(fee, priceOf(cents));
+    if (!(net > 0) || net > level) continue;
+    const facts = limitFactsOf(record, pos.price, percent);
+    return { percent, atCents: cents, floorCents: centsOf(pos.qty * net, "down"), ...(facts ? { facts } : {}) };
+  }
+  return null;
+}
+
+/** What could be set in advance on a position: the bid stake back is taken at, and the bid a loss limit closes it at. */
+export function planOf(pos: Position, fee: FeeTerms, record?: PlanRecord): NonNullable<LockQuote["plan"]> {
   const most = Math.floor((pos.qty * BACK_SHARE.live_back80) / 100);
   const least = stakeBackNet(pos, fee, BACK_SHARE.live_back80);
   let back: NonNullable<LockQuote["plan"]>["back"] = null;
@@ -215,21 +240,17 @@ export function planOf(pos: Position, fee: FeeTerms): NonNullable<LockQuote["pla
       break;
     }
   }
-  const level = limitNet(pos, fee, LIMIT_WITH_BACK);
-  let limit: NonNullable<LockQuote["plan"]>["limit"] = null;
-  for (let cents = LOCK_MAX_BID / 100; cents * 100 >= LOCK_MIN_BID; cents -= 1) {
-    const net = netBid(fee, priceOf(cents));
-    if (!(net > 0) || net > level) continue;
-    limit = { atCents: cents, floorCents: centsOf(pos.qty * net, "down"), percent: LIMIT_WITH_BACK };
-    break;
-  }
-  return { back, limit };
+  const limits = LIMIT_LEVELS.flatMap((percent) => {
+    const l = planLimit(pos, fee, percent, record);
+    return l ? [l] : [];
+  });
+  return { back, limit: limits.find((l) => l.percent === LIMIT_WITH_BACK) ?? null, limits };
 }
 
 /** The options on a position at the bid `base` carries. */
-function priced(given: LockQuote, pos: Position, fee: FeeTerms): LockQuote {
+function priced(given: LockQuote, pos: Position, fee: FeeTerms, record?: PlanRecord): LockQuote {
   if (!(pos.price > 0)) return { ...given, note: "No price to work from: say what was paid per contract." };
-  const base: LockQuote = { ...given, plan: planOf(pos, fee) };
+  const base: LockQuote = { ...given, plan: planOf(pos, fee, record) };
   if (!(base.bidCents > 0)) return { ...base, note: "The book shows no bid on this side right now, so there is nothing to sell into." };
   if (!openBid(base.bidCents)) return { ...base, note: `The bid is ${base.bidCents}¢. Outside 5¢ to 95¢ the result is all but known and no lock is shown.` };
   const bid = priceOf(base.bidCents);
@@ -272,7 +293,7 @@ function priced(given: LockQuote, pos: Position, fee: FeeTerms): LockQuote {
  * contract can be closed at, cents. For a page with no price of its own to read (DKeX
  * publishes none).
  */
-export function lockAtPrice(ask: { contracts?: string | number; paid?: string | number; price?: string | number }, fee: FeeTerms): LockQuote {
+export function lockAtPrice(ask: { contracts?: string | number; paid?: string | number; price?: string | number }, fee: FeeTerms, record?: PlanRecord): LockQuote {
   const qty = quantityOf(ask.contracts ?? 0) || 2000;
   const within = (v: unknown): number => {
     const n = Math.round(Number(v) * 100) / 100;
@@ -284,6 +305,7 @@ export function lockAtPrice(ask: { contracts?: string | number; paid?: string | 
     { key: "", label: "", league: "", side: "away", team: "", inPlay: true, startsAt: null, contracts: qty / 100, paidCents, paidAssumed: false, bidCents: within(ask.price), bidQty: qty / 100, askCents: 0, stakeCents: centsOf(stakeOf(pos, fee), "up"), fullWinCents: qty, options: [] },
     pos,
     fee,
+    record,
   );
 }
 
@@ -331,7 +353,7 @@ export interface PastAsk {
 }
 
 /** The lock on a position at a moment of a finished game, with how the side finished. Null when the side is not one. */
-export function lockPast(game: Capsule, ask: PastAsk, fee: FeeTerms): LockQuote | null {
+export function lockPast(game: Capsule, ask: PastAsk, fee: FeeTerms, record?: PlanRecord): LockQuote | null {
   const side: Side | null = ask.side === "away" ? "away" : ask.side === "home" ? "home" : null;
   if (!side) return null;
   const { points } = lockPoints(game.book[side], game.trades[side], fee);
@@ -372,5 +394,5 @@ export function lockPast(game: Capsule, ask: PastAsk, fee: FeeTerms): LockQuote 
     past: { event: game.event, atMs, startMs: game.startMs, fromBook: i >= 0 && points.book[i], won: winner ? winner === side : null, winnerName: winner ? (winner === "away" ? game.awayName : game.homeName) : null },
   };
   if (i < 0) return { ...base, note: "No bid between 5¢ and 95¢ was seen on this side of the game." };
-  return priced(base, pos, fee);
+  return priced(base, pos, fee, record);
 }

@@ -56,7 +56,7 @@ import { type Tier, backNet, backSold, buyFee, limitNet, lockTerms, netBid, pric
 import { SIDES, type Side } from "./types";
 
 /** Raised whenever the arithmetic below changes: a stored summary of another version is worked out again from the game's file. */
-export const REPLAY_VERSION = 3;
+export const REPLAY_VERSION = 4;
 
 export const LOCK_MIN_BID = 500;
 export const LOCK_MAX_BID = 9500;
@@ -214,6 +214,20 @@ export const SLIP_PERCENT = 5;
 /** the share of the stake "stake and a half" returns, percent */
 export const PLUS_PERCENT = 150;
 
+/** The price paid, in bands: hundredths of a cent, both ends included. */
+export const PAID_BANDS: readonly { id: string; from: number; to: number }[] = [
+  { id: "5-19", from: 500, to: 1999 },
+  { id: "20-39", from: 2000, to: 3999 },
+  { id: "40-59", from: 4000, to: 5999 },
+  { id: "60-79", from: 6000, to: 7999 },
+  { id: "80-95", from: 8000, to: 9500 },
+];
+/** A band in words: "40¢ to 59¢". */
+export const paidBandWords = (b: { from: number; to: number }): string => `${Math.floor(b.from / 100)}¢ to ${Math.floor(b.to / 100)}¢`;
+export const paidBandOf = (price: number): string | null => PAID_BANDS.find((b) => price >= b.from && price <= b.to)?.id ?? null;
+/** the loss limits followed by the price paid: the share of the stake at or under which the whole position is sold, percent */
+export const LIMIT_LEVELS: readonly number[] = [33, 50, 67];
+
 /** One side of the tape in one phase. */
 export interface PhaseTape {
   buys: number;
@@ -286,6 +300,36 @@ export interface LockTally {
   gone20: number;
 }
 
+/** A loss limit at one level over the retail tickets of one band of the price paid. */
+export interface PaidLimit {
+  /** tickets that fell to it in play, and of those the ones whose side went on to win */
+  n: number;
+  won: number;
+  /** what the sales left after the fee and what those tickets had cost, micro-dollars */
+  cash: number;
+  stake: number;
+  /** tickets it closed before the stake could come back, and of those the ones whose side went on to win */
+  first: number;
+  firstWon: number;
+  /** games in which a ticket of the band fell to it */
+  games: number;
+}
+/** Retail tickets of one band of the price paid. */
+export interface PaidTally {
+  n: number;
+  lost: number;
+  /** bought at a price from which no bid up to 95 cents returns the stake with a fifth of the position left */
+  noBack: number;
+  /** tickets whose stake could come back in play with a fifth or more left riding, and of those the ones whose side then lost */
+  back: number;
+  backLost: number;
+  /** games with a ticket in the band */
+  games: number;
+  limits: Record<string, PaidLimit>;
+}
+export const emptyPaidLimit = (): PaidLimit => ({ n: 0, won: 0, cash: 0, stake: 0, first: 0, firstWon: 0, games: 0 });
+export const emptyPaid = (): PaidTally => ({ n: 0, lost: 0, noBack: 0, back: 0, backLost: 0, games: 0, limits: Object.fromEntries(LIMIT_LEVELS.map((l) => [String(l), emptyPaidLimit()])) });
+
 const emptyPhaseTape = (): PhaseTape => ({ buys: 0, buyQty: 0, sells: 0, sellQty: 0 });
 export const emptyOpen = (): OpenTally => ({ n: 0, qty: 0, stake: 0, lost: 0, lostStake: 0, won: 0, atStart: 0, aheadAtStart: 0, aheadEver: 0, lostAheadEver: 0, lostAheadStake: 0, noBack: 0 });
 export const emptyLock = (): LockTally => ({ eligible: 0, n: 0, qty: 0, stake: 0, sold: 0, cash: 0, fee: 0, lost: 0, lostStake: 0, lostCash: 0, won: 0, wonGaveUp: 0, atBook: 0, covered: 0, backShareSum: 0, soldShareSum: 0, minutesSum: 0, heldMinutesSum: 0, held10: 0, heldUnder2: 0, heldUnder5: 0, gone5: 0, gone20: 0 });
@@ -300,12 +344,15 @@ export interface ReplayCounts {
   outside: number;
   open: Record<Opened, Record<Bucket, OpenTally>>;
   locks: Record<OptionId, Record<Opened, Record<Bucket, LockTally>>>;
+  /** the retail tickets again, by the price paid (PAID_BANDS): what a loss limit does depends on it */
+  paid: Record<string, PaidTally>;
 }
 export const emptyCounts = (): ReplayCounts => ({
   tape: perOpened(emptyPhaseTape),
   outside: 0,
   open: perOpened(() => perBucket(emptyOpen)),
   locks: perOption(() => perOpened(() => perBucket(emptyLock))),
+  paid: Object.fromEntries(PAID_BANDS.map((b) => [b.id, emptyPaid()])),
 });
 
 export interface GameReplay extends ReplayCounts {
@@ -368,6 +415,13 @@ export function addCounts(into: ReplayCounts, from: ReplayCounts): void {
     for (const b of BUCKETS) addNumbers(into.open[o][b], from.open?.[o]?.[b] ?? emptyOpen());
   }
   for (const id of OPTION_IDS) for (const o of OPENED) for (const b of BUCKETS) addNumbers(into.locks[id][o][b], from.locks?.[id]?.[o]?.[b] ?? emptyLock());
+  for (const band of PAID_BANDS) {
+    const f = from.paid?.[band.id];
+    if (!f) continue;
+    const t = (into.paid[band.id] ??= emptyPaid());
+    addNumbers(t, f);
+    for (const l of LIMIT_LEVELS) addNumbers((t.limits[String(l)] ??= emptyPaidLimit()), f.limits?.[String(l)] ?? emptyPaidLimit());
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -638,6 +692,30 @@ export function replayGame(game: Capsule, fee: FeeTerms): GameReplay {
           }
         }
       }
+      const paid = bucket === "small" ? counts.paid[paidBandOf(pos.price) ?? ""] : undefined;
+      if (paid) {
+        paid.n += 1;
+        if (!won) paid.lost += 1;
+        if (least80 === null || least80 > topNet) paid.noBack += 1;
+        if (jBack >= 0) {
+          paid.back += 1;
+          if (!won) paid.backLost += 1;
+        }
+        for (const percent of LIMIT_LEVELS) {
+          const j = limitAt(percent);
+          const terms = j >= 0 ? lockTerms(pos, pos.qty, points.bid[j], fee) : null;
+          if (!terms) continue;
+          const at = paid.limits[String(percent)];
+          at.n += 1;
+          at.cash += terms.cash;
+          at.stake += terms.stake;
+          if (won) at.won += 1;
+          if (jBack < 0 || j < jBack) {
+            at.first += 1;
+            if (won) at.firstWon += 1;
+          }
+        }
+      }
       {
         const tally = next("live_back_or_limit");
         const jLimit = limitAt(LIMIT_WITH_BACK);
@@ -664,6 +742,10 @@ export function replayGame(game: Capsule, fee: FeeTerms): GameReplay {
         if (jBack >= 0) record(tally, pos, pos.qty, points, jBack, minutesAt(jBack), won, fee);
       }
     }
+  }
+  for (const band of Object.values(counts.paid)) {
+    band.games = band.n > 0 ? 1 : 0;
+    for (const at of Object.values(band.limits)) at.games = at.n > 0 ? 1 : 0;
   }
   return {
     v: REPLAY_VERSION,
@@ -784,3 +866,28 @@ export function openTallyOf(counts: ReplayCounts, opened: Opened | "all" = "all"
   return sum;
 }
 
+
+/**
+ * What the record says of a loss limit on tickets bought near one price: of every hundred such
+ * retail tickets, how many fell to the limit, and how many of those went on to win. Null when
+ * the price is outside the bands, or fewer than `minGames` games have a ticket of the band that
+ * fell that far. Tickets of one game share its result, so the games are what a rate rests on,
+ * not the tickets: thirty games can show "none came back" for a band where one in twelve does.
+ */
+export const FACTS_MIN_GAMES = 50;
+export interface LimitFacts {
+  band: string;
+  percent: number;
+  /** tickets of the band, those that fell to the limit, and of those the ones that went on to win */
+  tickets: number;
+  reached: number;
+  won: number;
+  games: number;
+}
+export function limitFactsOf(counts: Pick<ReplayCounts, "paid"> | null | undefined, price: number, percent: number, minGames = FACTS_MIN_GAMES): LimitFacts | null {
+  const band = paidBandOf(price);
+  const t = band ? counts?.paid?.[band] : undefined;
+  const at = t?.limits?.[String(percent)];
+  if (!band || !t || !at || at.games < minGames || !(at.n > 0)) return null;
+  return { band, percent, tickets: t.n, reached: at.n, won: at.won, games: at.games };
+}

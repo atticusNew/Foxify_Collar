@@ -18,17 +18,22 @@ import { HolderRecord } from "./holder";
 import { buildReport, type ReportData } from "./report";
 import { renderReportHtml } from "./reportHtml";
 import { AUDIENCES, audienceOf, audienceState, keyMatches, type AudienceState } from "./audiences";
-import { lockChoices, lockNow, lockPast, pastMoments, type LockChoice, type LockQuote, type PastMoment } from "./lockNow";
+import { lockAtPrice, lockChoices, lockNow, lockPast, pastMoments, type LockChoice, type LockQuote, type PastMoment } from "./lockNow";
 import { caseFrom } from "./brief";
 import { renderBriefHtml } from "./briefHtml";
 import { PAST_PREFIX, bookCountOf, renderProspectHtml, type ProspectLock } from "./prospectHtml";
 import { renderDraftKingsHtml } from "./draftkingsHtml";
 import { loadDkexRecord, type DkexRecord } from "./dkexRecord";
-import { renderLockHtml, renderReplayHtml } from "./replayHtml";
+import { et, renderLockHtml, renderReplayHtml } from "./replayHtml";
 import { TapeRecord } from "./tape";
-import { backStories } from "./tapeReplay";
+import { LIMIT_LEVELS, backStories, lockPoints } from "./tapeReplay";
+import { FineRecord, PolledBooks, type BookTick, type PriceSource } from "./bookWatch";
+import { DEMO_PARTNER, StandingEngine, limitsView, partnersFromEnv, type PartnerConfig } from "./standingEngine";
+import { INSTRUCTION_LIFE_MS, newInstruction, runOnPoints, type InstructionAsk } from "./standing";
+import { renderEngineHtml, type EngineRun } from "./standingHtml";
+import { centsOf, netBid, stakeCharged } from "./lockMath";
 import { SnapshotStore } from "./store";
-import { VENUES, type Game, type Snapshot, type VenueListing } from "./types";
+import { SIDES, VENUES, type Game, type Side, type Snapshot, type VenueListing } from "./types";
 
 export interface SportsCollectorOptions {
   dataDir: string;
@@ -52,6 +57,51 @@ export interface SportsCollectorOptions {
   hostKeys?: string[];
   /** test seam: where the record of DKeX's games is read from (null for none); the one shipped with the code when not given */
   dkexRecordPath?: string | null;
+  /**
+   * The standing engine (standingEngine.ts): its partners, how often the books of the contracts
+   * it watches are read, and whether the bids of games in play are kept (bookWatch.ts).
+   * `source` is the price feed; null for none (tests), the poll of Crypto.com's book when not given.
+   */
+  /**
+   * The standing engine: its partners, how often the public book is read, the fine record, and
+   * the price feed when it is not the service's own (null: none). `pairs` names the two
+   * contracts of an event for a reader of games that is not the service's own.
+   */
+  standing?: { partners?: PartnerConfig[]; off?: string; pollSec?: number; fine?: boolean; fineKeepDays?: number; source?: PriceSource | null; pairs?: Map<string, Record<Side, string>> };
+}
+
+/** where a partner's system talks to the standing engine */
+export const STANDING_BASE = "/standing/v1";
+/** How often the public book of a watched contract is read, seconds, when nothing else is set. */
+export const STANDING_POLL_SEC = 3;
+/** a game's bids are kept from its scheduled start for this long */
+export const FINE_AFTER_START_MS = 5 * 3_600_000;
+const BODY_MAX = 16 * 1024;
+
+interface ContractInfo {
+  event: string;
+  key: string;
+  side: Side;
+  startMs: number;
+  league: string;
+  label: string;
+  team: string;
+}
+
+/** A request's body, to a ceiling; null when it is larger. */
+function readBody(req: IncomingMessage): Promise<string | null> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let over = false;
+    req.on("data", (c: Buffer) => {
+      size += c.length;
+      if (size > BODY_MAX) over = true;
+      else chunks.push(c);
+    });
+    req.on("end", () => resolve(over ? null : Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+  });
 }
 
 export class SportsCollector {
@@ -72,6 +122,14 @@ export class SportsCollector {
   private readonly readGames: (now: Date, health: Snapshot["health"]) => Promise<Game[]>;
   private readonly cryptocomFee: CryptocomFee;
   private readonly cryptocomCache = newCryptocomCache();
+  private readonly standing: StandingEngine;
+  private readonly books: PriceSource | null;
+  private readonly fine: FineRecord | null;
+  private readonly fineKeepDays: number;
+  private readonly givenPairs: Map<string, Record<Side, string>> | undefined;
+  /** the winner contracts of the games on the board, by the exchange's symbol */
+  private contractInfo = new Map<string, ContractInfo>();
+  private inPlay = new Map<string, ContractInfo>();
   private collectingSince: string | null = null;
   private sinceOnDisk = false;
   private cycles = 0;
@@ -105,6 +163,25 @@ export class SportsCollector {
       log: this.log,
       ...(opts.tape ?? {}),
     });
+    const guard = (what: string, write: () => void): boolean => this.store.guardWrite(what, write);
+    this.standing = new StandingEngine({
+      dir: join(opts.dataDir, "standing"),
+      fee: this.feeTerms,
+      partners: opts.standing?.partners,
+      off: opts.standing?.off,
+      guard,
+      log: this.log,
+      fetchImpl: opts.tape?.fetchImpl,
+      startOf: (contract) => this.contractInfo.get(contract)?.startMs ?? null,
+      listed: (contract) => this.contractInfo.has(contract),
+      record: () => this.tape.report().all,
+      onChange: () => this.refreshWatch(),
+    });
+    this.books =
+      opts.standing?.source === undefined ? new PolledBooks({ everyMs: (opts.standing?.pollSec ?? STANDING_POLL_SEC) * 1000, fetchImpl: opts.tape?.fetchImpl, host: opts.tape?.host }) : opts.standing.source;
+    this.fine = opts.standing?.fine === false ? null : new FineRecord(join(opts.dataDir, "fine"), guard);
+    this.fineKeepDays = opts.standing?.fineKeepDays ?? 30;
+    this.givenPairs = opts.standing?.pairs;
     try {
       if (existsSync(this.sincePath)) this.collectingSince = readFileSync(this.sincePath, "utf8").trim() || null;
     } catch {
@@ -157,6 +234,9 @@ export class SportsCollector {
     this.store.append(snapshot);
     this.holder.add(this.store.getHistory().slice(-1));
     this.tape.track(snapshot.games, this.cryptocomCache.pairs, now.getTime());
+    this.readContracts(snapshot.games);
+    this.standing.sweep(now.getTime());
+    this.refreshWatch(now.getTime());
     const since = this.collectingSince ?? snapshot.at;
     this.collectingSince = since;
     // tried again every cycle until it lands: a marker that failed once would otherwise never be written
@@ -166,8 +246,54 @@ export class SportsCollector {
     return snapshot;
   }
 
+  /** The winner contracts of the games Crypto.com lists, by symbol: what a partner names a ticket's contract by. */
+  private readContracts(games: Game[]): void {
+    const next = new Map<string, ContractInfo>();
+    for (const g of games) {
+      const l = g.listings.find((x) => x.venue === "cryptocom");
+      const pair = l ? (this.cryptocomCache.pairs.get(l.id) ?? this.givenPairs?.get(l.id)) : undefined;
+      const startMs = Date.parse(l?.startsAt ?? g.startsAt);
+      if (!l || !pair || !Number.isFinite(startMs)) continue;
+      for (const side of SIDES) next.set(pair[side], { event: l.id, key: g.key, side, startMs, league: g.league, label: `${g.awayName} at ${g.homeName}`, team: side === "away" ? g.awayName : g.homeName });
+    }
+    this.contractInfo = next;
+  }
+
+  /** What the price feed reads: every contract with an instruction on it, and the two contracts of every game in play. */
+  private refreshWatch(nowMs = Date.now()): void {
+    const symbols = new Set(this.standing.contracts());
+    const inPlay = new Map<string, ContractInfo>();
+    if (this.fine) {
+      for (const [symbol, info] of this.contractInfo) {
+        if (info.startMs > nowMs || nowMs > info.startMs + FINE_AFTER_START_MS) continue;
+        symbols.add(symbol);
+        inPlay.set(symbol, info);
+      }
+      for (const info of this.inPlay.values()) if (![...inPlay.values()].some((x) => x.event === info.event)) this.fine.forget(info.event);
+    }
+    this.inPlay = inPlay;
+    this.books?.watch(symbols);
+  }
+
+  /** A bid from the feed: the engine acts on it, and a game in play has it kept. */
+  private onTick(tick: BookTick): void {
+    try {
+      this.standing.onTick(tick);
+      const info = this.inPlay.get(tick.symbol);
+      if (info && this.fine) this.fine.add(info.event, info.side, tick);
+    } catch (err) {
+      this.lastError = `standing engine: ${(err as Error).message.slice(0, 160)}`;
+    }
+  }
+
   /** The hourly pass over the day files, never awaited by a cycle: the retention sweep and at most one closed day gzipped. */
   private maintain(nowMs = Date.now()): void {
+    try {
+      const gone = this.fine?.prune(this.fineKeepDays, nowMs) ?? 0;
+      if (gone) this.log(`[sports-venues] fine record: ${gone} file${gone === 1 ? "" : "s"} older than ${this.fineKeepDays} days removed`);
+    } catch {
+      // tried again in an hour
+    }
     void this.store.maintain(nowMs).then((r) => {
       for (const line of maintainLines(r, this.retention)) this.log(`[sports-venues] ${line}`);
     });
@@ -181,6 +307,7 @@ export class SportsCollector {
       // snapshots in the window the holder count has not seen (taken before it existed, or while its file could not be written)
       this.holder.add(this.store.getHistory());
       await this.tape.boot(nowMs);
+      this.standing.boot();
       this.reloaded = { points, ms: Date.now() - t0 };
       this.log(`[sports-venues] data dir ${this.dataDir} · ${points} snapshots reloaded in ${Math.round(this.reloaded.ms / 1000)}s · window ${this.windowHours}h · interval ${this.intervalSec}s · ${this.store.startupLine()}`);
       return points;
@@ -189,6 +316,7 @@ export class SportsCollector {
       this.log(`[sports-venues] the reload on start-up failed (${this.reloaded.error}); the cycles start without it`);
       // the tape does not depend on the window: its own files are read whether the snapshots were or not
       await this.tape.boot(nowMs);
+      this.standing.boot();
       return 0;
     }
   }
@@ -198,12 +326,17 @@ export class SportsCollector {
     void this.load().then(() => {
       if (this.stopped) return;
       this.maintain();
+      this.books?.start(
+        (tick) => this.onTick(tick),
+        (symbol) => this.standing.gone(symbol),
+      );
       void this.loop();
     });
   }
 
   stop(): void {
     this.stopped = true;
+    this.books?.stop();
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
   }
@@ -258,6 +391,7 @@ export class SportsCollector {
       audiencePages: this.audiences.map((a) => (a.key ? "on" : `off: ${a.off}`)),
       // the last day of DKeX's public files the shipped record was built from; null with no record
       dkexThrough: this.dkex?.lastDay ?? null,
+      standing: { ...this.standing.health(), feed: this.books ? this.books.health() : "off", fine: this.fine ? { ...this.fine.health(), gamesInPlay: new Set([...this.inPlay.values()].map((x) => x.event)).size, keepDays: this.fineKeepDays } : "off" },
       data: this.store.dataHealth(),
     };
   }
@@ -343,7 +477,15 @@ export class SportsCollector {
    * pages. True when the address is one of those, whatever the key: a wrong key is a 404 here and never reaches the
    * host's own pages. Checked before the host's key, which does not open these.
    */
-  audience(_req: IncomingMessage, res: ServerResponse, url: URL): boolean {
+  audience(req: IncomingMessage, res: ServerResponse, url: URL): boolean {
+    if (url.pathname === STANDING_BASE || url.pathname.startsWith(`${STANDING_BASE}/`)) {
+      void this.standingApi(req, res, url).catch((err) => {
+        this.lastError = `standing API: ${(err as Error).message.slice(0, 160)}`;
+        if (!res.headersSent) res.writeHead(500, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+        if (!res.writableEnded) res.end(JSON.stringify({ ok: false, error: "the request failed" }));
+      });
+      return true;
+    }
     const found = audienceOf(this.audiences, url.pathname);
     if (!found) return false;
     const { state, sub } = found;
@@ -359,8 +501,18 @@ export class SportsCollector {
     if (state.kind === "internal") {
       // the full tables, the method and the lock card with its order: the company's own
       const link = (here: boolean, label: string, href: string) => (here ? `<b>${label}</b>` : `<a href="${href}">${label}</a>`);
-      const nav = (here: "replay" | "lock" | "brief") =>
-        `<nav style="font-size:13px;margin:0 0 10px;color:#6b7280"><b>Internal</b> · ${link(here === "replay", "Lock in, replayed on real trades", `${state.base}${q}`)} · ${link(here === "lock", "Lock in now", `${state.base}/lock${q}`)} · ${link(here === "brief", "Meeting brief", `${state.base}/brief${q}`)}</nav>`;
+      const nav = (here: "replay" | "lock" | "brief" | "engine") =>
+        `<nav style="font-size:13px;margin:0 0 10px;color:#6b7280"><b>Internal</b> · ${link(here === "replay", "Lock in, replayed on real trades", `${state.base}${q}`)} · ${link(here === "lock", "Lock in now", `${state.base}/lock${q}`)} · ${link(here === "engine", "Standing engine", `${state.base}/engine${q}`)} · ${link(here === "brief", "Meeting brief", `${state.base}/brief${q}`)}</nav>`;
+      if (sub === "/engine/set" || sub === "/engine/stop") {
+        void this.engineForm(req, res, sub, `${state.base}/engine${q}`).catch(() => {
+          if (!res.headersSent) send(500, "text/plain", "This page failed on this request.");
+        });
+        return true;
+      }
+      if (sub === "/engine") {
+        send(200, "text/html", renderEngineHtml(this.engineView(url, { base: state.base, key: state.key, nav: nav("engine") })));
+        return true;
+      }
       if (sub === "/") send(200, "text/html", renderReplayHtml(this.tape.report(), this.tape.recording(), { feeWords: this.feeWords, nav: nav("replay") }));
       else if (sub === "/lock") send(200, "text/html", renderLockHtml({ ...this.lockView(url), refreshSec: this.intervalSec, links: [{ label: "Sports", href: `${state.base}${q}` }], nav: nav("lock") }));
       else if (sub === "/api") send(200, "application/json", JSON.stringify({ fee: this.feeTerms, report: this.tape.report(), recording: this.tape.recording() }));
@@ -409,6 +561,172 @@ export class SportsCollector {
     return true;
   }
 
+  // -------------------------------------------------------------------------
+  // the standing engine: a partner's calls, and the internal page
+  // -------------------------------------------------------------------------
+
+  /** A partner's system: its key in a header, JSON in and out. A key in an address would end up in logs. */
+  private async standingApi(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+    const send = (status: number, body: unknown): void => {
+      res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex, nofollow" });
+      res.end(JSON.stringify(body));
+    };
+    const auth = String(req.headers.authorization ?? "");
+    const partner = this.standing.partnerOf(/^Bearer\s+/i.test(auth) ? auth.replace(/^Bearer\s+/i, "").trim() : String(req.headers["x-api-key"] ?? "").trim());
+    if (!partner) return send(401, { ok: false, error: "a partner's key is needed: authorization: Bearer <key>" });
+    const sub = url.pathname.slice(STANDING_BASE.length).replace(/\/$/, "") || "/";
+    const method = req.method ?? "GET";
+    let body: Record<string, unknown> = {};
+    if (method === "POST") {
+      const text = await readBody(req);
+      if (text === null) return send(413, { ok: false, error: "the body is too large" });
+      try {
+        const parsed: unknown = text.trim() ? JSON.parse(text) : {};
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error("not an object");
+        body = parsed as Record<string, unknown>;
+      } catch {
+        return send(400, { ok: false, error: "the body is not a JSON object" });
+      }
+    } else if (method !== "GET") return send(405, { ok: false, error: "GET or POST" });
+    const answer = (a: { status: number; body: Record<string, unknown> }): void => send(a.status, a.body);
+    if (method === "GET" && sub === "/") return send(200, { ok: true, partner: partner.id, signals: partner.signalUrl ? "webhook" : "pull", lossLimitLevels: LIMIT_LEVELS, feed: this.books?.name ?? "none" });
+    if (method === "GET" && sub === "/contracts") {
+      const nowMs = Date.now();
+      return send(200, {
+        ok: true,
+        contracts: [...this.contractInfo].map(([contract, c]) => ({ contract, league: c.league, game: c.label, wins: c.team, startsAt: new Date(c.startMs).toISOString(), started: c.startMs <= nowMs })),
+      });
+    }
+    if (method === "POST" && sub === "/quote") return answer(this.standingQuote(body));
+    if (method === "POST" && sub === "/instructions") return answer(this.standing.set(partner, body as InstructionAsk));
+    const ins = /^\/instructions\/([A-Za-z0-9_-]{1,40})(\/done)?$/.exec(sub);
+    if (ins && method === "GET" && !ins[2]) return answer(this.standing.get(partner, ins[1]));
+    if (ins && method === "POST" && ins[2]) return answer(this.standing.done(partner, ins[1], body));
+    if (method === "GET" && sub === "/signals") return answer(this.standing.pending(partner));
+    const sig = /^\/signals\/([A-Za-z0-9_-]{1,40})\/result$/.exec(sub);
+    if (sig && method === "POST") return answer(this.standing.result(partner, sig[1], body));
+    send(404, { ok: false, error: "not found" });
+  }
+
+  /** The choices on a position now: at the bid of a contract on the board, or at a price the partner names. */
+  private standingQuote(body: Record<string, unknown>): { status: number; body: Record<string, unknown> } {
+    const info = typeof body.contract === "string" ? this.contractInfo.get(body.contract) : undefined;
+    const latest = this.store.getLatest();
+    const record = this.tape.report().all;
+    const ask = { contracts: body.contracts as string | number, paid: body.paidCents as string | number };
+    const quote =
+      info && latest ? lockNow(latest.games, { game: `${info.key}|${info.side}`, ...ask }, this.feeTerms, Date.now(), record) : body.priceCents !== undefined ? lockAtPrice({ ...ask, price: body.priceCents as string | number }, this.feeTerms, record) : null;
+    if (!quote) return { status: 404, body: { ok: false, error: "contract: not one this service lists now. Send priceCents to have the position priced at a price of your own." } };
+    const { plan, ...rest } = quote;
+    return { status: 200, body: { ok: true, at: info ? (latest?.at ?? null) : null, quote: rest, stakeBack: plan?.back ?? null, lossLimits: plan ? limitsView(plan) : [] } };
+  }
+
+  /** The contract of a side on the board, by the page's own name for it (`key|side`). */
+  private contractOf(choice: string): string | null {
+    const [key, side] = choice.split("|");
+    for (const [symbol, info] of this.contractInfo) if (info.key === key && info.side === side) return symbol;
+    return null;
+  }
+
+  /** The internal page's two forms: set a demonstration instruction, stop one. Then back to the page. */
+  private async engineForm(req: IncomingMessage, res: ServerResponse, sub: string, back: string): Promise<void> {
+    const to = (message: string, extra = ""): void => {
+      res.writeHead(303, { location: `${back}&msg=${encodeURIComponent(message)}${extra}`, "cache-control": "no-store" });
+      res.end();
+    };
+    if (req.method !== "POST") return to("");
+    const form = new URLSearchParams((await readBody(req)) ?? "");
+    const demo = this.standing.demoPartner();
+    if (sub === "/engine/stop") {
+      const a = this.standing.done(demo, form.get("id") ?? "", { why: "cancelled" });
+      return to(a.status === 200 ? "Stopped." : String(a.body.error ?? "Not stopped."));
+    }
+    const game = form.get("game") ?? "";
+    const contract = this.contractOf(game);
+    const latest = this.store.getLatest();
+    const priced = contract && latest ? lockNow(latest.games, { game, contracts: form.get("n") || "50", paid: form.get("paid") || "" }, this.feeTerms, Date.now()) : null;
+    if (!contract || !priced) return to("That game is not on the board any more.");
+    const limit = Number(form.get("limit") || 0);
+    const a = this.standing.set(demo, { ticket: `demo ${new Date().toISOString().slice(11, 19)}`, contract, contracts: priced.contracts, paidCents: priced.paidCents, stakeBack: form.get("back") === "0" ? false : "signal", lossLimit: limit || false });
+    const notes = (a.body.notes as string[] | undefined)?.join(" ") ?? "";
+    to(a.status === 201 ? `Set on ${priced.team}: ${priced.contracts} contracts at ${priced.paidCents}¢.${notes ? ` ${notes}` : ""}${priced.inPlay ? "" : " The game has not started: prices count from the scheduled start."}` : String(a.body.error ?? "Not set."), `&game=${encodeURIComponent(game)}`);
+  }
+
+  private engineView(url: URL, given: { base: string; key: string; nav: string }): Parameters<typeof renderEngineHtml>[0] {
+    const latest = this.store.getLatest();
+    const ask = (name: string) => url.searchParams.get(name) || "";
+    const view = this.standing.view();
+    const report = this.tape.report();
+    const finished = report.games.flatMap((g) => {
+      const [away, home] = g.label.split(" at ");
+      return [
+        { value: `${g.event}|away`, label: `${et(g.startMs)} · ${g.league.toUpperCase()} · ${g.label} · ${away} to win` },
+        { value: `${g.event}|home`, label: `${et(g.startMs)} · ${g.league.toUpperCase()} · ${g.label} · ${home} to win` },
+      ];
+    });
+    const story = backStories(report.stories).find((s) => !s.won) ?? report.stories[0];
+    const filled = {
+      game: ask("game"),
+      n: ask("n") || (story ? String(story.qty / 100) : "50"),
+      paid: ask("paid") || (ask("run") || !story ? "" : String(story.price / 100)),
+      limit: ask("limit") || "50",
+      back: ask("back") !== "0",
+      hold: ask("hold") || "0",
+      run: ask("run") || (story ? `${story.event}|${story.side}` : ""),
+    };
+    return {
+      ...given,
+      feeWords: this.feeWords,
+      health: this.standing.health(),
+      feed: this.books ? this.books.health() : "off",
+      fine: this.fine ? { ...this.fine.health(), gamesInPlay: new Set([...this.inPlay.values()].map((x) => x.event)).size } : "off",
+      instructions: view.instructions,
+      signals: view.signals,
+      nameOf: (contract) => {
+        const info = this.contractInfo.get(contract);
+        return info ? `${info.team} to win · ${info.label}` : contract;
+      },
+      live: latest ? lockChoices(latest.games, Date.now()) : [],
+      finished,
+      run: filled.run && (ask("run") || story) ? this.engineRun(filled) : null,
+      ask: filled,
+      message: ask("msg") || undefined,
+    };
+  }
+
+  /** An instruction over the bids of a finished game, the ticket bought before the start. */
+  private engineRun(ask: { run: string; n: string; paid: string; limit: string; back: boolean; hold: string }): EngineRun | null {
+    const [event, side] = ask.run.split("|");
+    const game = this.tape.capsule(event);
+    if (!game || (side !== "away" && side !== "home")) return null;
+    const fee = this.feeTerms;
+    const { points } = lockPoints(game.book[side], game.trades[side], fee);
+    const before = game.trades[side].filter((t) => t.buy && t.t < game.startMs);
+    const paidCents = Number(ask.paid) > 0 ? Number(ask.paid) : (before[before.length - 1]?.price ?? 0) / 100;
+    const holdSec = Math.min(600, Math.max(0, Math.round(Number(ask.hold) || 0)));
+    const base = { label: `${game.awayName} at ${game.homeName}`, team: side === "away" ? game.awayName : game.homeName, startMs: game.startMs, contracts: 0, paidCents, stakeCents: 0, back: null, limit: null, holdSec, hit: null, won: game.winner === side, winnerName: game.winner === "away" ? game.awayName : game.winner === "home" ? game.homeName : null, heldCents: 0, withCents: 0, points: points.t.length };
+    const made = newInstruction(
+      { ticket: "run", contract: "RUN", contracts: ask.n, paidCents, stakeBack: ask.back ? "signal" : false, lossLimit: Number(ask.limit) || false },
+      { id: "run", partner: DEMO_PARTNER, nowMs: game.startMs - 1, fee, startMs: game.startMs, holdMs: holdSec * 1000 },
+    );
+    if ("error" in made) return { ...base, error: made.error };
+    const ins = { ...made.instruction, untilMs: game.startMs + INSTRUCTION_LIFE_MS };
+    const hit = runOnPoints(ins, points, fee);
+    const cash = hit ? centsOf(hit.action.sell * netBid(fee, hit.action.bid), "down") : 0;
+    const heldCents = base.won ? ins.qty : 0;
+    return {
+      ...base,
+      contracts: ins.qty / 100,
+      paidCents: ins.price / 100,
+      stakeCents: centsOf(stakeCharged({ qty: ins.qty, price: ins.price }, fee), "up"),
+      back: ins.back ? { atCents: ins.back.atBid / 100, contracts: (ins.back.sold / 100).toFixed(2), returnsCents: centsOf(ins.back.sold * netBid(fee, ins.back.atBid), "down") } : null,
+      limit: ins.limit ? { percent: ins.limit.percent, atCents: ins.limit.atBid / 100, keepsCents: centsOf(ins.qty * netBid(fee, ins.limit.atBid), "down") } : null,
+      hit: hit ? { kind: hit.action.kind, atMs: hit.action.atMs, bidCents: hit.action.bid / 100, contracts: hit.action.sell / 100, minPriceCents: hit.action.minPrice / 100, cashCents: cash } : null,
+      heldCents,
+      withCents: hit ? cash + (base.won ? ins.qty - hit.action.sell : 0) : heldCents,
+    };
+  }
+
   /** The lock on a side of the board now, as the address asks for it; with nothing asked, the first side listed. */
   private lockView(url: URL): { choices: LockChoice[]; quote: LockQuote | null; selected: string; contracts: string; paid: string; at: string | null } {
     const latest = this.store.getLatest();
@@ -417,7 +735,7 @@ export class SportsCollector {
     const selected = url.searchParams.get("game") || choices[0]?.value || "";
     const contracts = url.searchParams.get("n") || "20";
     const paid = url.searchParams.get("paid") || "";
-    const quote = latest && selected ? lockNow(latest.games, { game: selected, contracts, paid }, this.feeTerms, nowMs) : null;
+    const quote = latest && selected ? lockNow(latest.games, { game: selected, contracts, paid }, this.feeTerms, nowMs, this.tape.report().all) : null;
     return { choices, quote, selected, contracts, paid, at: latest?.at ?? null };
   }
 
@@ -452,10 +770,10 @@ export class SportsCollector {
       const [event, side] = selected.slice(PAST_PREFIX.length).split("|");
       const game = this.tape.capsule(event);
       if (game && (side === "away" || side === "home")) {
-        quote = lockPast(game, { side, atMs: at ? Number(at) : undefined, contracts, paid }, this.feeTerms);
+        quote = lockPast(game, { side, atMs: at ? Number(at) : undefined, contracts, paid }, this.feeTerms, this.tape.report().all);
         moments = pastMoments(game, side, this.feeTerms);
       }
-    } else if (latest && selected) quote = lockNow(latest.games, { game: selected, contracts, paid }, this.feeTerms, nowMs);
+    } else if (latest && selected) quote = lockNow(latest.games, { game: selected, contracts, paid }, this.feeTerms, nowMs, this.tape.report().all);
     return { live, moments, quote, selected, contracts, paid };
   }
 }
@@ -485,6 +803,13 @@ export function sportsCollectorFromEnv(
     cryptocomFee: cryptocomFeeFromEnv(env),
     audienceKeys: Object.fromEntries(AUDIENCES.map((a) => [a.id, env[a.keyEnv]])),
     hostKeys: [env.BTC_CURVE_TOKEN, env.SPORTS_VENUES_TOKEN].flatMap((k) => (k ? [k] : [])),
+    standing: {
+      ...partnersFromEnv(env.SPORTS_STANDING_PARTNERS),
+      pollSec: Number(env.SPORTS_STANDING_POLL_SEC) > 0 ? Number(env.SPORTS_STANDING_POLL_SEC) : undefined,
+      fine: !/^(0|off|false|no)$/i.test((env.SPORTS_STANDING_FINE ?? "").trim()),
+      fineKeepDays: /^\d+$/.test((env.SPORTS_STANDING_FINE_KEEP_DAYS ?? "").trim()) ? Number(env.SPORTS_STANDING_FINE_KEEP_DAYS) : undefined,
+      ...(/^(0|off|false|no)$/i.test((env.SPORTS_STANDING_FEED ?? "").trim()) ? { source: null } : {}),
+    },
   });
 }
 
