@@ -523,7 +523,8 @@ Unset, or wrong in any entry, the partner API is off and `/healthz` says why und
 
 **The internal page** (`/lockin/engine`) shows the feed, what is being watched and every
 signal, sets a demonstration instruction on a game on the board, and runs a rule over any
-finished game on the record. The demonstration's partner is simulated: when a rule is met the
+finished game on the record or one of DraftKings' latest (see "A rule run over its finished
+games"). The demonstration's partner is simulated: when a rule is met the
 "fill" is the bid that was seen, up to its size, and nothing is sent anywhere. The games to
 pick from are the board's, and the board is read once a minute starting with Kalshi's list of
 games: in a minute where that read does not answer the board is empty, the page says so, and
@@ -590,8 +591,8 @@ symbol), assembles a game from its two contracts, and turns it into the same cap
 Crypto.com tape replay takes, so `tapeReplay.ts` is used unchanged. `dkexRecord.ts` holds the
 fee and the record's shape. `scripts/sportsDkexBuild.ts` downloads the files (some 200 MB a day,
 streamed; the kept rows are cached at a few MB a day), replays every finished game and writes
-`src/sportsVenues/dkexSeed/record.json` (about 160 KB: the tallies and a few told tickets, no
-trades). **The service only reads that record.** It downloads nothing and writes nothing for
+`src/sportsVenues/dkexSeed/record.json` (about 390 KB: the tallies, a few told tickets and the
+prices of the latest games, below). **The service only reads that record.** It downloads nothing and writes nothing for
 this page, so the page does not move until the record is rebuilt and deployed.
 
 **Updating it: a button.** The workflow "Update the DraftKings page"
@@ -658,6 +659,28 @@ that finish at $0 league by league, and "within five minutes" where the tape's p
 since the files' times are to the minute; section 7 counts orders and contracts on DKeX with a
 box for what DraftKings earns per contract; there is no depth line. It holds back the same
 things as the Prospect page.
+
+**A rule run over its finished games.** The record also keeps games with their prices, so
+that the standing engine's rule can be run over one (`runs` in the record; `dkexRunOf`,
+`dkexRunSide` in `dkexRecord.ts`): the latest 6 finished games of each league that started within
+14 days of the latest game of all and have at least 20 prices in play on each side, so a
+league out of season drops off the list. A price is a trade read as a sale from the start on, a cent under, 5¢ to 95¢, in the
+file's order, with its minute from the start; a price repeated within its minute is kept once,
+which changes nothing a rule does (a test runs every ticket both ways). Beside them is the
+last price paid on each side before the start, which is what the ticket is bought at when no
+price is given. About 40 KB for 30 games. `standingRun.ts` is the run itself, the same sum for
+a game of our own record and one of DKeX's: a ticket bought before the start, stake back by
+signal and a loss limit set a millisecond before it, the first action the rule calls for, the
+fill at the price that was there, and how the ticket ended with and without it.
+
+It is shown twice. On the internal engine page the games are in section 2's list under
+"DraftKings, from its daily files" (`run=dk:<event>|away`), with the wait on offer and a note
+that nothing of DKeX's can be watched live. On the page made for DraftKings it is "Try it on
+one of DKeX's latest games" in section 6 (`g`, `gn`, `gp`, `gb`, `gl` in the address): no
+wait, and told in that page's words, by what the holder had. A record written before games
+were kept has no `runs` and is still read; both pages then show nothing of this. The update
+button needs no change: the games are in the one file it commits, and they move forward with
+every day read.
 
 ## Storage and ops
 

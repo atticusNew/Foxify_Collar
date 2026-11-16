@@ -802,7 +802,7 @@ test("the service: a partner's calls under its key in a header, the fine record 
   assert.match(page, /Close at the loss limit/);
   assert.match(page, /\$25\.00 after the fee/);
   // a rule run over a finished game: by default the ticket the reader's page tells, A1, 100 at 50¢. Stake back at the 68¢ bid
-  assert.match(page, /<h2>2 · Run one over a finished game<\/h2>/);
+  assert.match(page, /<h2 id="run">2 · Run one over a finished game<\/h2>/);
   const run = (await call(collector, "GET", `/lockin/engine?k=${INTERNAL}&run=${EVENT}%7Caway&n=100&paid=50&limit=50&back=1&hold=0`)).body;
   assert.match(run, /68¢/);
   assert.match(run, /78\.79/);

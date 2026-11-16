@@ -328,7 +328,7 @@ limit at a third, a half and two thirds of the stake, by what was paid for a con
 it this way: a long shot falls to any level most of the time and seldom comes back; a
 favourite falls less often and comes back more often. On DraftKings' files, at half: tickets
 bought at 5¢ to 19¢ fell that far 88% of the time and 8% of those went on to win; at 60¢ to
-79¢, 51% and 32%. No level is best in money at any price. A lower one closes fewer tickets
+79¢, 50% and 32%. No level is best in money at any price. A lower one closes fewer tickets
 that would have won and leaves less on each it closes. So the level is the customer's choice,
 half unless they pick another, and the card shows the two rates for their own ticket's band
 once 50 games back them. Tickets of one game share its result, so it is games a rate rests
@@ -369,12 +369,25 @@ looked for a best moment in a game and the record does not show one.
 
 **The engine and DraftKings.** It is the same engine: the rule, the levels and the message do
 not depend on the exchange. What is different is the price. DraftKings publishes daily files
-and no live book, so the engine has nothing of theirs to watch and its page runs on
-Crypto.com's games only. DraftKings is also the exchange and the broker in one, so it would
-not need us to watch at all: it can rest the stake-back order and hold the limit as a stop of
-its own, and take the levels and the record from us. What exists for DraftKings today is its
-page: the record by the price paid on 4.8 million retail tickets, and the card worked out at
-any price typed in.
+and no live book, so the engine has nothing of theirs to watch live. What it can do is run
+over their finished games, and that is built. The record keeps the latest six games of each
+league from the last two weeks with their prices (each one a trade, to the minute, counted a
+cent under), and a ticket bought before the start is run over one with stake back, a loss
+limit, or both.
+It is shown in two places:
+
+- **On the engine's page** (internal, section 2). DraftKings' games are in the same list as
+  our own, under "DraftKings, from its daily files", and "Run the latest one" opens the latest
+  game on the team that lost it. This is the one to show on your own screen.
+- **On the page made for DraftKings** (section 6, "Try it on one of DKeX's latest games"). The
+  same run in that page's words: what was set, the minute it acted, and how the night ended
+  with and without it. It says nothing of how it is done, like the rest of that page.
+
+The games move forward each time the DraftKings page is updated with its button. DraftKings is
+also the exchange and the broker in one, so it would not need us to watch at all: it can rest
+the stake-back order and hold the limit as a stop of its own, and take the levels and the
+record from us. The rest of what exists for DraftKings is its page: the record by the price
+paid on 4.9 million retail tickets, and the card worked out at any price typed in.
 
 **If asked about speed.** Today the engine reads the exchange's public book every 3 seconds.
 That is enough to demonstrate and enough for a shadow step. With customers' money it should
@@ -398,16 +411,16 @@ exchange (DKeX), from the files it publishes every day. Mechanics are in
 `docs/sports-venues-report.md` under "DraftKings' exchange, from its daily files".
 
 **What it is built on.** Every trade on a team to win a game in DKeX's files, which start in
-June: 4,563 finished games across 11 leagues, 4.8 million retail tickets. That is a much bigger
+June: 4,640 finished games across 11 leagues, 4.9 million retail tickets. That is a much bigger
 sample than Prospect's page has, and it includes a full run of NFL, college football and MLB.
 
-**The numbers to know (through 14 November 2026).**
+**The numbers to know (through 15 November 2026).**
 
 - 54% of retail tickets finished at $0.
 - 56% of those were ahead at some point in the game.
 - 54% of all retail tickets could have taken their whole stake back in play.
-- 904,862 of those then lost. They paid $23.6 million and got $0. With the lock, $23.6 million back.
-- If 10 in 100 lock: 259,402 more orders and 12.9 million more contracts on DKeX.
+- 924,430 of those then lost. They paid $24.2 million and got $0. With the lock, $24.2 million back.
+- If 10 in 100 lock: 265,819 more orders and 13.2 million more contracts on DKeX.
 
 **The next version, on DraftKings' files (section 6 of the page).**
 
@@ -415,13 +428,13 @@ sample than Prospect's page has, and it includes a full run of NFL, college foot
   finished at $0. A loss limit there leaves them 45¢ on each dollar paid.
 - Retail tickets that finish at $0: 54% today, 35% with stake back, 1% with stake back and the
   loss limit together. The page has the same three figures league by league.
-- The cost: 713,364 tickets the limit closed went on to win.
+- The cost: 723,369 tickets the limit closed went on to win.
 - The chance to take the stake back closed again within five minutes 49% of the time (the
   files' times are to the minute, so five minutes is as fine as they go).
 - 12% of retail tickets were bought where stake back can never happen.
 - For the exchange, the volume line: with stake back alone, 54% of retail tickets place a
-  second order and 129 million contracts trade; with stake back and the limit, 90% do and 265
-  million trade, against 320 million bought. That is every customer using it. Nobody knows how
+  second order and 132 million contracts trade; with stake back and the limit, 89% do and 272
+  million trade, against 329 million bought. That is every customer using it. Nobody knows how
   many will, which is what the calculator's box is for.
 
 **Three things that are different from Prospect's page, and why.**
