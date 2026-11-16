@@ -20,13 +20,15 @@
 
 import type { FeeTerms } from "./analytics";
 import { DKEX_SALE_UNDER } from "./dkex";
-import { DKEX_FEE_WORDS, dkexLeague, type DkexRecord } from "./dkexRecord";
+import { DKEX_FEE_WORDS, DKEX_RUNS_KEPT, DKEX_RUN_LEAGUES, dkexLeague, dkexRunSide, dkexRunsListed, type DkexGameRun, type DkexRecord } from "./dkexRecord";
 import { centsOf, lockTerms, netBid, stakeBackSold } from "./lockMath";
 import { lockAtPrice, type LockOption, type LockQuote } from "./lockNow";
 import { GUIDE_SCRIPT, PAGE_STYLE, brokerBase, limitStoryHtml, nextFigures, paidTableHtml, readerOption, readerPlanHtml, type BrokerBase } from "./prospectHtml";
 import { LOCK_STYLE, SMALL_USD, contracts, dollars, esc, et, mean, momentWords, num, pct, usd } from "./replayHtml";
 import { SPORTS_PAGE_STYLE } from "./reportHtml";
-import { LOCK_MAX_BID, LOCK_MIN_BID, backStories, limitStories, lockTallyOf, openTallyOf, type LockTally, type OptionId, type ReplayCounts, type StoryRow } from "./tapeReplay";
+import { recordWords } from "./standingHtml";
+import { runTicket, type EngineRun } from "./standingRun";
+import { LIMIT_LEVELS, LOCK_MAX_BID, LOCK_MIN_BID, backStories, limitStories, lockTallyOf, openTallyOf, type LockTally, type OptionId, type ReplayCounts, type StoryRow } from "./tapeReplay";
 
 export interface DraftKingsInput {
   audience: { name: string; short: string; base: string };
@@ -35,6 +37,20 @@ export interface DraftKingsInput {
   record: DkexRecord | null;
   /** the ticket on the card, as the address gives it; "" for what was not given */
   ask: { contracts: string; paid: string; price: string };
+  /** the ticket set once on a finished game, as the address gives it; "" for what was not given */
+  set?: SetAsk;
+}
+
+/** A ticket bought before the start of one of the record's games, and what is set on it. */
+export interface SetAsk {
+  /** "<event>|away" or "<event>|home" */
+  game: string;
+  contracts: string;
+  paid: string;
+  /** "0" for not set */
+  back: string;
+  /** the level, percent of what was paid; "0" for not set */
+  limit: string;
 }
 
 /** The locks of the calculator: one a ticket can take, so they are alternatives. */
@@ -139,6 +155,75 @@ export function ticketLockHtml(q: LockQuote): string {
   return `${head}${none}<div class="opts">${q.options.map(card).join("")}</div>${q.options.length ? `<p class="dim">Cash figures are after the fee, ${esc(DKEX_FEE_WORDS)}.</p>` : ""}${back}${readerPlanHtml(q)}`;
 }
 
+const LEVEL_NAME: Record<number, string> = { 33: "a third of what was paid", 50: "half of what was paid", 67: "two thirds of what was paid" };
+export const SET_DEFAULTS = { contracts: "100", limit: "50" };
+
+/**
+ * The ticket a reader sets on a finished game, filled in: with no game named, the first game
+ * listed and the team that lost it; with no price, the last one paid before the start.
+ */
+export function setAskOf(runs: readonly DkexGameRun[], given: SetAsk | undefined): { game: DkexGameRun; side: "away" | "home"; ask: SetAsk } | null {
+  const listed = dkexRunsListed(runs, DKEX_RUN_LEAGUES);
+  if (!listed.length) return null;
+  const [event, named] = (given?.game ?? "").split("|");
+  const game = listed.find((g) => g.event === event) ?? listed[0];
+  const side = game.event === event && (named === "away" || named === "home") ? named : game.winner === "away" ? "home" : "away";
+  return {
+    game,
+    side,
+    ask: { game: `${game.event}|${side}`, contracts: given?.contracts || SET_DEFAULTS.contracts, paid: given?.paid || "", back: given?.back === "0" ? "0" : "1", limit: given?.limit && [0, ...LIMIT_LEVELS].includes(Number(given.limit)) ? given.limit : SET_DEFAULTS.limit },
+  };
+}
+
+/** What was set on the ticket and what became of it, told by what its holder had. A price is a trade, counted a cent lower. */
+export function setRunHtml(r: EngineRun, asked: { back: boolean; limit: number }, league: string): string {
+  const head = `<h3>${esc(r.team)} to win</h3>
+<p class="dim">${esc(league)} · ${esc(r.label)} · started ${et(r.startMs)}</p>`;
+  if (r.error || !(r.contracts > 0)) {
+    const at = `a ticket bought at ${num(r.paidCents, 2)}¢`;
+    const noBack = "the stake cannot come back with part of the position left riding";
+    const noLimit = "the limit's price would be under 5¢";
+    const why = !(r.paidCents > 0)
+      ? "No ticket on this team was bought before the start, so there is no price to begin from. Put in what was paid per contract."
+      : !(r.paidCents < 100) || !(Number.isFinite(r.paidCents))
+        ? "Put in what was paid per contract, between 1¢ and 99¢."
+        : !asked.back && !asked.limit
+          ? "Nothing is set. Choose stake back, a loss limit, or both."
+          : asked.back && asked.limit
+            ? `Neither can be set on ${at}: ${noBack}, and ${noLimit}.`
+            : asked.back
+              ? `Stake back is out of reach on ${at}: ${noBack}. A loss limit can still be set on it.`
+              : `A loss limit at this level cannot be set on ${at}: ${noLimit}.`;
+    return `<div class="opt">${head}<p class="lead">${why}</p></div>`;
+  }
+  const riding = (n: number): string => `${num(n, 2)} contract${n === 1 ? "" : "s"}`;
+  const set = [
+    r.back ? `<b>Stake back:</b> when the price reaches ${num(r.back.atCents, 2)}¢, ${dollars(r.back.returnsCents)} comes back in cash and ${riding(r.contracts - Number(r.back.contracts))} keep riding.` : asked.back ? "<b>Stake back:</b> out of reach on this ticket at the price paid." : "",
+    r.limit
+      ? `<b>Loss limit:</b> at ${LEVEL_NAME[r.limit.percent] ?? `${r.limit.percent} in 100 of what was paid`}. When the price falls to ${num(r.limit.atCents, 2)}¢, the ticket is closed for about ${dollars(r.limit.keepsCents)} and does not ride to $0.00.${r.record ? ` ${recordWords(r.record)}` : ""}`
+      : asked.limit
+        ? "<b>Loss limit:</b> not set at this level, where the price would be under 5¢."
+        : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const trade = r.hit ? `the contract trades at ${num(r.hit.bidCents + DKEX_SALE_UNDER / 100, 2)}¢, counted a cent lower at ${num(r.hit.bidCents, 2)}¢.` : "";
+  const did = !r.hit
+    ? "No price of the game met what was set. The ticket rode to the end as it was."
+    : r.hit.kind === "close"
+      ? `<b>${momentWords(r.hit.atMs, r.startMs)}</b> ${trade} The loss limit closes the ticket there: <b>${dollars(r.hit.cashCents)}</b> back in cash.`
+      : `<b>${momentWords(r.hit.atMs, r.startMs)}</b> ${trade} The stake comes back there: <b>${dollars(r.hit.cashCents)}</b> in cash, and ${riding(r.contracts - r.hit.contracts)} keep riding.`;
+  const lost = !r.won;
+  const end = `<p class="then"><b>${esc(r.team)} ${lost ? "lost" : "won"}.</b> Held to the end with nothing set: <b${lost ? ' class="bad"' : ""}>${dollars(r.heldCents)}</b>. With what was set: <b${lost && r.withCents > 0 ? ' class="ok"' : ""}>${dollars(r.withCents)}</b>.${
+    r.hit && !lost ? ` It cost ${dollars(r.heldCents - r.withCents)} of the win.` : ""
+  }</p>`;
+  return `<div class="opt">${head}
+<p>Bought before the start: ${num(r.contracts, 2)} contracts at ${num(r.paidCents, 2)}¢. That is <b>${dollars(r.stakeCents)}</b> with the fee.</p>
+<p>${set}</p>
+<p>${did}</p>
+${end}</div>`;
+}
+
 /** The calculator's sum in the browser: exchangeRows, per league. Boxes are `d-<name>`, cells `r-<name>` (see GUIDE_SCRIPT). */
 export const EXCHANGE_SCRIPT = `(function(){var el=document.getElementById('dk-calc');if(!el)return;
 var base=JSON.parse(el.getAttribute('data-base'));
@@ -150,7 +235,7 @@ put('orders-g',b.orders*f/g);put('contracts-g',b.contracts*f/g);put('fees-g',b.c
 document.getElementById('r-games').textContent=l.games.toLocaleString('en-US')};
 ['d-league','d-option','d-adoption','d-fee'].forEach(function(id){var e=document.getElementById(id);e.oninput=run;e.onchange=run})})();`;
 
-const DK_STYLE = `.strip.facts{grid-template-columns:1.2fr 1fr 1.2fr}.calc.four{grid-template-columns:1fr 1.2fr 1fr 1fr}`;
+const DK_STYLE = `.opts.one{grid-template-columns:minmax(0,1fr)}h4{font-size:15px;margin:18px 0 6px}.strip.facts{grid-template-columns:1.2fr 1fr 1.2fr}.calc.four{grid-template-columns:1fr 1.2fr 1fr 1fr}`;
 
 export function renderDraftKingsHtml(input: DraftKingsInput): string {
   const who = esc(input.audience.short);
@@ -199,6 +284,37 @@ export function renderDraftKingsHtml(input: DraftKingsInput): string {
 <label>Paid per contract, cents<input name="paid" type="number" min="1" max="99" step="0.01" value="${esc(ask.paid)}"></label>
 <label>Price now, cents<input name="price" type="number" min="1" max="99" step="0.01" value="${esc(ask.price)}"></label>
 <button type="submit">Show the lock</button></form>`;
+
+  // set once, on one of the latest games: the ticket the address names, else the first game listed and the team that lost it
+  const picked = setAskOf(rec.runs ?? [], input.set);
+  const setOnce = picked
+    ? (() => {
+        const { game, side, ask: a } = picked;
+        const run = runTicket(dkexRunSide(game, side), { n: a.contracts, paid: a.paid, limit: a.limit, back: a.back !== "0", hold: "0" }, fee, t);
+        const listed = dkexRunsListed(rec.runs ?? [], DKEX_RUN_LEAGUES);
+        const groups = [...new Set(listed.map((g) => g.league))]
+          .map(
+            (l) =>
+              `<optgroup label="${esc(dkexLeague(l))}">${listed
+                .filter((g) => g.league === l)
+                .flatMap((g) => (["away", "home"] as const).map((sd) => `<option value="${esc(`${g.event}|${sd}`)}"${g.event === game.event && sd === side ? " selected" : ""}>${esc(g.names[sd])} to win · ${esc(g.names.away)} v ${esc(g.names.home)} · ${et(g.startMs)}</option>`))
+                .join("")}</optgroup>`,
+          )
+          .join("");
+        const carried = (["n", "paid", "price"] as const).map((k, i) => { const v = [input.ask.contracts, input.ask.paid, input.ask.price][i]; return v ? `<input type="hidden" name="${k}" value="${esc(v)}">` : ""; }).join("");
+        return `<h4 id="set">Try it on one of DKeX's latest games</h4>
+<p>A ticket bought before the start, with stake back and a loss limit set at that moment and never looked at again. What follows is what each would have done on the prices that game really traded at. It opens on the latest game listed, on the team that lost it, at the last price paid before the start.</p>
+<form method="get" action="${esc(input.audience.base)}#set" class="ask"><input type="hidden" name="k" value="${esc(input.key)}">${carried}
+<label>Game and team<select name="g">${groups}</select></label>
+<label>Contracts<input name="gn" type="number" min="0.01" step="0.01" value="${esc(a.contracts)}"></label>
+<label>Paid per contract, cents<input name="gp" type="number" min="1" max="99" step="0.01" value="${esc(a.paid)}" placeholder="${run.paidCents > 0 && !a.paid ? num(run.paidCents, 2) : "the last before the start"}"></label>
+<label>Stake back<select name="gb"><option value="1"${a.back !== "0" ? " selected" : ""}>set</option><option value="0"${a.back === "0" ? " selected" : ""}>not set</option></select></label>
+<label>Loss limit<select name="gl"><option value="0"${a.limit === "0" ? " selected" : ""}>not set</option>${LIMIT_LEVELS.map((l) => `<option value="${l}"${String(l) === a.limit ? " selected" : ""}>${esc(LEVEL_NAME[l] ?? String(l))}</option>`).join("")}</select></label>
+<button type="submit">Show what happens</button></form>
+<div class="opts one">${setRunHtml(run, { back: a.back !== "0", limit: Number(a.limit) }, dkexLeague(game.league))}</div>
+<p class="dim">${num(listed.length)} games are listed: the latest ${DKEX_RUNS_KEPT} of each league now playing that traded enough in play to follow. Each price is a trade in DKeX's file, to the minute, counted a cent lower. A limit is taken at the first price at or under its level, which can be under it.</p>`;
+      })()
+    : "";
 
   // the calculator: every figure on it is a count of the replay, scaled
   const baseOf = (c: ReplayCounts & { games: number }) => ({ games: c.games, ...Object.fromEntries(EXCHANGE_OPTIONS.map((o) => [o.key, optionBase(c, o.id)])) });
@@ -313,6 +429,7 @@ ${limitTold ? `<div class="opts">${limitTold}</div>` : ""}
 ${paidTableHtml(t)}
 <h3>Set once, not watched for</h3>
 <p>The chance to take the stake back came ${mean(back.minutesSum, back.n)} minutes after the start on average. <span class="hl">${pct(back.heldUnder5, back.n)} of the time it closed again within five minutes, and for ${pct(back.gone20, back.n)} of tickets it had gone for good twenty minutes after it came.</span> A customer who chooses "take my stake back when it is there" at the moment they buy does not have to be looking when it comes.</p>
+${setOnce}
 <h3>Choices that fit the ticket</h3>
 <p>${pct(nx.retail.noBack, nx.retail.n)} of retail tickets were bought at a price from which the whole stake can never come back with part of the position left riding. Stake back is not a real choice for them, and a fixed menu shows it anyway. The next version works the choices out for each ticket at its price and names them by what comes back: half the stake, the stake, the stake and a half, or all of it. The card in section 3 already does.</p>
 <p>The first chance is not always the best one. ${pct(nx.back60.n, back.n)} of the tickets that could take their stake back could also have done it with two fifths or more of the position left riding, then or later. ${pct(nx.plus.n, nx.plus.eligible)} of retail tickets could have taken back the stake and half as much again and still had a fifth or more of the position riding. Which choice to show first, by league and by the point of the game, is what this record is kept for. It grows with every day's files.</p>

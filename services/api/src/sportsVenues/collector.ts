@@ -23,15 +23,15 @@ import { caseFrom } from "./brief";
 import { renderBriefHtml } from "./briefHtml";
 import { PAST_PREFIX, bookCountOf, renderProspectHtml, type ProspectLock } from "./prospectHtml";
 import { renderDraftKingsHtml } from "./draftkingsHtml";
-import { loadDkexRecord, type DkexRecord } from "./dkexRecord";
+import { DKEX_RUN_LEAGUES, dkexLeague, dkexRunSide, dkexRunsListed, loadDkexRecord, type DkexRecord } from "./dkexRecord";
 import { et, renderLockHtml, renderReplayHtml } from "./replayHtml";
 import { TapeRecord } from "./tape";
-import { LIMIT_LEVELS, backStories, limitFactsOf, lockPoints } from "./tapeReplay";
+import { LIMIT_LEVELS, backStories, lockPoints } from "./tapeReplay";
 import { FineRecord, PolledBooks, type BookTick, type PriceSource } from "./bookWatch";
 import { DEMO_PARTNER, StandingEngine, limitsView, partnersFromEnv, type PartnerConfig } from "./standingEngine";
-import { INSTRUCTION_LIFE_MS, newInstruction, runOnPoints, type InstructionAsk } from "./standing";
-import { recordWords, renderEngineHtml, type EngineRun } from "./standingHtml";
-import { centsOf, netBid, stakeCharged } from "./lockMath";
+import type { InstructionAsk } from "./standing";
+import { recordWords, renderEngineHtml } from "./standingHtml";
+import { runTicket, type EngineRun, type RunAsk } from "./standingRun";
 import { SnapshotStore } from "./store";
 import { SIDES, VENUES, type Game, type Side, type Snapshot, type VenueListing } from "./types";
 
@@ -77,6 +77,8 @@ export const STANDING_POLL_SEC = 3;
 /** a game's bids are kept from its scheduled start for this long */
 export const FINE_AFTER_START_MS = 5 * 3_600_000;
 const BODY_MAX = 16 * 1024;
+/** how a finished game of DraftKings' is named in the engine page's list, apart from our own record's */
+const DK_RUN_PREFIX = "dk:";
 
 interface ContractInfo {
   event: string;
@@ -544,7 +546,7 @@ export class SportsCollector {
     }
     if (state.kind === "exchange") {
       const given = (name: string) => url.searchParams.get(name) || "";
-      send(200, "text/html", renderDraftKingsHtml({ audience: { name: state.name, short: state.short, base: state.base }, key: state.key, record: this.dkex, ask: { contracts: given("n"), paid: given("paid"), price: given("price") } }));
+      send(200, "text/html", renderDraftKingsHtml({ audience: { name: state.name, short: state.short, base: state.base }, key: state.key, record: this.dkex, ask: { contracts: given("n"), paid: given("paid"), price: given("price") }, set: { game: given("g"), contracts: given("gn"), paid: given("gp"), back: given("gb"), limit: given("gl") } }));
       return true;
     }
     send(
@@ -681,6 +683,7 @@ export class SportsCollector {
       liveN: ask("run") ? "100" : ask("n") || "100",
       livePaid: ask("run") ? "" : ask("paid"),
     };
+    const dkGames = dkexRunsListed(this.dkex?.runs ?? [], DKEX_RUN_LEAGUES);
     return {
       ...given,
       feeWords: this.feeWords,
@@ -696,50 +699,38 @@ export class SportsCollector {
       live: latest ? lockChoices(latest.games, Date.now()) : [],
       boardNotRead: !!latest && latest.games.length === 0 && latest.health.kalshi?.ok === false,
       finished,
+      finishedDk: dkGames.flatMap((g) =>
+        (["away", "home"] as const).map((s) => ({ value: `${DK_RUN_PREFIX}${g.event}|${s}`, label: `${et(g.startMs)} · ${dkexLeague(g.league)} · ${g.names.away} v ${g.names.home} · ${g.names[s]} to win` })),
+      ),
+      dkThrough: this.dkex?.lastDay,
+      dkFirst: dkGames[0] ? `${DK_RUN_PREFIX}${dkGames[0].event}|${dkGames[0].winner === "away" ? "home" : "away"}` : undefined,
       run: filled.run && (ask("run") || story) ? this.engineRun(filled) : null,
+      runDk: filled.run.startsWith(DK_RUN_PREFIX),
       ask: filled,
       message: ask("msg") || undefined,
     };
   }
 
-  /** An instruction over the bids of a finished game, the ticket bought before the start. */
-  private engineRun(ask: { run: string; n: string; paid: string; limit: string; back: boolean; hold: string }): EngineRun | null {
+  /** An instruction over the bids of a finished game, the ticket bought before the start. A game of DraftKings' is named "dk:<event>|<side>". */
+  private engineRun(ask: RunAsk & { run: string }): EngineRun | null {
     const [event, side] = ask.run.split("|");
+    if (side !== "away" && side !== "home") return null;
+    if (event.startsWith(DK_RUN_PREFIX)) {
+      const game = this.dkex?.runs?.find((g) => g.event === event.slice(DK_RUN_PREFIX.length));
+      return game && this.dkex ? runTicket(dkexRunSide(game, side), ask, this.dkex.fee, this.dkex.report.all) : null;
+    }
     const game = this.tape.capsule(event);
-    if (!game || (side !== "away" && side !== "home")) return null;
+    if (!game) return null;
     const fee = this.feeTerms;
     const { points } = lockPoints(game.book[side], game.trades[side], fee);
     const before = game.trades[side].filter((t) => t.buy && t.t < game.startMs);
-    const paidCents = Number(ask.paid) > 0 ? Number(ask.paid) : (before[before.length - 1]?.price ?? 0) / 100;
-    const holdSec = Math.min(600, Math.max(0, Math.round(Number(ask.hold) || 0)));
-    const base = { label: `${game.awayName} at ${game.homeName}`, team: side === "away" ? game.awayName : game.homeName, startMs: game.startMs, contracts: 0, paidCents, stakeCents: 0, back: null, limit: null, holdSec, hit: null, won: game.winner === side, winnerName: game.winner === "away" ? game.awayName : game.winner === "home" ? game.homeName : null, heldCents: 0, withCents: 0, points: points.t.length };
-    const made = newInstruction(
-      { ticket: "run", contract: "RUN", contracts: ask.n, paidCents, stakeBack: ask.back ? "signal" : false, lossLimit: Number(ask.limit) || false },
-      { id: "run", partner: DEMO_PARTNER, nowMs: game.startMs - 1, fee, startMs: game.startMs, holdMs: holdSec * 1000 },
+    const name = (s: typeof game.winner): string | null => (s === "away" ? game.awayName : s === "home" ? game.homeName : null);
+    return runTicket(
+      { label: `${game.awayName} at ${game.homeName}`, team: name(side) as string, startMs: game.startMs, won: game.winner === side, winnerName: name(game.winner), points, paidCents: (before[before.length - 1]?.price ?? 0) / 100 },
+      ask,
+      fee,
+      this.tape.report().all,
     );
-    if ("error" in made) return { ...base, error: made.error };
-    const ins = { ...made.instruction, untilMs: game.startMs + INSTRUCTION_LIFE_MS };
-    const hit = runOnPoints(ins, points, fee);
-    const cashOf = (h: NonNullable<typeof hit>): number => centsOf(h.action.sell * netBid(fee, h.action.bid), "down");
-    const cash = hit ? cashOf(hit) : 0;
-    const heldCents = base.won ? ins.qty : 0;
-    const endOf = (h: NonNullable<typeof hit>): number => cashOf(h) + (base.won ? ins.qty - h.action.sell : 0);
-    // with a wait asked for, the same ticket with none beside it: that is the whole of what a wait is
-    const quick = holdSec > 0 && ins.limit ? runOnPoints({ ...ins, holdMs: 0 }, points, fee) : null;
-    const facts = ins.limit ? limitFactsOf(this.tape.report().all, ins.price, ins.limit.percent) : null;
-    return {
-      ...base,
-      record: facts ? { fell: Math.round((facts.reached / facts.tickets) * 100), won: Math.round((facts.won / facts.tickets) * 100), games: facts.games } : null,
-      noWait: quick && quick.action.kind === "close" && quick.action.atMs !== hit?.action.atMs ? { atMs: quick.action.atMs, bidCents: quick.action.bid / 100, cashCents: cashOf(quick), withCents: endOf(quick) } : null,
-      contracts: ins.qty / 100,
-      paidCents: ins.price / 100,
-      stakeCents: centsOf(stakeCharged({ qty: ins.qty, price: ins.price }, fee), "up"),
-      back: ins.back ? { atCents: ins.back.atBid / 100, contracts: (ins.back.sold / 100).toFixed(2), returnsCents: centsOf(ins.back.sold * netBid(fee, ins.back.atBid), "down") } : null,
-      limit: ins.limit ? { percent: ins.limit.percent, atCents: ins.limit.atBid / 100, keepsCents: centsOf(ins.qty * netBid(fee, ins.limit.atBid), "down") } : null,
-      hit: hit ? { kind: hit.action.kind, atMs: hit.action.atMs, bidCents: hit.action.bid / 100, contracts: hit.action.sell / 100, minPriceCents: hit.action.minPrice / 100, cashCents: cash } : null,
-      heldCents,
-      withCents: hit ? endOf(hit) : heldCents,
-    };
   }
 
   /** The lock on a side of the board now, as the address asks for it; with nothing asked, the first side listed. */

@@ -7,35 +7,10 @@
 import type { LockChoice } from "./lockNow";
 import { LOCK_STYLE, dollars, esc, et, momentWords, num } from "./replayHtml";
 import { SPORTS_PAGE_STYLE } from "./reportHtml";
+import type { EngineRun } from "./standingRun";
 import { LIMIT_LEVELS } from "./tapeReplay";
 
-/** An instruction run over the bids of a finished game. */
-export interface EngineRun {
-  error?: string;
-  label: string;
-  team: string;
-  startMs: number;
-  contracts: number;
-  paidCents: number;
-  stakeCents: number;
-  /** what was set, in the plan's own figures */
-  back: { atCents: number; contracts: string; returnsCents: number } | null;
-  limit: { percent: number; atCents: number; keepsCents: number } | null;
-  holdSec: number;
-  /** tickets bought near this price, of 100: how many fell to the limit, and how many of those went on to win */
-  record?: { fell: number; won: number; games: number } | null;
-  /** with a wait asked for: what no wait would have done, when that is a close at another moment */
-  noWait?: { atMs: number; bidCents: number; cashCents: number; withCents: number } | null;
-  /** what the engine did, or null when the game ended with no rule met */
-  hit: { kind: "back" | "close"; atMs: number; bidCents: number; contracts: number; minPriceCents: number; cashCents: number } | null;
-  won: boolean;
-  winnerName: string | null;
-  /** how the ticket ended held to the end, and with the instruction */
-  heldCents: number;
-  withCents: number;
-  /** bids of this side the run went over */
-  points: number;
-}
+export type { EngineRun } from "./standingRun";
 
 export interface EngineView {
   base: string;
@@ -53,7 +28,14 @@ export interface EngineView {
   /** the last read of the board did not answer: the list is empty for that reason, not for want of games */
   boardNotRead?: boolean;
   finished: Array<{ value: string; label: string }>;
+  /** DraftKings' finished games, from its daily files; none when its record has none kept */
+  finishedDk?: Array<{ value: string; label: string }>;
+  /** the last day of DraftKings' files read, YYYY-MM-DD, and the game its list opens on */
+  dkThrough?: string;
+  dkFirst?: string;
   run: EngineRun | null;
+  /** the run is over one of DraftKings' games */
+  runDk?: boolean;
   ask: { game: string; n: string; paid: string; limit: string; back: boolean; hold: string; run: string; liveN: string; livePaid: string };
   message?: string;
 }
@@ -66,6 +48,7 @@ export const recordWords = (r: { fell: number; won: number; games: number }): st
   `Of 100 retail tickets bought near this price, ${r.fell} fell to this limit and ${r.won} of those went on to win (${num(r.games)} games).`;
 
 const STATE_WORDS: Record<string, string> = { armed: "watching", signalled: "signal out", done: "done", stopped: "stopped" };
+const dayWords = (ymd: string): string => new Date(`${ymd}T12:00:00Z`).toLocaleDateString("en-US", { timeZone: "UTC", month: "short", day: "numeric" });
 const cents = (v: unknown): string => (typeof v === "number" ? `${num(v, 2)}¢` : "–");
 const when = (iso: unknown): string => (typeof iso === "string" && iso ? et(Date.parse(iso)) : "–");
 
@@ -86,7 +69,7 @@ function signalRow(s: Record<string, unknown>, name: (c: string) => string): str
   }</small></td><td>${s.filled !== undefined ? `${esc(String(s.filled))} at ${cents(s.priceCents)}<small>${typeof s.cashCents === "number" ? `${dollars(s.cashCents)} after the fee` : ""}</small>` : "–"}</td><td class="hedge">${esc(String(s.note ?? ""))}</td></tr>`;
 }
 
-function runHtml(r: EngineRun): string {
+function runHtml(r: EngineRun, dk = false): string {
   if (r.error) return `<div class="note"><b>Not run.</b> ${esc(r.error)}</div>`;
   const set = [
     r.back ? `Stake back: sell ${esc(r.back.contracts)} from ${cents(r.back.atCents)}, ${dollars(r.back.returnsCents)} back.` : "",
@@ -101,11 +84,14 @@ function runHtml(r: EngineRun): string {
     ? `<p class="dim"><b>With no wait</b> the ticket closes ${momentWords(r.noWait.atMs, r.startMs)} at ${cents(r.noWait.bidCents)} for ${dollars(r.noWait.cashCents)}, and ends the night at ${dollars(r.noWait.withCents)}.</p>`
     : "";
   return `<div class="opt"><h3>${esc(r.team)} to win · ${esc(r.label)}</h3>
-<p class="dim">Bought before the start: ${num(r.contracts, 2)} contracts at ${cents(r.paidCents)}, ${dollars(r.stakeCents)} with the fee. ${num(r.points)} prices of this side on the record.</p>
+<p class="dim">Bought before the start: ${num(r.contracts, 2)} contracts at ${cents(r.paidCents)}, ${dollars(r.stakeCents)} with the fee. ${num(r.points)} prices of this side ${dk ? "in play in DraftKings' files, each a trade counted a cent under" : "on the record"}.</p>
 <p><b>Set.</b> ${set}</p>
 <p>${did}</p>${noWait}
-<p class="then">${esc(r.winnerName ?? "")} won. Held to the end with nothing set: <b>${dollars(r.heldCents)}</b>. With the instruction: <b>${dollars(r.withCents)}</b>.</p></div>`;
+<p class="then">${esc(r.winnerName ?? "")} won. Held to the end with nothing set: <b>${dollars(r.heldCents)}</b>. With the instruction: <b>${dollars(r.withCents)}</b>.</p></div>${dk ? DK_NOTE : ""}`;
 }
+
+/** What a run over DraftKings' games is, and is not. */
+const DK_NOTE = `<div class="note"><b>On DraftKings this runs on finished games only.</b> Its exchange publishes no price of the moment: the files come out a day late, with trades to the minute and no order book. So the engine has nothing of DraftKings' to watch from here, and a wait shorter than a minute cannot be shown. DraftKings is the exchange and the broker at once: it can rest the stake-back order and run the limit on its own book, and needs from us the levels and each ticket's record. Given its live price, the engine watches it as it watches any other.</div>`;
 
 const CONNECT = (base: string): string => `<details><summary>How a partner's system connects</summary>
 <p>One key per partner, sent as <code>authorization: Bearer &lt;key&gt;</code>. JSON in and out. Sizes in contracts, prices and money in cents. The engine never sends an order: it tells the partner when, and the partner sends it from the customer's own account.</p>
@@ -125,7 +111,9 @@ export function renderEngineHtml(v: EngineView): string {
   const fine = typeof v.fine === "string" ? null : v.fine;
   const stopForm = (id: string): string => `<form method="post" action="${esc(v.base)}/engine/stop${q}" style="margin:0"><input type="hidden" name="id" value="${esc(id)}"><button class="quiet">Stop</button></form>`;
   const liveOptions = v.live.map((c) => `<option value="${esc(c.value)}"${c.value === v.ask.game ? " selected" : ""}>${esc(c.label)} · ${num(c.bidCents, 2)}¢${c.inPlay ? " · in play" : ""}</option>`).join("");
-  const finishedOptions = v.finished.map((c) => `<option value="${esc(c.value)}"${c.value === v.ask.run ? " selected" : ""}>${esc(c.label)}</option>`).join("");
+  const optionsOf = (list: Array<{ value: string; label: string }>): string => list.map((c) => `<option value="${esc(c.value)}"${c.value === v.ask.run ? " selected" : ""}>${esc(c.label)}</option>`).join("");
+  const dk = v.finishedDk ?? [];
+  const finishedOptions = dk.length ? `${v.finished.length ? `<optgroup label="Our own record of Crypto.com's games">${optionsOf(v.finished)}</optgroup>` : ""}<optgroup label="DraftKings, from its daily files">${optionsOf(dk)}</optgroup>` : optionsOf(v.finished);
   const waits = [...new Set([...WAITS, Math.max(0, Math.round(Number(v.ask.hold) || 0))])].sort((a, b) => a - b);
   const waitSelect = `<select name="hold">${waits.map((s) => `<option value="${s}"${String(s) === String(Number(v.ask.hold) || 0) ? " selected" : ""}>${s === 0 ? "none: the moment the price is there" : waitWords(s)}</option>`).join("")}</select>`;
   const levels = (name: string, chosen: string): string =>
@@ -164,15 +152,20 @@ ${
     : `<p class="dim">None sent.</p>`
 }
 
-<h2>2 · Run one over a finished game</h2>
+<h2 id="run">2 · Run one over a finished game</h2>
 <p>The same rule over the prices of a game on the record, a ticket bought before the start. What the engine would have signalled and when, with the fill taken at the price that was really there.</p>
-<p class="dim"><b>The wait</b> is how long the price must stay at the limit before the ticket is closed. A price can touch a level for a moment and come back; a wait lets that pass, and closes lower when the price keeps falling. It is the platform's setting, one for all its customers, and never a question for the customer. With no wait this is exactly what the replay counts, and it is what we would start a pilot on. The record of a finished game has a price about once a minute, so a wait of seconds cannot be shown on one; the prices now kept every few seconds in play are what a shorter wait will be judged on.</p>
+<p class="dim"><b>The wait</b> is how long the price must stay at the limit before the ticket is closed. A price can touch a level for a moment and come back; a wait lets that pass, and closes lower when the price keeps falling. It is the platform's setting, one for all its customers, and never a question for the customer. With no wait this is exactly what the replay counts, and it is what we would start a pilot on. The record of a finished game has a price about once a minute, so a wait of seconds cannot be shown on one; the prices now kept every few seconds in play are what a shorter wait will be judged on.</p>${
+    dk.length
+      ? `
+<p class="dim"><b>DraftKings.</b> Its latest games are in the same list, read from the files its exchange publishes each day${v.dkThrough ? `, through ${esc(dayWords(v.dkThrough))}` : ""}. Those give trades to the minute and no order book, so each price is a trade read as a sale and counted a cent under, and the fee is DraftKings' own.${v.dkFirst ? ` <a href="${esc(v.base)}/engine${q}&amp;run=${encodeURIComponent(v.dkFirst)}#run">Run the latest one</a>.` : ""}</p>`
+      : ""
+  }
 ${
-  v.finished.length
-    ? `<form class="ask" method="get" action="${esc(v.base)}/engine"><input type="hidden" name="k" value="${esc(v.key)}"><label>Game and side<select name="run">${finishedOptions}</select></label><label>Contracts<input name="n" value="${esc(v.ask.n)}" inputmode="decimal" size="6"></label><label>Paid per contract, cents<input name="paid" value="${esc(v.ask.paid)}" inputmode="decimal" size="5"></label><label>Stake back<select name="back"><option value="1"${v.ask.back ? " selected" : ""}>set</option><option value="0"${v.ask.back ? "" : " selected"}>not set</option></select></label><label>Loss limit${levels("limit", v.ask.limit)}</label><label>Wait before closing${waitSelect}</label><button>Run it</button></form>`
+  v.finished.length || dk.length
+    ? `<form class="ask" method="get" action="${esc(v.base)}/engine#run"><input type="hidden" name="k" value="${esc(v.key)}"><label>Game and side<select name="run">${finishedOptions}</select></label><label>Contracts<input name="n" value="${esc(v.ask.n)}" inputmode="decimal" size="6"></label><label>Paid per contract, cents<input name="paid" value="${esc(v.ask.paid)}" inputmode="decimal" size="5"></label><label>Stake back<select name="back"><option value="1"${v.ask.back ? " selected" : ""}>set</option><option value="0"${v.ask.back ? "" : " selected"}>not set</option></select></label><label>Loss limit${levels("limit", v.ask.limit)}</label><label>Wait before closing${waitSelect}</label><button>Run it</button></form>`
     : `<p class="dim">No finished game on the record yet.</p>`
 }
-${v.run ? runHtml(v.run) : ""}
+${v.run ? runHtml(v.run, !!v.runDk) : ""}
 
 <h2>3 · For a partner</h2>
 ${CONNECT("/standing/v1")}
