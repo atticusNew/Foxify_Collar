@@ -12,7 +12,7 @@ import type { FeeTerms } from "./analytics";
 import { CASES, MIN_GAMES, caseOf, perThousand, seasonOf, baseOf, type BriefBase, type CaseInput, type CaseResult } from "./brief";
 import { MICRO_PER_CENT, centsOf, lockTerms, netBid, stakeBackSold } from "./lockMath";
 import { PAGE_STYLE, nextFigures, type BookCount } from "./prospectHtml";
-import { SMALL_USD, dollars, esc, et, league, mean, num, pct, usd, type RecordingRow } from "./replayHtml";
+import { SMALL_USD, dollars, esc, et, league, mean, num, paidLimitTable, pct, usd, type RecordingRow } from "./replayHtml";
 import { SPORTS_PAGE_STYLE } from "./reportHtml";
 import { SLIP_PERCENT, backStories, lockTallyOf, openTallyOf, type LockTally, type ReplayReport } from "./tapeReplay";
 
@@ -228,22 +228,27 @@ ${nextRow(`Stake back on the way down (${SLIP_PERCENT}% slip)`, slip, "Ours. Wai
   const nextWords = `<ul class="say">
 <li><b>The line.</b> "The button is the first version. On the same tickets we have measured the next three things it should do, and nobody else has."</li>
 <li><b>One: a loss limit.</b> ${pct(retail.lost - back.lost, retail.lost)} of the retail tickets that finish at $0 never could take the stake back, so the button never reaches them. A limit set at the moment of buying does. ${pct(nx.limit.n, nx.limit.eligible)} of retail tickets fall to half of what was paid at some point in play.</li>
+<li><b>The limit is not the same ticket at every price.</b> The table under this list has it by the price paid. A long shot falls to half most of the time and seldom comes back. A favourite falls less often and comes back more often. We looked for a level that is best in money for each price and there is none: a lower level closes fewer tickets that would have won, and leaves less on each one it closes. So the level is the customer's, half unless they pick a third or two thirds, and the card shows their own ticket's record beside it. Which level customers keep is one of the things a pilot measures.</li>
 <li><b>Two: set once, in advance.</b> The chance to take the stake back closes again within two minutes ${pct(back.heldUnder2, back.n)} of the time, and for ${pct(back.gone20, back.n)} of tickets it is gone for good twenty minutes after it comes. A customer who is not looking misses it. A lock chosen when they buy does not.</li>
 <li><b>Three: choices that fit the ticket.</b> ${pct(nx.retail.noBack, nx.retail.n)} of retail tickets are bought at a price from which stake back can never happen. A fixed menu shows it to them anyway. Ours names each choice by what comes back and shows only the ones that are real for that ticket.</li>
 <li><b>Four: it learns.</b> Every night adds games. Which choice to show first, by league and by the point of the game, is read off the record and not guessed. This is the part that is hard to copy: it needs the record.</li>
 <li><b>Together:</b> retail tickets that finish at $0 go from ${pct(nx.zeroHold, nx.retail.n)} to ${pct(nx.zeroBack, nx.retail.n)} with stake back and to ${pct(nx.zeroBoth, nx.retail.n)} with stake back and the limit. Say the three figures in that order.</li>
 </ul>
+<h3>The loss limit by the price paid</h3>
+<p>Retail tickets, three levels. "Closed before stake back could come" is the share of the tickets the limit closes that had not yet had a chance at stake back.</p>
+${paidLimitTable(t)}
 <h3>What each one is on the exchange</h3>
 <ul class="say">
 <li><b>A stake back set in advance is an ordinary resting order</b> at a price, placed when the customer buys. It sits in the exchange's book, adds depth to it, and is filled when the price gets there. Nothing has to watch for it.</li>
-<li><b>A loss limit is a stop.</b> Something has to send the order when the price falls: the exchange's own stop order if it has one, or the platform watching the price. Ask which they have (section 11). It is the customer's instruction and the customer's order either way.</li>
+<li><b>A loss limit is a stop, and our engine is what watches it.</b> When the price falls to the level, the engine sends the platform one signed message: sell this many now, at no less than this price, and cancel the resting order first. The platform sends the customer's order the way it sends every order and answers with what filled. We hold no account and send no order. An exchange with a stop order of its own can hold the level itself and needs only the levels from us. Ask which they have (section 11).</li>
+<li><b>For the customer it is one choice at the moment of buying,</b> and nothing after that: no alert to answer, nothing to watch. They can change it or cancel it at any time before it is met.</li>
 <li><b>For an exchange, say volume.</b> With stake back alone, ${pct(back.n, back.eligible)} of retail tickets place a second order and ${whole(back.sold / 100)} contracts trade. With stake back and the limit, ${pct(nx.both.n, nx.both.eligible)} do and ${whole(nx.both.sold / 100)} trade, against ${whole(retail.qty / 100)} bought. Those are the figures if every customer used it; nobody knows how many will.</li>
 <li><b>For a broker, still say customers, not fees.</b> The fees stay small. What changes is how many customers end a night with something.</li>
 <li><b>Selling everything is allowed to be on the menu.</b> It is the customer's order on the exchange like any other, and the exchange earns on it. It is the last choice shown.</li>
 </ul>
 <h3>What to be straight about</h3>
 <ul class="say">
-<li><b>None of it is built into a platform.</b> The figures are the replay's, and the card on the reader's page already shows the choices and the two levels for any ticket in play. The demonstration at event.earnandprotect.xyz still shows the three fixed choices.</li>
+<li><b>It is built, and it is in no platform.</b> The engine runs on the exchange's live prices and can be shown (<a href="${esc(input.base)}/engine?k=${encodeURIComponent(input.key)}">Standing engine</a>). The partner in that demonstration is simulated: no order has been sent anywhere, and no customer has used it. The card on the reader's page shows the choices and the levels for any ticket in play. The demonstration at event.earnandprotect.xyz still shows the three fixed choices.</li>
 <li><b>The limit costs winners.</b> ${num(nx.limit.won)} of the ${num(nx.limit.n)} tickets it closes (${pct(nx.limit.won, nx.limit.n)}) went on to win, and collect ${usd(nx.limit.wonGaveUp)} less. Say it before he asks. It is the customer's choice.</li>
 <li><b>Quote the rates, not the dollars.</b> Over this few games, which rule left customers with more money in total is mostly which teams happened to win. How many tickets each rule reaches is solid.</li>
 <li><b>No rule here predicts the price.</b> We looked for a best moment to lock and the record does not show one yet. Do not claim one.</li>
@@ -255,6 +260,8 @@ ${nextRow(`Stake back on the way down (${SLIP_PERCENT}% slip)`, slip, "Ours. Wai
 <ul class="say">
 <li><b>The figures.</b> The replay on the exchange's public trade tape. It runs by itself and grows every night.</li>
 <li><b>The lock on any position at the exchange's live price:</b> the three numbers and the order behind them (<a href="${esc(input.base)}/lock?k=${encodeURIComponent(input.key)}">Lock in now</a>). This is what ${esc(who)}'s button would ask us for.</li>
+<li><b>The standing engine</b> (<a href="${esc(input.base)}/engine?k=${encodeURIComponent(input.key)}">Standing engine</a>). It takes "stake back and a loss limit on this ticket" once, watches the exchange's price for every ticket it has been given, and signals the platform when the limit is met. It can be set on a game in play on that page, with a simulated partner, and run over any finished game on the record.</li>
+<li><b>The service a partner's system calls,</b> with a key for each partner: the numbers for a position, set a rule, cancel it, report a fill. No partner has a key yet.</li>
 <li><b>A member app that sends the customer's own order with their consent,</b> working in another exchange's test environment with no real money. It proves the order path. It is not the design proposed here.</li>
 <li><b>A demonstration of the button inside a positions list</b> (event.earnandprotect.xyz). It shows simulated positions and a different, hedged shape. Show ${esc(who)}'s page first. Show the demonstration only if he asks what it looks like inside an app, and say what it is.</li>
 </ul>
@@ -262,7 +269,8 @@ ${nextRow(`Stake back on the way down (${SLIP_PERCENT}% slip)`, slip, "Ours. Wai
 <ul class="say">
 <li>Any connection to Crypto.com for orders or accounts. The design below does not need one.</li>
 <li>Anything that reads ${esc(who)}'s customers' positions or fills.</li>
-<li>A quote service with a key for a partner's app. The arithmetic is built; the service around it is a small piece of work.</li>
+<li>A partner connected to the engine. Nothing has been sent to a real account.</li>
+<li>The exchange's own price stream. The engine reads the public book every few seconds today (see "Prices" under this list).</li>
 <li>A signed NDA, a lawyer's answer on how we may be paid, or an agreement.</li>
 </ul>
 <h3>The design to propose: their button, their order</h3>
@@ -270,8 +278,38 @@ ${nextRow(`Stake back on the way down (${SLIP_PERCENT}% slip)`, slip, "Ours. Wai
 <li>${esc(who)}'s app shows a Lock in line on an open position.</li>
 <li>It asks us for the numbers, sending the contract, the contracts held and the price paid. We answer with the cash now, the total if the team wins, the share of the stake back, and the order that does it.</li>
 <li>On the tap, ${esc(who)}'s app sends the customer's own order the way it sends every order.</li>
+<li>For a rule set in advance, the app tells us once: this ticket, stake back, a loss limit. Stake back it places itself, as a resting order at the price we give. The limit we watch.</li>
+<li>When the limit is met we send one signed message. The app sends the customer's order and answers with what filled.</li>
 </ol>
 <p>We never see a login, hold money or send an order. That is the least for their compliance to approve, and it keeps us a software supplier.</p>
+<h3>Prices: what we read today, and what live money needs</h3>
+<ul class="say">
+<li><b>Today:</b> the exchange's public book, each contract of a game in play read every few seconds. It needs no key. That is enough to demonstrate the engine and enough for the shadow step, where nothing is sent.</li>
+<li><b>With customers' money:</b> the exchange's own price stream, through ${esc(who)}'s connection or a key the exchange gives us, so a price reaches the engine in well under a second. Whatever the exchange offers its members is the right one: a websocket is the usual, FIX market data if that is what they have. The engine takes any of them without being rebuilt; the feed is one replaceable part.</li>
+<li><b>If the partner is the exchange itself,</b> we do not need to watch at all. Its own system can hold the level as a stop order. We supply the levels and the record behind them.</li>
+<li><b>What a slower feed costs</b> is not measured yet. The larger cost is a jump, and no feed removes it: one goal can take a price from the 40s to under 10¢ in a moment, and a limit set in between then closes at the lower price. We now keep the price of every game in play every few seconds so that both are measured, not guessed.</li>
+</ul>
+<h3 id="pilot-data">The data to ask for in a pilot</h3>
+<p>One page. The first block needs no change to ${esc(who)}'s platform.</p>
+<ol class="say">
+<li><b>Fills, 90 days back if they have it:</b> account number scrambled, contract, buy or sell, contracts, price, fee, time to the second.</li>
+<li><b>How each ticket ended:</b> held to the result or sold before, and the result.</li>
+<li><b>Activity dates per scrambled account:</b> first trade, each deposit and withdrawal (the date is enough, an amount band if they will), last day seen. This is what answers "do they come back".</li>
+<li><b>If they keep it: whether the app was open during the game.</b> It says how often a customer was looking when the chance came.</li>
+</ol>
+<p>Once the button is in front of a share of customers:</p>
+<ol class="say" start="5">
+<li><b>What was shown and what was chosen:</b> card shown, choice taken, level picked, changed, cancelled, each with its time.</li>
+<li><b>Every order sent on our signal:</b> when it was received, when it was sent, what filled, at what price. The answer to our signal already carries it.</li>
+<li><b>A group that does not see the button,</b> picked at random, to compare with.</li>
+</ol>
+<p>From the exchange, through ${esc(who)} or directly:</p>
+<ol class="say" start="8">
+<li><b>The price stream</b> for the contracts in play.</li>
+<li><b>The rules for a resting order in play:</b> whether it stays in the book at the start of the game and through a pause, the smallest order, the price step, the fee on it.</li>
+<li><b>Whether there is a stop order.</b> If there is, the limit can sit on the exchange.</li>
+</ol>
+<p>What we already keep ourselves: every trade on the exchange, its book every minute, the price of every game in play every few seconds, and every rule and signal of the engine with its times.</p>
 <h3>The steps</h3>
 <ol class="say">
 <li><b>NDA,</b> before any of their data moves and before we say how a lock is sized.</li>

@@ -271,7 +271,7 @@ test("a lock at a price someone names: the same choices as on a book's price, an
   assert.deepEqual({ n: q.contracts, paid: q.paidCents, price: q.bidCents, stake: q.stakeCents, full: q.fullWinCents }, { n: 100, paid: 48, price: 65, stake: 5000, full: 10_000 });
   assert.deepEqual(q.options.map((o) => [o.id, o.floorCents, o.capCents, o.backPercent, o.covered]), [["back", 5000, 7063, 100, true], ["half", 2500, 8531, 50, true], ["all", 6300, 6300, 126, true]]);
   // set in advance: the same stake back from the first price that does it from 80% or less, and the limit at half at 27 cents
-  assert.deepEqual(q.plan, { back: { atCents: 65, floorCents: 5000, capCents: 7063, kept: 20.63 }, limit: { atCents: 27, floorCents: 2500, percent: 50 } });
+  assert.deepEqual(q.plan, { back: { atCents: 65, floorCents: 5000, capCents: 7063, kept: 20.63 }, limit: { percent: 50, atCents: 27, floorCents: 2500 }, limits: [{ percent: 33, atCents: 18, floorCents: 1600 }, { percent: 50, atCents: 27, floorCents: 2500 }, { percent: 67, atCents: 35, floorCents: 3300 }] });
   // 53 cents leaves 51 after the fee: the $50.00 comes back with two contracts still riding; at 50 cents it does not come back
   assert.deepEqual(lockAtPrice({ contracts: "100", paid: "48", price: "53" }, DKEX_FEE).options.map((o) => [o.id, o.sold]).slice(0, 1), [["back", 98.04]]);
   assert.deepEqual(lockAtPrice({ contracts: "100", paid: "48", price: "50" }, DKEX_FEE).options.map((o) => [o.id, o.sold, o.floorCents]), [["half", 52.09, 2500], ["all", 100, 4800]]);

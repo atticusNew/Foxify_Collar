@@ -19,7 +19,7 @@ import { SportsCollector, sportsCollectorFromEnv } from "../src/sportsVenues/col
 import { emptyState, holderReport } from "../src/sportsVenues/holder";
 import { lockPast, pastMoments } from "../src/sportsVenues/lockNow";
 import { BROKER_DEFAULTS, BROKER_OPTIONS, GUIDE_SCRIPT, bookCountOf, brokerBase, brokerRows, type BrokerBase } from "../src/sportsVenues/prospectHtml";
-import { lockTallyOf, openTallyOf, parseCapsule, replayGame, sumReplays } from "../src/sportsVenues/tapeReplay";
+import { REPLAY_VERSION, lockTallyOf, openTallyOf, parseCapsule, replayGame, sumReplays } from "../src/sportsVenues/tapeReplay";
 import type { Side } from "../src/sportsVenues/types";
 import { pageDom } from "./sportsPageDom";
 
@@ -59,7 +59,7 @@ const GAME_LINES = [
 test("the replay: a loser that was ahead is counted, a lock's chance is timed to the next lower bid, and the tickets told are real ones of an ordinary size", () => {
   const game = parseCapsule(GAME_LINES)!;
   const r = replayGame(game, FEE);
-  assert.equal(r.v, 3);
+  assert.equal(r.v, REPLAY_VERSION);
   // the away ticket (50¢ with the fee) saw 58¢ after the fee and lost; the home one (42¢) saw 58¢ and won
   assert.deepEqual(
     [r.open.pre.small.aheadEver, r.open.pre.small.lostAheadEver, r.open.pre.small.lostAheadStake, r.open.live.small.aheadEver, r.open.live.small.lostAheadEver],
@@ -102,7 +102,7 @@ test("a lock at a moment of a finished game: the bid that was there then, the re
   // half: $25.00 from 39.07 contracts at 64¢ after the fee, and $1 on the 60.93 kept
   assert.deepEqual({ sold: q.options[1].sold, floor: q.options[1].floorCents, cap: q.options[1].capCents }, { sold: 39.07, floor: 2500, cap: 8593 });
   // set in advance on this ticket: the stake back from 80% or less at 65¢ (79.37 contracts at 63¢), and the limit at half at 27¢
-  assert.deepEqual(q.plan, { back: { atCents: 65, floorCents: 5000, capCents: 7063, kept: 20.63 }, limit: { atCents: 27, floorCents: 2500, percent: 50 } });
+  assert.deepEqual(q.plan, { back: { atCents: 65, floorCents: 5000, capCents: 7063, kept: 20.63 }, limit: { percent: 50, atCents: 27, floorCents: 2500 }, limits: [{ percent: 33, atCents: 18, floorCents: 1600 }, { percent: 50, atCents: 27, floorCents: 2500 }, { percent: 67, atCents: 35, floorCents: 3300 }] });
   assert.deepEqual({ sold: q.options[0].sold, floor: q.options[0].floorCents, cap: q.options[0].capCents, covered: q.options[0].covered }, { sold: 78.13, floor: 5000, cap: 7187, covered: true });
   // a moment between two bids is the bid before it; before the first bid there is none, so the default stands
   assert.equal(lockPast(game, { side: "away", atMs: S + 45 * MIN, contracts: "100", paid: "48" }, FEE)!.bidCents, 67);

@@ -23,7 +23,7 @@ import { DKEX_SALE_UNDER } from "./dkex";
 import { DKEX_FEE_WORDS, dkexLeague, type DkexRecord } from "./dkexRecord";
 import { centsOf, lockTerms, netBid, stakeBackSold } from "./lockMath";
 import { lockAtPrice, type LockOption, type LockQuote } from "./lockNow";
-import { GUIDE_SCRIPT, PAGE_STYLE, brokerBase, limitStoryHtml, nextFigures, readerOption, readerPlanHtml, type BrokerBase } from "./prospectHtml";
+import { GUIDE_SCRIPT, PAGE_STYLE, brokerBase, limitStoryHtml, nextFigures, paidTableHtml, readerOption, readerPlanHtml, type BrokerBase } from "./prospectHtml";
 import { LOCK_STYLE, SMALL_USD, contracts, dollars, esc, et, mean, momentWords, num, pct, usd } from "./replayHtml";
 import { SPORTS_PAGE_STYLE } from "./reportHtml";
 import { LOCK_MAX_BID, LOCK_MIN_BID, backStories, limitStories, lockTallyOf, openTallyOf, type LockTally, type OptionId, type ReplayCounts, type StoryRow } from "./tapeReplay";
@@ -193,7 +193,7 @@ export function renderDraftKingsHtml(input: DraftKingsInput): string {
     paid: input.ask.paid || (first ? String(first.price / 100) : "48"),
     price: input.ask.price || (first ? String(first.bid / 100) : "66"),
   };
-  const quote = lockAtPrice(ask, fee);
+  const quote = lockAtPrice(ask, fee, t);
   const form = `<form method="get" action="${esc(input.audience.base)}#lock" class="ask"><input type="hidden" name="k" value="${esc(input.key)}">
 <label>Contracts held<input name="n" type="number" min="0.01" step="0.01" value="${esc(ask.contracts)}"></label>
 <label>Paid per contract, cents<input name="paid" type="number" min="1" max="99" step="0.01" value="${esc(ask.paid)}"></label>
@@ -308,6 +308,9 @@ ${limitTold ? `<div class="opts">${limitTold}</div>` : ""}
 <p><span class="hl">Retail tickets that finish at $0: ${pct(nx.zeroHold, nx.retail.n)} as it is today, ${pct(nx.zeroBack, nx.retail.n)} with stake back, ${pct(nx.zeroBoth, nx.retail.n)} with stake back and the loss limit together.</span></p>
 <div class="tbl"><table><tr><th>League</th><th>Retail tickets</th><th>Fell to half of what was paid</th><th>Of those, finished at $0</th><th>The limit returns to those</th><th>Finish at $0 today</th><th>With stake back</th><th>With stake back and the limit</th></tr>${nextLeagueRows}</table></div>
 <div class="note"><b>What it costs.</b> A limit closes tickets that would have come back. ${num(nx.limit.won)} of the ${num(nx.limit.n)} (${pct(nx.limit.won, nx.limit.n)}) went on to win, and with the limit they collect ${usd(nx.limit.wonGaveUp)} less. It is the customer's choice, at a level the customer picks. Like the button, it creates no money: it is the market's price at that moment. What changes is how many customers end a night with nothing.</div>
+<h3>It is not the same ticket at every price</h3>
+<p>What a loss limit does depends on what was paid. A long shot falls to half most of the time and seldom comes back. A favourite falls less often and comes back more often. So the level is the customer's choice, half unless they pick a third or two thirds, and each ticket is shown its own record beside it: of 100 tickets bought near this price, how many fell that far and how many of those went on to win.</p>
+${paidTableHtml(t)}
 <h3>Set once, not watched for</h3>
 <p>The chance to take the stake back came ${mean(back.minutesSum, back.n)} minutes after the start on average. <span class="hl">${pct(back.heldUnder5, back.n)} of the time it closed again within five minutes, and for ${pct(back.gone20, back.n)} of tickets it had gone for good twenty minutes after it came.</span> A customer who chooses "take my stake back when it is there" at the moment they buy does not have to be looking when it comes.</p>
 <h3>Choices that fit the ticket</h3>

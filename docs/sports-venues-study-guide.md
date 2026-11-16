@@ -323,6 +323,36 @@ choices that are real for that position, named by what comes back, stake back fi
 could be set in advance on it: the price stake back would be taken at and the price a loss
 limit at half would close it at.
 
+**The loss limit by the price paid.** The replay page and the brief carry a table of the
+limit at a third, a half and two thirds of the stake, by what was paid for a contract. Read
+it this way: a long shot falls to any level most of the time and seldom comes back; a
+favourite falls less often and comes back more often. On DraftKings' files, at half: tickets
+bought at 5¢ to 19¢ fell that far 88% of the time and 8% of those went on to win; at 60¢ to
+79¢, 51% and 32%. No level is best in money at any price. A lower one closes fewer tickets
+that would have won and leaves less on each it closes. So the level is the customer's choice,
+half unless they pick another, and the card shows the two rates for their own ticket's band
+once 50 games back them. Tickets of one game share its result, so it is games a rate rests
+on: on a few dozen games a band can show "none came back" where one in twelve does.
+
+**The standing engine** (`/lockin/engine`). What a customer sets once, watched for them. The
+one sentence: *the engine decides and the platform trades.* Stake back is an ordinary resting
+order the platform places when the rule is set. The loss limit is watched by the engine, and
+when it is met the platform gets one signed message (sell this many now, at no less than this
+price), sends the customer's order as it sends every order, and answers with what filled. We
+hold no account and send no order. The page shows it running on live prices with a simulated
+partner, and runs a rule over any finished game. What to be straight about: no partner is
+connected, no order has been sent, and no customer has used it. For the customer it is one
+choice when they buy and nothing after that.
+
+**If asked about speed.** Today the engine reads the exchange's public book every 3 seconds.
+That is enough to demonstrate and enough for a shadow step. With customers' money it should
+read the exchange's own price stream through the partner's connection; the feed is one
+replaceable part. An exchange does not need us to watch at all: its own stop order can hold
+the level. What a slower read costs is not measured yet, and do not put a number on it. The
+larger cost is a jump: on 15 November an overtime goal took a price from 46¢ to 7¢ between
+two readings three seconds apart, and a limit near 21¢ closed at 7¢. The price of every game
+in play is now kept every few seconds so that both are measured.
+
 **What not to say about the book.** Do not claim a third party can pay a holder more than
 Crypto.com's own bid. Measured against the other US exchanges after every fee, there is room
 for that in well under 1% of readings. What the count supports is the opposite and is good

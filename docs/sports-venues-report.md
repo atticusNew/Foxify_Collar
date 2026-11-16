@@ -428,6 +428,141 @@ come back: the first needs the product in front of them, the second a broker's a
 large ticket would walk the book; the page's fold leaves tickets over $500 out. A broker's own
 commission is not public and is not counted.
 
+## The standing engine
+
+A rule a customer sets once on a ticket, watched for them: stake back when the price allows
+it, and a loss limit that closes the ticket before it rides to $0. `standing.ts` is the rule,
+`standingEngine.ts` the service around it, `bookWatch.ts` the price feed and the fine record,
+`standingHtml.ts` its internal page (`/lockin/engine`).
+
+**Who does what.** The engine decides and never trades. It holds no account, no login and no
+money, and it sends no order. The partner (a broker's app, or the exchange) holds the
+customer's account and sends every order the way it sends any other.
+
+- *Stake back* is an ordinary resting sell order. The partner places it when the customer
+  sets the rule, at the price and size the engine answers with (`mode: "rest"`). Nothing
+  watches it; the exchange fills it. A partner that cannot rest an order asks for
+  `"stakeBack": "signal"` and the engine says when instead.
+- *The loss limit* is watched. When the best bid, after the fee, leaves the whole position
+  worth the level or less, the engine sends the partner one signal: sell this many now, at no
+  less than this price, and cancel the resting order first (it holds the contracts). The
+  partner sends the order and answers with what filled.
+- *An exchange* with a stop order of its own needs neither: it holds the level itself, and
+  takes the levels and the record behind them from `POST /quote`.
+
+The rule is the replay's rule. `step()` takes one bid and one instruction and says what it
+calls for; the replay's "stake back or the loss limit, whichever comes first" is the same
+function over a finished game's bids (`runOnPoints`). `tests/sportsStanding.test.ts` holds
+them to the same tickets, the same contracts and the same money on every game shipped with
+the code. Only bids between 5¢ and 95¢ count, and only once the game has started.
+
+**The one setting** is a hold (`holdSec` per partner, 0 unless set): the bid must stay at or
+under the level that long before a close is signalled, and the close is at the price of that
+moment. 0 is what the replay counts. The fine record is what a hold is to be tuned on.
+
+**What is never done twice.** A signal is one decision with one id.
+
+| What happened | What the engine does |
+| --- | --- |
+| The partner's address did not take it | Tries again under the same id at 2, 5 and 15 seconds. The partner acts on an id once. |
+| Still not taken | The signal is closed as unanswered and the instruction watches again. A new bid that meets the rule is a new signal with a new id. Five signals with no fill stop the instruction. |
+| Taken (HTTP 200), no fill in the answer | It counts as received. Nothing is raised again. The fill is reported on `POST /signals/<id>/result`; with none in ten minutes the instruction stops. |
+| The partner reads its signals (`GET /signals`) | Read is received: listed until its fill is reported, never raised again. One never read in two minutes is closed and the instruction watches again. |
+| Filled in full | The instruction is done. |
+| Filled in part | The instruction stops, to be set again on what is left. The engine works on the position it was told. |
+| Nothing filled, or `{"rejected": "...", "retry": true}` | The instruction watches again. |
+| `{"rejected": "..."}` | The instruction stops. |
+| The service restarts with a signal on its way to an address | It may have arrived: it counts as received. One a partner reads for itself, not yet read, is closed and its instruction watches again. |
+
+A partner must still check, before it sends, that the ticket is open and holds the contracts.
+After "still not taken" the engine cannot know whether the partner acted.
+
+A loss limit is not set on a ticket whose price is already at or under the level (it would
+close at once, well under what the customer was shown): the answer says so.
+
+**A partner's calls.** `/standing/v1`, JSON, the partner's key in `authorization: Bearer <key>`
+or `x-api-key`. A key in the address is refused: addresses end up in logs.
+
+| Call | What it does |
+| --- | --- |
+| `GET /` | Who the key belongs to, how signals reach them, the levels a limit can have, the feed. |
+| `GET /contracts` | The contracts the engine can watch: game, side, start. |
+| `POST /quote` `{contract, contracts, paidCents}` or `{contracts, paidCents, priceCents}` | The lock card's numbers, the price stake back is taken at, and the three limit levels each with the record of tickets bought near that price. |
+| `POST /instructions` `{ticket, contract, contracts, paidCents, stakeBack, lossLimit}` | Sets the rule. `stakeBack`: `true`, `"rest"` or `"signal"`. `lossLimit`: `true` (half), `33`, `50` or `67`. Answers 201 with the order to rest and the level. The same `ticket` set again replaces the first. |
+| `GET /instructions/<id>` | Its state and its signals. |
+| `POST /instructions/<id>/done` `{why}` | `stake_back_filled`, `cancelled` or `sold`. |
+| `GET /signals` | The signals not yet answered. |
+| `POST /signals/<id>/result` `{filled, priceCents}` or `{rejected, retry?}` | What the order did. |
+
+The signal, POSTed to the partner's `signalUrl` with `x-atticus-signal: <id>` and
+`x-atticus-signature: sha256=<HMAC-SHA256 of the body with the partner's secret>`:
+
+```json
+{ "signal": "sg_...", "instruction": "in_...", "ticket": "T-1001",
+  "contract": "NX.F.OPT.NHL-00004-261115-M.O.1.1.20270731", "action": "close",
+  "order": { "side": "sell", "contracts": "100.00", "minPriceCents": 26, "timeInForce": "immediate" },
+  "cancelResting": true,
+  "seen": { "bidCents": 28, "bidContracts": 2500, "at": "2026-11-16T03:11:01.784Z" },
+  "sentAt": "2026-11-16T03:11:01.785Z" }
+```
+
+`minPriceCents` is 2¢ under the bid seen and never under 5¢. The answer is HTTP 200 with
+`{"filled": "100.00", "priceCents": 27}` or `{"rejected": "why"}`, or 200 with nothing and the
+fill on the result call later. The body says what to sell and what was seen. It says nothing
+of how the level was reached.
+
+Partners are `SPORTS_STANDING_PARTNERS`, a JSON list set in the dashboard:
+`[{"id":"acme","key":"<24+ chars>","signalUrl":"https://...","secret":"<24+ chars>","holdSec":0,"backMode":"rest"}]`.
+`signalUrl` must be https and needs a `secret`; without one the partner reads `GET /signals`.
+Unset, or wrong in any entry, the partner API is off and `/healthz` says why under
+`sports.standing.partnerApi`. No key or secret is ever on `/healthz` or a page.
+
+**The internal page** (`/lockin/engine`) shows the feed, what is being watched and every
+signal, sets a demonstration instruction on a game on the board, and runs a rule over any
+finished game on the record. The demonstration's partner is simulated: when a rule is met the
+"fill" is the bid that was seen, up to its size, and nothing is sent anywhere.
+
+**The price feed** is one interface (`PriceSource`: `start`, `stop`, `watch`, `health`), so it
+can be replaced without touching the engine.
+
+- *Today:* `PolledBooks` reads Crypto.com's public book (`GET /get-book?instrument_name=&depth=1`,
+  no key) for every contract with an instruction on it and both contracts of every game in
+  play, every `SPORTS_STANDING_POLL_SEC` (3), six side by side. A refusal (HTTP 429) or a pass
+  where nothing answers doubles the wait, up to a minute; a clean pass halves it back. HTTP
+  400 is the exchange saying the contract is gone: its instructions stop. Sixteen contracts
+  were read in about 0.2 seconds a pass with no refusal (15 November 2026).
+- *With customers' money:* the exchange's own price stream, through the partner's connection
+  or a key the exchange gives. The public stream at `wss://stream.crypto.com/fcm/v1/market`
+  opens without a key, but every channel name tried for these contracts was refused
+  ("Unrecognized channel"), so the stream waits for the exchange's own documentation. FIX
+  market data is the same thing by another wire, to be used only if that is what the exchange
+  gives its members. Either is a second `PriceSource`.
+- *What the pace is worth* is not measured yet. One evening (15 November 2026, 49 minutes of
+  8 games in play) shows why. Read every 3, 10, 30 or 60 seconds, a close landed between 1¢
+  and 3¢ under its level on average, and which pace came out best changed when one overtime
+  goal was added to the count. That goal took Florida to win from 46¢ to 7¢ between two
+  readings three seconds apart: a ticket with a limit at 47¢ had closed at 47¢ two minutes
+  before, and tickets with limits near 21¢ closed at 7¢. So the larger cost is the jump, not
+  the pace, and whether a faster feed sees a price in between is what the exchange's stream
+  will show. The fine record is kept so that both are measured over many games.
+
+**The fine record.** `<data dir>/fine/<event>.fine.jsonl`: for every game in play (from its
+start to five hours after), a line each time the best bid or ask of either side changes:
+`["f", "a"|"h", ms, bid, bidSize, ask, askSize]`, prices in hundredths of a cent, sizes in
+hundredths of a contract. It is not read by the replay, so no published figure moves because
+of it. Files not written for `SPORTS_STANDING_FINE_KEEP_DAYS` (30) are removed. About 0.3 MB
+a game. It is what a hold time, the 2¢ under the bid, and the cost of a slower feed are to be
+measured on.
+
+**The engine's own record.** `<data dir>/standing/state.json` (what is being watched: read
+back on start-up) and `standing/log-<day>.jsonl`: every `set`, `signal`, `sent`, `answer`,
+`unanswered` and `ended` with its time, the bid seen and its size, the level, the fill and how
+long the partner took. That is the pilot's own data on how the rule behaved.
+
+**What it does not do.** It has sent no order and no partner is connected. It does not check
+that a customer agreed to the rule: that is the partner's, with the customer's consent to the
+partner. It does not know a ticket was sold by hand unless the partner says so (`done`).
+
 ## DraftKings' exchange, from its daily files
 
 DraftKings Predictions trades on DraftKings' own exchange, DKeX (Railbird Exchange, a CFTC
@@ -544,13 +679,14 @@ Endpoints: `/` (page, auto-refresh at the interval), `/api/report` (the page's d
 (the raw snapshot), `/replay` and `/api/replay`, `/lock` and `/api/lock` (`game=<key>|away` or
 `|home`, `n=` contracts, `paid=` cents), `/healthz` (no token). With `SPORTS_VENUES_TOKEN` set, the page and JSON need
 `?k=<token>`. `/prospect` needs `?k=<PROSPECT_PAGE_KEY>`; `/draftkings` needs `?k=<DRAFTKINGS_PAGE_KEY>`; `/lockin`, `/lockin/lock` and `/lockin/api` need `?k=<LOCK_IN_INTERNAL_KEY>`
-(`game=past:<event>|away` or `|home` with `at=<ms>` for a finished game).
+(`game=past:<event>|away` or `|home` with `at=<ms>` for a finished game); `/lockin/engine` the same key. `/standing/v1/...` needs a partner's key in a header (see "The standing engine").
 
 Env: `SPORTS_VENUES_PORT` (8870), `SPORTS_VENUES_DATA_DIR`, `SPORTS_VENUES_INTERVAL_SEC` (60),
 `SPORTS_VENUES_TOKEN`, `SPORTS_VENUES_RETAIN_DAYS` (unset: keep every day),
 `SPORTS_VENUES_DISK_BUDGET_MB` (unset: no budget), `SPORTS_VENUES_HORIZON_DAYS` (3),
 `SPORTS_VENUES_WINDOW_HOURS` (72), `SPORTS_VENUES_CRYPTOCOM_FEE` (`flat`, or `weighted`),
 `PROSPECT_PAGE_KEY` (unset: the reader's page is off), `LOCK_IN_INTERNAL_KEY` (unset: the internal pages are off), `DRAFTKINGS_PAGE_KEY` (unset: DraftKings' page is off),
+`SPORTS_STANDING_PARTNERS` (unset: the partner API is off), `SPORTS_STANDING_POLL_SEC` (3), `SPORTS_STANDING_FEED` (`off`: no price feed), `SPORTS_STANDING_FINE` (`off`: no fine record), `SPORTS_STANDING_FINE_KEEP_DAYS` (30),
 `NOVIG_PUBLIC_HOST`, `PROPHETX_PUBLIC_HOST`, `CRYPTOCOM_PUBLIC_HOST`, `POLY_US_REST_BASE`, `KALSHI_REST_BASE`.
 
 The gaps table plots at most 240 points per game and venue, evenly spread over the window; the

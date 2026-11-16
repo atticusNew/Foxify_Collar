@@ -8,7 +8,7 @@ import { pageLinksHtml, type PageLink } from "../btcCurve/pageLinks";
 import { MICRO_PER_DOLLAR, TIER_SHARE } from "./lockMath";
 import type { LockChoice, LockQuote } from "./lockNow";
 import { SPORTS_PAGE_STYLE, sportsNavHtml, sportsPaths } from "./reportHtml";
-import { BACK_SHARE, HALF_BACK_PERCENT, LIMIT_PERCENT, LIMIT_WITH_BACK, LIVE_OPTIONS, NEXT_OPTIONS, OPENED, PLUS_PERCENT, PRE_OPTIONS, SLIP_PERCENT, SMALL_STAKE_MICRO, lockTallyOf, openTallyOf, type Bucket, type LockTally, type OptionId, type ReplayCounts, type ReplayGameRow, type ReplayReport, type ReplayTotals } from "./tapeReplay";
+import { BACK_SHARE, FACTS_MIN_GAMES, HALF_BACK_PERCENT, LIMIT_LEVELS, LIMIT_PERCENT, LIMIT_WITH_BACK, LIVE_OPTIONS, NEXT_OPTIONS, OPENED, PAID_BANDS, PLUS_PERCENT, PRE_OPTIONS, SLIP_PERCENT, SMALL_STAKE_MICRO, lockTallyOf, openTallyOf, paidBandWords, type Bucket, type LockTally, type OptionId, type PaidTally, type ReplayCounts, type ReplayGameRow, type ReplayReport, type ReplayTotals } from "./tapeReplay";
 
 export const esc = (s: unknown): string =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
@@ -90,6 +90,29 @@ export function nextTable(c: ReplayCounts, bucket: Bucket | "all"): string {
   };
   const hold = `<tr><td class="lbl">Hold to the end<small>no lock: what happened</small></td><td>–</td><td>–</td><td>–</td><td>–</td><td>–</td><td>–</td><td>${zero(null)}</td><td>–<small>${contracts(open.qty)} contracts bought</small></td></tr>`;
   return `<div class="tbl"><table><tr><th>Rule</th><th>Positions that reach it</th><th>Sold, mean</th><th>Their side then lost</th><th>Kept by those</th><th>Their side won</th><th>Given up by those</th><th>Finish at $0 under the rule</th><th>Contracts sold</th></tr>${hold}${row("live_back80")}${NEXT_OPTIONS.map(row).join("")}</table></div>`;
+}
+
+/**
+ * The loss limit at each level by the price paid, retail positions: how many fall to it, how
+ * many of those go on to win, what the sale leaves on each dollar paid, and how many it closes
+ * before stake back could have been had. No level is best in money at any price: the two costs
+ * (winners closed, losers left to ride) pull opposite ways.
+ */
+export function paidLimitTable(c: Pick<ReplayCounts, "paid">): string {
+  const all = PAID_BANDS.reduce((a, b) => a + (c.paid?.[b.id]?.n ?? 0), 0);
+  if (!all) return "";
+  const cell = (t: PaidTally, level: number): string => {
+    const at = t.limits?.[String(level)];
+    if (!at || !at.n) return "<td>–</td>";
+    const thin = at.games < FACTS_MIN_GAMES ? ` · <i>${at.games} games: not shown to a customer</i>` : "";
+    return `<td><b>${pct(at.n, t.n)}</b> fall to it · <b>${pct(at.won, at.n)}</b> of those then win<small>${at.stake > 0 ? `${((at.cash / at.stake) * 100).toFixed(0)}¢ kept on each $1 paid` : "–"} · ${pct(at.first, at.n)} closed before stake back could come${thin}</small></td>`;
+  };
+  const rows = PAID_BANDS.map((b) => {
+    const t = c.paid?.[b.id];
+    if (!t || !t.n) return `<tr><td class="lbl">${paidBandWords(b)}</td><td>–</td><td>–</td>${LIMIT_LEVELS.map(() => "<td>–</td>").join("")}</tr>`;
+    return `<tr><td class="lbl">${paidBandWords(b)}<small>${t.games} games</small></td><td>${num(t.n)} · ${pct(t.n, all)}<small>${pct(t.lost, t.n)} finished at $0</small></td><td>${pct(t.back, t.n)}<small>${pct(t.noBack, t.n)} can never</small></td>${LIMIT_LEVELS.map((l) => cell(t, l)).join("")}</tr>`;
+  }).join("");
+  return `<div class="tbl"><table><tr><th>Price paid</th><th>Retail positions</th><th>Could take the stake back</th>${LIMIT_LEVELS.map((l) => `<th>Loss limit at ${l}% of the stake</th>`).join("")}</tr>${rows}</table></div>`;
 }
 
 /** The stake-back chance itself: how short it is, how often it is gone for good, and who can never have it. */
@@ -194,6 +217,9 @@ ${addsTable(t)}
 <p>The same positions under the rules of the next version. Each is a rule a holder could set in advance, taken at the first bid that meets it, so none uses hindsight. Stake back is the row to compare with. The retail tickets are the ones these rules are for: $${num(SMALL_USD)} or less, the table below. Every position is in the fold in section 6.</p>
 ${nextTable(t, "small")}
 <div class="note"><b>How to read it.</b> The counts and shares hold from night to night. The dollar columns do not: over a few nights they follow which sides won, and no rule here makes money for holders as a group, since every sale is at the market's price less the fee. What a rule changes is who ends a night with nothing. A loss limit never returns its level: a falling price jumps, so the sale is at the first bid at or under it. The position bought far from even, or whose price falls under 5¢ in one step, is not reached.</div>
+<h3>The loss limit, by the price paid</h3>
+<p>Retail tickets again, by what was paid for a contract. A long shot falls to any level most of the time and seldom comes back; a favourite falls less often and comes back more often. No level is best in money at any price: a lower one closes fewer tickets that would have won and leaves less on each one it closes. So the level is the holder's choice, half unless they pick another, and the card shows these two rates for the ticket's own band once ${FACTS_MIN_GAMES} games back them.</p>
+${paidLimitTable(t)}
 <h3>The stake-back chance</h3>
 <p>The first time the whole stake could come back with a fifth of the position or more left riding, on retail tickets. A chance that is short, comes late and does not return is the case for a holder setting it in advance and not waiting to be shown a button.</p>
 ${chanceTable(t, "small")}

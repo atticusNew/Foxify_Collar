@@ -27,7 +27,7 @@ import { MICRO_PER_DOLLAR, TIER_NAME, centsOf, lockTerms, netBid, stakeBackSold 
 import type { LockChoice, LockOption, LockQuote, PastMoment } from "./lockNow";
 import { LOCK_STYLE, SMALL_USD, contracts, dollars, esc, et, league, mean, momentWords, num, pct, usd } from "./replayHtml";
 import { SPORTS_PAGE_STYLE } from "./reportHtml";
-import { LOCK_MAX_BID, LOCK_MIN_BID, backStories, limitStories, lockTallyOf, openTallyOf, type LockTally, type OptionId, type ReplayCounts, type ReplayReport, type StoryRow } from "./tapeReplay";
+import { FACTS_MIN_GAMES, LIMIT_WITH_BACK, LOCK_MAX_BID, LOCK_MIN_BID, PAID_BANDS, backStories, paidBandWords, limitStories, lockTallyOf, openTallyOf, type LockTally, type OptionId, type ReplayCounts, type ReplayReport, type StoryRow } from "./tapeReplay";
 
 export interface ProspectLock {
   /** the sides with a price on the board now */
@@ -195,17 +195,44 @@ export function readerOption(o: LockOption, q: LockQuote): [string, string] {
   return o.id === "all" && o.floorCents < q.stakeCents ? ["Take what is left", READER_OPTION.all[1]] : READER_OPTION[o.id];
 }
 
+const LEVEL_WORDS: Record<number, string> = { 33: "a third of what was paid", 50: "half of what was paid", 67: "two thirds of what was paid" };
+
+/**
+ * The loss limit at half of what was paid, by the price the ticket was bought at: how many
+ * retail tickets fell that far and how many of those went on to win. A band backed by fewer
+ * games than a rate needs says so and shows no rate.
+ */
+export function paidTableHtml(c: Pick<ReplayCounts, "paid">): string {
+  const all = PAID_BANDS.reduce((a, b) => a + (c.paid?.[b.id]?.n ?? 0), 0);
+  if (!all) return "";
+  const rows = PAID_BANDS.map((b) => {
+    const t = c.paid?.[b.id];
+    const at = t?.limits?.[String(LIMIT_WITH_BACK)];
+    const name = `<td class="lbl">${paidBandWords(b)}</td>`;
+    if (!t || !at || !t.n) return `<tr>${name}<td>–</td><td colspan="3" class="dim">no retail ticket yet</td></tr>`;
+    const share = `<td>${pct(t.n, all)}<small>${num(t.n)} ticket${t.n === 1 ? "" : "s"}</small></td>`;
+    if (at.games < FACTS_MIN_GAMES) return `<tr>${name}${share}<td colspan="2" class="dim">too few games yet for a rate</td><td>${pct(t.noBack, t.n)}</td></tr>`;
+    return `<tr>${name}${share}<td><b>${pct(at.n, t.n)}</b><small>in ${num(at.games)} games</small></td><td><b>${pct(at.won, at.n)}</b></td><td>${pct(t.noBack, t.n)}</td></tr>`;
+  }).join("");
+  return `<div class="tbl"><table><tr><th>Price paid for a contract</th><th>Retail tickets</th><th>Fell to half of what was paid</th><th>Of those, went on to win</th><th>Stake back out of reach</th></tr>${rows}</table></div>`;
+}
+
 /**
  * What the holder could set once on the ticket, by what they end up with: the price at which
- * the stake comes back for them, and the price at which a loss limit closes the ticket.
+ * the stake comes back for them, and the price at which a loss limit closes the ticket, with
+ * what the record says of tickets bought near the same price.
  */
 export function readerPlanHtml(q: LockQuote): string {
   const plan = q.plan;
   if (!plan) return "";
+  const f = plan.limit?.facts;
+  const facts = f ? ` Of 100 retail tickets bought near this price, ${Math.round((f.reached / f.tickets) * 100)} fell that far, and ${Math.round((f.won / f.tickets) * 100)} of those went on to win.` : "";
+  const others = plan.limits.filter((l) => l.percent !== plan.limit?.percent && LEVEL_WORDS[l.percent]);
+  const levels = plan.limit && others.length ? ` The level is the customer's to pick: ${others.map((l) => `${LEVEL_WORDS[l.percent]} is ${l.atCents}¢ and leaves ${dollars(l.floorCents)}`).join(", ")}.` : "";
   const back = plan.back
     ? `<b>Stake back:</b> taken for the customer the moment the price reaches ${plan.back.atCents}¢. ${dollars(plan.back.floorCents)} back in cash, ${dollars(plan.back.capCents - plan.back.floorCents)} still to win.`
     : "<b>Stake back:</b> out of reach on this ticket at the price paid. The other choices are the ones that fit it.";
-  const limit = plan.limit ? ` <b>Loss limit:</b> if the price falls to ${plan.limit.atCents}¢, the ticket is closed for ${dollars(plan.limit.floorCents)} and does not ride to $0.00. A falling price can jump past it, and the ticket then closes for less.` : "";
+  const limit = plan.limit ? ` <b>Loss limit:</b> if the price falls to ${plan.limit.atCents}¢, the ticket is closed for ${dollars(plan.limit.floorCents)} and does not ride to $0.00.${facts} A falling price can jump past it, and the ticket then closes for less.${levels}` : "";
   return `<div class="note"><b>Set once, in advance.</b> The customer does not have to be watching. ${back}${limit}</div>`;
 }
 
@@ -472,6 +499,9 @@ ${why(`For ${who}`, `<p>The button reaches a ticket that could take its stake ba
 ${limitTold ? `<div class="opts">${limitTold}</div>` : ""}
 <p><span class="hl">Retail tickets that finish at $0: ${pct(nx.zeroHold, nx.retail.n)} as it is today, ${pct(nx.zeroBack, nx.retail.n)} with stake back, ${pct(nx.zeroBoth, nx.retail.n)} with stake back and the loss limit together.</span></p>
 <div class="note"><b>What it costs.</b> A limit closes tickets that would have come back. ${num(nx.limit.won)} of the ${num(nx.limit.n)} (${pct(nx.limit.won, nx.limit.n)}) went on to win, and with the limit they collect ${usd(nx.limit.wonGaveUp)} less. It is the customer's choice, at a level the customer picks. Like the button, it creates no money: it is the market's price at that moment. What changes is how many customers end a night with nothing.</div>
+<h3>It is not the same ticket at every price</h3>
+<p>What a loss limit does depends on what was paid. A long shot falls to half most of the time and seldom comes back. A favourite falls less often and comes back more often. So the level is the customer's choice, half unless they pick a third or two thirds, and each ticket is shown its own record beside it: of 100 tickets bought near this price, how many fell that far and how many of those went on to win.</p>
+${paidTableHtml(t)}
 <h3>Set once, not watched for</h3>
 <p>The chance to take the stake back came ${mean(back.minutesSum, back.n)} minutes after the scheduled start on average. <span class="hl">${pct(back.heldUnder2, back.n)} of the time it closed again within two minutes, and for ${pct(back.gone20, back.n)} of tickets it had gone for good twenty minutes after it came.</span> A customer who chooses "take my stake back when it is there" at the moment they buy does not have to be looking when it comes.</p>
 <h3>Choices that fit the ticket</h3>
