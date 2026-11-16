@@ -323,6 +323,19 @@ services:
       # code and calls no host. Same rules as the two keys above, and it may not equal either.
       # - key: DRAFTKINGS_PAGE_KEY
       #   sync: false
+      # The standing engine's partners (docs/sports-venues-report.md, "The standing engine"): a
+      # JSON list, [{"id":"acme","key":"<24+ chars>","signalUrl":"https://...","secret":"<24+
+      # chars>"}]. Unset, the calls under /standing/v1 answer 401 and /healthz says the partner
+      # API is off; the engine's internal page and its demonstration still work. Set in the
+      # dashboard, not here: it holds keys.
+      # - key: SPORTS_STANDING_PARTNERS
+      #   sync: false
+      # How often the public book of a game in play is read, seconds (3), and how long the
+      # fine record of those prices is kept, days (30; about 0.3 MB a game).
+      # - key: SPORTS_STANDING_POLL_SEC
+      #   value: "3"
+      # - key: SPORTS_STANDING_FINE_KEEP_DAYS
+      #   value: "30"
       # - key: SPORTS_VENUES_INTERVAL_SEC
       #   value: "60"
       # Hours of sports snapshots held in memory for the page's window sections. 24 here; do
