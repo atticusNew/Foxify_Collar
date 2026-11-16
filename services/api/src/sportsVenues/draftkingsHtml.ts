@@ -235,7 +235,7 @@ put('orders-g',b.orders*f/g);put('contracts-g',b.contracts*f/g);put('fees-g',b.c
 document.getElementById('r-games').textContent=l.games.toLocaleString('en-US')};
 ['d-league','d-option','d-adoption','d-fee'].forEach(function(id){var e=document.getElementById(id);e.oninput=run;e.onchange=run})})();`;
 
-const DK_STYLE = `.opts.one{grid-template-columns:minmax(0,1fr)}h4{font-size:15px;margin:18px 0 6px}.strip.facts{grid-template-columns:1.2fr 1fr 1.2fr}.calc.four{grid-template-columns:1fr 1.2fr 1fr 1fr}`;
+const DK_STYLE = `.strip.facts{grid-template-columns:1.2fr 1fr 1.2fr}.calc.four{grid-template-columns:1fr 1.2fr 1fr 1fr}`;
 
 export function renderDraftKingsHtml(input: DraftKingsInput): string {
   const who = esc(input.audience.short);

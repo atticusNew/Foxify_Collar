@@ -16,6 +16,11 @@
  * customer picks is theirs to see (half of what was paid, a price in cents on their ticket).
  * When a lock waits and for how long is not on this page.
  *
+ * Section 5 also runs the standing rule on a finished game (`standingRunHtml`): what is chosen
+ * for the ticket, the most the customer will lose if they say it, and what each did at the
+ * prices the game had. It is told the same way: cash back and what is still to win, never the
+ * order or its size.
+ *
  * Every figure is read from the replay report, the lock quote or the book count it is given.
  * The only script is the guide (which note is shown) and the boxes the reader types in, which
  * scale counts that are already on the page.
@@ -27,6 +32,9 @@ import { MICRO_PER_DOLLAR, TIER_NAME, centsOf, lockTerms, netBid, stakeBackSold 
 import type { LockChoice, LockOption, LockQuote, PastMoment } from "./lockNow";
 import { LOCK_STYLE, SMALL_USD, contracts, dollars, esc, et, league, mean, momentWords, num, pct, usd } from "./replayHtml";
 import { SPORTS_PAGE_STYLE } from "./reportHtml";
+import { PICK_LIMIT_FROM } from "./standing";
+import { recordWords } from "./standingHtml";
+import type { EngineRun } from "./standingRun";
 import { FACTS_MIN_GAMES, LIMIT_WITH_BACK, LOCK_MAX_BID, LOCK_MIN_BID, PAID_BANDS, backStories, paidBandWords, limitStories, lockTallyOf, openTallyOf, type LockTally, type OptionId, type ReplayCounts, type ReplayReport, type StoryRow } from "./tapeReplay";
 
 export interface ProspectLock {
@@ -69,7 +77,29 @@ export interface ProspectInput {
   feeWords: string;
   book: BookCount | null;
   lock: ProspectLock;
+  /** the standing rule run on a finished game; null when no finished game can be read */
+  set?: ProspectSet | null;
 }
+
+/** The ticket a reader sets on a finished game, as asked, and the run of it. */
+export interface ProspectSet {
+  /** `<event>|<side>` */
+  selected: string;
+  league: string;
+  contracts: string;
+  paid: string;
+  /** the most to lose on the ticket as typed, "" for none, and what it is in */
+  most: string;
+  unit: MostUnit;
+  run: EngineRun;
+}
+export type MostUnit = "usd" | "percent";
+/** the unit as the form carries it */
+export const MOST_UNITS: ReadonlyArray<{ value: string; unit: MostUnit; label: string }> = [
+  { value: "USD", unit: "usd", label: "dollars" },
+  { value: "PCT", unit: "percent", label: "percent of what was paid" },
+];
+export const SET_CONTRACTS = "100";
 
 /** the value of a finished game's side in the picker: `past:<event>|<side>` */
 export const PAST_PREFIX = "past:";
@@ -237,6 +267,69 @@ export function readerPlanHtml(q: LockQuote): string {
 }
 
 /**
+ * The standing rule on a ticket bought before the start of a finished game, told by what its
+ * holder had: what was chosen for the ticket and why, the first price of the game that met it,
+ * and how the ticket ended with it and without. A ticket nothing can be set on says why.
+ */
+export function standingRunHtml(r: EngineRun, asked: { most: string; unit: MostUnit }, leagueName: string): string {
+  const head = `<h3>${esc(r.team)} to win</h3>
+<p class="dim">${esc(leagueName)} · ${esc(r.label)} · started ${et(r.startMs)}</p>`;
+  const most = Number(asked.most);
+  if (r.error || !(r.contracts > 0)) {
+    const share = asked.most ? (asked.unit === "percent" ? most : r.stakeCents > 0 ? (most * 10_000) / r.stakeCents : NaN) : 50;
+    const words = !(r.paidCents > 0)
+      ? "No ticket on this team was bought before the start, so there is no price to begin from. Put in what was paid per contract."
+      : !(r.paidCents < 100)
+        ? "Put in what was paid per contract, between 1¢ and 99¢."
+        : !(r.contracts > 0)
+          ? "Put in how many contracts the ticket is."
+          : !(share >= 10 && share <= 90)
+            ? `The most to lose on this ticket can be put between ${dollars(Math.ceil(r.stakeCents / 10))} and ${dollars(Math.floor((r.stakeCents * 9) / 10))}: a tenth to nine tenths of the ${dollars(r.stakeCents)} it cost.`
+            : esc(r.error ?? `Nothing can be set on a ticket bought at ${num(r.paidCents, 2)}¢.`);
+    return `<div class="opt">${head}<p class="lead">${words}</p></div>`;
+  }
+  const toWin = (ridingContracts: number): string => dollars(Math.round(ridingContracts * 100));
+  const chosen = r.back && r.limit ? "stake back and a loss limit, whichever comes first" : r.back ? "stake back alone" : "a loss limit alone";
+  const reason = r.back && r.limit
+    ? ""
+    : r.limit
+      ? " At the price paid the stake cannot come back with part of the position left riding."
+      : r.notes?.length
+        ? ` ${esc(r.notes.join(" "))}`
+        : ` A ticket bought under ${PICK_LIMIT_FROM / 100}¢ falls to half of what was paid in most games, and the fee takes a large part of what is left, so no loss limit is set unless the customer names an amount.`;
+  const named = r.limit?.maxLossCents;
+  const set = [
+    r.back ? `<b>Stake back:</b> when the price reaches ${num(r.back.atCents, 2)}¢, ${dollars(r.back.returnsCents)} comes back in cash and ${toWin(r.contracts - Number(r.back.contracts))} is still to win.` : "",
+    r.limit
+      ? `<b>Loss limit:</b> ${
+          named !== undefined
+            ? `at the most the customer is willing to lose, ${dollars(named)}${asked.unit === "percent" ? ` (${num(most, 1)} in 100 of what was paid)` : ""}`
+            : `at ${LEVEL_WORDS[r.limit.percent] ?? `${r.limit.percent} in 100 of what was paid`}`
+        }. When the price falls to ${num(r.limit.atCents, 2)}¢, the ticket is closed for about ${dollars(r.limit.keepsCents)} and does not ride to $0.00.${named === undefined && r.record ? ` ${recordWords(r.record)}` : ""}`
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const price = r.hit ? `the price is ${num(r.hit.bidCents, 2)}¢.` : "";
+  const past = r.hit?.kind === "close" && r.limit && r.hit.bidCents < r.limit.atCents ? ` The price had fallen past ${num(r.limit.atCents, 2)}¢ by then, so the ticket closed for less than at the limit's price.` : "";
+  const did = !r.hit
+    ? "No price of the game met what was set. The ticket rode to the end as it was."
+    : r.hit.kind === "close"
+      ? `<b>${momentWords(r.hit.atMs, r.startMs)}</b> ${price} The loss limit closes the ticket there: <b>${dollars(r.hit.cashCents)}</b> back in cash.${past}`
+      : `<b>${momentWords(r.hit.atMs, r.startMs)}</b> ${price} The stake comes back there: <b>${dollars(r.hit.cashCents)}</b> in cash, and ${toWin(r.contracts - r.hit.contracts)} is still to win.`;
+  const lost = !r.won;
+  const end = `<p class="then"><b>${esc(r.team)} ${lost ? "lost" : "won"}.</b> Held to the end with nothing set: <b${lost ? ' class="bad"' : ""}>${dollars(r.heldCents)}</b>. With what was set: <b${lost && r.withCents > 0 ? ' class="ok"' : ""}>${dollars(r.withCents)}</b>.${
+    r.hit && !lost ? ` It cost ${dollars(r.heldCents - r.withCents)} of the win.` : ""
+  }</p>`;
+  return `<div class="opt">${head}
+<p>Bought before the start: ${num(r.contracts, 2)} contracts at ${num(r.paidCents, 2)}¢. That is <b>${dollars(r.stakeCents)}</b> with the fee.</p>
+<p><b>Chosen for this ticket:</b> ${chosen}.${reason}</p>
+<p>${set}</p>
+<p>${did}</p>
+${end}</div>`;
+}
+
+/**
  * The lock on a position as its holder would see it: for each choice the cash now, the total if
  * the side wins and the share of the stake back; for a finished game, how it ended. The order
  * behind a choice is not shown.
@@ -325,7 +418,7 @@ h3{font-size:17px;margin:28px 0 6px}p{margin:10px 0}
 .kpis.now div>small:first-child{color:var(--ink);font-weight:600;font-size:13px;line-height:1.35;min-height:53px}.kpis.now b{font-size:28px;line-height:1.15;letter-spacing:-.01em;margin:6px 0}.kpis.now b i{font-style:normal;font-weight:500;font-size:14px;letter-spacing:0;color:var(--dim)}.kpis.now small{font-size:12.5px;line-height:1.4}
 .why{display:none;border:1px solid #c7d9f5;background:#f3f8ff;border-radius:8px;padding:10px 14px;margin:10px 0;font-size:15px}.why b{display:block;font-size:12px;letter-spacing:.03em;text-transform:uppercase;color:var(--k);margin-bottom:2px}.why p{margin:4px 0}
 section.on .why,body.notes .why{display:block}
-.opts{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:14px 0}.opt{border-radius:10px;padding:16px 18px}.opt h3{font-size:16px;margin:0 0 4px}.opt p{margin:8px 0}.opt .more{margin-bottom:0;font-size:14px}
+.opts{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:14px 0}.opts.one{grid-template-columns:minmax(0,1fr)}h4{font-size:15px;margin:18px 0 6px}.opt{border-radius:10px;padding:16px 18px}.opt h3{font-size:16px;margin:0 0 4px}.opt p{margin:8px 0}.opt .more{margin-bottom:0;font-size:14px}
 .three div{display:flex;flex-direction:column;justify-content:space-between;gap:4px;padding:10px 12px}.three b{font-size:21px}
 .then{background:#f6faf8;border-radius:0 6px 6px 0;padding:8px 12px}
 .tbl{margin:14px 0}.tbl table{font-size:14.5px}th{white-space:normal;padding:8px 10px}td{padding:10px}td small{font-size:12px}td.lbl,td.lbl small{white-space:normal}td.lbl{min-width:220px}
@@ -402,6 +495,24 @@ ${momentPick}<label>Contracts held<input name="n" type="number" min="0.01" step=
 <label>Paid per contract, cents<input name="paid" type="number" min="1" max="99" step="0.01" value="${esc(lock.paid)}" placeholder="${past ? "last trade before the start" : "the price now"}"></label>
 <button type="submit">Show the lock</button></form>`;
   const card = lock.quote ? readerLockHtml(lock.quote) : '<p class="dim">Pick a game and a side.</p>';
+
+  // the standing rule on a finished game: the form keeps the card above as it was asked for
+  const st = input.set;
+  const carried = (["game", "at", "n", "paid"] as const).map((k) => { const v = k === "game" ? lock.selected : k === "at" ? (past ? String(past.atMs) : "") : k === "n" ? lock.contracts : lock.paid; return v ? `<input type="hidden" name="${k}" value="${esc(v)}">` : ""; }).join("");
+  const setOnce = st
+    ? `<h4 id="set">Try it on a finished game</h4>
+<p>The customer does not have to pick a rule either. Stake back is set wherever the ticket can reach it, and a loss limit at half of what was paid where it fits the price paid. The one thing the customer may add is the most they are willing to lose on the ticket, in dollars or as a share of what was paid, and the limit is put there. It is set when the ticket is bought and not looked at again.</p>
+<p>Here it is on a game that is over, at the prices that game really had. It opens on the latest game whose losing team was bought between 25¢ and 75¢, at the last price paid before the start.</p>
+<form method="get" action="${esc(input.audience.base)}#set" class="ask"><input type="hidden" name="k" value="${esc(input.key)}">${carried}
+<label>Game and team<select name="sg">${finished.map((f) => { const v = f.value.slice(PAST_PREFIX.length); return `<option value="${esc(v)}"${v === st.selected ? " selected" : ""}>${esc(f.label)}</option>`; }).join("")}</select></label>
+<label>Contracts<input name="sn" type="number" min="0.01" step="0.01" value="${esc(st.contracts)}"></label>
+<label>Paid per contract, cents<input name="sp" type="number" min="1" max="99" step="0.01" value="${esc(st.paid)}" placeholder="${st.run.paidCents > 0 && !st.paid ? num(st.run.paidCents, 2) : "the last before the start"}"></label>
+<label>The most to lose on the ticket<input name="sm" type="number" min="0" step="0.01" value="${esc(st.most)}" placeholder="chosen for the ticket" style="width:12em"></label>
+<label>In<select name="su">${MOST_UNITS.map((u) => `<option value="${u.value}"${u.unit === st.unit ? " selected" : ""}>${u.label}</option>`).join("")}</select></label>
+<button type="submit">Show what happens</button></form>
+<div class="opts one">${standingRunHtml(st.run, { most: st.most, unit: st.unit }, league(st.league))}</div>
+<p class="dim">How it is chosen. Bought under ${PICK_LIMIT_FROM / 100}¢: stake back alone, since a long shot falls to half of what was paid in most games and the fee takes a large part of what is left. Bought from ${PICK_LIMIT_FROM / 100}¢: stake back and a loss limit at half. Where the stake cannot come back: the loss limit alone. An amount in the box takes the place of half, on any ticket. A limit closes at the first price at or under its level, which can be under it. Prices count from 5¢ to 95¢, from the scheduled start.</p>`
+    : "";
 
   // the calculator: every figure on it is a count of the replay, scaled
   const base = Object.fromEntries(BROKER_OPTIONS.map((o) => [o.key, brokerBase(lockTallyOf(t, o.id, o.id === "pre_wide" ? "pre" : "all", "small"))]));
@@ -504,6 +615,7 @@ ${limitTold ? `<div class="opts">${limitTold}</div>` : ""}
 ${paidTableHtml(t)}
 <h3>Set once, not watched for</h3>
 <p>The chance to take the stake back came ${mean(back.minutesSum, back.n)} minutes after the scheduled start on average. <span class="hl">${pct(back.heldUnder2, back.n)} of the time it closed again within two minutes, and for ${pct(back.gone20, back.n)} of tickets it had gone for good twenty minutes after it came.</span> A customer who chooses "take my stake back when it is there" at the moment they buy does not have to be looking when it comes.</p>
+${setOnce}
 <h3>Choices that fit the ticket</h3>
 <p>${pct(nx.retail.noBack, nx.retail.n)} of retail tickets were bought at a price from which the whole stake can never come back with part of the position left riding. Stake back is not a real choice for them, and a fixed menu shows it anyway. The next version works the choices out for each ticket at its price and names them by what comes back: half the stake, the stake, the stake and a half, or all of it. The card in section 3 already does, for a game in play.</p>
 <p>The first chance is not always the best one. ${pct(nx.back60.n, back.n)} of the tickets that could take their stake back could also have done it with two fifths or more of the position left riding, then or later. ${pct(nx.plus.n, nx.plus.eligible)} of retail tickets could have taken back the stake and half as much again and still had a fifth or more of the position riding. Which choice to show first, by league and by the point of the game, is what this record is kept for. It grows every night.</p>
