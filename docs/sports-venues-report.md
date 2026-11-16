@@ -662,9 +662,9 @@ things as the Prospect page.
 
 **A rule run over its finished games.** The record also keeps games with their prices, so
 that the standing engine's rule can be run over one (`runs` in the record; `dkexRunOf`,
-`dkexRunSide` in `dkexRecord.ts`): the latest 6 finished games of each league still playing (a
-game within 14 days of the latest game of all) that have at least 20 prices in play on each
-side. A price is a trade read as a sale from the start on, a cent under, 5¢ to 95¢, in the
+`dkexRunSide` in `dkexRecord.ts`): the latest 6 finished games of each league that started within
+14 days of the latest game of all and have at least 20 prices in play on each side, so a
+league out of season drops off the list. A price is a trade read as a sale from the start on, a cent under, 5¢ to 95¢, in the
 file's order, with its minute from the start; a price repeated within its minute is kept once,
 which changes nothing a rule does (a test runs every ticket both ways). Beside them is the
 last price paid on each side before the start, which is what the ticket is bought at when no

@@ -371,8 +371,9 @@ looked for a best moment in a game and the record does not show one.
 not depend on the exchange. What is different is the price. DraftKings publishes daily files
 and no live book, so the engine has nothing of theirs to watch live. What it can do is run
 over their finished games, and that is built. The record keeps the latest six games of each
-league now playing with their prices (each one a trade, to the minute, counted a cent under),
-and a ticket bought before the start is run over one with stake back, a loss limit, or both.
+league from the last two weeks with their prices (each one a trade, to the minute, counted a
+cent under), and a ticket bought before the start is run over one with stake back, a loss
+limit, or both.
 It is shown in two places:
 
 - **On the engine's page** (internal, section 2). DraftKings' games are in the same list as

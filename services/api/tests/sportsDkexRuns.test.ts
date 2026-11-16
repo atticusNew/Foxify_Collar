@@ -136,16 +136,17 @@ test("a rule run over a kept game: stake back first when the price rises, the li
   assert.deepEqual([high.error, high.back, high.limit?.atCents], [undefined, null, 48]);
 });
 
-test("the games the record keeps: the latest of each league still playing, latest first, thin games and finished seasons left out, and a record without them still read", () => {
+test("the games the record keeps: the latest of each league from the last two weeks, latest first, thin games and finished seasons left out, and a record without them still read", () => {
   const paths = (n: number) => wander(n, 60).map((p) => Math.max(10, Math.min(90, p)));
   const nfl = Array.from({ length: DKEX_RUNS_KEPT + 2 }, (_, i) => game("NFL", `N${i}`, START + i * DAY, paths(i + 1), i % 2 ? "away" : "home"));
   const thin = game("NFL", "THIN", START + 9 * DAY, RISE_AND_FALL.slice(0, 5), "home");
   const mlb = game("MLB", "M1", START - DKEX_RUN_SEASON_MS + 8 * DAY, paths(40), "away");
+  const nhlOld = game("NHL", "H0", START - DKEX_RUN_SEASON_MS, paths(42), "away");
   const nhl = game("NHL", "H1", START - DKEX_RUN_SEASON_MS + 10 * DAY, paths(41), "home");
-  const rec = dkexRecordOf([mlb, nhl, ...nfl, thin], given);
-  // the season is counted from the latest game of all, the thin one included: MLB's last game is more than 14 days before it
+  const rec = dkexRecordOf([nhlOld, mlb, nhl, ...nfl, thin], given);
+  // the two weeks are counted back from the latest game of all, the thin one included: MLB's last game is before them, and so is the NHL's earlier one
   assert.deepEqual(rec.runs!.map((r) => r.event), ["NFL-N7", "NFL-N6", "NFL-N5", "NFL-N4", "NFL-N3", "NFL-N2", "NHL-H1"]);
-  assert.equal(rec.report.all.games, nfl.length + 3);
+  assert.equal(rec.report.all.games, nfl.length + 4);
   assert.deepEqual(rec.report.games, []);
   // listed: the leagues in the order given, then the rest by name, the latest game first
   assert.deepEqual(dkexRunsListed(rec.runs!, ["nhl", "nfl"]).map((r) => r.event).slice(0, 3), ["NHL-H1", "NFL-N7", "NFL-N6"]);
@@ -166,10 +167,10 @@ test("the games the record keeps: the latest of each league still playing, lates
   assert.equal(setAskOf([], undefined), null);
 });
 
-test("the games that ship with the code: a few of each league now playing, each whole enough to run, and small", () => {
+test("the games that ship with the code: a few of each league from the last two weeks, each whole enough to run, and small", () => {
   const rec = loadDkexRecord()!;
   const runs = rec.runs ?? [];
-  assert.ok(runs.length >= 6, `${runs.length} games kept`);
+  assert.ok(runs.length >= 1, "a record with no game to run shows no demo");
   const perLeague = new Map<string, number>();
   for (const r of runs) perLeague.set(r.league, (perLeague.get(r.league) ?? 0) + 1);
   assert.ok([...perLeague.values()].every((n) => n <= DKEX_RUNS_KEPT));
@@ -177,7 +178,7 @@ test("the games that ship with the code: a few of each league now playing, each 
   const latest = Math.max(...runs.map((r) => r.startMs));
   for (const r of runs) {
     assert.ok(r.winner === "away" || r.winner === "home");
-    assert.ok(r.startMs <= Date.parse(`${rec.lastDay}T00:00:00Z`) + 2 * DAY && r.startMs >= latest - DKEX_RUN_SEASON_MS - DKEX_RUNS_KEPT * 7 * DAY, r.event);
+    assert.ok(r.startMs <= Date.parse(`${rec.lastDay}T00:00:00Z`) + 2 * DAY && r.startMs > latest - DKEX_RUN_SEASON_MS - DAY, r.event);
     for (const s of ["away", "home"] as const) {
       const flat = r.prices[s];
       assert.ok(flat.length % 2 === 0 && flat.length >= 2, r.event);
@@ -255,7 +256,7 @@ test("the pages: the engine's own page run over a DraftKings game, and the page 
   assert.match(html, /<b>Stake back:<\/b> when the price reaches 69¢, \$53\.00 comes back in cash and 20\.89 contracts keep riding\. <b>Loss limit:<\/b> at half of what was paid\. When the price falls to 28¢, the ticket is closed for about \$26\.00 and does not ride to \$0\.00\./);
   assert.match(html, /<b>20 min into the game<\/b> the contract trades at 70¢, counted a cent lower at 69¢\. The stake comes back there: <b>\$53\.00<\/b> in cash, and 20\.89 contracts keep riding\./);
   assert.match(html, /<b>NY Giants lost\.<\/b> Held to the end with nothing set: <b class="bad">\$0\.00<\/b>\. With what was set: <b class="ok">\$53\.00<\/b>\./);
-  assert.match(html, /2 games are listed: the latest 6 of each league now playing that traded enough in play to follow\./);
+  assert.match(html, /2 games are listed: the latest 6 of each league from the last two weeks that traded enough in play to follow\./);
 
   // the limit alone, on the same ticket; the team that won, whose limit cost the win; a level picked; the ticket's own price
   const set = (q: string) => get(`/draftkings?k=${KEY}&${q}`);

@@ -312,7 +312,7 @@ export function renderDraftKingsHtml(input: DraftKingsInput): string {
 <label>Loss limit<select name="gl"><option value="0"${a.limit === "0" ? " selected" : ""}>not set</option>${LIMIT_LEVELS.map((l) => `<option value="${l}"${String(l) === a.limit ? " selected" : ""}>${esc(LEVEL_NAME[l] ?? String(l))}</option>`).join("")}</select></label>
 <button type="submit">Show what happens</button></form>
 <div class="opts one">${setRunHtml(run, { back: a.back !== "0", limit: Number(a.limit) }, dkexLeague(game.league))}</div>
-<p class="dim">${num(listed.length)} games are listed: the latest ${DKEX_RUNS_KEPT} of each league now playing that traded enough in play to follow. Each price is a trade in DKeX's file, to the minute, counted a cent lower. A limit is taken at the first price at or under its level, which can be under it.</p>`;
+<p class="dim">${num(listed.length)} games are listed: the latest ${DKEX_RUNS_KEPT} of each league from the last two weeks that traded enough in play to follow. Each price is a trade in DKeX's file, to the minute, counted a cent lower. A limit is taken at the first price at or under its level, which can be under it.</p>`;
       })()
     : "";
 

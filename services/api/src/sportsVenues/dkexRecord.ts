@@ -28,10 +28,10 @@ export const DKEX_RECORD_VERSION = 1;
 export const DKEX_RECORD_PATH = fileURLToPath(new URL("./dkexSeed/record.json", import.meta.url));
 /** how many stories the file keeps of each league, of a stake back and again of the limit: the latest games' */
 export const DKEX_STORIES_KEPT = 8;
-/** the games kept with their prices, for a rule to be run over: the latest of each league still playing that have this many prices in play on each side */
+/** the games kept with their prices, for a rule to be run over: the latest of each league that have this many prices in play on each side */
 export const DKEX_RUNS_KEPT = 6;
 export const DKEX_RUN_MIN_PRICES = 20;
-/** a league is still playing when its latest game started within this long of the latest game of all */
+/** and that started within this long of the latest game of all, so a league out of season drops off the list */
 export const DKEX_RUN_SEASON_MS = 14 * 86_400_000;
 /** the leagues a page lists first */
 export const DKEX_RUN_LEAGUES = ["nfl", "nba", "nhl", "cfb", "ncaab", "mlb"];
@@ -141,7 +141,7 @@ export function dkexRunsListed(runs: readonly DkexGameRun[], leaguesFirst: reado
 
 /**
  * The record of a set of games, earliest start first: the totals, the latest stories of each
- * league, no per-game rows, and the latest games of each league still playing with their prices.
+ * league, no per-game rows, and the latest games of each league with their prices.
  */
 export function dkexRecordOf(games: Iterable<DkexGame>, given: Omit<DkexRecord, "v" | "replay" | "fee" | "report" | "noResult" | "runs">, fee: FeeTerms = DKEX_FEE): DkexRecord {
   const latest = new Map<string, DkexGameRun[]>();
@@ -162,8 +162,8 @@ export function dkexRecordOf(games: Iterable<DkexGame>, given: Omit<DkexRecord, 
   }
   const report = sumReplays(replays());
   const runs = [...latest.values()]
-    .filter((kept) => kept[kept.length - 1].startMs >= lastStart - DKEX_RUN_SEASON_MS)
     .flat()
+    .filter((r) => r.startMs >= lastStart - DKEX_RUN_SEASON_MS)
     .sort((a, b) => b.startMs - a.startMs || (a.event < b.event ? -1 : 1));
   return {
     v: DKEX_RECORD_VERSION,
