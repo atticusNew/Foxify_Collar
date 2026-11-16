@@ -277,7 +277,7 @@ export class StandingEngine {
     const bidNow = seen && nowMs - seen.t <= BID_FRESH_MS && (start === null || start <= nowMs) ? seen.bid : null;
     const made = newInstruction(ask, { id: this.newId("in"), partner: partner.id, nowMs, fee: this.fee, startMs: start, bidNow, holdMs: (partner.holdSec ?? 0) * 1000, backMode: partner.backMode, record: this.record() });
     if ("error" in made) return { status: 400, body: { ok: false, error: made.error } };
-    const { instruction: ins, plan, notes } = made;
+    const { instruction: ins, plan, notes, picked } = made;
     for (const old of this.instructions.values()) {
       if (old.partner === partner.id && old.ticket === ins.ticket && (old.state === "armed" || old.state === "signalled")) this.end(old, "stopped", "set again", nowMs);
     }
@@ -285,7 +285,7 @@ export class StandingEngine {
     this.note("set", { partner: partner.id, instruction: ins.id, ticket: ins.ticket, contract: ins.contract, qty: ins.qty, price: ins.price, back: ins.back, limit: ins.limit, holdMs: ins.holdMs, fromMs: ins.fromMs });
     this.reindex();
     this.save();
-    return { status: 201, body: { ok: true, instruction: instructionView(ins, this.fee), limits: limitsView(plan), notes } };
+    return { status: 201, body: { ok: true, instruction: instructionView(ins, this.fee), limits: limitsView(plan), notes, ...(picked ? { picked } : {}) } };
   }
 
   get(partner: PartnerConfig, id: string): Answer {

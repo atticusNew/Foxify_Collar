@@ -29,7 +29,7 @@ import { TapeRecord } from "./tape";
 import { LIMIT_LEVELS, backStories, lockPoints } from "./tapeReplay";
 import { FineRecord, PolledBooks, type BookTick, type PriceSource } from "./bookWatch";
 import { DEMO_PARTNER, StandingEngine, limitsView, partnersFromEnv, type PartnerConfig } from "./standingEngine";
-import type { InstructionAsk } from "./standing";
+import { MAX_LOSS_SHARE, type InstructionAsk } from "./standing";
 import { recordWords, renderEngineHtml } from "./standingHtml";
 import { runTicket, type EngineRun, type RunAsk } from "./standingRun";
 import { SnapshotStore } from "./store";
@@ -593,7 +593,7 @@ export class SportsCollector {
       }
     } else if (method !== "GET") return send(405, { ok: false, error: "GET or POST" });
     const answer = (a: { status: number; body: Record<string, unknown> }): void => send(a.status, a.body);
-    if (method === "GET" && sub === "/") return send(200, { ok: true, partner: partner.id, signals: partner.signalUrl ? "webhook" : "pull", lossLimitLevels: LIMIT_LEVELS, feed: this.books?.name ?? "none" });
+    if (method === "GET" && sub === "/") return send(200, { ok: true, partner: partner.id, signals: partner.signalUrl ? "webhook" : "pull", lossLimitLevels: LIMIT_LEVELS, maxLossPercent: MAX_LOSS_SHARE, feed: this.books?.name ?? "none" });
     if (method === "GET" && sub === "/contracts") {
       const nowMs = Date.now();
       return send(200, {

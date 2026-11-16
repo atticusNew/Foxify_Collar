@@ -10,6 +10,15 @@
  * Whichever comes first ends the instruction: once the stake is back nothing is at risk, so the
  * limit goes with it.
  *
+ * WHAT TO SET is the customer's, and two asks make it easy to say. `protect` leaves the choice
+ * to the ticket (`pickFor`): stake back wherever it can be reached, and a loss limit at half
+ * from 20¢ paid. Under 20¢ a ticket falls to half of what it cost in most games (79 to 93 in
+ * 100 on DraftKings' record of 4.9 million retail tickets, 74 to 87 on our own of Crypto.com's)
+ * and the fee is a large part of what is left, so a limit there is the customer's to ask for.
+ * `maxLossCents` or `maxLossPercent` is the most the customer will lose on the ticket: the
+ * limit is put at the lowest price that still leaves the stake less that amount
+ * (`maxLossLimit`). It is a level, not a promise: a price that jumps past it closes for less.
+ *
  * WHO DOES WHAT. This file decides; it never trades. The partner (a broker's app, or the
  * exchange) holds the customer's account and sends every order.
  *   - Stake back is an ordinary sell order resting on the book (`mode: "rest"`): the partner
@@ -53,8 +62,12 @@ export interface Instruction {
   untilMs: number;
   /** `net`: the least a bid must leave after the fee. `atBid` and `sold`: the resting order, the lowest whole-cent bid that meets it and what is sold there */
   back: { mode: BackMode; net: number; atBid: number; sold: number } | null;
-  /** `net`: the most a bid may leave after the fee. `atBid`: the highest whole-cent bid that meets it */
-  limit: { percent: number; net: number; atBid: number } | null;
+  /**
+   * `net`: the most a bid may leave after the fee. `atBid`: the highest whole-cent bid that meets
+   * it. `percent`: the share of the stake the position is worth there. `maxLoss`: whole cents,
+   * when the level is the most the customer said they would lose and not one of LIMIT_LEVELS
+   */
+  limit: { percent: number; net: number; atBid: number; maxLoss?: number } | null;
   holdMs: number;
   state: InstructionState;
   /** since when the bid has been at or under the limit without a break; null when it is not */
@@ -90,6 +103,11 @@ export interface Action {
 
 /** how far under the bid seen the partner may fill: a moving book should not leave the order unfilled for a cent or two */
 export const SIGNAL_SLACK = 200;
+/** `protect` sets a loss limit on a ticket bought at this price or more, hundredths of a cent */
+export const PICK_LIMIT_FROM = 2_000;
+/** the most a customer may say they will lose on a ticket, as a share of what it cost, percent */
+export const MAX_LOSS_SHARE = { from: 10, to: 90 } as const;
+const MICRO_PER_CENT = 10_000;
 /** an instruction stops watching this long after the scheduled start (or after it was set, when the start is not known) */
 export const INSTRUCTION_LIFE_MS = 30 * 3_600_000;
 
@@ -102,6 +120,19 @@ export interface InstructionAsk {
   stakeBack?: unknown;
   /** true: half the stake. A number: one of LIMIT_LEVELS. Absent or false: not set */
   lossLimit?: unknown;
+  /** true: what fits the ticket is chosen for it (`pickFor`). `stakeBack` may still name the mode; `lossLimit` is left out */
+  protect?: unknown;
+  /** the most the customer will lose on the ticket, in whole cents or as a share of what it cost: one of the two, in place of `lossLimit` */
+  maxLossCents?: unknown;
+  maxLossPercent?: unknown;
+}
+
+/** What `protect` chose for a ticket, and why, in words a customer can be shown. */
+export interface Picked {
+  stakeBack: boolean;
+  /** the share of the stake the limit closes at, percent; null when no limit is set */
+  lossLimit: number | null;
+  why: string;
 }
 
 export interface InstructionContext {
@@ -123,13 +154,42 @@ export interface InstructionContext {
 const centsWords = (p: number): string => `${Math.round(p) / 100}¢`;
 
 const CONTRACT = /^[A-Za-z0-9._-]{1,120}$/;
+const given = (v: unknown): boolean => v !== undefined && v !== null && v !== false && v !== "";
+
+/**
+ * What `protect` sets on a ticket with no more said: stake back when a price up to 95¢ returns
+ * the stake with a fifth of the position left, and a loss limit at half from PICK_LIMIT_FROM
+ * paid, or at any price when stake back is out of reach.
+ */
+export function pickFor(pos: Position, plan: NonNullable<LockQuote["plan"]>): { back: boolean; limit: number | null } {
+  const back = plan.back !== null;
+  return { back, limit: plan.limit && (pos.price >= PICK_LIMIT_FROM || !back) ? plan.limit.percent : null };
+}
+
+/**
+ * The loss limit for "lose no more than this": the lowest whole-cent bid from 5¢ that leaves
+ * the whole position worth the stake less `lossMicro` or more. Closed at that bid the ticket
+ * loses the amount named or a little less; a bid that jumps under it loses more. "under": the
+ * level is under 5¢. "over": it is at or over the price paid, because the fee to open and to
+ * close already costs that much, and a limit there would close the ticket at once.
+ */
+export function maxLossLimit(pos: Position, fee: FeeTerms, lossMicro: number): { percent: number; net: number; atBid: number } | "under" | "over" {
+  const stake = stakeCharged(pos, fee);
+  const keep = stake - lossMicro;
+  const worth = (bid: number): number => pos.qty * Math.max(0, netBid(fee, bid));
+  if (worth(LOCK_MIN_BID - 100) >= keep) return "under";
+  for (let bid = LOCK_MIN_BID; bid <= LOCK_MAX_BID && bid < pos.price; bid += 100) {
+    if (worth(bid) >= keep) return { percent: Math.round((worth(bid) / stake) * 1000) / 10, net: netBid(fee, bid), atBid: bid };
+  }
+  return "over";
+}
 
 /**
  * An instruction from what a partner asks for, with the plan it answers: or what is wrong with
  * the ask, in words. A part that cannot be had on this ticket (stake back on one bought too
  * high) is left out and said in `notes`; an ask that leaves nothing set is refused.
  */
-export function newInstruction(ask: InstructionAsk, ctx: InstructionContext): { instruction: Instruction; plan: NonNullable<LockQuote["plan"]>; notes: string[] } | { error: string } {
+export function newInstruction(ask: InstructionAsk, ctx: InstructionContext): { instruction: Instruction; plan: NonNullable<LockQuote["plan"]>; notes: string[]; picked?: Picked } | { error: string } {
   const ticket = typeof ask.ticket === "string" ? ask.ticket.trim() : "";
   if (!ticket || ticket.length > 120) return { error: "ticket: the partner's own id for the position, 1 to 120 characters" };
   const contract = typeof ask.contract === "string" ? ask.contract.trim() : "";
@@ -139,13 +199,35 @@ export function newInstruction(ask: InstructionAsk, ctx: InstructionContext): { 
   const paid = Number(ask.paidCents);
   if (!(Number.isFinite(paid) && paid > 0 && paid < 100)) return { error: "paidCents: what was paid for one contract, in cents, between 0 and 100" };
   const pos: Position = { qty, price: priceOf(Math.round(paid * 100) / 100) };
-  const wantBack = ask.stakeBack === true || ask.stakeBack === "rest" || ask.stakeBack === "signal";
-  if (ask.stakeBack !== undefined && ask.stakeBack !== false && !wantBack) return { error: 'stakeBack: true, "rest" or "signal"' };
-  const percent = ask.lossLimit === true ? LIMIT_WITH_BACK : ask.lossLimit === undefined || ask.lossLimit === false ? null : Number(ask.lossLimit);
+  const protect = ask.protect === true;
+  if (ask.protect !== undefined && typeof ask.protect !== "boolean") return { error: "protect: true to have what fits the ticket chosen for it" };
+  const named = ask.stakeBack === true || ask.stakeBack === "rest" || ask.stakeBack === "signal";
+  if (ask.stakeBack !== undefined && ask.stakeBack !== false && !named) return { error: 'stakeBack: true, "rest" or "signal"' };
+  if (protect && ask.stakeBack === false) return { error: "protect chooses stake back for the ticket: leave stakeBack out, or name its mode" };
+  if (given(ask.maxLossCents) && given(ask.maxLossPercent)) return { error: "maxLossCents or maxLossPercent, not both" };
+  const most = given(ask.maxLossCents) || given(ask.maxLossPercent);
+  if (given(ask.lossLimit) && (protect || most)) return { error: `lossLimit: leave it out with ${protect ? "protect" : "a most to lose"}. The level is ${most ? "the amount named" : "chosen for the ticket"}` };
+  const percent = !given(ask.lossLimit) ? null : ask.lossLimit === true ? LIMIT_WITH_BACK : Number(ask.lossLimit);
   if (percent !== null && !LIMIT_LEVELS.includes(percent)) return { error: `lossLimit: true, or one of ${LIMIT_LEVELS.join(", ")} (the share of the stake, percent, at which the ticket is closed)` };
-  if (!wantBack && percent === null) return { error: "nothing to set: ask for stakeBack, lossLimit or both" };
+  const stake = stakeCharged(pos, ctx.fee);
+  let lossMicro: number | null = null;
+  if (most) {
+    const raw = Number(given(ask.maxLossCents) ? ask.maxLossCents : ask.maxLossPercent);
+    lossMicro = given(ask.maxLossCents) ? Math.round(raw) * MICRO_PER_CENT : Math.round((stake * raw) / 100);
+    const from = centsOf((stake * MAX_LOSS_SHARE.from) / 100, "up");
+    const to = centsOf((stake * MAX_LOSS_SHARE.to) / 100, "down");
+    // a share is held to the range as it was given: rounded to money first, 10% of an odd stake would fall a hair short
+    const inRange = given(ask.maxLossCents) ? lossMicro >= from * MICRO_PER_CENT && lossMicro <= to * MICRO_PER_CENT : raw >= MAX_LOSS_SHARE.from && raw <= MAX_LOSS_SHARE.to;
+    if (!(Number.isFinite(raw) && inRange)) {
+      return { error: `${given(ask.maxLossCents) ? "maxLossCents" : "maxLossPercent"}: the most to lose on this ticket, from ${MAX_LOSS_SHARE.from}% to ${MAX_LOSS_SHARE.to}% of the ${centsOf(stake, "up")} cents it cost (${from} to ${to} cents)` };
+    }
+  }
+  if (!protect && !named && percent === null && lossMicro === null) return { error: "nothing to set: ask for protect, stakeBack, lossLimit or a most to lose" };
 
   const plan = planOf(pos, ctx.fee, ctx.record);
+  const choice = protect ? pickFor(pos, plan) : null;
+  const wantBack = choice ? choice.back : named;
+  const level = lossMicro !== null ? null : choice ? choice.limit : percent;
   const notes: string[] = [];
   let back: Instruction["back"] = null;
   if (wantBack) {
@@ -156,15 +238,23 @@ export function newInstruction(ask: InstructionAsk, ctx: InstructionContext): { 
     else notes.push("Stake back is not set: no price up to 95¢ returns what was paid with a fifth of the position left.");
   }
   let limit: Instruction["limit"] = null;
-  if (percent !== null) {
-    const at = plan.limits.find((l) => l.percent === percent);
-    const net = at ? limitNet(pos, ctx.fee, percent) : 0;
-    const bid = ctx.bidNow ?? 0;
-    // A limit already met would close the ticket at once, well under the level the customer was shown.
-    if (at && bid >= LOCK_MIN_BID && netBid(ctx.fee, bid) <= net) notes.push(`The loss limit is not set: the price now, ${centsWords(bid)}, is already at or under its level, ${at.atCents}¢.`);
-    else if (at) limit = { percent, net, atBid: priceOf(at.atCents) };
-    else notes.push(`The loss limit is not set: at ${percent}% of what was paid the price would be under 5¢.`);
+  const bid = ctx.bidNow ?? 0;
+  // A limit already met would close the ticket at once, well under the level the customer was shown.
+  const metNow = (net: number): boolean => bid >= LOCK_MIN_BID && netBid(ctx.fee, bid) <= net;
+  if (lossMicro !== null) {
+    const at = maxLossLimit(pos, ctx.fee, lossMicro);
+    if (at === "under") notes.push("The loss limit is not set: with that much to lose the price would be under 5¢.");
+    else if (at === "over") notes.push("The loss limit is not set: with the fee to open and to close, the ticket is already that far down at the price paid.");
+    else if (metNow(at.net)) notes.push(`The loss limit is not set: the price now, ${centsWords(bid)}, is already at or under its level, ${at.atBid / 100}¢.`);
+    else limit = { ...at, maxLoss: Math.round(lossMicro / MICRO_PER_CENT) };
+  } else if (level !== null) {
+    const at = plan.limits.find((l) => l.percent === level);
+    const net = at ? limitNet(pos, ctx.fee, level) : 0;
+    if (at && metNow(net)) notes.push(`The loss limit is not set: the price now, ${centsWords(bid)}, is already at or under its level, ${at.atCents}¢.`);
+    else if (at) limit = { percent: level, net, atBid: priceOf(at.atCents) };
+    else notes.push(`The loss limit is not set: at ${level}% of what was paid the price would be under 5¢.`);
   }
+  if (protect && !back && !limit && !notes.length) notes.push("Nothing fits this ticket: the stake cannot come back with part of the position left, and a loss limit's price would be under 5¢.");
   if (!back && !limit) return { error: notes.join(" ") };
   const start = Number.isFinite(ctx.startMs) ? (ctx.startMs as number) : null;
   return {
@@ -187,7 +277,21 @@ export function newInstruction(ask: InstructionAsk, ctx: InstructionContext): { 
     },
     plan,
     notes,
+    ...(protect ? { picked: pickedOf(pos, back, limit, lossMicro !== null) } : {}),
   };
+}
+
+/** What was chosen for the ticket, as it stands once set, and the reason in a sentence. */
+function pickedOf(pos: Position, back: Instruction["back"], limit: Instruction["limit"], named: boolean): Picked {
+  const level = limit ? (limit.maxLoss !== undefined ? "a loss limit at the most the customer will lose" : "a loss limit at half of what was paid") : "";
+  const why = back && limit
+    ? `Stake back and ${level}: this ticket can have both, and whichever comes first ends it.`
+    : back
+      ? pos.price < PICK_LIMIT_FROM && !named
+        ? `Stake back alone: a ticket bought under ${PICK_LIMIT_FROM / 100}¢ falls to half of what was paid in most games, and the fee takes a large part of what is left. A loss limit is set on it when the customer names the most to lose.`
+        : "Stake back alone: the loss limit could not be set on this ticket."
+      : `${level.charAt(0).toUpperCase()}${level.slice(1)} alone: the stake cannot come back on a ticket bought at this price with part of the position left riding.`;
+  return { stakeBack: !!back, lossLimit: limit ? limit.percent : null, why };
 }
 
 /**
@@ -340,6 +444,8 @@ export function instructionView(ins: Instruction, fee: FeeTerms): Record<string,
           ridesContracts: (ins.qty - ins.back.sold) / 100,
         }
       : null,
-    lossLimit: ins.limit ? { percent: ins.limit.percent, atCents: ins.limit.atBid / 100, keepsCents: centsOf(ins.qty * netBid(fee, ins.limit.atBid), "down"), holdSeconds: ins.holdMs / 1000 } : null,
+    lossLimit: ins.limit
+      ? { percent: ins.limit.percent, atCents: ins.limit.atBid / 100, keepsCents: centsOf(ins.qty * netBid(fee, ins.limit.atBid), "down"), holdSeconds: ins.holdMs / 1000, ...(ins.limit.maxLoss !== undefined ? { maxLossCents: ins.limit.maxLoss } : {}) }
+      : null,
   };
 }
