@@ -26,11 +26,11 @@ import { renderDraftKingsHtml } from "./draftkingsHtml";
 import { loadDkexRecord, type DkexRecord } from "./dkexRecord";
 import { et, renderLockHtml, renderReplayHtml } from "./replayHtml";
 import { TapeRecord } from "./tape";
-import { LIMIT_LEVELS, backStories, lockPoints } from "./tapeReplay";
+import { LIMIT_LEVELS, backStories, limitFactsOf, lockPoints } from "./tapeReplay";
 import { FineRecord, PolledBooks, type BookTick, type PriceSource } from "./bookWatch";
 import { DEMO_PARTNER, StandingEngine, limitsView, partnersFromEnv, type PartnerConfig } from "./standingEngine";
 import { INSTRUCTION_LIFE_MS, newInstruction, runOnPoints, type InstructionAsk } from "./standing";
-import { renderEngineHtml, type EngineRun } from "./standingHtml";
+import { recordWords, renderEngineHtml, type EngineRun } from "./standingHtml";
 import { centsOf, netBid, stakeCharged } from "./lockMath";
 import { SnapshotStore } from "./store";
 import { SIDES, VENUES, type Game, type Side, type Snapshot, type VenueListing } from "./types";
@@ -234,7 +234,9 @@ export class SportsCollector {
     this.store.append(snapshot);
     this.holder.add(this.store.getHistory().slice(-1));
     this.tape.track(snapshot.games, this.cryptocomCache.pairs, now.getTime());
-    this.readContracts(snapshot.games);
+    // a cycle the board's first read did not answer says nothing about what is listed: the contracts
+    // known stay known, so a game in play goes on being read and kept, and a rule can still be set
+    if (snapshot.games.length || health.kalshi?.ok !== false) this.readContracts(snapshot.games);
     this.standing.sweep(now.getTime());
     this.refreshWatch(now.getTime());
     const since = this.collectingSince ?? snapshot.at;
@@ -649,7 +651,9 @@ export class SportsCollector {
     const limit = Number(form.get("limit") || 0);
     const a = this.standing.set(demo, { ticket: `demo ${new Date().toISOString().slice(11, 19)}`, contract, contracts: priced.contracts, paidCents: priced.paidCents, stakeBack: form.get("back") === "0" ? false : "signal", lossLimit: limit || false });
     const notes = (a.body.notes as string[] | undefined)?.join(" ") ?? "";
-    to(a.status === 201 ? `Set on ${priced.team}: ${priced.contracts} contracts at ${priced.paidCents}¢.${notes ? ` ${notes}` : ""}${priced.inPlay ? "" : " The game has not started: prices count from the scheduled start."}` : String(a.body.error ?? "Not set."), `&game=${encodeURIComponent(game)}`);
+    const set = a.body.instruction as { lossLimit: { percent: number } | null } | undefined;
+    const rec = (a.body.limits as Array<{ percent: number; record: { per100Fell: number; per100FellThenWon: number; games: number } | null }> | undefined)?.find((l) => l.percent === set?.lossLimit?.percent)?.record;
+    to(a.status === 201 ? `Set on ${priced.team}: ${priced.contracts} contracts at ${priced.paidCents}¢.${rec ? ` ${recordWords({ fell: rec.per100Fell, won: rec.per100FellThenWon, games: rec.games })}` : ""}${notes ? ` ${notes}` : ""}${priced.inPlay ? "" : " The game has not started: prices count from the scheduled start."}` : String(a.body.error ?? "Not set."), `&game=${encodeURIComponent(game)}`);
   }
 
   private engineView(url: URL, given: { base: string; key: string; nav: string }): Parameters<typeof renderEngineHtml>[0] {
@@ -673,6 +677,9 @@ export class SportsCollector {
       back: ask("back") !== "0",
       hold: ask("hold") || "0",
       run: ask("run") || (story ? `${story.event}|${story.side}` : ""),
+      // the form for a game on the board starts from a round ticket at the price now, not from the finished game's ticket
+      liveN: ask("run") ? "100" : ask("n") || "100",
+      livePaid: ask("run") ? "" : ask("paid"),
     };
     return {
       ...given,
@@ -687,6 +694,7 @@ export class SportsCollector {
         return info ? `${info.team} to win · ${info.label}` : contract;
       },
       live: latest ? lockChoices(latest.games, Date.now()) : [],
+      boardNotRead: !!latest && latest.games.length === 0 && latest.health.kalshi?.ok === false,
       finished,
       run: filled.run && (ask("run") || story) ? this.engineRun(filled) : null,
       ask: filled,
@@ -712,10 +720,17 @@ export class SportsCollector {
     if ("error" in made) return { ...base, error: made.error };
     const ins = { ...made.instruction, untilMs: game.startMs + INSTRUCTION_LIFE_MS };
     const hit = runOnPoints(ins, points, fee);
-    const cash = hit ? centsOf(hit.action.sell * netBid(fee, hit.action.bid), "down") : 0;
+    const cashOf = (h: NonNullable<typeof hit>): number => centsOf(h.action.sell * netBid(fee, h.action.bid), "down");
+    const cash = hit ? cashOf(hit) : 0;
     const heldCents = base.won ? ins.qty : 0;
+    const endOf = (h: NonNullable<typeof hit>): number => cashOf(h) + (base.won ? ins.qty - h.action.sell : 0);
+    // with a wait asked for, the same ticket with none beside it: that is the whole of what a wait is
+    const quick = holdSec > 0 && ins.limit ? runOnPoints({ ...ins, holdMs: 0 }, points, fee) : null;
+    const facts = ins.limit ? limitFactsOf(this.tape.report().all, ins.price, ins.limit.percent) : null;
     return {
       ...base,
+      record: facts ? { fell: Math.round((facts.reached / facts.tickets) * 100), won: Math.round((facts.won / facts.tickets) * 100), games: facts.games } : null,
+      noWait: quick && quick.action.kind === "close" && quick.action.atMs !== hit?.action.atMs ? { atMs: quick.action.atMs, bidCents: quick.action.bid / 100, cashCents: cashOf(quick), withCents: endOf(quick) } : null,
       contracts: ins.qty / 100,
       paidCents: ins.price / 100,
       stakeCents: centsOf(stakeCharged({ qty: ins.qty, price: ins.price }, fee), "up"),
@@ -723,7 +738,7 @@ export class SportsCollector {
       limit: ins.limit ? { percent: ins.limit.percent, atCents: ins.limit.atBid / 100, keepsCents: centsOf(ins.qty * netBid(fee, ins.limit.atBid), "down") } : null,
       hit: hit ? { kind: hit.action.kind, atMs: hit.action.atMs, bidCents: hit.action.bid / 100, contracts: hit.action.sell / 100, minPriceCents: hit.action.minPrice / 100, cashCents: cash } : null,
       heldCents,
-      withCents: hit ? cash + (base.won ? ins.qty - hit.action.sell : 0) : heldCents,
+      withCents: hit ? endOf(hit) : heldCents,
     };
   }
 

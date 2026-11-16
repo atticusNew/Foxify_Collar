@@ -331,6 +331,8 @@ test("the pages: the section on what comes after the button reads the replay's o
   assert.match(brief, /<b>A loss limit is a stop, and our engine is what watches it\.<\/b>/);
   assert.match(brief, /<b>It is built, and it is in no platform\.<\/b>/);
   assert.match(brief, /<b>Hold back before an NDA:<\/b> the way down rule and its 5%/);
+  assert.match(brief, /<b>The engine can be shown, on your own screen\.<\/b>/);
+  assert.match(brief, /It is the platform's setting, never a question for the customer\./);
   for (const bad of ["—", "NaN", "undefined", "Infinity"]) assert.ok(!brief.includes(bad), `the brief says "${bad}"`);
   collector.stop();
 });

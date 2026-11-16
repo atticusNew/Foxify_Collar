@@ -23,6 +23,7 @@ import { lockTerms, netBid } from "../src/sportsVenues/lockMath";
 import { FACTS_MIN_GAMES, LIMIT_LEVELS, LOCK_MAX_BID, LOCK_MIN_BID, PAID_BANDS, limitFactsOf, lockPoints, lockTallyOf, paidBandOf, parseCapsule, replayGame, sumReplays } from "../src/sportsVenues/tapeReplay";
 import { INSTRUCTION_LIFE_MS, SIGNAL_SLACK, newInstruction, runOnPoints, signalBody, step, type Instruction } from "../src/sportsVenues/standing";
 import { DEMO_PARTNER, MAX_SIGNALS, RESULT_TTL_MS, SEND_WAITS_MS, SIGNAL_TTL_MS, StandingEngine, partnersFromEnv, type PartnerConfig } from "../src/sportsVenues/standingEngine";
+import { recordWords, waitWords } from "../src/sportsVenues/standingHtml";
 import type { Game, Side, VenueListing } from "../src/sportsVenues/types";
 
 const FEE = { theta: 0, flat: 2 };
@@ -719,10 +720,15 @@ test("the service: a partner's calls under its key in a header, the fine record 
   const game = (key: string, l: VenueListing): Game => ({ key, league: "nba", awayCode: "WAS", homeCode: "IND", awayName: "Washington Wizards", homeName: "Indiana Pacers", startsAt: l.startsAt!, startSource: "venue", listings: [l] });
   const games = [game("nba:WAS:IND:2026-11-12", listing(LIVE, started, [61, 62], [37, 38])), game("nba:WAS:IND:2026-11-13", listing(LATER, Date.now() + 20 * 60 * MIN, [45, 46], [53, 54]))];
   const feed = handFeed();
+  let boardDown = false;
   const collector = new SportsCollector({
     dataDir: join(dir, "data"),
     log: () => {},
-    readGames: async () => games,
+    readGames: async (_now, health) => {
+      if (!boardDown) return games;
+      health.kalshi = { ok: false, ms: 1, detail: "no answer within 45s" };
+      return [];
+    },
     tape: { seedDir },
     audienceKeys: { prospect: READER, internal: INTERNAL, draftkings: DK_KEY },
     standing: { partners: [PULL], source: feed, pairs: new Map([[LIVE, pair], [LATER, laterPair]]) },
@@ -803,7 +809,28 @@ test("the service: a partner's calls under its key in a header, the fine record 
   // the same ticket with the limit alone: closed at the 25¢ bid, 100 contracts at 23¢ after the fee
   const limitOnly = (await call(collector, "GET", `/lockin/engine?k=${INTERNAL}&run=${EVENT}%7Caway&n=100&paid=50&limit=50&back=0&hold=0`)).body;
   assert.match(limitOnly, /\$23\.00/);
-  for (const html of [page, run, limitOnly]) for (const bad of ["—", "NaN", "undefined", "Infinity", PULL.key]) assert.ok(!html.includes(bad), `the engine page says "${bad}"`);
+  // the wait is a choice in words, none by default, and with none nothing is set beside the run
+  assert.match(limitOnly, /<label>Wait before closing<select name="hold"><option value="0" selected>none: the moment the price is there<\/option><option value="60">1 minute<\/option><option value="300">5 minutes<\/option><\/select><\/label>/);
+  assert.ok(!limitOnly.includes("Hold, seconds") && !limitOnly.includes("<b>With no wait</b>"));
+  assert.match(limitOnly, /It is the platform's setting, one for all its customers, and never a question for the customer\./);
+  // a wait of 5 minutes on the same ticket: under the limit from the 25¢ bid at 60 min, closed at the next price, 10¢ at 90 min,
+  // 100 at 8¢ after the fee. With no wait it was $23.00
+  const waited = (await call(collector, "GET", `/lockin/engine?k=${INTERNAL}&run=${EVENT}%7Caway&n=100&paid=50&limit=50&back=0&hold=300`)).body;
+  assert.match(waited, /<option value="300" selected>5 minutes<\/option>/);
+  assert.match(waited, /once the price has stayed there 5 minutes\./);
+  assert.match(waited, /the price is 10¢\. The engine signals: <b>close<\/b>, sell 100 at no less than 8¢\. Filled at the price that was there: <b>\$8\.00<\/b>/);
+  assert.match(waited, /<b>With no wait<\/b> the ticket closes [^<]* into the game at 25¢ for \$23\.00, and ends the night at \$23\.00\./);
+  // a wait that lets a dip pass: the home ticket, 100 at 40¢, is under its limit at the 22¢ bid 20 min in and above it at the
+  // next price. With a minute's wait nothing is sent and it rides to the win; with none it was closed for $20.00
+  const spared = (await call(collector, "GET", `/lockin/engine?k=${INTERNAL}&run=${EVENT}%7Chome&n=100&paid=40&limit=50&back=0&hold=60`)).body;
+  assert.match(spared, /No rule was met on any price of the game\./);
+  assert.match(spared, /<b>With no wait<\/b> the ticket closes 20 min into the game at 22¢ for \$20\.00, and ends the night at \$20\.00\./);
+  assert.match(spared, /With the instruction: <b>\$100\.00<\/b>/);
+  // a wait asked for by the address that is not one of the three is still shown as what it is
+  assert.match((await call(collector, "GET", `/lockin/engine?k=${INTERNAL}&run=${EVENT}%7Caway&n=100&paid=50&limit=50&back=0&hold=45`)).body, /<option value="45" selected>45 seconds<\/option>/);
+  assert.equal(recordWords({ fell: 67, won: 14, games: 79 }), "Of 100 retail tickets bought near this price, 67 fell to this limit and 14 of those went on to win (79 games).");
+  assert.deepEqual([1, 45, 60, 300].map(waitWords), ["1 second", "45 seconds", "1 minute", "5 minutes"]);
+  for (const html of [page, run, limitOnly, waited, spared]) for (const bad of ["—", "NaN", "undefined", "Infinity", PULL.key]) assert.ok(!html.includes(bad), `the engine page says "${bad}"`);
 
   // the page's own form: a demonstration instruction on the game in play, then stopped. No partner key is involved
   feed.tick({ symbol: pair.home, t: Date.now(), bid: 3800, bidQty: 50_000, ask: 3900, askQty: 50_000 });
@@ -835,6 +862,23 @@ test("the service: a partner's calls under its key in a header, the fine record 
   // what the reader's page holds back still holds
   const text = reader.replace(/<script>[\s\S]*?<\/script>/g, "").replace(/<[^>]+>/g, " ");
   for (const bad of [/\bsell\b/i, /\bsold\b/i, /\bbid\b/i, /\bwebhook\b/i, /\bsignal/i, /\bengine\b/i, /—/]) assert.ok(!bad.test(text), `the reader's page says ${bad}`);
+
+  // a minute in which the board's first read does not answer: no game is on the board, and the contracts known stay known.
+  // The game in play goes on being read and kept, a partner can still set a rule on it, and the page says why its list is empty
+  boardDown = true;
+  await collector.collectOnce();
+  assert.deepEqual(feed.watched.filter((c) => c === pair.away || c === pair.home), [pair.away, pair.home].sort());
+  assert.equal((JSON.parse((await api("GET", "/contracts")).body) as { contracts: unknown[] }).contracts.length, 4);
+  feed.tick({ symbol: pair.away, t: Date.now(), bid: 2600, bidQty: 50_000, ask: 2700, askQty: 50_000 });
+  assert.equal(readFileSync(join(dir, "data", "fine", `${LIVE}.fine.jsonl`), "utf8").trim().split("\n").map((l) => JSON.parse(l) as unknown[]).pop()![3], 2600);
+  assert.equal((await api("POST", "/instructions", { ticket: "T-down", contract: pair.home, contracts: 10, paidCents: 60, stakeBack: true })).status, 201);
+  const quiet = (await call(collector, "GET", `/lockin/engine?k=${INTERNAL}`)).body;
+  assert.match(quiet, /The board of games was not read this minute, so there is none to pick here\. It is read again within a minute\. Rules already set go on being watched\./);
+  assert.match(quiet, /Indiana Pacers to win · Washington Wizards at Indiana Pacers<small>pull · ticket T-down/);
+  boardDown = false;
+  await collector.collectOnce();
+  // the form for a game on the board starts from a round ticket at the price now
+  assert.match((await call(collector, "GET", `/lockin/engine?k=${INTERNAL}`)).body, /<select name="game">.*<\/select><\/label><label>Contracts<input name="n" value="100" inputmode="decimal" size="6"><\/label><label>Paid per contract, cents<input name="paid" value="" /);
 
   collector.stop();
   assert.equal(feed.started, false);
