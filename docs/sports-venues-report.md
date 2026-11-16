@@ -458,7 +458,11 @@ the code. Only bids between 5¢ and 95¢ count, and only once the game has start
 
 **The one setting** is a hold (`holdSec` per partner, 0 unless set): the bid must stay at or
 under the level that long before a close is signalled, and the close is at the price of that
-moment. 0 is what the replay counts. The fine record is what a hold is to be tuned on.
+moment. 0 is what the replay counts. The fine record is what a hold is to be tuned on. It is
+the partner's setting, one for all its customers, and never a question for the customer. The
+internal page calls it "Wait before closing" and offers none, 1 minute or 5 minutes over a
+finished game, since the record of a finished game has a price about once a minute; with a
+wait chosen it sets what no wait would have done beside the run.
 
 **What is never done twice.** A signal is one decision with one id.
 
@@ -520,7 +524,13 @@ Unset, or wrong in any entry, the partner API is off and `/healthz` says why und
 **The internal page** (`/lockin/engine`) shows the feed, what is being watched and every
 signal, sets a demonstration instruction on a game on the board, and runs a rule over any
 finished game on the record. The demonstration's partner is simulated: when a rule is met the
-"fill" is the bid that was seen, up to its size, and nothing is sent anywhere.
+"fill" is the bid that was seen, up to its size, and nothing is sent anywhere. The games to
+pick from are the board's, and the board is read once a minute starting with Kalshi's list of
+games: in a minute where that read does not answer the board is empty, the page says so, and
+the contracts already known stay known, so games in play go on being read and kept and a rule
+can still be set by a partner. Where 50 games
+back it, a rule set or run there is followed by its ticket's own record: of 100 retail tickets
+bought near that price, how many fell to the limit and how many of those went on to win.
 
 **The price feed** is one interface (`PriceSource`: `start`, `stop`, `watch`, `health`), so it
 can be replaced without touching the engine.

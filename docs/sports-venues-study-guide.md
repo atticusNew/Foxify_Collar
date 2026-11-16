@@ -344,6 +344,38 @@ partner, and runs a rule over any finished game. What to be straight about: no p
 connected, no order has been sent, and no customer has used it. For the customer it is one
 choice when they buy and nothing after that.
 
+**Showing the engine before an NDA.** It can be shown on your own screen: set one on a game on
+the board, then run one over a finished game. Leave "For a partner" closed and never send the
+address. Saying that we watch the price and tell the platform when is not a secret; they have
+to hear it to judge the work on their side. Keep back how a level is worked out, the "way
+down" rule, which choice is shown first when, and the list of calls with its rules for never
+acting on a ticket twice. If the meeting is at an hour with no game in play, a rule can still
+be set on a game that has not started, and the rules and signals of the last two days stay on
+the page: set a few the evening before.
+
+**What the customer sets, and what they never see.** Two things only: stake back on or off,
+and a loss limit at half of what was paid unless they pick a third or two thirds, with their
+own ticket's record beside it. Nothing about time. The "wait before closing" on the engine's
+page is the platform's setting, not the customer's: how long the price must stay at the limit
+before the ticket is closed, so that a dip of a moment can pass. We would start with none,
+which is what the record counts. Counted on 94 games through 15 November 2026 (86,525 retail
+tickets, limit at half): with no wait the limit closes 61% of tickets and leaves 41¢ on each
+$1 paid. With a wait of a minute, about one in nine of those is not closed; three in four of
+the ones let off go on to lose and finish at $0; the rest close 2¢ lower on average and are
+left with 38¢ on each $1. So a wait of a minute costs more than it saves. The record has a
+price about once a minute, so a wait of a few seconds cannot be counted on it; the prices now
+kept every few seconds in play are for that. There is no setting by quarter or period: we
+looked for a best moment in a game and the record does not show one.
+
+**The engine and DraftKings.** It is the same engine: the rule, the levels and the message do
+not depend on the exchange. What is different is the price. DraftKings publishes daily files
+and no live book, so the engine has nothing of theirs to watch and its page runs on
+Crypto.com's games only. DraftKings is also the exchange and the broker in one, so it would
+not need us to watch at all: it can rest the stake-back order and hold the limit as a stop of
+its own, and take the levels and the record from us. What exists for DraftKings today is its
+page: the record by the price paid on 4.8 million retail tickets, and the card worked out at
+any price typed in.
+
 **If asked about speed.** Today the engine reads the exchange's public book every 3 seconds.
 That is enough to demonstrate and enough for a shadow step. With customers' money it should
 read the exchange's own price stream through the partner's connection; the feed is one
