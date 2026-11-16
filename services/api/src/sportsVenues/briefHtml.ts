@@ -252,7 +252,9 @@ ${paidLimitTable(t)}
 <li><b>The limit costs winners.</b> ${num(nx.limit.won)} of the ${num(nx.limit.n)} tickets it closes (${pct(nx.limit.won, nx.limit.n)}) went on to win, and collect ${usd(nx.limit.wonGaveUp)} less. Say it before he asks. It is the customer's choice.</li>
 <li><b>Quote the rates, not the dollars.</b> Over this few games, which rule left customers with more money in total is mostly which teams happened to win. How many tickets each rule reaches is solid.</li>
 <li><b>No rule here predicts the price.</b> We looked for a best moment to lock and the record does not show one yet. Do not claim one.</li>
-<li><b>Hold back before an NDA:</b> the way down rule and its ${SLIP_PERCENT}%, how a level is worked out, and which choice is shown first when.</li>
+<li><b>Hold back before an NDA:</b> the way down rule and its ${SLIP_PERCENT}%, how a level is worked out, which choice is shown first when, and the engine's list of calls with its rules for never acting on a ticket twice.</li>
+<li><b>The engine can be shown, on your own screen.</b> Set one on a game on the board, then run one over a finished game. Leave "For a partner" closed and do not send the address. What it shows is that we watch the price and tell the platform when, and he has to hear that anyway. What it does not show is how a level is worked out.</li>
+<li><b>If he asks about a price that dips for a moment and comes back:</b> the engine can ask the price to stay at the limit for a set time before the ticket is closed (the wait, on the engine's page). It is the platform's setting, never a question for the customer. We would start with none, which is what the record counts. Counted on the record, a wait of a minute lets few tickets off, most of those lose anyway and finish at $0, and the rest close lower (the study guide has the count). A wait of a few seconds cannot be counted on the record: do not put a figure on that.</li>
 </ul>`;
 
   // 10 · integration
