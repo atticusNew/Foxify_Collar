@@ -23,6 +23,9 @@ import { caseFrom } from "./brief";
 import { renderBriefHtml } from "./briefHtml";
 import { MOST_UNITS, PAST_PREFIX, SET_CONTRACTS, bookCountOf, renderProspectHtml, type ProspectLock, type ProspectSet } from "./prospectHtml";
 import { renderDraftKingsHtml } from "./draftkingsHtml";
+import { renderCombosHtml } from "./combosHtml";
+import { loadComboRecord } from "./combosRecord";
+import type { ComboReport } from "./combosReplay";
 import { DKEX_RUN_LEAGUES, dkexLeague, dkexRunSide, dkexRunsListed, loadDkexRecord, type DkexRecord } from "./dkexRecord";
 import { et, renderLockHtml, renderReplayHtml } from "./replayHtml";
 import { TapeRecord } from "./tape";
@@ -57,6 +60,8 @@ export interface SportsCollectorOptions {
   hostKeys?: string[];
   /** test seam: where the record of DKeX's games is read from (null for none); the one shipped with the code when not given */
   dkexRecordPath?: string | null;
+  /** test seam: where the replay of combos is read from (null for none); the one shipped with the code when not given */
+  comboRecordPath?: string | null;
   /**
    * The standing engine (standingEngine.ts): its partners, how often the books of the contracts
    * it watches are read, and whether the bids of games in play are kept (bookWatch.ts).
@@ -123,6 +128,8 @@ export class SportsCollector {
   private readonly audiences: AudienceState[];
   /** DKeX's finished games, replayed from its public files when the code was built (dkexRecord.ts); null when the file is not there */
   private readonly dkex: DkexRecord | null;
+  /** combos bought on Crypto.com's exchange, replayed from the record kept of them (combosRecord.ts); null when the file is not there */
+  private readonly combos: ComboReport | null;
   private readonly log: (line: string) => void;
   private readonly readGames: (now: Date, health: Snapshot["health"]) => Promise<Game[]>;
   private readonly cryptocomFee: CryptocomFee;
@@ -162,6 +169,7 @@ export class SportsCollector {
     const keys = AUDIENCES.map((a) => (opts.audienceKeys?.[a.id] ?? "").trim());
     this.audiences = AUDIENCES.map((a, i) => audienceState(a, keys[i], [...(opts.hostKeys ?? []), ...keys.filter((k, j) => j !== i && k)]));
     this.dkex = opts.dkexRecordPath === null ? null : loadDkexRecord(opts.dkexRecordPath);
+    this.combos = opts.comboRecordPath === null ? null : loadComboRecord(opts.comboRecordPath);
     this.tape = new TapeRecord({
       dir: join(opts.dataDir, "tape"),
       fee: { theta: this.cryptocomFee.theta, flat: this.cryptocomFee.flatCents },
@@ -399,6 +407,8 @@ export class SportsCollector {
       audiencePages: this.audiences.map((a) => (a.key ? "on" : `off: ${a.off}`)),
       // the last day of DKeX's public files the shipped record was built from; null with no record
       dkexThrough: this.dkex?.lastDay ?? null,
+      // the last reading of the shipped record of combos; null with no record
+      combosThrough: this.combos ? new Date(this.combos.toMs).toISOString() : null,
       standing: { ...this.standing.health(), feed: this.books ? this.books.health() : "off", fine: this.fine ? { ...this.fine.health(), gamesInPlay: new Set([...this.inPlay.values()].map((x) => x.event)).size, keepDays: this.fineKeepDays } : "off" },
       data: this.store.dataHealth(),
     };
@@ -509,8 +519,8 @@ export class SportsCollector {
     if (state.kind === "internal") {
       // the full tables, the method and the lock card with its order: the company's own
       const link = (here: boolean, label: string, href: string) => (here ? `<b>${label}</b>` : `<a href="${href}">${label}</a>`);
-      const nav = (here: "replay" | "lock" | "brief" | "engine") =>
-        `<nav style="font-size:13px;margin:0 0 10px;color:#6b7280"><b>Internal</b> · ${link(here === "replay", "Lock in, replayed on real trades", `${state.base}${q}`)} · ${link(here === "lock", "Lock in now", `${state.base}/lock${q}`)} · ${link(here === "engine", "Standing engine", `${state.base}/engine${q}`)} · ${link(here === "brief", "Meeting brief", `${state.base}/brief${q}`)}</nav>`;
+      const nav = (here: "replay" | "lock" | "brief" | "engine" | "combos") =>
+        `<nav style="font-size:13px;margin:0 0 10px;color:#6b7280"><b>Internal</b> · ${link(here === "replay", "Lock in, replayed on real trades", `${state.base}${q}`)} · ${link(here === "lock", "Lock in now", `${state.base}/lock${q}`)} · ${link(here === "engine", "Standing engine", `${state.base}/engine${q}`)} · ${link(here === "combos", "Combos", `${state.base}/combos${q}`)} · ${link(here === "brief", "Meeting brief", `${state.base}/brief${q}`)}</nav>`;
       if (sub === "/engine/set" || sub === "/engine/stop") {
         void this.engineForm(req, res, sub, `${state.base}/engine${q}`).catch(() => {
           if (!res.headersSent) send(500, "text/plain", "This page failed on this request.");
@@ -524,6 +534,7 @@ export class SportsCollector {
       if (sub === "/") send(200, "text/html", renderReplayHtml(this.tape.report(), this.tape.recording(), { feeWords: this.feeWords, nav: nav("replay") }));
       else if (sub === "/lock") send(200, "text/html", renderLockHtml({ ...this.lockView(url), refreshSec: this.intervalSec, links: [{ label: "Sports", href: `${state.base}${q}` }], nav: nav("lock") }));
       else if (sub === "/api") send(200, "application/json", JSON.stringify({ fee: this.feeTerms, report: this.tape.report(), recording: this.tape.recording() }));
+      else if (sub === "/combos") send(200, "text/html", renderCombosHtml(this.combos, { nav: nav("combos") }));
       else if (sub === "/brief")
         send(
           200,
