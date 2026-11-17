@@ -484,3 +484,81 @@ button the day before, not five minutes before.
 - "Why only game winners?" That is where a lock is simplest to show. Combos are most of their
   volume and are not on this page. Do not volunteer what we can or cannot do on combos.
 - The same hold-back as Prospect's page applies: results, not how a lock is made.
+
+## 12. Combos on Crypto.com's exchange
+
+`/lockin/combos?k=<LOCK_IN_INTERNAL_KEY>`. Internal only. No reader's page shows it or links to
+it. Mechanics are in `docs/sports-venues-report.md` under "Combos on Crypto.com's exchange,
+kept and replayed".
+
+**What it is built on.** Crypto.com's exchange publishes every trade on every combo, and
+forgets a combo the moment it settles. So there is no history to go back over. We kept our own
+record for one night, Monday 16 November 2026, 5:33 PM to 3:50 AM ET: eight NBA games, Monday
+Night Football and the rest of that night's card. It is the whole exchange, every broker
+together. It cannot say which tickets were Prospect's.
+
+**The numbers to know (that one night).**
+
+- 116,620 purchases on the record. 50,981 are counted: bought after the record began, all
+  games over, settled. They paid $3,442,887.
+- 88% of them finished at $0.
+- 69% have picks that share a game. 31% (15,919 tickets, $1,578,961 paid) have every pick in
+  a different game.
+- Holders already sell combos back by hand. Of the 30,766 tickets where the tape can tell,
+  1,252 were sold whole before the end (4.1%), 421 of them for more than was paid. 23 were
+  sold in part with the rest left to ride, which is what stake back does.
+
+**The two rules, on the 15,919 tickets with every pick in a different game.**
+
+- Of the ones that finished at $0, 57% had been worth more than was paid at some point. 12%
+  had been worth double.
+- Stake back could have been taken on 46% (7,303 tickets). 77% of those then finished at $0:
+  they paid $480,627 and got $0. With the rule they get it back.
+- The cost of stake back: 1,713 tickets went on to pay $1 and gave up $237,786 by selling
+  part early.
+- A loss limit at half closes 77% of tickets. 96% of those then finished at $0, and kept 42¢
+  on each dollar paid. 512 went on to win.
+- Tickets that end the night with nothing: 88% held to the end, 53% with stake back, 14% with
+  the limit, 10% with both.
+- A combo costs more to turn round than a single game: sold a minute after it was bought it
+  fetches 86¢ on each dollar paid (90¢ with 2 picks, 75¢ with 6 or more).
+- Long combos are the weak case. With 6 or more picks, 98% finish at $0 and stake back is
+  reached on 32%.
+
+**Why only 31% of the tickets.** Nobody publishes what a combo would fetch at a moment nobody
+asked, so the replay prices it from its picks' own bids multiplied together. The record lets
+us test that against the real trades. Where every pick is in a different game it holds: real
+purchases and real sales are at 1.00 times the product. Where picks share a game it does not:
+bought at 1.10 times, sold anywhere from 0.76 to 1.03 times. So the rules are replayed only
+where the price is known, and the other 69% are counted for how they finished and nothing
+more. The quotes that would settle the other 69% sit with the exchange and its makers.
+
+**What to say.**
+
+- "This is one night of your exchange's own tape, 51,000 tickets. 88% finished at nothing."
+- "Where we can price them, over half of the ones that finished at nothing had been worth
+  more than was paid at some point."
+- "On the combos we can price from public data, the two rules take the tickets that end with
+  nothing from 88% to 10%."
+- "Your customers already sell combos back by hand. About 4 in 100. The rule does it for them
+  at the level they chose."
+- The ask: the quotes on same-game combos for a night or two, so the other 69% can be
+  replayed, and how small a part of a ticket a maker will quote.
+
+**What not to say.**
+
+- Not "the rules make customers money". Every sale is at the market's price less the fee.
+  What changes is who ends the night with nothing. The page's figure of 80¢ back on each
+  dollar against 54¢ held is one night's luck in which combos came in. Do not quote it.
+- Not "this is Prospect's customers". It is the whole exchange.
+- Not a figure for same-game combos. There is none.
+- Not that it works at any size. The prices are the picks' best bids, read once a minute. A
+  large ticket would be quoted lower, and for 54% of the tickets that reached stake back the
+  chance was gone again within five minutes. A live rule has to act in seconds, on a quote it
+  asks the makers for.
+- Combos have no resting book. A sale is a quote asked for and answered. So a standing rule
+  on a combo needs the exchange or the broker to ask for that quote when the level is
+  reached. We have not built that and the page does not claim it.
+
+**If the record is wanted longer.** The keeper (`scripts/sportsCombosRecord.ts`) has to run on
+a machine that stays up. Every night kept adds to the record. One night is what there is.

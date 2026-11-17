@@ -811,6 +811,14 @@ own app lets its customer do, or anything about the rules on combos whose picks 
 A trade made in the seconds before a combo settles can be missed, since tapes are read about
 every half minute and the exchange stops giving them at settlement.
 
+**The first record.** One night, 16 November 2026, 5:33 PM to 3:50 AM ET, 609 readings, one
+wait of 11 minutes between two of them and none over a minute and a half otherwise. 116,620
+purchases, 50,981 counted, $3,442,887 paid, 88% finished at $0. 15,919 have every pick in a
+different game. The check: those were bought at 1.00 times the product of the offers and sold
+at 1.00 times the product of the bids; combos whose picks share a game were bought at 1.10
+times and sold at 0.98 times, half of the sales between 0.76 and 1.03. The figures a reader
+needs are in `docs/sports-venues-study-guide.md`, section 12.
+
 ## Storage and ops
 
 One JSONL file per UTC day under `SPORTS_VENUES_DATA_DIR`, one line per snapshot (every listing's

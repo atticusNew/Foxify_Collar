@@ -87,7 +87,7 @@ ${foot}`;
   const overHours = Math.round(COMBO_OVER_AFTER_MS / 3_600_000);
   const body = `<div class="strip"><span>Record <b>${et(r.fromMs)} to ${et(r.toMs)}</b> <small>${num(r.readings)} readings of the picks' books, about a minute apart</small></span><span>Tickets counted <b>${num(t.n)}</b> <small>of ${num(r.tickets.all)} purchases on the record</small></span><span>Paid for them <b>${usd(t.stake)}</b> <small>${contracts(t.qty)} contracts</small></span><span>Finished at $0 <b>${pct(t.zero, t.n)}</b> <small>${num(t.zero)} tickets</small></span><span>Sold by their holder before the end <b>${pct(s.soldAll + s.soldPart, s.alone, 1)}</b> <small>${num(s.soldAll + s.soldPart)} of the ${num(s.alone)} where the tape can tell</small></span></div>
 <div class="kpis now">
-<div><small>Held to the end, every ticket</small><b>${pct(t.zero, t.n)} finish at $0</b><small>${perDollar(t.hold, t.stake)} back on each $1 paid on these nights</small></div>
+<div><small>Held to the end, every ticket</small><b>${pct(t.zero, t.n)} finish at $0</b><small>${perDollar(t.hold, t.stake)} back on each $1 paid while the record ran</small></div>
 <div><small>Holders already sell combos by hand</small><b>${num(s.soldAll)} sold whole, ${num(s.soldPart)} in part</b><small>of ${num(s.alone)} tickets where the tape can tell · ${num(s.soldUp)} of the whole ones for more than was paid</small></div>
 <div><small>The rules are replayed on</small><b>${num(a.n)} tickets</b><small>${pct(a.n, t.n)} of those counted: every pick in a different game, where the estimate holds (section 3)</small></div>
 <div><small>Of those that finished at $0</small><b>${pct(a.zeroAhead, a.zero)} had been worth more than was paid</b><small>${pct(a.zeroDouble, a.zero)} had been worth double or more · estimated quote, after the fee</small></div>
@@ -117,7 +117,7 @@ ${ticketsTable(r)}
 <h2>4 · The two rules, on tickets whose picks are all in different games</h2>
 <p>${num(a.n)} tickets. The same two rules as on a single contract, each set when the ticket is bought and taken at the first reading that meets it, so neither uses hindsight. A quote counts from 1¢ to 99¢. The exchange's fee is taken off every sale.</p>
 ${rulesTable(a)}
-<div class="note"><b>How to read it.</b> The counts and shares are the result. The dollar columns follow which combos came in on the nights recorded and will move from night to night. No rule here makes money for holders as a group: every sale is at the market's price less the fee. What a rule changes is who ends the night with nothing. A combo with picks in several games is worth more each time a pick comes in, which is when stake back is reached, and it fades as a pick goes wrong, which is when the limit closes it.</div>
+<div class="note"><b>How to read it.</b> The counts and shares are the result. The dollar columns follow which combos came in while the record ran and will move from night to night. No rule here makes money for holders as a group: every sale is at the market's price less the fee. What a rule changes is who ends the night with nothing. A combo with picks in several games is worth more each time a pick comes in, which is when stake back is reached, and it fades as a pick goes wrong, which is when the limit closes it.</div>
 <h3>By the number of picks</h3>
 <p>The fifth column is what turning round costs: the quote at the first reading after the purchase, less the fee, on each dollar paid. It is the picks' spreads multiplied together and two fees. Stake back has to climb out of that first.</p>
 ${picksTable(r)}
