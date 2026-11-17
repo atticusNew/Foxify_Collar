@@ -21,7 +21,7 @@ import { FineRecord, PolledBooks, type BookTick, type PriceSource } from "../src
 import { STANDING_BASE, SportsCollector, sportsCollectorFromEnv } from "../src/sportsVenues/collector";
 import { lockTerms, netBid } from "../src/sportsVenues/lockMath";
 import { FACTS_MIN_GAMES, LIMIT_LEVELS, LOCK_MAX_BID, LOCK_MIN_BID, PAID_BANDS, limitFactsOf, lockPoints, lockTallyOf, paidBandOf, parseCapsule, replayGame, sumReplays } from "../src/sportsVenues/tapeReplay";
-import { INSTRUCTION_LIFE_MS, SIGNAL_SLACK, newInstruction, runOnPoints, signalBody, step, type Instruction } from "../src/sportsVenues/standing";
+import { INSTRUCTION_LIFE_MS, MAX_LOSS_SHARE, PICK_LIMIT_FROM, SIGNAL_SLACK, instructionView, maxLossLimit, newInstruction, runOnPoints, signalBody, step, type Instruction, type Picked } from "../src/sportsVenues/standing";
 import { DEMO_PARTNER, MAX_SIGNALS, RESULT_TTL_MS, SEND_WAITS_MS, SIGNAL_TTL_MS, StandingEngine, partnersFromEnv, type PartnerConfig } from "../src/sportsVenues/standingEngine";
 import { recordWords, waitWords } from "../src/sportsVenues/standingHtml";
 import type { Game, Side, VenueListing } from "../src/sportsVenues/types";
@@ -67,7 +67,7 @@ const GAME_LINES = [
 ];
 
 const ctx = (over: Partial<Parameters<typeof newInstruction>[1]> = {}) => ({ id: "in_1", partner: "acme", nowMs: S - 60 * MIN, fee: FEE, startMs: S, ...over });
-const made = (ask: Record<string, unknown>, over: Partial<Parameters<typeof newInstruction>[1]> = {}): { instruction: Instruction; notes: string[] } => {
+const made = (ask: Record<string, unknown>, over: Partial<Parameters<typeof newInstruction>[1]> = {}): { instruction: Instruction; notes: string[]; picked?: Picked } => {
   const r = newInstruction({ ticket: "T-1", contract: AWAY, ...ask }, ctx(over));
   if ("error" in r) throw new Error(r.error);
   return r;
@@ -122,6 +122,93 @@ test("an instruction: stake back and a loss limit on one ticket, at the prices w
   // nothing that was asked for can be had: refused, in the same words
   assert.match(refused({ paidCents: 90, contracts: 10, stakeBack: true }), /^Stake back is not set/);
   assert.match(refused({ lossLimit: true }, { bidNow: 2800 }), /^The loss limit is not set: the price now, 28¢/);
+});
+
+test("chosen for the ticket: stake back where it can be reached, a limit at half from 20¢ paid, and the limit alone where the stake cannot come back", () => {
+  assert.equal(PICK_LIMIT_FROM, 2000);
+  // 100 at 50¢ ($52.00): both, at the prices of the test above, and the answer says what was chosen
+  const mid = made({ contracts: 100, paidCents: 50, protect: true });
+  assert.deepEqual([mid.instruction.back, mid.instruction.limit, mid.notes], [{ mode: "rest", net: 6500, atBid: 6700, sold: 8000 }, { percent: 50, net: 2600, atBid: 2800 }, []]);
+  assert.deepEqual([mid.picked!.stakeBack, mid.picked!.lossLimit], [true, 50]);
+  assert.match(mid.picked!.why, /^Stake back and a loss limit at half of what was paid: this ticket can have both/);
+  // the mode is still the partner's to name
+  assert.equal(made({ contracts: 100, paidCents: 50, protect: true, stakeBack: "signal" }).instruction.back!.mode, "signal");
+  // 100 at 15¢ ($17.00): 80 contracts must leave 21.25¢ each, so a 24¢ bid (22¢ after the fee), where $17.00 takes 77.28. No limit
+  const long = made({ contracts: 100, paidCents: 15, protect: true });
+  assert.deepEqual([long.instruction.back, long.instruction.limit, long.notes], [{ mode: "rest", net: 2125, atBid: 2400, sold: 7728 }, null, []]);
+  assert.deepEqual([long.picked!.stakeBack, long.picked!.lossLimit], [true, null]);
+  assert.match(long.picked!.why, /^Stake back alone: a ticket bought under 20¢ falls to half of what was paid in most games/);
+  // a cent under the line and on it: 19¢ has no limit; 20¢ ($22.00) has one at 11¢ after the fee, a 13¢ bid
+  assert.equal(made({ contracts: 100, paidCents: 19, protect: true }).instruction.limit, null);
+  assert.deepEqual(made({ contracts: 100, paidCents: 20, protect: true }).instruction.limit, { percent: 50, net: 1100, atBid: 1300 });
+  // 10 at 80¢ ($8.20): the stake cannot come back from 8 contracts. The limit alone, at 41¢ after the fee, and nothing is said to be missing
+  const high = made({ contracts: 10, paidCents: 80, protect: true });
+  assert.deepEqual([high.instruction.back, high.instruction.limit, high.notes], [null, { percent: 50, net: 4100, atBid: 4300 }, []]);
+  assert.deepEqual([high.picked!.stakeBack, high.picked!.lossLimit], [false, 50]);
+  assert.match(high.picked!.why, /^A loss limit at half of what was paid alone: the stake cannot come back/);
+  // an ask that names its own parts is told nothing of a choice
+  assert.equal(made({ contracts: 100, paidCents: 50, stakeBack: true }).picked, undefined);
+});
+
+test("the most to lose: the limit at the lowest price that still leaves the stake less that amount, and an amount that cannot be a limit is refused in words", () => {
+  assert.deepEqual(MAX_LOSS_SHARE, { from: 10, to: 90 });
+  // 100 at 50¢ ($52.00), $15.00 at most: $37.00 must be left, 37¢ after the fee, a 39¢ bid. 37 / 52 is 71.2%
+  const set = made({ contracts: 100, paidCents: 50, maxLossCents: 1500 });
+  assert.deepEqual([set.instruction.back, set.instruction.limit], [null, { percent: 71.2, net: 3700, atBid: 3900, maxLoss: 1500 }]);
+  // 40¢ leaves $38.00: not yet. 39¢ is the limit, the whole position
+  assert.equal(step(set.instruction, tick(S + MIN, 40), FEE).action, null);
+  assert.deepEqual(step(set.instruction, tick(S + MIN, 39), FEE).action, { kind: "close", sell: 10_000, minPrice: 3700, bid: 3900, bidQty: 100_000, atMs: S + MIN, level: 3700 });
+  // the partner reads the amount back beside the level
+  assert.deepEqual(instructionView(set.instruction, FEE).lossLimit, { percent: 71.2, atCents: 39, keepsCents: 3700, holdSeconds: 0, maxLossCents: 1500 });
+  assert.equal((instructionView(made({ contracts: 100, paidCents: 50, lossLimit: true }).instruction, FEE).lossLimit as Record<string, unknown>).maxLossCents, undefined);
+  // as a share: a quarter of $52.00 is $13.00, so $39.00 left, a 41¢ bid
+  assert.deepEqual(made({ contracts: 100, paidCents: 50, maxLossPercent: 25 }).instruction.limit, { percent: 75, net: 3900, atBid: 4100, maxLoss: 1300 });
+  // between two cents the price is the higher one, so the close loses the amount or less: 3 at 50¢ ($1.56), 40¢ at most.
+  // $1.16 must be left: 38¢ a contract after the fee leaves $1.14, 39¢ leaves $1.17. A 41¢ bid, losing 39¢
+  assert.deepEqual(made({ contracts: 3, paidCents: 50, maxLossCents: 40 }).instruction.limit, { percent: 75, net: 3900, atBid: 4100, maxLoss: 40 });
+  // with stake back beside it, and with the choice left to the ticket: a long shot named an amount gets its limit
+  // 100 at 15¢ ($17.00), $6.00 at most: $11.00 left, 11¢ after the fee, a 13¢ bid
+  const both = made({ contracts: 100, paidCents: 15, protect: true, maxLossCents: 600 });
+  assert.deepEqual([both.instruction.back!.atBid, both.instruction.limit], [2400, { percent: 64.7, net: 1100, atBid: 1300, maxLoss: 600 }]);
+  assert.match(both.picked!.why, /^Stake back and a loss limit at the most the customer will lose/);
+  assert.deepEqual(made({ contracts: 100, paidCents: 50, stakeBack: true, maxLossCents: 1500 }).instruction.limit!.atBid, 3900);
+
+  // the level itself: at or over the price paid, or under 5¢, is no limit
+  const pos = (contracts: number, cents: number) => ({ qty: contracts * 100, price: cents * 100 });
+  // 100 at 10¢ ($12.00), $1.30: $10.70 left needs 10.7¢ after the fee, a 13¢ bid, over the 10¢ paid
+  assert.equal(maxLossLimit(pos(100, 10), FEE, 1_300_000), "over");
+  // 100 at 6¢ ($8.00), $7.20: 80¢ left, and a 4¢ bid already leaves $2.00
+  assert.equal(maxLossLimit(pos(100, 6), FEE, 7_200_000), "under");
+  const refused = (ask: Record<string, unknown>, over = {}) => {
+    const r = newInstruction({ ticket: "T-1", contract: AWAY, contracts: 100, paidCents: 50, ...ask }, ctx(over));
+    return "error" in r ? r.error : "";
+  };
+  assert.equal(refused({ contracts: 100, paidCents: 10, maxLossCents: 130 }), "The loss limit is not set: with the fee to open and to close, the ticket is already that far down at the price paid.");
+  assert.equal(refused({ contracts: 100, paidCents: 6, maxLossPercent: 90 }), "The loss limit is not set: with that much to lose the price would be under 5¢.");
+  // beside stake back it is said and the rest is set
+  const noLimit = made({ contracts: 100, paidCents: 10, protect: true, maxLossCents: 130 });
+  assert.deepEqual([noLimit.instruction.limit, noLimit.notes.length, noLimit.picked!.lossLimit], [null, 1, null]);
+  assert.match(noLimit.picked!.why, /^Stake back alone: the loss limit could not be set on this ticket\.$/);
+  // a tenth to nine tenths of what the ticket cost: $5.20 to $46.80 on $52.00
+  assert.match(refused({ maxLossCents: 519 }), /^maxLossCents: the most to lose on this ticket, from 10% to 90% of the 5200 cents it cost \(520 to 4680 cents\)$/);
+  assert.match(refused({ maxLossCents: 4681 }), /^maxLossCents:/);
+  assert.equal(refused({ maxLossCents: 520 }), "");
+  assert.match(refused({ maxLossPercent: 9.9 }), /^maxLossPercent:/);
+  assert.match(refused({ maxLossPercent: 91 }), /^maxLossPercent:/);
+  assert.match(refused({ maxLossCents: "a lot" }), /^maxLossCents:/);
+  // a share is held to the range as given: 3 at 51¢ cost $1.59, and a tenth of that, 15.9¢, is not refused for being under 16¢.
+  // $1.431 must be left: 48¢ a contract after the fee, a 50¢ bid
+  assert.deepEqual(made({ contracts: 3, paidCents: 51, maxLossPercent: 10 }).instruction.limit, { percent: 90.6, net: 4800, atBid: 5000, maxLoss: 16 });
+  assert.match(refused({ contracts: 3, paidCents: 51, maxLossCents: 15 }), /^maxLossCents:/);
+  // one way of saying the level, and one way of leaving the choice
+  assert.equal(refused({ maxLossCents: 1500, maxLossPercent: 25 }), "maxLossCents or maxLossPercent, not both");
+  assert.match(refused({ maxLossCents: 1500, lossLimit: 50 }), /^lossLimit: leave it out with a most to lose/);
+  assert.match(refused({ protect: true, lossLimit: true }), /^lossLimit: leave it out with protect/);
+  assert.match(refused({ protect: true, stakeBack: false }), /^protect chooses stake back for the ticket/);
+  assert.match(refused({ protect: "yes" }), /^protect: true/);
+  // the price now already at the level: not set, as for any limit
+  assert.match(refused({ maxLossCents: 1500 }, { bidNow: 3900 }), /^The loss limit is not set: the price now, 39¢, is already at or under its level, 39¢\.$/);
+  assert.ok(made({ contracts: 100, paidCents: 50, maxLossCents: 1500 }, { bidNow: 4000 }).instruction.limit);
 });
 
 test("one bid against one instruction: what it calls for, the least price of the order, and a hold before a close", () => {
@@ -746,7 +833,7 @@ test("the service: a partner's calls under its key in a header, the fine record 
   assert.equal((await api("GET", "/", undefined, INTERNAL)).status, 401);
   assert.equal((await call(collector, "GET", `${STANDING_BASE}/`, { key: PULL.key, header: "x-api-key" })).status, 200);
   const root = await api("GET", "/");
-  assert.deepEqual(JSON.parse(root.body), { ok: true, partner: "pull", signals: "pull", lossLimitLevels: [33, 50, 67], feed: "by hand" });
+  assert.deepEqual(JSON.parse(root.body), { ok: true, partner: "pull", signals: "pull", lossLimitLevels: [33, 50, 67], maxLossPercent: { from: 10, to: 90 }, feed: "by hand" });
   assert.equal(root.headers["cache-control"], "no-store");
   assert.equal((await api("PUT", "/instructions")).status, 405);
   assert.equal((await api("GET", "/nothing")).status, 404);
@@ -785,6 +872,14 @@ test("the service: a partner's calls under its key in a header, the fine record 
   assert.deepEqual([result.signal.state, result.signal.cashCents, result.instruction.state, result.instruction.why], ["done", 2500, "done", "closed at the loss limit"]);
   assert.equal(JSON.parse((await api("GET", `/instructions/${id}`)).body).signals.length, 1);
   assert.equal((await api("POST", `/instructions/${early.instruction.id}/done`, { why: "cancelled" })).status, 200);
+  assert.deepEqual(feed.watched, [pair.away, pair.home].sort());
+  // the choice left to the ticket, with the most to lose named: what was set and why come back in the answer
+  const chosen = JSON.parse((await api("POST", "/instructions", { ticket: "T-chosen", contract: laterPair.home, contracts: 100, paidCents: 50, protect: true, maxLossCents: 1500 })).body);
+  assert.deepEqual([chosen.picked.stakeBack, chosen.picked.lossLimit, chosen.instruction.stakeBack.order.priceCents, chosen.instruction.lossLimit.atCents, chosen.instruction.lossLimit.maxLossCents], [true, 71.2, 67, 39, 1500]);
+  assert.match(chosen.picked.why, /^Stake back and a loss limit at the most the customer will lose/);
+  const plain = JSON.parse((await api("POST", "/instructions", { ...ASK, ticket: "T-plain", contract: laterPair.home })).body);
+  assert.equal(plain.picked, undefined);
+  for (const made of [chosen.instruction.id, plain.instruction.id]) assert.equal((await api("POST", `/instructions/${made}/done`, { why: "cancelled" })).status, 200);
   assert.deepEqual(feed.watched, [pair.away, pair.home].sort());
 
   // the fine record: the game in play, a line for each change, in its own folder; the replay's files are untouched

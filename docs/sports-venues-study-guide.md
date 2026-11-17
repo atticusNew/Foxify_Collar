@@ -257,9 +257,14 @@ Keep back before an NDA: the "way down" rule (stake back taken when the price tu
 it is rising; internal page and brief only), how a level is worked out, and which choice is
 shown first when.
 
-Two things to know. The card on Prospect's page changed for a game in play: it now shows the
+Three things to know. The card on Prospect's page changed for a game in play: it now shows the
 choices by what comes back and a "Set once, in advance" line. The demonstration at
-event.earnandprotect.xyz still shows the three fixed sizes.
+event.earnandprotect.xyz still shows the three fixed sizes. And section 5 of Prospect's page
+now runs the standing rule on a finished game ("Try it on a finished game"), so the internal
+engine page does not have to be opened in a meeting. The customer picks no rule there: stake
+back and the loss limit are chosen for the ticket by the price paid, and the one box is the
+most they are willing to lose on the ticket, in dollars or percent. Leave the box empty to
+show what is chosen; type an amount to show the limit move to it.
 
 The rest of this section describes the full tables (`/lockin`, internal).
 

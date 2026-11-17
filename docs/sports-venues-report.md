@@ -489,10 +489,12 @@ or `x-api-key`. A key in the address is refused: addresses end up in logs.
 
 | Call | What it does |
 | --- | --- |
-| `GET /` | Who the key belongs to, how signals reach them, the levels a limit can have, the feed. |
+| `GET /` | Who the key belongs to, how signals reach them, the levels a limit can have, the range of a most to lose, the feed. |
 | `GET /contracts` | The contracts the engine can watch: game, side, start. |
 | `POST /quote` `{contract, contracts, paidCents}` or `{contracts, paidCents, priceCents}` | The lock card's numbers, the price stake back is taken at, and the three limit levels each with the record of tickets bought near that price. |
 | `POST /instructions` `{ticket, contract, contracts, paidCents, stakeBack, lossLimit}` | Sets the rule. `stakeBack`: `true`, `"rest"` or `"signal"`. `lossLimit`: `true` (half), `33`, `50` or `67`. Answers 201 with the order to rest and the level. The same `ticket` set again replaces the first. |
+| `POST /instructions` `{ticket, contract, contracts, paidCents, protect: true}` | The same, with what fits the ticket chosen for it. Stake back wherever a price up to 95¢ can return the stake; a loss limit at half on a ticket bought at 20¢ or more, or at any price when stake back is out of reach. The answer carries `picked`: what was set and why, in a sentence. `stakeBack` may still name the mode. |
+| `maxLossCents` or `maxLossPercent`, on either form | The most the customer will lose on the ticket, 10% to 90% of what it cost, in place of `lossLimit`. The limit is put at the lowest whole-cent price that still leaves the stake less that amount, so a close at that price loses the amount or a little less. A price that jumps past it loses more. Refused in words when that price is not under the price paid (the fee to open and to close already costs that much) or is under 5¢. |
 | `GET /instructions/<id>` | Its state and its signals. |
 | `POST /instructions/<id>/done` `{why}` | `stake_back_filled`, `cancelled` or `sold`. |
 | `GET /signals` | The signals not yet answered. |
@@ -681,6 +683,18 @@ wait, and told in that page's words, by what the holder had. A record written be
 were kept has no `runs` and is still read; both pages then show nothing of this. The update
 button needs no change: the games are in the one file it commits, and they move forward with
 every day read.
+
+On the page made for Prospect the same run is "Try it on a finished game" in section 5 (`sg`,
+`sn`, `sp`, `sm`, `su` in the address), over our own record of Crypto.com's games. There the
+customer picks no rule. The run asks for `protect`, so what fits the ticket is chosen for it:
+stake back wherever it can be reached, a loss limit at half from 20¢ paid, the limit alone
+where the stake cannot come back. The one box is the most to lose on the ticket, in dollars or
+in percent of what was paid, and the limit is put there. The card opens by a fixed rule, as
+that page's two tickets are picked: the latest game whose losing team was bought between 25¢
+and 75¢ just before the start. It is told in that page's words, cash back and what is still to
+win, never the order or its size. The most to lose is per ticket. A limit across all of a
+customer's open tickets is not built: the engine is told one ticket at a time and does not
+know which tickets are one customer's.
 
 ## Storage and ops
 

@@ -21,7 +21,7 @@ import { AUDIENCES, audienceOf, audienceState, keyMatches, type AudienceState } 
 import { lockAtPrice, lockChoices, lockNow, lockPast, pastMoments, type LockChoice, type LockQuote, type PastMoment } from "./lockNow";
 import { caseFrom } from "./brief";
 import { renderBriefHtml } from "./briefHtml";
-import { PAST_PREFIX, bookCountOf, renderProspectHtml, type ProspectLock } from "./prospectHtml";
+import { MOST_UNITS, PAST_PREFIX, SET_CONTRACTS, bookCountOf, renderProspectHtml, type ProspectLock, type ProspectSet } from "./prospectHtml";
 import { renderDraftKingsHtml } from "./draftkingsHtml";
 import { DKEX_RUN_LEAGUES, dkexLeague, dkexRunSide, dkexRunsListed, loadDkexRecord, type DkexRecord } from "./dkexRecord";
 import { et, renderLockHtml, renderReplayHtml } from "./replayHtml";
@@ -29,9 +29,9 @@ import { TapeRecord } from "./tape";
 import { LIMIT_LEVELS, backStories, lockPoints } from "./tapeReplay";
 import { FineRecord, PolledBooks, type BookTick, type PriceSource } from "./bookWatch";
 import { DEMO_PARTNER, StandingEngine, limitsView, partnersFromEnv, type PartnerConfig } from "./standingEngine";
-import type { InstructionAsk } from "./standing";
+import { MAX_LOSS_SHARE, type InstructionAsk } from "./standing";
 import { recordWords, renderEngineHtml } from "./standingHtml";
-import { runTicket, type EngineRun, type RunAsk } from "./standingRun";
+import { runTicket, type EngineRun, type FinishedSide, type RunAsk } from "./standingRun";
 import { SnapshotStore } from "./store";
 import { SIDES, VENUES, type Game, type Side, type Snapshot, type VenueListing } from "./types";
 
@@ -79,6 +79,9 @@ export const FINE_AFTER_START_MS = 5 * 3_600_000;
 const BODY_MAX = 16 * 1024;
 /** how a finished game of DraftKings' is named in the engine page's list, apart from our own record's */
 const DK_RUN_PREFIX = "dk:";
+/** the reader's set-once card opens on a losing team bought in this range, cents, looked for this many games back */
+const SET_OPENS_PAID = { from: 25, to: 75 };
+const SET_OPENS_GAMES = 20;
 
 interface ContractInfo {
   event: string;
@@ -139,6 +142,7 @@ export class SportsCollector {
   private reloaded: { points: number; ms: number; error?: string } | null = null;
   private report: { at: string; points: number; data: ReportData } | null = null;
   private timer: NodeJS.Timeout | null = null;
+  private setOpens: { stamp: string; on: { event: string; side: "away" | "home" } | null } | null = null;
   private stopped = false;
 
   constructor(opts: SportsCollectorOptions) {
@@ -560,6 +564,7 @@ export class SportsCollector {
         feeWords: this.feeWords,
         book: bookCountOf(this.holder.report()),
         lock: this.audienceLock(url),
+        set: this.audienceSet(url),
       }),
     );
     return true;
@@ -593,7 +598,7 @@ export class SportsCollector {
       }
     } else if (method !== "GET") return send(405, { ok: false, error: "GET or POST" });
     const answer = (a: { status: number; body: Record<string, unknown> }): void => send(a.status, a.body);
-    if (method === "GET" && sub === "/") return send(200, { ok: true, partner: partner.id, signals: partner.signalUrl ? "webhook" : "pull", lossLimitLevels: LIMIT_LEVELS, feed: this.books?.name ?? "none" });
+    if (method === "GET" && sub === "/") return send(200, { ok: true, partner: partner.id, signals: partner.signalUrl ? "webhook" : "pull", lossLimitLevels: LIMIT_LEVELS, maxLossPercent: MAX_LOSS_SHARE, feed: this.books?.name ?? "none" });
     if (method === "GET" && sub === "/contracts") {
       const nowMs = Date.now();
       return send(200, {
@@ -719,18 +724,74 @@ export class SportsCollector {
       const game = this.dkex?.runs?.find((g) => g.event === event.slice(DK_RUN_PREFIX.length));
       return game && this.dkex ? runTicket(dkexRunSide(game, side), ask, this.dkex.fee, this.dkex.report.all) : null;
     }
+    const game = this.finishedSide(event, side);
+    return game ? runTicket(game, ask, this.feeTerms, this.tape.report().all) : null;
+  }
+
+  /** One side of a finished game of our own record, as a run needs it: its bids, and the last price paid before the start. */
+  private finishedSide(event: string, side: "away" | "home"): (FinishedSide & { loser: "away" | "home" | null }) | null {
     const game = this.tape.capsule(event);
     if (!game) return null;
-    const fee = this.feeTerms;
-    const { points } = lockPoints(game.book[side], game.trades[side], fee);
+    const { points } = lockPoints(game.book[side], game.trades[side], this.feeTerms);
     const before = game.trades[side].filter((t) => t.buy && t.t < game.startMs);
     const name = (s: typeof game.winner): string | null => (s === "away" ? game.awayName : s === "home" ? game.homeName : null);
-    return runTicket(
-      { label: `${game.awayName} at ${game.homeName}`, team: name(side) as string, startMs: game.startMs, won: game.winner === side, winnerName: name(game.winner), points, paidCents: (before[before.length - 1]?.price ?? 0) / 100 },
-      ask,
-      fee,
-      this.tape.report().all,
-    );
+    return {
+      label: `${game.awayName} at ${game.homeName}`,
+      team: name(side) as string,
+      startMs: game.startMs,
+      won: game.winner === side,
+      winnerName: name(game.winner),
+      points,
+      paidCents: (before[before.length - 1]?.price ?? 0) / 100,
+      loser: game.winner === "away" ? "home" : game.winner === "home" ? "away" : null,
+    };
+  }
+
+  /** The game and side the reader's set-once card opens on. Kept until another game closes: finding it reads a file per game. */
+  private setOpensOn(games: ReadonlyArray<{ event: string }>): { event: string; side: "away" | "home" } | null {
+    const stamp = `${games.length}|${games[0]?.event ?? ""}`;
+    if (this.setOpens?.stamp === stamp) return this.setOpens.on;
+    type On = { event: string; side: "away" | "home" } | null;
+    let any = null as On;
+    let withTicket = null as On;
+    let on = null as On;
+    for (const g of games.slice(0, SET_OPENS_GAMES)) {
+      const side = this.finishedSide(g.event, "away")?.loser;
+      const lost = side ? this.finishedSide(g.event, side) : null;
+      if (!side || !lost) continue;
+      any ??= { event: g.event, side };
+      if (!(lost.paidCents > 0)) continue;
+      withTicket ??= { event: g.event, side };
+      if (lost.paidCents < SET_OPENS_PAID.from || lost.paidCents > SET_OPENS_PAID.to) continue;
+      on = { event: g.event, side };
+      break;
+    }
+    on ??= withTicket ?? any ?? (games[0] ? { event: games[0].event, side: "away" as const } : null);
+    this.setOpens = { stamp, on };
+    return on;
+  }
+
+  /**
+   * The standing rule on a finished game, for the reader's page: the side the address names, at
+   * the size and price it gives. With none named it opens by a fixed rule, as the page's two
+   * tickets are picked: the latest game whose losing team was bought between 25¢ and 75¢ just
+   * before the start. Failing that, the latest loser with any ticket before the start.
+   */
+  private audienceSet(url: URL): ProspectSet | null {
+    const ask = (name: string) => url.searchParams.get(name) || "";
+    const report = this.tape.report();
+    const games = [...report.games].sort((a, b) => b.startMs - a.startMs);
+    const [event, named] = ask("sg").split("|");
+    const asked = named === "away" || named === "home" ? games.find((g) => g.event === event) : undefined;
+    const first = asked ? { event: asked.event, side: named as "away" | "home" } : this.setOpensOn(games);
+    const row = games.find((g) => g.event === first?.event);
+    const game = row && first ? this.finishedSide(row.event, first.side) : null;
+    if (!row || !first || !game) return null;
+    const side = first.side;
+    const unit = MOST_UNITS.find((u) => u.value === ask("su"))?.unit ?? "usd";
+    const [contracts, paid, most] = [ask("sn") || SET_CONTRACTS, ask("sp"), ask("sm")];
+    const run = runTicket(game, { n: contracts, paid, limit: "0", back: true, hold: "0", auto: true, most, unit }, this.feeTerms, report.all);
+    return { selected: `${row.event}|${side}`, league: row.league, contracts, paid, most, unit, run };
   }
 
   /** The lock on a side of the board now, as the address asks for it; with nothing asked, the first side listed. */

@@ -168,6 +168,131 @@ interface Out {
   headers: Record<string, string>;
 }
 
+test("the reader's page runs the standing rule on a finished game: chosen for the ticket, the most to lose where it is named, and told by what the holder had", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sv-reader-set-"));
+  const seedDir = join(dir, "seed");
+  mkdirSync(seedDir);
+  writeFileSync(join(seedDir, `${EVENT}.tape.jsonl`), `${GAME_LINES.join("\n")}\n`);
+  const collector = new SportsCollector({ dataDir: join(dir, "data"), log: () => {}, readGames: async () => [], tape: { seedDir }, audienceKeys: { prospect: KEY, internal: INTERNAL }, hostKeys: ["host-key"] });
+  await collector.load();
+  const get = (query = ""): string => {
+    const out = { body: "" };
+    const res = { writeHead: () => res, end: (body: string) => (out.body = body) } as unknown as ServerResponse;
+    assert.equal(collector.audience({} as IncomingMessage, res, new URL(`/prospect?k=${KEY}${query}`, "http://localhost")), true);
+    return out.body;
+  };
+  const block = (html: string): string => html.slice(html.indexOf('<h4 id="set">'), html.indexOf("<h3>Choices that fit the ticket</h3>"));
+  const side = (s: Side) => `&sg=${encodeURIComponent(`${EVENT}|${s}`)}`;
+
+  // with nothing asked: the team that lost, at the last price paid before the start. 100 at 48¢ is $50.00.
+  // Stake back from 80 contracts needs 62.5¢ after the fee: a 65¢ bid, where $50.00 takes 79.37 and 20.63 ride.
+  // The limit at half: 25¢ after the fee, a 27¢ bid. The 60¢ bid is short; at 66¢, 64¢ after the fee, $50.00 takes 78.13
+  const html = get();
+  const first = block(html);
+  assert.ok(first.startsWith('<h4 id="set">Try it on a finished game</h4>'));
+  assert.match(first, /<form method="get" action="\/prospect#set" class="ask"><input type="hidden" name="k" value="reader-key-0123456789">/);
+  assert.match(first, /<select name="sg"><option value="NBA-00001-261111-M\|away" selected>[^<]*Washington Wizards to win<\/option><option value="NBA-00001-261111-M\|home">/);
+  assert.match(first, /name="sn" type="number" min="0\.01" step="0\.01" value="100"/);
+  assert.match(first, /name="sp" type="number" min="1" max="99" step="0\.01" value="" placeholder="48"/);
+  assert.match(first, /name="sm" type="number" min="0" step="0\.01" value="" placeholder="chosen for the ticket" style="width:12em">/);
+  assert.match(first, /<select name="su"><option value="USD" selected>dollars<\/option><option value="PCT">percent of what was paid<\/option><\/select>/);
+  assert.match(first, /Bought before the start: 100 contracts at 48¢\. That is <b>\$50\.00<\/b> with the fee\./);
+  assert.match(first, /<b>Chosen for this ticket:<\/b> stake back and a loss limit, whichever comes first\.<\/p>/);
+  assert.match(first, /<b>Stake back:<\/b> when the price reaches 65¢, \$50\.00 comes back in cash and \$20\.63 is still to win\./);
+  assert.match(first, /<b>Loss limit:<\/b> at half of what was paid\. When the price falls to 27¢, the ticket is closed for about \$25\.00 and does not ride to \$0\.00\./);
+  assert.match(first, /<b>40 min into the game<\/b> the price is 66¢\. The stake comes back there: <b>\$50\.00<\/b> in cash, and \$21\.87 is still to win\./);
+  assert.match(first, /<b>Washington Wizards lost\.<\/b> Held to the end with nothing set: <b class="bad">\$0\.00<\/b>\. With what was set: <b class="ok">\$50\.00<\/b>\./);
+  // the card above stays as it was asked for when this form is sent
+  assert.match(first, /<input type="hidden" name="game" value="past:NBA-00001-261111-M\|away"><input type="hidden" name="at" value="\d+"><input type="hidden" name="n" value="100"><input type="hidden" name="paid" value="48">/);
+  // a game that is not one of the closed ones is not read: the card opens as with nothing asked
+  assert.equal(block(get(`&sg=${encodeURIComponent("../../etc/passwd|away")}`)), first);
+
+  // the most to lose, in dollars. 100 at 62¢ is $64.00; $8.00 at most leaves $56.00: 56¢ after the fee, a 58¢ bid.
+  // Stake back needs 80¢ after the fee, an 82¢ bid, never seen. 60¢ leaves 58¢; the 55¢ bid leaves 53¢: closed there for $53.00
+  const most = block(get(`${side("away")}&sn=100&sp=62&sm=8&su=USD`));
+  assert.match(most, /<b>Stake back:<\/b> when the price reaches 82¢, \$64\.00 comes back in cash and \$20\.00 is still to win\./);
+  assert.match(most, /<b>Loss limit:<\/b> at the most the customer is willing to lose, \$8\.00\. When the price falls to 58¢, the ticket is closed for about \$56\.00 and does not ride to \$0\.00\.<\/p>/);
+  assert.match(most, /<b>50 min into the game<\/b> the price is 55¢\. The loss limit closes the ticket there: <b>\$53\.00<\/b> back in cash\. The price had fallen past 58¢ by then, so the ticket closed for less than at the limit's price\./);
+  assert.match(most, /Held to the end with nothing set: <b class="bad">\$0\.00<\/b>\. With what was set: <b class="ok">\$53\.00<\/b>\./);
+  assert.match(most, /name="sp" [^>]*value="62"/);
+  assert.match(most, /name="sm" [^>]*value="8"/);
+  // as a share: a quarter of $50.00 is $12.50, so $37.50 left: 38¢ after the fee, a 40¢ bid. The stake comes back first
+  const share = block(get(`${side("away")}&sm=25&su=PCT`));
+  assert.match(share, /at the most the customer is willing to lose, \$12\.50 \(25 in 100 of what was paid\)\. When the price falls to 40¢, the ticket is closed for about \$38\.00/);
+  assert.match(share, /<option value="USD">dollars<\/option><option value="PCT" selected>/);
+  assert.match(share, /The stake comes back there: <b>\$50\.00<\/b>/);
+
+  // a long shot: 100 at 15¢ is $17.00. Stake back at 24¢ (22¢ after the fee takes 77.28), no limit, and why.
+  // The 45¢ bid, 43¢ after the fee, takes 39.54: 60.46 ride, and the team won. $17.00 and $60.46 against $100.00
+  const long = block(get(`${side("home")}&sp=15`));
+  assert.match(long, /<b>Chosen for this ticket:<\/b> stake back alone\. A ticket bought under 20¢ falls to half of what was paid in most games, and the fee takes a large part of what is left, so no loss limit is set unless the customer names an amount\.<\/p>/);
+  assert.match(long, /<p><b>Stake back:<\/b> when the price reaches 24¢, \$17\.00 comes back in cash and \$22\.72 is still to win\.<\/p>/);
+  assert.match(long, /<b>30 min into the game<\/b> the price is 45¢\. The stake comes back there: <b>\$17\.00<\/b> in cash, and \$60\.46 is still to win\./);
+  assert.match(long, /<b>Indiana Pacers won\.<\/b> Held to the end with nothing set: <b>\$100\.00<\/b>\. With what was set: <b>\$77\.46<\/b>\. It cost \$22\.54 of the win\./);
+  // the same ticket with an amount named has its limit: $6.00 at most leaves $11.00, a 13¢ bid
+  assert.match(block(get(`${side("home")}&sp=15&sm=6`)), /<b>Chosen for this ticket:<\/b> stake back and a loss limit, whichever comes first\.<\/p>\n<p><b>Stake back:<\/b>[^<]*<b>Loss limit:<\/b> at the most the customer is willing to lose, \$6\.00\. When the price falls to 13¢, the ticket is closed for about \$11\.00/);
+
+  // bought too high for the stake to come back: the limit alone. 100 at 80¢ is $82.00, half is a 43¢ bid, and no price from 5¢ up met it
+  const dear = block(get(`${side("away")}&sp=80`));
+  assert.match(dear, /<b>Chosen for this ticket:<\/b> a loss limit alone\. At the price paid the stake cannot come back with part of the position left riding\.<\/p>/);
+  assert.match(dear, /<p><b>Loss limit:<\/b> at half of what was paid\. When the price falls to 43¢, the ticket is closed for about \$41\.00/);
+  assert.match(dear, /No price of the game met what was set\. The ticket rode to the end as it was\./);
+  assert.match(dear, /Held to the end with nothing set: <b class="bad">\$0\.00<\/b>\. With what was set: <b>\$0\.00<\/b>\./);
+
+  // what cannot be run says what to put in
+  const none = block(get(`${side("away")}&sm=1`));
+  assert.match(none, /<p class="lead">The most to lose on this ticket can be put between \$5\.00 and \$45\.00: a tenth to nine tenths of the \$50\.00 it cost\.<\/p>/);
+  assert.match(block(get(`${side("away")}&sm=95&su=PCT`)), /can be put between \$5\.00 and \$45\.00/);
+  const noTicket = block(get(side("home")));
+  assert.match(noTicket, /No ticket on this team was bought before the start, so there is no price to begin from\. Put in what was paid per contract\./);
+  assert.match(block(get(`${side("away")}&sp=120`)), /Put in what was paid per contract, between 1¢ and 99¢\./);
+  // 100 at 10¢ is $12.00: losing $1.30 at most would need a 13¢ bid, over the price paid. Stake back is set and the rest is said
+  assert.match(block(get(`${side("away")}&sp=10&sm=1.3`)), /<b>Chosen for this ticket:<\/b> stake back alone\. The loss limit is not set: with the fee to open and to close, the ticket is already that far down at the price paid\.<\/p>/);
+
+  // every view of it: the page's own words, nothing of the order behind it, no way off the page, no id twice
+  for (const [name, view] of Object.entries({ first, most, share, long, dear, none, noTicket })) {
+    const held = /\bsell|\bsold\b|\bsale|\bbids?\b|taker|\bAPI\b|stop order|resting|webhook|signal|engine|protect\b|\bbroker|\byou\b|\byour\b|href=|—|40%|80%/i.exec(view);
+    assert.equal(held, null, held ? `${name}: the block says "${held[0]}"` : "");
+  }
+  for (const query of ["", `${side("away")}&sn=100&sp=62&sm=8&su=USD`, `${side("home")}&sp=15`, `${side("away")}&sm=1`]) {
+    const view = get(query);
+    assert.deepEqual(pageDom(view).duplicates(), [], query);
+    assert.equal([...view.matchAll(/href="([^"]+)"/g)].length, 2, query);
+    assert.equal((view.match(/<section data-stop/g) ?? []).length, 7);
+  }
+
+  // which game it opens on is a fixed rule: the latest whose losing team was bought between 25¢ and 75¢.
+  // A later game lost by a team bought at 16¢ is listed first and passed over; alone, it is the one shown
+  const NEWER = "NBA-00002-261112-M";
+  const DAY = 24 * 60 * MIN;
+  const newerLines = [
+    JSON.stringify({ k: "g", v: 1, event: NEWER, league: "nba", key: "nba:CHA:BOS:2026-11-12", awayName: "Charlotte Hornets", homeName: "Boston Celtics", startMs: S + DAY, symbols: { away: `NX.F.OPT.${NEWER}.O.1.1.20270731`, home: `NX.F.OPT.${NEWER}.O.1.2.20270731` } }),
+    trade("a", S + DAY - 60 * MIN, "100", "0.16", 1),
+    trade("h", S + DAY - 30 * MIN, "50", "0.84", 1),
+    book("a", S + DAY + 20 * MIN, 12, 500),
+    book("h", S + DAY + 20 * MIN, 87, 500),
+    JSON.stringify({ k: "r", atMs: S + DAY + 300 * MIN, winner: "home", why: "test" }),
+  ];
+  const opened = async (files: Record<string, string[]>): Promise<string> => {
+    const at = mkdtempSync(join(tmpdir(), "sv-reader-opens-"));
+    mkdirSync(join(at, "seed"));
+    for (const [event, lines] of Object.entries(files)) writeFileSync(join(at, "seed", `${event}.tape.jsonl`), `${lines.join("\n")}\n`);
+    const c = new SportsCollector({ dataDir: join(at, "data"), log: () => {}, readGames: async () => [], tape: { seedDir: join(at, "seed") }, audienceKeys: { prospect: KEY, internal: INTERNAL }, hostKeys: ["host-key"] });
+    await c.load();
+    const out = { body: "" };
+    const res = { writeHead: () => res, end: (body: string) => (out.body = body) } as unknown as ServerResponse;
+    c.audience({} as IncomingMessage, res, new URL(`/prospect?k=${KEY}`, "http://localhost"));
+    return block(out.body);
+  };
+  const two = await opened({ [EVENT]: GAME_LINES, [NEWER]: newerLines });
+  assert.match(two, /<select name="sg"><option value="NBA-00002-261112-M\|away">[^<]*<\/option><option value="NBA-00002-261112-M\|home">[^<]*<\/option><option value="NBA-00001-261111-M\|away" selected>/);
+  assert.match(two, /Bought before the start: 100 contracts at 48¢\./);
+  const alone = await opened({ [NEWER]: newerLines });
+  assert.match(alone, /<option value="NBA-00002-261112-M\|away" selected>/);
+  assert.match(alone, /Bought before the start: 100 contracts at 16¢\. That is <b>\$18\.00<\/b> with the fee\./);
+  assert.match(alone, /<b>Chosen for this ticket:<\/b> stake back alone\./);
+});
+
 test("the reader's page: the story's ticket on the card, a moment picked, the calculator's sum the same in the browser, nothing that leads off the page, and nothing of how a lock is made", async () => {
   const dir = mkdtempSync(join(tmpdir(), "sv-reader-"));
   const seedDir = join(dir, "seed");
