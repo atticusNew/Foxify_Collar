@@ -118,8 +118,13 @@ async function pull(date: string, cache: string, files: string | undefined): Pro
   const out = createWriteStream(part);
   const stat: DayStat = { date, leagues: [...LEAGUES], bytes: 0, takes: 0, contracts: 0, comboTakes: 0, comboContracts: 0, kept: 0, lastMs: 0 };
   let last = "";
+  let head = "";
   for await (const line of createInterface({ input, crlfDelay: Infinity })) {
     stat.bytes += Buffer.byteLength(line) + 1;
+    if (!head) {
+      head = line;
+      continue;
+    }
     const stamp = line.slice(0, line.indexOf(","));
     if (stamp > last && stamp[0] === "2") last = stamp;
     if (!line.endsWith(",TAKER")) continue;
@@ -139,7 +144,8 @@ async function pull(date: string, cache: string, files: string | undefined): Pro
   }
   await new Promise<void>((done, fail) => out.end((err?: Error | null) => (err ? fail(err) : done())));
   stat.lastMs = Date.parse(last) || 0;
-  if (!stat.takes || !stat.lastMs) throw new Error(`${date}: the file has no trades in it`);
+  // a day with no trades is a header and nothing else (the first day published is one); anything else that does not start with the header is not the file
+  if (!head.startsWith("timestamp,outcomeId,marketId,")) throw new Error(`${date}: not a trades file`);
   renameSync(part, join(cache, `trades-${date}.csv`));
   writeFileSync(join(cache, `trades-${date}.stat.json`), JSON.stringify(stat));
 }
