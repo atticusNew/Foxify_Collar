@@ -97,6 +97,11 @@ export function replayDkexGame(g: DkexGame, fee: FeeTerms = DKEX_FEE): GameRepla
 
 /** The game's prices as a rule is run over them, or null when a side has fewer than `minPrices` in play or the game has no result. */
 export function dkexRunOf(g: DkexGame, fee: FeeTerms = DKEX_FEE, minPrices = DKEX_RUN_MIN_PRICES, c: Capsule = capsuleOfGame(g)): DkexGameRun | null {
+  return runOfCapsule(c, fee, minPrices);
+}
+
+/** The same of any game the replay reads, whichever exchange's files it came from. */
+export function runOfCapsule(c: Capsule, fee: FeeTerms, minPrices = DKEX_RUN_MIN_PRICES): DkexGameRun | null {
   if (c.winner !== "away" && c.winner !== "home") return null;
   const side = (s: Side): { paid: number; prices: number[] } | null => {
     const { points } = lockPoints(c.book[s], c.trades[s], fee);
@@ -177,7 +182,7 @@ export function dkexRecordOf(games: Iterable<DkexGame>, given: Omit<DkexRecord, 
 }
 
 /** The latest stories of each league, of each kind, so a page can tell one of the league it wants. */
-function storiesKept(stories: StoryRow[]): StoryRow[] {
+export function storiesKept(stories: StoryRow[]): StoryRow[] {
   const perLeague = new Map<string, number>();
   return stories.filter((s) => {
     const key = `${s.league}|${s.kind ?? ""}`;
