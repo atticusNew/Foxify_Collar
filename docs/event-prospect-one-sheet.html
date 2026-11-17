@@ -2,63 +2,74 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Lock in for Prospect Markets · overview</title>
+<title>Lock in for Prospect Markets: overview</title>
+<meta name="author" content="Atticus Trade, Inc.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
-@page{size:Letter;margin:0.4in 0.5in}
+/* Atticus gold (#d9ab01, as on atticustrade.com) carries no text of its own: on white it is too
+   faint to read. It is used for rules and bands, with near-black type on it. */
+:root{--ink:#16181d;--soft:#3d4551;--gold:#d9ab01;--on-gold:#171200;--pale:#fdf6e0;--line:#d7dde6}
+@page{size:Letter;margin:0.36in 0.5in}
 *{box-sizing:border-box}
 html{-webkit-print-color-adjust:exact;print-color-adjust:exact}
-body{margin:0 auto;max-width:7.5in;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;font-size:8.9pt;line-height:1.33;color:#16181d}
-@media screen{body{padding:24px 16px}}
-header{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:2px solid #1d4ed8;padding-bottom:6px}
+body{margin:0 auto;max-width:7.5in;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;font-size:9.3pt;line-height:1.35;color:var(--ink)}
+@media screen{body{padding:24px 16px;font-size:12pt}}
+p{margin:0}
+header{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;border-bottom:3px solid var(--gold);padding-bottom:6px}
 h1{font-size:19pt;line-height:1.1;margin:0;letter-spacing:-.01em}
-header span{font-size:8.6pt;color:#4b5563;text-align:right}
-.lead{margin:7px 0 0;color:#374151}
-h2{font-size:10pt;margin:10px 0 6px;padding:3px 9px;background:#e8f0fb;color:#1d4ed8;border-radius:4px;letter-spacing:.02em}
+header p{font-size:9pt;color:var(--soft);text-align:right}
+.lead{margin-top:6px}
+h2{font-size:10.5pt;margin:9px 0 6px;padding:3px 9px;background:var(--gold);color:var(--on-gold);border-radius:4px}
 .tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
-.tiles div{border:1px solid #d7dde6;border-radius:7px;padding:6px 10px}
+.tiles p{border:1px solid var(--line);border-left:5px solid var(--line);border-radius:6px;padding:5px 10px}
+.tiles p.to{border-left-color:var(--gold)}
 .tiles b{display:block;font-size:19pt;line-height:1.1}
-.tiles small{font-size:8.6pt;color:#374151}
-.tiles .to b{color:#1d4ed8}
-.src{font-size:8pt;color:#4b5563;margin:5px 0 0}
-ul,ol{margin:6px 0 0;padding-left:15px}
-li{margin:0 0 3px}
-.cols{display:grid;grid-template-columns:1.08fr 1fr;gap:0 18px}
-.cols ol{margin-top:0}
-h3{font-size:8.4pt;text-transform:uppercase;letter-spacing:.04em;color:#4b5563;margin:0 0 4px}
-.cols ul{list-style:none;padding:0;margin:0}
-.cols ul li{margin-bottom:4px}
-.pilot{border:1px solid #c7d9f5;background:#f3f8ff;border-radius:7px;padding:6px 11px;margin-top:6px}
-.pilot p{margin:0}.pilot p+p{margin-top:3px}
-footer{margin-top:8px;border-top:1px solid #d7dde6;padding-top:6px;font-size:8.6pt;color:#374151;display:flex;justify-content:space-between;gap:18px}
-footer div:last-child{text-align:right;white-space:nowrap}
+.src{font-size:8.6pt;color:var(--soft);margin-top:5px}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:0 20px;margin-top:6px}
+.cols p{margin-bottom:5px}
+ol{margin:0;padding-left:15px}
+li{margin:0 0 4px}
+h3{font-size:8.6pt;text-transform:uppercase;letter-spacing:.04em;color:var(--soft);margin:0 0 3px}
+h3.next{margin-top:5px}
+.pilot{border:1px solid var(--line);border-left:5px solid var(--gold);background:var(--pale);border-radius:6px;padding:5px 11px;margin-top:1px}
+.pilot p+p{margin-top:3px}
+footer{margin-top:7px;border-top:1px solid var(--line);padding-top:6px;font-size:8.8pt;color:var(--soft);display:flex;justify-content:space-between;gap:20px}
+footer p:last-child{text-align:right;white-space:nowrap}
+a{color:inherit}
+@media screen and (max-width:640px){.tiles,.cols{grid-template-columns:1fr}header,footer{display:block}header p,footer p:last-child{text-align:left;margin-top:6px}}
 </style>
 </head>
 <body>
 <header>
 <h1>Lock in for Prospect Markets</h1>
-<span>Atticus Trade, Inc. · 17 November 2026</span>
+<p>Atticus Trade, Inc. · 17 November 2026</p>
 </header>
-<p class="lead">A short overview to follow our meeting. It covers the basics. The full specification, a test key and the record behind these figures follow under a mutual NDA.</p>
+<main>
+<p class="lead">An overview for Johnny Chen, CEO, and Prospect's product and engineering team. The detail follows under a mutual NDA.</p>
 
-<h2>1 · For the CEO</h2>
+<h2>1 · For Johnny Chen, CEO</h2>
 <div class="tiles">
-<div><b>53%</b><small>of retail tickets finish at $0 today</small></div>
-<div class="to"><b>35%</b><small>with stake back</small></div>
-<div class="to"><b>1%</b><small>with stake back and a loss limit</small></div>
+<p><b>53%</b>of retail tickets finish at $0 today</p>
+<p class="to"><b>35%</b>with stake back</p>
+<p class="to"><b>1%</b>with stake back and a loss limit</p>
 </div>
-<p class="src">Every ticket of $500 or less on a team to win, in 112 NBA, NHL and NFL games on Crypto.com's exchange, 9 to 16 November 2026: 108,566 tickets, each followed to the final whistle at prices that were really on the exchange. This is the whole exchange, not Prospect's customers alone.</p>
-<ul>
-<li><b>Where customers are lost.</b> 54% of the retail tickets that finished at $0 were ahead at some point in the game. They were right for part of it and left with nothing.</li>
-<li><b>What Lock in is.</b> One button on an open position, or a rule the customer sets once when they buy. Stake back returns what they paid in cash when the price allows it, and the rest of the position keeps riding. A loss limit closes the ticket if it falls to half of what was paid. 52% of retail tickets could have taken the whole stake back in play; 18,775 of those then lost, having paid $527,767 for $0.</li>
-<li><b>Whose order.</b> The customer's own, from their own account, at the market's price. Nobody takes the other side: not Prospect, not Atticus.</li>
-<li><b>What it is not.</b> It creates no money. A ticket closed early can go on to win: 16% of those a loss limit closed did. It is the customer's choice. What changes is how many customers end a night with nothing.</li>
-<li><b>What it adds for Prospect.</b> More customers who end a night with something. A second order on each ticket that locks. A feature in your first season without the months of building it.</li>
-<li><b>Combos.</b> We have started to measure them too. On one night of the exchange's record, 16 November, 88% of 50,981 combo tickets finished at $0.</li>
-</ul>
+<p class="src">Tickets of $500 or less on a team to win: 108,566 of them, in 112 NBA, NHL and NFL games on Crypto.com's exchange, 9 to 16 November 2026. Each rule is counted as if set on every ticket and taken at the first real price that allowed it. This is the whole exchange, not Prospect's customers alone.</p>
+<div class="cols">
+<div>
+<p><b>Where customers are lost.</b> 54% of the retail tickets that finished at $0 were ahead at some point in the game. They were right for part of it and left with nothing.</p>
+<p><b>What Lock in is.</b> One button on an open position, or a rule set once when the customer buys. Stake back returns what was paid, in cash, when the price allows it, and the rest keeps riding. A loss limit closes the ticket if it falls to half of what was paid.</p>
+<p><b>Whose order.</b> The customer's own, from their own account, at the market's price. Nobody takes the other side: not Prospect, not Atticus.</p>
+</div>
+<div>
+<p><b>What it reaches.</b> 52% of retail tickets could have taken the whole stake back in play. 18,775 of those then lost: $527,767 paid, $0 back.</p>
+<p><b>What it is not.</b> It creates no money. A ticket closed early can go on to win: 16% of those a loss limit closed did. It is the customer's choice.</p>
+<p><b>What it adds for Prospect.</b> More customers who end a night with something. A second order on each ticket that locks. A feature in your first season without the months of building it.</p>
+<p><b>Combos.</b> We have started to measure them. On one night of the exchange's record, 16 November, 88% of 50,981 combo tickets finished at $0.</p>
+</div>
+</div>
 <div class="pilot">
 <p><b>The pilot: 30 days, live, at no cost to Prospect.</b> The 30 days count from the day the first customer sees it. Who sees it is your decision: every customer or a share of them.</p>
-<p><b>What we ask in return</b> is the result, with account numbers scrambled: what was shown, what was chosen, and whether those customers traded again. If you can, a group picked at random that does not see Lock in, to compare with.</p>
+<p><b>What we ask in return</b> is the result, with account numbers scrambled: what was shown, what was chosen, and whether those customers traded again. If you can, a randomly picked group without Lock in, to compare.</p>
 <p><b>After the 30 days</b> it is your decision. If Lock in stays, a flat platform fee, set once the pilot has shown the volume.</p>
 </div>
 
@@ -68,38 +79,28 @@ footer div:last-child{text-align:right;white-space:nowrap}
 <h3>How it connects</h3>
 <ol>
 <li><b>Your app shows Lock in on an open position.</b> Your screen, your design, your brand. We return numbers and you show them.</li>
-<li><b>The app asks us for the numbers,</b> sending the contract, the contracts held and the price paid. We answer with the cash now, the total if the team wins, and the order that does it.</li>
+<li><b>The app asks us for the numbers,</b> sending the contract, the size and the price paid. We answer with the cash now, the total if the team wins, and the order that does it.</li>
 <li><b>On the tap, your app sends the customer's order</b> the way it sends every order.</li>
-<li><b>For a rule set once,</b> the app tells us the ticket and the rule. Stake back is an ordinary resting order your app places at the price we give. A loss limit we watch: when it is met we send one signed message, your app sends the order and tells us what filled.</li>
+<li><b>For a rule set once,</b> the app tells us the ticket and the rule. We watch the price. When the rule is met we send one signed message, and your app sends the order and tells us what filled.</li>
 </ol>
-<h3 style="margin-top:6px">The connection</h3>
-<ul>
-<li>Five calls over HTTPS, with a key: ask for the numbers, set a rule, change or cancel it, receive our message, report the fill. <b>The button alone needs the first.</b></li>
-</ul>
+<h3 class="next">The connection</h3>
+<p>Five calls over HTTPS, with a key: ask for the numbers, set a rule, change or cancel it, receive our message, report the fill. <b>The button alone needs the first.</b></p>
 </div>
 <div>
 <h3>What we never touch</h3>
-<ul>
-<li>A login, a customer's name or account, money, an order, or an account at the exchange. We see a contract, a size, a price and a ticket reference of your choosing.</li>
-</ul>
-<h3 style="margin-top:6px">The work on your side</h3>
-<ul>
-<li>One line in the positions list, one card, an order you already send and, for rules, one address to receive our message.</li>
-</ul>
-<h3 style="margin-top:6px">Prices</h3>
-<ul>
-<li>We read the exchange's public book today. For loss limits with customers' money we would take the exchange's live price stream, through your connection or a key from the exchange.</li>
-</ul>
-<h3 style="margin-top:6px">Where it stands</h3>
-<ul>
-<li>Built, and running on Crypto.com's live public prices. We can show it on a call. No platform is connected yet: Prospect would be the first.</li>
-</ul>
+<p>A login. A customer's name or account. Money. An order. An account at the exchange. We see a contract, a size, a price and a ticket reference of your choosing.</p>
+<h3 class="next">The work on your side</h3>
+<p>One line in the positions list, one card, an order you already send and, for rules, one address to receive our message.</p>
+<h3 class="next">Prices</h3>
+<p>Today we read the exchange's public prices. A loss limit with customers' money should run on its live price stream, through your connection or a key from the exchange.</p>
+<h3 class="next">Where it stands</h3>
+<p>Built, and running on Crypto.com's live public prices. We can show it on a call. No platform is connected yet: Prospect would be the first.</p>
 </div>
 </div>
-
+</main>
 <footer>
-<div><b>Under a mutual NDA:</b> the full specification, a test key, how each level is set, and the full record. Figures are from the exchange's public trade data, as on the page prepared for Prospect, and move as games finish.</div>
-<div>Michael · Atticus Trade, Inc.<br>michael@atticustrade.com</div>
+<p><b>Under a mutual NDA:</b> the full specification, a test key, how each level is set, and the full record. Figures are from the exchange's public trade data and move as games finish.</p>
+<p>Michael William · Atticus Trade, Inc.<br><a href="mailto:michael@atticustrade.com">michael@atticustrade.com</a></p>
 </footer>
 </body>
 </html>

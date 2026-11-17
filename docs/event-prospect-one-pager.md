@@ -9,7 +9,7 @@ Crypto.com's exchange. Nothing from the old text should be sent.
 | The page made for Prospect: results only | `/prospect` on `atticus-btc-curve`, under `PROSPECT_PAGE_KEY` | Prospect. This is the only address to send |
 | The meeting brief: what to say, the numbers, bear, base and bull cases, what we charge, Lock in against selling out, integration, questions both ways | `/lockin/brief`, under `LOCK_IN_INTERNAL_KEY` | The founder only |
 | Every replay table and the method | `/lockin`, same key | The founder only |
-| The one-sheet to send before an NDA: highlights for the CEO, how it connects for product and engineering | `docs/event-prospect-one-sheet.html`, printed to one page of PDF from a browser | Prospect. Figures are those of `/prospect` on 17 November 2026: check them against the page before sending again |
+| The one-sheet to send before an NDA: highlights for the CEO, how it connects for product and engineering | `docs/event-prospect-one-sheet.html`, printed to one page of PDF from a browser, in Atticus gold | Prospect. Figures are those of `/prospect` on 17 November 2026: check them against the page before sending again |
 | The one-page integration ask, to send after an NDA | `docs/event-prospect-integration.md` | Prospect, after an NDA |
 | Letter of intent, Prospect variant | `docs/event-letter-of-intent-draft.md`, "Variant for a broker" | Counsel first |
 
