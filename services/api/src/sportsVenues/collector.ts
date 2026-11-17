@@ -23,6 +23,8 @@ import { caseFrom } from "./brief";
 import { renderBriefHtml } from "./briefHtml";
 import { MOST_UNITS, PAST_PREFIX, SET_CONTRACTS, bookCountOf, renderProspectHtml, type ProspectLock, type ProspectSet } from "./prospectHtml";
 import { renderDraftKingsHtml } from "./draftkingsHtml";
+import { renderNovigHtml } from "./novigHtml";
+import { loadNovigRecord, type NovigRecord } from "./novigRecord";
 import { renderCombosHtml } from "./combosHtml";
 import { loadComboRecord } from "./combosRecord";
 import type { ComboReport } from "./combosReplay";
@@ -60,6 +62,8 @@ export interface SportsCollectorOptions {
   hostKeys?: string[];
   /** test seam: where the record of DKeX's games is read from (null for none); the one shipped with the code when not given */
   dkexRecordPath?: string | null;
+  /** test seam: where the record of Novig's games is read from (null for none); the one shipped with the code when not given */
+  novigRecordPath?: string | null;
   /** test seam: where the replay of combos is read from (null for none); the one shipped with the code when not given */
   comboRecordPath?: string | null;
   /**
@@ -128,6 +132,8 @@ export class SportsCollector {
   private readonly audiences: AudienceState[];
   /** DKeX's finished games, replayed from its public files when the code was built (dkexRecord.ts); null when the file is not there */
   private readonly dkex: DkexRecord | null;
+  /** Novig's finished games, replayed from its public files when the code was built (novigRecord.ts); null when the file is not there */
+  private readonly novig: NovigRecord | null;
   /** combos bought on Crypto.com's exchange, replayed from the record kept of them (combosRecord.ts); null when the file is not there */
   private readonly combos: ComboReport | null;
   private readonly log: (line: string) => void;
@@ -169,6 +175,7 @@ export class SportsCollector {
     const keys = AUDIENCES.map((a) => (opts.audienceKeys?.[a.id] ?? "").trim());
     this.audiences = AUDIENCES.map((a, i) => audienceState(a, keys[i], [...(opts.hostKeys ?? []), ...keys.filter((k, j) => j !== i && k)]));
     this.dkex = opts.dkexRecordPath === null ? null : loadDkexRecord(opts.dkexRecordPath);
+    this.novig = opts.novigRecordPath === null ? null : loadNovigRecord(opts.novigRecordPath);
     this.combos = opts.comboRecordPath === null ? null : loadComboRecord(opts.comboRecordPath);
     this.tape = new TapeRecord({
       dir: join(opts.dataDir, "tape"),
@@ -407,6 +414,8 @@ export class SportsCollector {
       audiencePages: this.audiences.map((a) => (a.key ? "on" : `off: ${a.off}`)),
       // the last day of DKeX's public files the shipped record was built from; null with no record
       dkexThrough: this.dkex?.lastDay ?? null,
+      // the same of Novig's
+      novigThrough: this.novig?.lastDay ?? null,
       // the last reading of the shipped record of combos; null with no record
       combosThrough: this.combos ? new Date(this.combos.toMs).toISOString() : null,
       standing: { ...this.standing.health(), feed: this.books ? this.books.health() : "off", fine: this.fine ? { ...this.fine.health(), gamesInPlay: new Set([...this.inPlay.values()].map((x) => x.event)).size, keepDays: this.fineKeepDays } : "off" },
@@ -561,7 +570,9 @@ export class SportsCollector {
     }
     if (state.kind === "exchange") {
       const given = (name: string) => url.searchParams.get(name) || "";
-      send(200, "text/html", renderDraftKingsHtml({ audience: { name: state.name, short: state.short, base: state.base }, key: state.key, record: this.dkex, ask: { contracts: given("n"), paid: given("paid"), price: given("price") }, set: { game: given("g"), contracts: given("gn"), paid: given("gp"), back: given("gb"), limit: given("gl") } }));
+      const asked = { audience: { name: state.name, short: state.short, base: state.base }, key: state.key, ask: { contracts: given("n"), paid: given("paid"), price: given("price") }, set: { game: given("g"), contracts: given("gn"), paid: given("gp"), back: given("gb"), limit: given("gl") } };
+      // each exchange has its own record and its own words
+      send(200, "text/html", state.id === "novig" ? renderNovigHtml({ ...asked, record: this.novig }) : renderDraftKingsHtml({ ...asked, record: this.dkex }));
       return true;
     }
     send(

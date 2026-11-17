@@ -119,7 +119,8 @@
 #                                   PROSPECT_PAGE_KEY (below). The same replay on
 #                                   DraftKings' exchange, from its public daily
 #                                   files, is a page for that reader at
-#                                   /draftkings, under DRAFTKINGS_PAGE_KEY.
+#                                   /draftkings, under DRAFTKINGS_PAGE_KEY, and
+#                                   on Novig's at /novig, under NOVIG_PAGE_KEY.
 #                                   docs/sports-venues-report.md
 #
 #   (no service) /pairs on          BTC pairs UI for a trader: the same
@@ -322,6 +323,12 @@ services:
       # public daily files: results only, one address). It reads a record that ships with the
       # code and calls no host. Same rules as the two keys above, and it may not equal either.
       # - key: DRAFTKINGS_PAGE_KEY
+      #   sync: false
+      # The page made for Novig at /novig (Lock in replayed on the trades in Novig's public
+      # daily files: results only, one address). It reads a record that ships with the code and
+      # calls no host. Same rules as the keys above, and it may equal none of them. This is a
+      # key we make up for the page's address. Novig's API key is never set on this service.
+      # - key: NOVIG_PAGE_KEY
       #   sync: false
       # The standing engine's partners (docs/sports-venues-report.md, "The standing engine"): a
       # JSON list, [{"id":"acme","key":"<24+ chars>","signalUrl":"https://...","secret":"<24+

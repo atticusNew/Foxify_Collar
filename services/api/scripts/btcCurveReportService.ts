@@ -51,6 +51,10 @@
  *       DRAFTKINGS_PAGE_KEY     (optional; the key of the page made for DraftKings at
  *                               /draftkings, from its exchange's public daily files. Same
  *                               rules; it may equal no other key here.)
+ *       NOVIG_PAGE_KEY          (optional; the key of the page made for Novig at /novig, from
+ *                               its public daily trade files. Same rules; it may equal no
+ *                               other key here. It is not Novig's API key: the service calls
+ *                               Novig with no key at all.)
  *       POLY_US_EXTRA_EVENT_SLUGS  comma-separated Polymarket US event slugs to add
  *       POLY_US_REST_BASE / KALSHI_REST_BASE / DERIBIT_REST_BASE / OKX_REST_BASE (relays)
  *

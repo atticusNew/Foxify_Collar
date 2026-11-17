@@ -324,6 +324,7 @@ environment. Three entries:
 | `/prospect` | `PROSPECT_PAGE_KEY` | one reader outside the company | one page: results, held back as below |
 | `/lockin` | `LOCK_IN_INTERNAL_KEY` | the company | `/lockin` every replay table and the method, `/lockin/lock` the lock card with its order, `/lockin/brief` the meeting brief, `/lockin/api` the report as JSON |
 | `/draftkings` | `DRAFTKINGS_PAGE_KEY` | DraftKings | one page: the same replay on DKeX's public daily files, held back the same way ("DraftKings' exchange, from its daily files" below) |
+| `/novig` | `NOVIG_PAGE_KEY` | Novig | one page: the same replay on Novig's public daily trade files, held back the same way ("Novig's exchange, from its daily trade files" below) |
 
 **The meeting brief** (`/lockin/brief`, `brief.ts` and `briefHtml.ts`) is the founder's own
 preparation page and is never sent. `brief.ts` takes the retail tallies of the replay (tickets
@@ -696,6 +697,82 @@ win, never the order or its size. The most to lose is per ticket. A limit across
 customer's open tickets is not built: the engine is told one ticket at a time and does not
 know which tickets are one customer's.
 
+## Novig's exchange, from its daily trade files
+
+`/novig?k=<NOVIG_PAGE_KEY>`: the page made for Novig. The DraftKings page's twin, on Novig's
+own trades. Three leagues, the NBA, NHL and NFL, and markets on a team to win a game only.
+
+**Two sources.**
+
+| What | Where | Key |
+| --- | --- | --- |
+| Every trade | `data.novig.com/reporting/trade-data/<day>/trades.csv`, one file for each Eastern day; `index.json` lists the days | none, public |
+| Each game's teams, scheduled start and result | `api.novig.com/v3/history/markets/{id}` and `/v3/history/events/{id}` | Novig API key, read only |
+
+The trade files carry ids only. The names and the result of a settled market are only in the
+history, which needs a key. What the history answered is kept in
+`src/sportsVenues/novigSeed/games.jsonl` (a line a market: ids, "Away @ Home", start, settled,
+the two outcomes and which won). It holds nothing of the account and no key. With that file in
+place the record is rebuilt from the public files alone.
+
+**How a trade is read** (`novig.ts`, its header). Nobody sells on Novig. Every order buys an
+outcome, and a taker who buys one team at 62¢ is matched with makers who buy the other at 38¢.
+Each trade is in the file once for the taker and once for each maker.
+
+- A taker's buy of a team is a ticket: that many contracts, at that price, at that moment.
+  The makers' rows are not tickets.
+- A holder gets out by buying the other team. So a taker's buy of the OTHER team at q is a
+  price this team could really have been sold at, 1 - q, for those contracts at that moment.
+  These are the only sale prices used. There is no cent taken off, as there is on DKeX,
+  because here the file says which side took the price.
+- A trade of less than $1 is not read, as a ticket or as a price. A quarter of the trades on
+  these markets are about a quarter of a contract each, 10 to 20 cents, the same size at the
+  same price many times a second for hours before a game. They are 25% of the trades and
+  0.04% of the money. Counted as tickets they were six in ten of the NHL's tickets in the week
+  of 8 November and made its loss rate read 76%. Without them it reads 52%.
+- The fee is not in the files. Novig charges the taker 0.06 x P x (1 - P) a contract in play
+  and nothing before the start. The replay counts it on every trade, so a ticket bought
+  before the start is counted as costing up to 1.5¢ a contract more than it did.
+
+A game is counted once its market settled inside the days read, so all of its trades are in
+them. `capsuleOfNovig` turns a game into the capsule the tape replay takes, so `tapeReplay.ts`
+is used unchanged.
+
+**The record.** `scripts/sportsNovigBuild.ts` downloads the day files (streamed; the kept rows
+are cached), asks the history for any market not yet in the games file (only with
+`NOVIG_KEY_ID` and `NOVIG_API_PRIVATE_KEY_PEM` in the environment, the names they have in Cursor's secrets; GET only, on those two paths),
+replays every finished game and writes `src/sportsVenues/novigSeed/record.json`. **The service
+only reads that record.** It calls Novig for nothing on this page and holds no Novig key.
+
+```
+npx tsx services/api/scripts/sportsNovigBuild.ts             # with the key: new games too
+npx tsx services/api/scripts/sportsNovigBuild.ts --offline   # from the cache and the games file
+```
+
+Then commit `novigSeed/record.json` and `novigSeed/games.jsonl`. There is no button for this
+one yet: a workflow would need Novig's key as a GitHub secret. Without the key the builder
+still runs and leaves out the games it has no result for, and says how many.
+
+**Checked.** In play, tickets bought at a price win about as often as the price says, over the
+whole season: bought at 20¢ to 29¢, 22% won; at 40¢ to 49¢, 44%; at 60¢ to 69¢, 68%; at 80¢ to
+89¢, 88%. That is what a right reading of the side and the result gives; read the wrong way
+round the four would be 78%, 56%, 32% and 12%. One told ticket was traced by hand to its two
+rows in the day's file.
+
+**Limits, beyond those of the tape replay.** Every trader's trades are in the files, market
+makers' among them, and nothing says which are customers'. Runs of one size at one price a
+few seconds apart for days ($10 each) are in the files and are counted: nothing sets them
+apart from customers. A holder getting out and a new customer on the other team are the same
+row, and both are counted as tickets. Game winners in these leagues are 8% of the exchange's
+contracts; combos are 46% and are not covered. No order book is published, so a ticket larger
+than the trade it is priced at would need more at that price than the files show.
+
+**The page** (`novigHtml.ts`) has the DraftKings page's eight sections and uses its helpers
+(`draftkingsHtml.ts`: the card, the run over a finished game, the calculator and its script),
+in Novig's words. The calculator's last box starts at 1¢ a contract. It says nothing about
+whether Novig's app has a cash-out of its own. It holds back the same things as the Prospect
+page, and the word "taker" is not on it.
+
 ## Combos on Crypto.com's exchange, kept and replayed
 
 `/lockin/combos?k=<LOCK_IN_INTERNAL_KEY>`: the two standing rules, stake back and the loss
@@ -848,14 +925,14 @@ keeps the BTC curve's files; `docs/btc-curve-report.md` has the detail.
 Endpoints: `/` (page, auto-refresh at the interval), `/api/report` (the page's data), `/api/latest`
 (the raw snapshot), `/replay` and `/api/replay`, `/lock` and `/api/lock` (`game=<key>|away` or
 `|home`, `n=` contracts, `paid=` cents), `/healthz` (no token). With `SPORTS_VENUES_TOKEN` set, the page and JSON need
-`?k=<token>`. `/prospect` needs `?k=<PROSPECT_PAGE_KEY>`; `/draftkings` needs `?k=<DRAFTKINGS_PAGE_KEY>`; `/lockin`, `/lockin/lock` and `/lockin/api` need `?k=<LOCK_IN_INTERNAL_KEY>`
+`?k=<token>`. `/prospect` needs `?k=<PROSPECT_PAGE_KEY>`; `/draftkings` needs `?k=<DRAFTKINGS_PAGE_KEY>`; `/novig` needs `?k=<NOVIG_PAGE_KEY>`; `/lockin`, `/lockin/lock` and `/lockin/api` need `?k=<LOCK_IN_INTERNAL_KEY>`
 (`game=past:<event>|away` or `|home` with `at=<ms>` for a finished game); `/lockin/engine` the same key. `/standing/v1/...` needs a partner's key in a header (see "The standing engine").
 
 Env: `SPORTS_VENUES_PORT` (8870), `SPORTS_VENUES_DATA_DIR`, `SPORTS_VENUES_INTERVAL_SEC` (60),
 `SPORTS_VENUES_TOKEN`, `SPORTS_VENUES_RETAIN_DAYS` (unset: keep every day),
 `SPORTS_VENUES_DISK_BUDGET_MB` (unset: no budget), `SPORTS_VENUES_HORIZON_DAYS` (3),
 `SPORTS_VENUES_WINDOW_HOURS` (72), `SPORTS_VENUES_CRYPTOCOM_FEE` (`flat`, or `weighted`),
-`PROSPECT_PAGE_KEY` (unset: the reader's page is off), `LOCK_IN_INTERNAL_KEY` (unset: the internal pages are off), `DRAFTKINGS_PAGE_KEY` (unset: DraftKings' page is off),
+`PROSPECT_PAGE_KEY` (unset: the reader's page is off), `LOCK_IN_INTERNAL_KEY` (unset: the internal pages are off), `DRAFTKINGS_PAGE_KEY` (unset: DraftKings' page is off), `NOVIG_PAGE_KEY` (unset: Novig's page is off),
 `SPORTS_STANDING_PARTNERS` (unset: the partner API is off), `SPORTS_STANDING_POLL_SEC` (3), `SPORTS_STANDING_FEED` (`off`: no price feed), `SPORTS_STANDING_FINE` (`off`: no fine record), `SPORTS_STANDING_FINE_KEEP_DAYS` (30),
 `NOVIG_PUBLIC_HOST`, `PROPHETX_PUBLIC_HOST`, `CRYPTOCOM_PUBLIC_HOST`, `POLY_US_REST_BASE`, `KALSHI_REST_BASE`.
 

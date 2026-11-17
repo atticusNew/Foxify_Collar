@@ -173,6 +173,7 @@ Not under the sports page's key. Three addresses, each with its own key:
   integration, and the questions both ways. Read it before the meeting and again on Monday: its
   figures are worked out when the page is opened, from the same replay as Prospect's page.
 - `/draftkings` under `DRAFTKINGS_PAGE_KEY`: the page made for DraftKings. Section 11.
+- `/novig` under `NOVIG_PAGE_KEY`: the page made for Novig. Section 13.
 
 Mechanics are in `docs/sports-venues-report.md` under "Lock in on the trade tape" and "Pages
 with a key of their own".
@@ -562,3 +563,57 @@ more. The quotes that would settle the other 69% sit with the exchange and its m
 
 **If the record is wanted longer.** The keeper (`scripts/sportsCombosRecord.ts`) has to run on
 a machine that stays up. Every night kept adds to the record. One night is what there is.
+
+## 13. The page made for Novig
+
+`/novig?k=<NOVIG_PAGE_KEY>`. The same idea as the DraftKings page, on Novig's own exchange,
+from the trade files it publishes every day. Mechanics are in `docs/sports-venues-report.md`
+under "Novig's exchange, from its daily trade files".
+
+**What it is built on.** Every trade on a team to win a game in the NBA, NHL and NFL in Novig's
+files, 3 August to 16 November 2026: 810 finished games, 1.28 million retail tickets, $64.7
+million paid. The teams, the start and the result of each game come from Novig's own market
+history, read once with our API key. The page itself uses no key of Novig's.
+
+**The numbers to know (through 16 November 2026).**
+
+- 53% of retail tickets finished at $0.
+- 73% of those were ahead at some point in the game.
+- 62% of all retail tickets could have taken their whole stake back in play.
+- 293,692 of those then lost. They paid $12.5 million and got $0. With the lock, $12.5 million back.
+- If 10 in 100 lock: 79,747 more orders and 6.7 million more contracts on Novig.
+
+**The next version (section 6 of the page).**
+
+- 64% of retail tickets fell to half of what was paid at some point in play. 79% of those
+  finished at $0. A loss limit there leaves them 44¢ on each dollar paid.
+- Retail tickets that finish at $0: 53% today, 30% with stake back, 1% with stake back and the
+  loss limit together.
+- The cost: 171,638 tickets the limit closed went on to win.
+- The chance to take the stake back closed again within five minutes 57% of the time.
+- 8% of retail tickets were bought where stake back can never happen.
+
+**How Novig differs, in one line each.**
+
+- Nobody sells on Novig. A holder gets out by buying the other team. So a team's price is one
+  minus what was just paid for the other team.
+- The file says which side took the price, so there is no guessing a trade's side as there is
+  on DraftKings' files.
+- The fee is charged in play only, at most 1.5¢ a contract. We count it on every trade.
+- Trades under $1 are left out. A quarter of the trades are 10 to 20 cents each, made by a
+  program. They are 0.04% of the money.
+
+**What to say if asked.**
+
+- "How do you know these are customers?" We do not, and the page says so. The files hold every
+  trader's trades. Their own records answer it, which is the ask in section 8.
+- "Is a trade a new ticket or someone getting out?" The files do not say. Both are the same
+  row. Their records tell them apart. That is the second ask in section 8.
+- "Do you already have our data?" Only what Novig publishes and what our own API key reads:
+  team names, start times, results. No account data.
+- "Don't we have cash-out already?" The page does not say either way. Ask them what they have.
+  Lock in keeps part of the position riding, which selling the whole ticket does not.
+- The same hold-back as Prospect's page applies: results, not how a lock is made.
+
+**Keeping it current.** The record is as of 16 November. To bring it up to date an agent runs
+the builder with the key and commits the two files. There is no button yet.

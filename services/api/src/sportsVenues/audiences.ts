@@ -5,13 +5,13 @@
  *
  * Three kinds. "broker": the page made for one reader outside the company (prospectHtml.ts),
  * which shows results and holds back how they are produced. "exchange": the same for a reader
- * that owns the exchange its customers trade on (draftkingsHtml.ts), from that exchange's own
- * public files. "internal": the full replay tables, the method and the lock card with its
+ * that owns the exchange its customers trade on (draftkingsHtml.ts, novigHtml.ts), from that
+ * exchange's own public files. "internal": the full replay tables, the method and the lock card with its
  * order, for the company's own use; its key is never given to a reader.
  *
  * A new reader is a new entry here and a key in the environment. The words of prospectHtml.ts
  * are written for a broker onto Crypto.com's exchange, those of draftkingsHtml.ts for
- * DraftKings and DKeX; a reader of another kind needs its own.
+ * DraftKings and DKeX, those of novigHtml.ts for Novig; a reader of another kind needs its own.
  */
 
 import { timingSafeEqual } from "node:crypto";
@@ -33,6 +33,7 @@ export const AUDIENCES: readonly Audience[] = [
   { id: "prospect", base: "/prospect", keyEnv: "PROSPECT_PAGE_KEY", name: "Prospect Markets", short: "Prospect", kind: "broker" },
   { id: "internal", base: "/lockin", keyEnv: "LOCK_IN_INTERNAL_KEY", name: "Atticus", short: "Atticus", kind: "internal" },
   { id: "draftkings", base: "/draftkings", keyEnv: "DRAFTKINGS_PAGE_KEY", name: "DraftKings", short: "DraftKings", kind: "exchange" },
+  { id: "novig", base: "/novig", keyEnv: "NOVIG_PAGE_KEY", name: "Novig", short: "Novig", kind: "exchange" },
 ];
 
 /** a key shorter than this can be guessed: the page stays off */

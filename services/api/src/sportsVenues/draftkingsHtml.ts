@@ -82,7 +82,7 @@ export function exchangeRows(b: BrokerBase, adoption: number, feeCents: number, 
   return { orders: Math.round(b.orders * f), contracts: Math.round(b.contracts * f), fees: Math.round((b.contracts * f * feeCents) / 100), saved: Math.round(b.saved * f), returned: Math.round(b.returned * f) };
 }
 
-const optionBase = (c: ReplayCounts, id: OptionId): BrokerBase => brokerBase(lockTallyOf(c, id, id === "pre_wide" ? "pre" : "all", "small"));
+export const optionBase = (c: ReplayCounts, id: OptionId): BrokerBase => brokerBase(lockTallyOf(c, id, id === "pre_wide" ? "pre" : "all", "small"));
 
 /** The lost ticket and the won one of the latest game that has both, in the first league of STORY_LEAGUES that has such a game; else the latest of each. */
 export function storiesToTell(stories: StoryRow[]): StoryRow[] {
@@ -130,7 +130,7 @@ ${end}
 }
 
 /** The lock on a ticket at a price the reader gives: for each choice the cash now, the total if the side wins and the share of the stake back. */
-export function ticketLockHtml(q: LockQuote): string {
+export function ticketLockHtml(q: LockQuote, feeWords: string = DKEX_FEE_WORDS): string {
   const head = `<div class="strip"><span>Position <b>${num(q.contracts, 2)} contracts at ${q.paidCents}¢</b> <small>paid ${dollars(q.stakeCents)} with the fee</small></span><span>Price now <b>${q.bidCents}¢</b></span><span>Riding with no lock <b>${dollars(q.fullWinCents)} or $0.00</b></span></div>`;
   const card = (o: LockOption): string => {
     const [name, words] = readerOption(o, q);
@@ -152,18 +152,18 @@ export function ticketLockHtml(q: LockQuote): string {
       }</p>`;
   const from = q.stakeBackFromCents;
   const back = !q.options.length || from === undefined ? "" : from === null ? '<p class="dim">Stake back is not available on this position.</p>' : `<p class="dim">Stake back is not available at this price. On this position it opens at ${from}¢.</p>`;
-  return `${head}${none}<div class="opts">${q.options.map(card).join("")}</div>${q.options.length ? `<p class="dim">Cash figures are after the fee, ${esc(DKEX_FEE_WORDS)}.</p>` : ""}${back}${readerPlanHtml(q)}`;
+  return `${head}${none}<div class="opts">${q.options.map(card).join("")}</div>${q.options.length ? `<p class="dim">Cash figures are after the fee, ${esc(feeWords)}.</p>` : ""}${back}${readerPlanHtml(q)}`;
 }
 
-const LEVEL_NAME: Record<number, string> = { 33: "a third of what was paid", 50: "half of what was paid", 67: "two thirds of what was paid" };
+export const LEVEL_NAME: Record<number, string> = { 33: "a third of what was paid", 50: "half of what was paid", 67: "two thirds of what was paid" };
 export const SET_DEFAULTS = { contracts: "100", limit: "50" };
 
 /**
  * The ticket a reader sets on a finished game, filled in: with no game named, the first game
  * listed and the team that lost it; with no price, the last one paid before the start.
  */
-export function setAskOf(runs: readonly DkexGameRun[], given: SetAsk | undefined): { game: DkexGameRun; side: "away" | "home"; ask: SetAsk } | null {
-  const listed = dkexRunsListed(runs, DKEX_RUN_LEAGUES);
+export function setAskOf(runs: readonly DkexGameRun[], given: SetAsk | undefined, leaguesFirst: readonly string[] = DKEX_RUN_LEAGUES): { game: DkexGameRun; side: "away" | "home"; ask: SetAsk } | null {
+  const listed = dkexRunsListed(runs, leaguesFirst);
   if (!listed.length) return null;
   const [event, named] = (given?.game ?? "").split("|");
   const game = listed.find((g) => g.event === event) ?? listed[0];
@@ -175,8 +175,11 @@ export function setAskOf(runs: readonly DkexGameRun[], given: SetAsk | undefined
   };
 }
 
-/** What was set on the ticket and what became of it, told by what its holder had. A price is a trade, counted a cent lower. */
-export function setRunHtml(r: EngineRun, asked: { back: boolean; limit: number }, league: string): string {
+/** A price of DKeX's as a run tells it: a trade, counted a cent lower. */
+const dkexPriceWords = (bidCents: number): string => `the contract trades at ${num(bidCents + DKEX_SALE_UNDER / 100, 2)}¢, counted a cent lower at ${num(bidCents, 2)}¢.`;
+
+/** What was set on the ticket and what became of it, told by what its holder had. `priceWords` says the price a rule was met at, as its exchange's files give it. */
+export function setRunHtml(r: EngineRun, asked: { back: boolean; limit: number }, league: string, priceWords: (bidCents: number) => string = dkexPriceWords): string {
   const head = `<h3>${esc(r.team)} to win</h3>
 <p class="dim">${esc(league)} · ${esc(r.label)} · started ${et(r.startMs)}</p>`;
   if (r.error || !(r.contracts > 0)) {
@@ -207,7 +210,7 @@ export function setRunHtml(r: EngineRun, asked: { back: boolean; limit: number }
   ]
     .filter(Boolean)
     .join(" ");
-  const trade = r.hit ? `the contract trades at ${num(r.hit.bidCents + DKEX_SALE_UNDER / 100, 2)}¢, counted a cent lower at ${num(r.hit.bidCents, 2)}¢.` : "";
+  const trade = r.hit ? priceWords(r.hit.bidCents) : "";
   const did = !r.hit
     ? "No price of the game met what was set. The ticket rode to the end as it was."
     : r.hit.kind === "close"
@@ -235,7 +238,7 @@ put('orders-g',b.orders*f/g);put('contracts-g',b.contracts*f/g);put('fees-g',b.c
 document.getElementById('r-games').textContent=l.games.toLocaleString('en-US')};
 ['d-league','d-option','d-adoption','d-fee'].forEach(function(id){var e=document.getElementById(id);e.oninput=run;e.onchange=run})})();`;
 
-const DK_STYLE = `.strip.facts{grid-template-columns:1.2fr 1fr 1.2fr}.calc.four{grid-template-columns:1fr 1.2fr 1fr 1fr}`;
+export const EXCHANGE_STYLE = `.strip.facts{grid-template-columns:1.2fr 1fr 1.2fr}.calc.four{grid-template-columns:1fr 1.2fr 1fr 1fr}`;
 
 export function renderDraftKingsHtml(input: DraftKingsInput): string {
   const who = esc(input.audience.short);
@@ -481,7 +484,7 @@ function page(input: DraftKingsInput, body: string, withGuide: boolean): string 
 ${SPORTS_PAGE_STYLE}
 ${LOCK_STYLE}
 ${PAGE_STYLE}
-${DK_STYLE}
+${EXCHANGE_STYLE}
 </style></head><body><main>
 ${body}
 <footer><p><b>Source.</b> DKeX's public daily files. Nothing on this page places an order. Prepared by Atticus Trade, Inc. for ${esc(input.audience.name)}.</p></footer>
