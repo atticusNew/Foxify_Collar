@@ -757,39 +757,42 @@ reading as `sports.combosThrough`.
   hundreds, the same size both ways, seconds apart, about a tenth higher, over and over on the
   same combos. That is an automated account working between two prices. The purchase and the
   sale are both left out.
-- **The quote** for a ticket at a reading starts from the product of its picks' best bids. A
-  pick taken against counts for a dollar less its best offer. A pick that has settled counts
-  for what it paid. A pick with no bid means no quote at that reading. The quote is taken down
-  to the combo's tick of a tenth of a cent and counts from 1¢ to 99¢.
-  - *Every pick in a different game*: the product as it stands. That is what the makers quote:
-    real purchases sit at the product of the picks' offers and real sales at the product of
-    their bids.
-  - *Picks that share a game*: the product times the ticket's own ratio, which is what it paid
-    over the product of its picks' offers at the reading before the purchase, and never more
-    than the least likely pick's own bid. One pick of a game says something about another, the
-    makers price that, and such a combo trades well away from the plain product (a player to
-    score 20 and the same player to score 25 is worth the second pick, not the two multiplied).
+- **The quote** for a ticket at a reading is the product of its picks' best bids. A pick taken
+  against counts for a dollar less its best offer. A pick that has settled counts for what it
+  paid. A pick with no bid means no quote at that reading. The quote is taken down to the
+  combo's tick of a tenth of a cent and counts from 1¢ to 99¢.
 - **The fee** is the exchange's published fee on a combo, 0.07 × price × (1 − price) a
   contract, on the purchase and on each sale before settlement, nothing at settlement.
 - **Stake back**: at the first reading after the purchase where selling 80% of the ticket or
   less returns what it cost, fee included, the fewest contracts that do so are sold and the
-  rest ride.
+  rest ride. The replay also says how often a reading within the next five minutes no longer
+  returned the stake.
 - **The limit**: at the first reading where the whole ticket is worth half of what it cost or
   less after the fee, it is sold whole at that reading's quote.
 - **Both**: whichever comes first, as the standing engine does it.
 
 **Which tickets are counted.** Bought after the record began; picks' prices read within three
-minutes of the purchase; every pick named with its game's start; the last of those games
-started at least five hours before the record ends; and settled. The five hours is by the
-schedule and not by the result, on purpose: a combo with a missed pick settles at once and one
-that is still alive settles last, so counting whatever has settled so far would count the
-losers first.
+minutes of the purchase; every pick named with its game's start; no pick on a season-long
+market; the last of the games started at least five hours before the record ends; and
+settled. The five hours is by the schedule and not by the result, on purpose: a combo with a
+missed pick settles at once and one that is still alive settles last, so counting whatever
+has settled so far would count the losers first.
 
-**The estimate, checked.** No one publishes what a maker would have bid for a combo at each
-moment. But the tape has the price of every purchase and every sale, and section 3 of the page
-sets each against the estimate at the reading before it: purchases over the product of the
-picks' offers, sales over the product of the bids, and sales over the quote the replay uses.
-A figure of 1.00 is a trade at exactly the estimate.
+**The estimate, checked, and where it is used.** No one publishes what a maker would have bid
+for a combo at each moment. But the tape has the price of every purchase and every sale, and
+section 3 of the page sets each against the product at the reading before it: purchases over
+the product of the picks' offers, sales over the product of their bids. A figure of 1.00 is a
+trade at exactly the product.
+
+- *Every pick in a different game*: the product is what the makers quote, both ways, before
+  and during the games. **The rules are replayed on these tickets.**
+- *Picks that share a game*: it is not. One pick of a game says something about another (a
+  player to score 20 and the same player to score 25 is worth the second pick, not the two
+  multiplied), the makers price that, and such a combo is bought above the product and, once
+  the games are on, often sold far below it. Carrying the ticket's own purchase ratio forward
+  was tried and checked no better against the real sales. **The rules are not replayed on
+  these tickets.** They are counted for what happened to them: how they settled and what
+  their holders sold. An exchange or a broker holds the quotes that would settle it.
 
 **What holders do by hand** (section 2 of the page). The tape names no account, so this looks
 only at counted tickets that are the one ticket on their combo: every sale on that combo
@@ -797,14 +800,16 @@ afterwards is that holder's. It counts the ones sold whole (every whole contract
 often leaves the fraction of one), for more or for less than was paid, and the ones sold in
 part with the rest kept. A sale of part is what stake back does.
 
-**What a combo costs to turn round.** The tickets table has what a ticket would sell for at
-the first reading after it was bought, on each dollar paid, fee included both ways. It is the
-picks' spreads multiplied together plus two fees, and it is far more than on a single
-contract. Stake back has to climb out of that before it can return anything.
+**What a combo costs to turn round.** The table by number of picks has what a ticket would
+sell for at the first reading after it was bought, on each dollar paid, fee included both
+ways. It is the picks' spreads multiplied together plus two fees, and it is far more than on
+a single contract. Stake back has to climb out of that before it can return anything.
 
 **What it cannot say.** Whose customers these are (the tape is the whole exchange), how many
-of them would set a rule, how small a part of a ticket a maker will quote, or what a broker's
-own app lets its customer do.
+of them would set a rule, how small a part of a ticket a maker will quote, what a broker's
+own app lets its customer do, or anything about the rules on combos whose picks share a game.
+A trade made in the seconds before a combo settles can be missed, since tapes are read about
+every half minute and the exchange stops giving them at settlement.
 
 ## Storage and ops
 

@@ -52,15 +52,24 @@ async function main(): Promise<void> {
   console.log(`record ${new Date(r.fromMs).toISOString()} to ${new Date(r.toMs).toISOString()}: ${r.readings} readings, longest wait ${Math.round(r.longestGapMs / 1000)}s`);
   console.log(`combos ${r.seen.combos}, settled ${r.seen.settled}; taker buys ${r.seen.buys}, taker sells ${r.seen.sells}`);
   console.log(`purchases ${t.all}: bought before the record ${t.before}, sold again within a minute for more ${t.trips}, a pick not named ${t.unnamed}, a pick on a future ${t.futures}, not over yet ${t.open}, no prices read at the purchase ${t.unread}, not settled ${t.unsettled}, counted ${t.counted}`);
-  for (const [name, x] of [["all", r.all], ["picks in different games", r.groups.apart], ["picks sharing a game", r.groups.same]] as const) {
-    console.log(
-      `${name}: ${x.n} tickets; finished at $0 ${pct(x.zero, x.n)}; a minute after the purchase worth ${pct(x.soonWorth, x.soonStake)} of what was paid; stake back reached ${pct(x.back, x.n)}, then $0 ${pct(x.backZero, x.back)}; limit closed ${pct(x.limit, x.n)}, then $1 ${pct(x.limitFull, x.limit)}; end with nothing: held ${pct(x.zero, x.n)}, stake back ${pct(x.backNothing, x.n)}, limit ${pct(x.limitNothing, x.n)}, both ${pct(x.bothNothing, x.n)}; per $1 paid: held ${pct(x.hold, x.stake)}, stake back ${pct(x.backEnd, x.stake)}, limit ${pct(x.limitEnd, x.stake)}, both ${pct(x.bothEnd, x.stake)}`,
-    );
+  const facts = (name: string, x: typeof r.all): string => `${name}: ${x.n} tickets, paid $${Math.round(x.stake / 1e6)}; finished at $0 ${pct(x.zero, x.n)}; held to the end ${pct(x.hold, x.stake)} back`;
+  console.log(facts("all", r.all));
+  console.log(facts("picks sharing a game (no rules replayed)", r.same));
+  console.log(facts("picks in different games", r.apart));
+  const x = r.apart;
+  console.log(
+    `  the rules on those: a minute after the purchase worth ${pct(x.soonWorth, x.soonStake)} of what was paid; too high for stake back ${pct(x.noBack, x.n)}; stake back reached ${pct(x.back, x.n)} (gone again within five minutes ${pct(x.backShut, x.back)}), then $0 ${pct(x.backZero, x.back)}, then $1 ${pct(x.backFull, x.back)}; limit closed ${pct(x.limit, x.n)}, then $0 ${pct(x.limitZero, x.limit)}, then $1 ${pct(x.limitFull, x.limit)}`,
+  );
+  console.log(`  end with nothing: held ${pct(x.zero, x.n)}, stake back ${pct(x.backNothing, x.n)}, limit ${pct(x.limitNothing, x.n)}, both ${pct(x.bothNothing, x.n)}; back per $1 paid: held ${pct(x.hold, x.stake)}, stake back ${pct(x.backEnd, x.stake)}, limit ${pct(x.limitEnd, x.stake)}, both ${pct(x.bothEnd, x.stake)}`);
+  console.log(`  lost after being worth more than paid ${pct(x.zeroAhead, x.zero)}, after being worth double ${pct(x.zeroDouble, x.zero)}`);
+  for (const b of Object.keys(r.bands) as Array<keyof typeof r.bands>) {
+    const y = r.bands[b];
+    if (y.n) console.log(`  ${b}${b === "6" ? "+" : ""} picks: ${y.n} tickets; $0 ${pct(y.zero, y.n)}; a minute later ${pct(y.soonWorth, y.soonStake)}; stake back ${pct(y.back, y.n)}; limit ${pct(y.limit, y.n)}; nothing with both ${pct(y.bothNothing, y.n)}`);
   }
   for (const g of ["apart", "same"] as const) {
     const c = r.check[g];
-    const words = (x: typeof c.bought): string => `${x.mid / 1000} (${x.low / 1000} to ${x.high / 1000}, ${x.n})`;
-    console.log(`check, ${g}: bought over the offers' product ${words(c.bought)}; sold over the bids' product ${words(c.soldPlain)}; sold over the quote used ${words(c.sold)}`);
+    const words = (v: typeof c.bought): string => `${v.mid / 1000} (${v.low / 1000} to ${v.high / 1000}, ${v.n})`;
+    console.log(`check, ${g}: bought over the offers' product ${words(c.bought)}; sold over the bids' product ${words(c.sold)}`);
   }
   const s = r.sales;
   console.log(`holders, of ${s.alone} counted tickets alone on their combo: sold whole ${s.soldAll} (${s.soldUp} for more than was paid; then $0 ${s.soldThenZero}, then $1 ${s.soldThenFull}), sold in part ${s.soldPart} (middle share ${s.partShare}%; then $0 ${s.partThenZero}, then $1 ${s.partThenFull})`);

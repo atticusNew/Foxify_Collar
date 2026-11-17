@@ -18,19 +18,21 @@
  * A pick taken against (side SELL) counts for one dollar less its best offer; a pick that has
  * settled counts for what it settled at. A pick with no bid means no quote at that reading.
  *
- * That product is what the makers quote when the picks are in different games: real purchases
- * sit at the product of the picks' offers and real sales at the product of their bids. When
- * picks share a game it is not: what happens to one says something about another, the makers
- * price that, and a real combo trades well away from the product (a player to score 20 and the
- * same player to score 25 is worth the second pick, not the two multiplied). There the ticket's
- * own purchase says how far, so its ratio is kept:
+ * That product is what the makers quote when the picks are in different games: across thousands
+ * of real trades, purchases sit at the product of the picks' offers and sales at the product of
+ * their bids. When picks share a game it is not: what happens to one says something about
+ * another, the makers price that, and a real combo trades well away from the product (a player
+ * to score 20 and the same player to score 25 is worth the second pick, not the two multiplied).
+ * Real sales of such combos were far from the product once the games were on, by a factor of two
+ * or more for tickets worth a few cents, and carrying a ticket's own purchase ratio forward did
+ * no better. So:
  *
- *   picks sharing a game: the quote = the product of the bids x (what was paid / the product of
- *   the picks' offers when it was bought), and never more than the least likely pick's own bid.
+ *   the rules are replayed only on tickets whose picks are all in different games.
  *
- * The two kinds are counted apart, and the record checks both: every real purchase is set
- * against the product of its picks' offers at that minute, and every real sale against the
- * quote this file would have given.
+ * Tickets whose picks share a game are counted for what happened to them (how they settled,
+ * what their holders sold), and the report carries the check of the product for both kinds:
+ * every real purchase over the product of its picks' offers at that minute, every real sale
+ * over the product of their bids.
  *
  * THE TICKETS. Every taker buy on a combo, fills of one purchase (within a second) taken
  * together, held to settlement. Counted: a ticket bought after the record began, read within
@@ -45,7 +47,8 @@
  * the same combos: an automated account working between two prices, not a customer holding a
  * ticket. The purchase and the sale are both left out.
  *
- * THE RULES, the same as on a single contract (tapeReplay.ts), each set at purchase:
+ * THE RULES, the same as on a single contract (tapeReplay.ts), each set at purchase, on tickets
+ * whose picks are all in different games:
  *   stake back   the fewest contracts whose sale returns everything the ticket cost, at the
  *                first quote where that is no more than 80% of the ticket; the rest rides.
  *   the limit    the whole ticket sold at the first quote at which it is worth half of what it
@@ -85,6 +88,8 @@ export const COMBO_FOLLOW_WITHIN_MS = 3 * 60_000;
 export const COMBO_OVER_AFTER_MS = 5 * 3_600_000;
 /** a purchase or a sale is set against the picks' prices of a reading no older than this */
 export const COMBO_CHECK_WITHIN_MS = 2 * 60_000;
+/** how long after stake back was first within reach it is looked at again, to see whether the chance was still there */
+export const COMBO_BACK_OPEN_MS = 5 * 60_000;
 /** a purchase sold again this soon, for more than was paid, is an automated round trip and not a ticket */
 export const COMBO_TRIP_WITHIN_MS = 60_000;
 
@@ -230,99 +235,61 @@ function tickAt(t: PickTicks, r: number): number {
  * settled at nothing; null when a pick that is still open has no such price, or was not read yet.
  */
 export function comboProduct(data: ComboData, legs: ComboLeg[], r: number, side: "bid" | "offer"): number | null {
-  return comboSide(data, legs, r, side)?.product ?? null;
-}
-
-/** The picks' prices multiplied together, and the least of them: a combo is never worth more than its least likely pick. */
-function comboSide(data: ComboData, legs: ComboLeg[], r: number, side: "bid" | "offer"): { product: number; least: number } | null {
   let product = 1;
-  let least = 1;
   const at = data.readings[r];
   for (const leg of legs) {
     const done = data.settled.get(leg.symbol);
-    let share: number;
-    if (done && done.atMs <= at) share = leg.sell ? 1 - done.value / PAYOUT : done.value / PAYOUT;
-    else {
-      const ticks = data.ticks.get(leg.symbol);
-      const i = ticks ? tickAt(ticks, r) : -1;
-      if (!ticks || i < 0) return null;
-      // a pick taken against is bought at a dollar less the bid and sold at a dollar less the offer
-      const price = (side === "bid") !== leg.sell ? ticks.bid[i] : ticks.ask[i];
-      if (!(price > 0 && price < PAYOUT)) return null;
-      share = leg.sell ? 1 - price / PAYOUT : price / PAYOUT;
+    if (done && done.atMs <= at) {
+      product *= leg.sell ? 1 - done.value / PAYOUT : done.value / PAYOUT;
+      continue;
     }
-    product *= share;
-    least = Math.min(least, share);
+    const ticks = data.ticks.get(leg.symbol);
+    const i = ticks ? tickAt(ticks, r) : -1;
+    if (!ticks || i < 0) return null;
+    // a pick taken against is bought at a dollar less the bid and sold at a dollar less the offer
+    const price = (side === "bid") !== leg.sell ? ticks.bid[i] : ticks.ask[i];
+    if (!(price > 0 && price < PAYOUT)) return null;
+    product *= leg.sell ? 1 - price / PAYOUT : price / PAYOUT;
   }
-  return { product, least };
+  return product;
 }
 
-/**
- * The product as a quote: times the ticket's own ratio, never over the least likely pick, in
- * hundredths of a cent, down to the combo's tick of a tenth of a cent; 0 when there is none.
- */
-const quoteOf = (product: number, least: number, scale: number, sharePercent: number): number => (product > 0 ? Math.floor(Math.min(product * scale, least) * sharePercent * 10 + 1e-9) * 10 : 0);
+/** The product as a quote: hundredths of a cent, down to the combo's tick of a tenth of a cent; 0 when there is none. */
+const quoteOf = (product: number | null, sharePercent: number): number => (product === null || !(product > 0) ? 0 : Math.floor(product * sharePercent * 10 + 1e-9) * 10);
 
-/**
- * The estimated quote at reading `r`, hundredths of a cent; 0 when there is none. `scale` is the
- * ticket's own ratio (ticketScale) where picks share a game, 1 where they do not.
- */
-export function comboQuote(data: ComboData, legs: ComboLeg[], r: number, sharePercent = 100, scale = 1): number {
-  const side = comboSide(data, legs, r, "bid");
-  return side ? quoteOf(side.product, side.least, scale, sharePercent) : 0;
-}
-
-/** The same estimate before it is taken down to a tick, as a share of $1; null when there is none. What a real sale is set against. */
-export function comboWorth(data: ComboData, legs: ComboLeg[], r: number, scale = 1): number | null {
-  const side = comboSide(data, legs, r, "bid");
-  return side && side.product > 0 ? Math.min(side.product * scale, side.least) : null;
-}
-
-/**
- * How far a ticket's price sat from its picks' offers multiplied together when it was bought:
- * what was paid over that product, at the last reading before the purchase or, with none in
- * two minutes, the first after it. null when the picks had no offers to set it against.
- */
-export function ticketScale(data: ComboData, legs: ComboLeg[], ticket: { atMs: number; price: number }): number | null {
-  const after = readingAfter(data.readings, ticket.atMs);
-  for (const [r, within] of [[after - 1, COMBO_CHECK_WITHIN_MS], [after, COMBO_FOLLOW_WITHIN_MS]]) {
-    if (r < 0 || r >= data.readings.length || Math.abs(data.readings[r] - ticket.atMs) > within) continue;
-    const offers = comboProduct(data, legs, r, "offer");
-    if (offers !== null && offers > 0) return ticket.price / PAYOUT / offers;
-  }
-  return null;
+/** The estimated quote at reading `r`, hundredths of a cent; 0 when there is none. */
+export function comboQuote(data: ComboData, legs: ComboLeg[], r: number, sharePercent = 100): number {
+  return quoteOf(comboProduct(data, legs, r, "bid"), sharePercent);
 }
 
 /**
  * comboQuote for readings asked in order, each no earlier than the one before: every pick keeps
  * its place in its own record, so following a ticket through an evening is one pass.
  */
-function quoteWalk(data: ComboData, legs: ComboLeg[], sharePercent: number, scale: number): (r: number) => number {
+function quoteWalk(data: ComboData, legs: ComboLeg[], sharePercent: number): (r: number) => number {
   const view = legs.map((l) => ({ sell: l.sell, ticks: data.ticks.get(l.symbol), done: data.settled.get(l.symbol), i: -1 }));
   return (r) => {
     const at = data.readings[r];
     let product = 1;
-    let least = 1;
     for (const v of view) {
-      let share: number;
-      if (v.done && v.done.atMs <= at) share = v.sell ? 1 - v.done.value / PAYOUT : v.done.value / PAYOUT;
-      else {
-        const t = v.ticks;
-        if (!t) return 0;
-        while (v.i + 1 < t.at.length && t.at[v.i + 1] <= r) v.i += 1;
-        if (v.i < 0) return 0;
-        const price = v.sell ? t.ask[v.i] : t.bid[v.i];
-        if (!(price > 0 && price < PAYOUT)) return 0;
-        share = v.sell ? 1 - price / PAYOUT : price / PAYOUT;
+      if (v.done && v.done.atMs <= at) {
+        product *= v.sell ? 1 - v.done.value / PAYOUT : v.done.value / PAYOUT;
+        continue;
       }
-      product *= share;
-      least = Math.min(least, share);
+      const t = v.ticks;
+      if (!t) return 0;
+      while (v.i + 1 < t.at.length && t.at[v.i + 1] <= r) v.i += 1;
+      if (v.i < 0) return 0;
+      const price = v.sell ? t.ask[v.i] : t.bid[v.i];
+      if (!(price > 0 && price < PAYOUT)) return 0;
+      product *= v.sell ? 1 - price / PAYOUT : price / PAYOUT;
     }
-    return quoteOf(product, least, scale, sharePercent);
+    return quoteOf(product, sharePercent);
   };
 }
 
-export interface ComboTally {
+/** What happened to a set of tickets, with nothing estimated. */
+export interface ComboFacts {
   /** tickets, their contracts (hundredths) and what they cost with the fee (micro-dollars) */
   n: number;
   qty: number;
@@ -333,6 +300,11 @@ export interface ComboTally {
   part: number;
   /** what they paid at settlement, held */
   hold: number;
+}
+export const emptyComboFacts = (): ComboFacts => ({ n: 0, qty: 0, stake: 0, zero: 0, full: 0, part: 0, hold: 0 });
+
+/** The same, with what the estimated quote and the two rules add. */
+export interface ComboTally extends ComboFacts {
   /** tickets with a quote at the first reading after they were bought: what they would have sold for there after the fee, and what they had cost */
   soonN: number;
   soonWorth: number;
@@ -348,6 +320,8 @@ export interface ComboTally {
   back: number;
   backZero: number;
   backFull: number;
+  /** of those: within five minutes a reading no longer returned the stake, so a holder who was not watching had missed it */
+  backShut: number;
   /** the cash of those sales, and the contracts sold */
   backCash: number;
   backSold: number;
@@ -375,7 +349,7 @@ export interface ComboTally {
   bothEnd: number;
   bothNothing: number;
 }
-export const emptyComboTally = (): ComboTally => ({ n: 0, qty: 0, stake: 0, zero: 0, full: 0, part: 0, hold: 0, soonN: 0, soonWorth: 0, soonStake: 0, ahead: 0, zeroAhead: 0, zeroDouble: 0, noBack: 0, back: 0, backZero: 0, backFull: 0, backCash: 0, backSold: 0, backZeroStake: 0, backZeroCash: 0, backFullGave: 0, backEnd: 0, backNothing: 0, limit: 0, limitZero: 0, limitFull: 0, limitCash: 0, limitZeroStake: 0, limitZeroCash: 0, limitFullGave: 0, limitEnd: 0, limitNothing: 0, bothBack: 0, bothLimit: 0, bothEnd: 0, bothNothing: 0 });
+export const emptyComboTally = (): ComboTally => ({ n: 0, qty: 0, stake: 0, zero: 0, full: 0, part: 0, hold: 0, soonN: 0, soonWorth: 0, soonStake: 0, ahead: 0, zeroAhead: 0, zeroDouble: 0, noBack: 0, back: 0, backZero: 0, backFull: 0, backShut: 0, backCash: 0, backSold: 0, backZeroStake: 0, backZeroCash: 0, backFullGave: 0, backEnd: 0, backNothing: 0, limit: 0, limitZero: 0, limitFull: 0, limitCash: 0, limitZeroStake: 0, limitZeroCash: 0, limitFullGave: 0, limitEnd: 0, limitNothing: 0, bothBack: 0, bothLimit: 0, bothEnd: 0, bothNothing: 0 });
 
 /** What one rule did to one ticket: the reading, the quote, the contracts sold and the cash after the fee. */
 export interface ComboAction {
@@ -395,6 +369,8 @@ export interface TicketRun {
   soon: number;
   noBack: boolean;
   back: ComboAction | null;
+  /** stake back was reached and, within five minutes, a reading no longer returned the stake */
+  backShut: boolean;
   limit: ComboAction | null;
   /** with both set, the one that came first */
   first: ComboAction | null;
@@ -402,10 +378,9 @@ export interface TicketRun {
 
 /**
  * One ticket under the rules, from the first reading after it was bought to the combo's
- * settlement. `value` is what a contract settled at, hundredths of a cent. `scale` is the
- * ticket's own ratio where its picks share a game (ticketScale), 1 where they do not.
+ * settlement. `value` is what a contract settled at, hundredths of a cent.
  */
-export function runComboTicket(data: ComboData, legs: ComboLeg[], ticket: ComboTicket, settledAtMs: number, value: number, fee: FeeTerms = COMBO_FEE, sharePercent = 100, scale = 1): TicketRun {
+export function runComboTicket(data: ComboData, legs: ComboLeg[], ticket: ComboTicket, settledAtMs: number, value: number, fee: FeeTerms = COMBO_FEE, sharePercent = 100): TicketRun {
   const pos = { qty: ticket.qty, price: ticket.price };
   const stake = stakeCharged(pos, fee);
   const backLevel = stakeBackNet(pos, fee, COMBO_BACK_SHARE);
@@ -416,7 +391,7 @@ export function runComboTicket(data: ComboData, legs: ComboLeg[], ticket: ComboT
   let back: ComboAction | null = null;
   let limit: ComboAction | null = null;
   let first: ComboAction | null = null;
-  const quoteAt = quoteWalk(data, legs, sharePercent, scale);
+  const quoteAt = quoteWalk(data, legs, sharePercent);
   const from = readingAfter(data.readings, ticket.atMs);
   for (let r = from; r < data.readings.length && data.readings[r] < settledAtMs; r += 1) {
     const quote = quoteAt(r);
@@ -437,22 +412,33 @@ export function runComboTicket(data: ComboData, legs: ComboLeg[], ticket: ComboT
     first ??= back ?? limit;
     if (back && limit) break;
   }
-  return { stake, hold: ticket.qty * value, best, soon, noBack, back, limit, first };
+  let backShut = false;
+  if (back && backLevel !== null) {
+    for (let r = readingAfter(data.readings, back.atMs); r < data.readings.length && data.readings[r] < settledAtMs && data.readings[r] - back.atMs <= COMBO_BACK_OPEN_MS; r += 1) {
+      const quote = comboQuote(data, legs, r, sharePercent);
+      if (quote < COMBO_MIN_QUOTE || quote > COMBO_MAX_QUOTE || netBid(fee, quote) < backLevel) backShut = true;
+    }
+  }
+  return { stake, hold: ticket.qty * value, best, soon, noBack, back, backShut, limit, first };
 }
 
 /** What a ticket ends with when `action` was taken: the sale's cash and the settlement of what was kept. */
 const endWith = (ticket: ComboTicket, value: number, action: ComboAction | null): number => (action ? action.cash + (ticket.qty - action.sold) * value : ticket.qty * value);
 
-function addRun(t: ComboTally, ticket: ComboTicket, value: number, run: TicketRun, fee: FeeTerms): void {
+function addFacts(t: ComboFacts, ticket: ComboTicket, value: number, stake: number): void {
   t.n += 1;
   t.qty += ticket.qty;
-  t.stake += run.stake;
-  t.hold += run.hold;
+  t.stake += stake;
+  t.hold += ticket.qty * value;
+  if (value === 0) t.zero += 1;
+  else if (value === PAYOUT) t.full += 1;
+  else t.part += 1;
+}
+
+function addRun(t: ComboTally, ticket: ComboTicket, value: number, run: TicketRun, fee: FeeTerms): void {
+  addFacts(t, ticket, value, run.stake);
   const zero = value === 0;
   const full = value === PAYOUT;
-  if (zero) t.zero += 1;
-  else if (full) t.full += 1;
-  else t.part += 1;
   if (run.soon > 0) {
     t.soonN += 1;
     t.soonWorth += ticket.qty * run.soon;
@@ -467,6 +453,7 @@ function addRun(t: ComboTally, ticket: ComboTicket, value: number, run: TicketRu
   if (run.noBack) t.noBack += 1;
   if (run.back) {
     t.back += 1;
+    if (run.backShut) t.backShut += 1;
     t.backCash += run.back.cash;
     t.backSold += run.back.sold;
     if (zero) {
@@ -536,7 +523,6 @@ export const pickBandOf = (picks: number): PickBand => (picks >= 6 ? "6" : (Stri
 
 export interface ComboStory {
   kind: "back" | "limit";
-  group: ComboGroup;
   picks: Array<{ name: string; against: boolean; came: boolean | null }>;
   qty: number;
   price: number;
@@ -596,24 +582,22 @@ export interface ComboReport {
   seen: { combos: number; settled: number; buys: number; sells: number; buyQty: number; sellQty: number; buyMicro: number; sellMicro: number };
   /** purchases on the record and why some are not counted; `trips` were sold again within a minute for more than was paid */
   tickets: { all: number; before: number; trips: number; unnamed: number; futures: number; open: number; unread: number; unsettled: number; counted: number };
-  /** counted tickets: all of them, by whether picks share a game, and by how many picks */
-  all: ComboTally;
-  groups: Record<ComboGroup, ComboTally>;
+  /** counted tickets, what happened to them: all of them, and the ones whose picks share a game */
+  all: ComboFacts;
+  same: ComboFacts;
+  /** counted tickets whose picks are all in different games, with the rules: together, and by how many picks */
+  apart: ComboTally;
   bands: Record<PickBand, ComboTally>;
   sales: ComboSalesFacts;
-  /**
-   * The estimate against the record: what was really paid over the product of the picks' offers,
-   * what was really sold for over the quote the replay gives, and the same sales over the plain
-   * product of the picks' bids (where no pick shares a game the two are the same thing).
-   */
-  check: Record<ComboGroup, { bought: Spread; sold: Spread; soldPlain: Spread }>;
+  /** the estimate against the record: what was really paid over the product of the picks' offers, and really sold for over the product of their bids */
+  check: Record<ComboGroup, { bought: Spread; sold: Spread }>;
   stories: ComboStory[];
 }
 
 const middle = (xs: number[]): number => (xs.length ? [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)] : 0);
 
 /**
- * The whole record replayed. `sharePercent` is the share of the estimate taken as the quote.
+ * The whole record replayed. `sharePercent` is the share of the picks' bids multiplied together taken as the quote.
  * `overAfterMs` is a test seam for how long after its last game's start a ticket is over.
  */
 export function replayCombos(data: ComboData, opts: { fee?: FeeTerms; sharePercent?: number; builtAt?: string; overAfterMs?: number } = {}): ComboReport {
@@ -628,11 +612,12 @@ export function replayCombos(data: ComboData, opts: { fee?: FeeTerms; sharePerce
 
   const seen = { combos: data.combos.size, settled: 0, buys: 0, sells: 0, buyQty: 0, sellQty: 0, buyMicro: 0, sellMicro: 0 };
   const tickets = { all: 0, before: 0, trips: 0, unnamed: 0, futures: 0, open: 0, unread: 0, unsettled: 0, counted: 0 };
-  const all = emptyComboTally();
-  const groups: Record<ComboGroup, ComboTally> = { apart: emptyComboTally(), same: emptyComboTally() };
+  const all = emptyComboFacts();
+  const same = emptyComboFacts();
+  const apart = emptyComboTally();
   const bands = Object.fromEntries(PICK_BANDS.map((b) => [b, emptyComboTally()])) as Record<PickBand, ComboTally>;
   const sales: ComboSalesFacts = { alone: 0, soldAll: 0, soldPart: 0, soldThenZero: 0, soldThenFull: 0, soldUp: 0, upPaid: 0, upSold: 0, downPaid: 0, downSold: 0, partThenZero: 0, partThenFull: 0, partShare: 0 };
-  const ratios: Record<ComboGroup, { bought: number[]; sold: number[]; soldPlain: number[] }> = { apart: { bought: [], sold: [], soldPlain: [] }, same: { bought: [], sold: [], soldPlain: [] } };
+  const ratios: Record<ComboGroup, { bought: number[]; sold: number[] }> = { apart: { bought: [], sold: [] }, same: { bought: [], sold: [] } };
   const up: Array<[number, number]> = [];
   const down: Array<[number, number]> = [];
   const partShares: number[] = [];
@@ -681,13 +666,6 @@ export function replayCombos(data: ComboData, opts: { fee?: FeeTerms; sharePerce
       trips.add(s.ticket);
       tripSales.add(s);
     }
-    // where picks share a game a ticket's quote keeps the ratio it was bought at
-    const scales = new Map<ComboTicket, number | null>();
-    const scaleOf = (ticket: ComboTicket): number | null => {
-      if (group === "apart") return 1;
-      if (!scales.has(ticket)) scales.set(ticket, ticket.atMs < fromMs ? null : ticketScale(data, legs, ticket));
-      return scales.get(ticket) as number | null;
-    };
     // the estimate against the record: every purchase and every sale since the record began, counted or not
     for (const ticket of bought) {
       if (trips.has(ticket)) continue;
@@ -698,17 +676,8 @@ export function replayCombos(data: ComboData, opts: { fee?: FeeTerms; sharePerce
     for (const s of sold) {
       if (tripSales.has(s)) continue;
       const before = readingBefore(s.atMs);
-      if (before < 0) continue;
-      const bids = comboProduct(data, legs, before, "bid");
-      if (bids === null || !(bids > 0)) continue;
-      // the ratio of the ticket sold, or of the last one bought before the sale: it belongs to the combo more than to the buyer
-      let scale: number | null = s.ticket ? scaleOf(s.ticket) : null;
-      if (scale === null) for (const t of bought) if (t.atMs <= s.atMs && !trips.has(t)) scale = scaleOf(t) ?? scale;
-      if (scale === null) continue;
-      const worth = comboWorth(data, legs, before, scale);
-      if (worth === null) continue;
-      ratios[group].sold.push(s.price / PAYOUT / worth);
-      ratios[group].soldPlain.push(s.price / PAYOUT / bids);
+      const bids = before >= 0 ? comboProduct(data, legs, before, "bid") : null;
+      if (bids !== null && bids > 0) ratios[group].sold.push(s.price / PAYOUT / bids);
     }
     const counted: ComboTicket[] = [];
     for (const ticket of bought) {
@@ -734,8 +703,7 @@ export function replayCombos(data: ComboData, opts: { fee?: FeeTerms; sharePerce
         continue;
       }
       const r = readingAfter(readings, ticket.atMs);
-      const scale = scaleOf(ticket);
-      if (r >= readings.length || readings[r] - ticket.atMs > COMBO_FOLLOW_WITHIN_MS || scale === null) {
+      if (r >= readings.length || readings[r] - ticket.atMs > COMBO_FOLLOW_WITHIN_MS) {
         tickets.unread += 1;
         continue;
       }
@@ -745,21 +713,25 @@ export function replayCombos(data: ComboData, opts: { fee?: FeeTerms; sharePerce
       }
       tickets.counted += 1;
       counted.push(ticket);
-      const run = runComboTicket(data, legs, ticket, done.atMs, done.value, fee, sharePercent, scale);
-      addRun(all, ticket, done.value, run, fee);
-      addRun(groups[group], ticket, done.value, run, fee);
+      if (group === "same") {
+        const stake = stakeCharged({ qty: ticket.qty, price: ticket.price }, fee);
+        addFacts(all, ticket, done.value, stake);
+        addFacts(same, ticket, done.value, stake);
+        continue;
+      }
+      const run = runComboTicket(data, legs, ticket, done.atMs, done.value, fee, sharePercent);
+      addFacts(all, ticket, done.value, run.stake);
+      addRun(apart, ticket, done.value, run, fee);
       addRun(bands[pickBandOf(legs.length)], ticket, done.value, run, fee);
 
       const action = run.first;
       if (action && legs.length <= COMBO_STORY_MAX_PICKS && run.stake >= COMBO_STORY_MIN_STAKE && run.stake <= COMBO_STORY_MAX_STAKE && (done.value === 0 || done.value === PAYOUT)) {
         const key = `${action.kind}:${done.value === 0 ? "lost" : "won"}`;
         const have = told.get(key);
-        // picks in different games first: there the quote is the makers' own
-        const better = !have || (have.group === "same" && group === "apart") || (have.group === group && (nearer(run.stake, have.stake) || (run.stake === have.stake && ticket.atMs < have.openedMs)));
+        const better = !have || nearer(run.stake, have.stake) || (run.stake === have.stake && ticket.atMs < have.openedMs);
         if (better) {
           told.set(key, {
             kind: action.kind,
-            group,
             picks: legs.map((l) => {
               const s = data.settled.get(l.symbol);
               return { name: data.names.get(l.symbol)?.name ?? l.symbol, against: l.sell, came: !s || (s.value !== 0 && s.value !== PAYOUT) ? null : (s.value === PAYOUT) !== l.sell };
@@ -825,13 +797,11 @@ export function replayCombos(data: ComboData, opts: { fee?: FeeTerms; sharePerce
     seen,
     tickets,
     all,
-    groups,
+    same,
+    apart,
     bands,
     sales,
-    check: {
-      apart: { bought: spreadOf(ratios.apart.bought), sold: spreadOf(ratios.apart.sold), soldPlain: spreadOf(ratios.apart.soldPlain) },
-      same: { bought: spreadOf(ratios.same.bought), sold: spreadOf(ratios.same.sold), soldPlain: spreadOf(ratios.same.soldPlain) },
-    },
+    check: { apart: { bought: spreadOf(ratios.apart.bought), sold: spreadOf(ratios.apart.sold) }, same: { bought: spreadOf(ratios.same.bought), sold: spreadOf(ratios.same.sold) } },
     stories: ["back:lost", "limit:lost", "back:won", "limit:won"].flatMap((k) => (told.has(k) ? [told.get(k) as ComboStory] : [])),
   };
 }

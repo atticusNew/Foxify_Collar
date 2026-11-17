@@ -29,14 +29,12 @@ import {
   comboGroup,
   comboProduct,
   comboQuote,
-  comboWorth,
   pickBandOf,
   readingAfter,
   replayCombos,
   runComboTicket,
   salesOf,
   spreadOf,
-  ticketScale,
   ticketsOf,
   type ComboData,
   type ComboFill,
@@ -353,20 +351,7 @@ test("the quote: the picks' bids multiplied together, a pick taken against at a 
   const dead = dataOf({ readings: 2, ticks: { [A]: [[0, 40, 42]], [B]: [[0, 50, 52]] }, combos: {}, settled: { [A]: [0, T + 30_000] } });
   assert.equal(comboProduct(dead, LEGS, 1, "bid"), 0);
   assert.equal(comboQuote(dead, LEGS, 1), 0);
-  // picks that share a game: the product times the ticket's own ratio, and never over the least likely pick
-  assert.equal(comboQuote(data, LEGS, 0, 100, 1.5), 3_000, "20 cents, half as much again");
-  assert.equal(comboQuote(data, LEGS, 0, 100, 3), 4_000, "three times would be 60 cents: the first pick alone is bid 40");
-  assert.equal(comboQuote(data, LEGS, 0, 100, 0.9), 1_800);
-  assert.equal(comboQuote(data, LEGS, 0, 50, 1.5), 1_500, "and the share of it taken as the quote");
-  assert.equal(comboWorth(data, LEGS, 0, 3), 0.4);
-  assert.equal(comboWorth(data, LEGS, 5), null);
-  // the ratio: what was paid over the picks' offers multiplied together (42 x 52 = 21.84 cents) at the reading before the purchase
-  assert.equal(ticketScale(data, LEGS, { atMs: T + 30_000, price: 2_400 }), 0.24 / (0.42 * 0.52));
-  // with no reading in the two minutes before, the first one after
-  assert.equal(ticketScale(data, LEGS, { atMs: T - 60_000, price: 2_184 }), 0.2184 / (0.42 * 0.52));
-  assert.equal(ticketScale(data, LEGS, { atMs: T - 4 * MIN, price: 2_184 }), null, "none within three minutes");
-  // the reading before has no offer on a pick: the one after is used
-  assert.equal(ticketScale(data, LEGS, { atMs: T + 5 * MIN + 1, price: 1_144 }), 0.1144 / (0.22 * 0.52));
+  assert.equal(comboQuote(data, LEGS, 0, 50), 1_000, "the share of the product taken as the quote");
   assert.equal(readingAfter(data.readings, T - 1), 0);
   assert.equal(readingAfter(data.readings, T), 1, "the first reading after, not at");
   assert.equal(readingAfter(data.readings, T + 99 * MIN), 8);
@@ -401,9 +386,12 @@ test("one ticket under the rules: stake back at the first quote that returns wha
   assert.equal(run.best, 2_658);
   // at the first reading after it was bought it would have sold for 27 cents less the fee
   assert.equal(run.soon, 2_562);
-  // the same ticket on picks that share a game, bought a tenth over its picks' offers: every quote is a tenth higher, and 27 cents x 1.1 returns the stake a reading sooner
-  const scaled = runComboTicket(data, LEGS, ticket, settledAt, 0, COMBO_FEE, 100, 1.1);
-  assert.deepEqual([scaled.back?.atMs, scaled.back?.quote, scaled.soon], [T + 2 * MIN, 2_970, netBid(COMBO_FEE, 2_970)]);
+  // two readings after the 28 cents the quote was 12: a holder who looked five minutes late had missed it
+  assert.equal(run.backShut, true);
+  // where the price stays up for the five minutes, the chance has not gone
+  const stays = dataOf({ readings: 12, ticks: { [A]: [[0, 40, 42], [3, 56, 58], [9, 20, 22]], [B]: [[0, 50, 52]] }, combos: {} });
+  const kept = runComboTicket(stays, LEGS, ticket, T + 11 * MIN, 0);
+  assert.deepEqual([kept.back?.atMs, kept.backShut, kept.limit?.atMs], [T + 3 * MIN, false, T + 9 * MIN]);
 
   // settled before the fourth reading: the 28 cents is never seen
   const early = runComboTicket(data, LEGS, ticket, T + 3 * MIN - 1, 0);
@@ -502,9 +490,13 @@ test("the record replayed: which tickets are counted, how they finished, what ea
   // because its other pick missed, and is still not counted), one over and not settled, three counted
   assert.deepEqual(r.tickets, { all: 9, before: 1, trips: 1, unnamed: 1, futures: 1, open: 1, unread: 0, unsettled: 1, counted: 3 });
 
-  const t = r.all;
-  assert.deepEqual([t.n, t.zero, t.full, t.part], [3, 2, 1, 0]);
-  assert.equal(t.hold, 2_000 * PAYOUT);
+  // what happened to them, nothing estimated: all three, and the one whose picks share a game
+  assert.deepEqual([r.all.n, r.all.zero, r.all.full, r.all.part, r.all.hold], [3, 2, 1, 0, 2_000 * PAYOUT]);
+  assert.deepEqual(r.same, { n: 1, qty: 4_000, stake: stakeCharged({ qty: 4_000, price: 2_500 }, COMBO_FEE), zero: 1, full: 0, part: 0, hold: 0 });
+  // the rules are replayed on the two whose picks are in different games
+  const t = r.apart;
+  assert.deepEqual([t.n, t.zero, t.full, t.part], [2, 1, 1, 0]);
+  assert.equal(t.stake + r.same.stake, r.all.stake);
   // C1's ticket, 100 contracts at 21.8 cents: the 28 cents of the fourth reading returns the stake by selling 84.02 contracts,
   // more than 80: not yet. No later quote does. It cost 22.99 cents a contract with the fee, so the limit is 11.50 after the fee:
   // the 12 cents of the sixth reading leaves 11.26 and the limit takes it there.
@@ -512,23 +504,19 @@ test("the record replayed: which tickets are counted, how they finished, what ea
   assert.equal(c1.back, null);
   assert.deepEqual(c1.limit, { kind: "limit", atMs: T + 5 * MIN, quote: 1_200, sold: 10_000, cash: 10_000 * 1_126 });
   // C2's ticket came in and no rule touched it: its quote never moved from 33.5 cents
-  // C3's picks share a game. It was bought at 25 cents with its picks' offers at 22 x 92 = 20.24: a ratio of 1.235. At the
-  // twenty-first reading the bids are 60 x 90 = 54 cents, times the ratio 66.7, held to the 60 of its least likely pick: the stake is back
-  assert.equal(ticketScale(data, [{ symbol: A, sell: false }, { symbol: A2, sell: false }], { atMs: T + 10 * MIN + 1, price: 2_500 }), 0.25 / (0.22 * 0.92));
-  assert.deepEqual([t.back, t.backZero, t.backFull, t.limit, t.limitZero, t.limitFull], [1, 1, 0, 1, 1, 0]);
-  assert.deepEqual([t.bothBack, t.bothLimit], [1, 1]);
-  assert.deepEqual([t.zero, t.backNothing, t.limitNothing, t.bothNothing], [2, 1, 1, 0], "held, two end with nothing; with both rules, none");
+  assert.deepEqual([t.back, t.backShut, t.noBack, t.limit, t.limitZero, t.limitFull], [0, 0, 0, 1, 1, 0]);
+  assert.deepEqual([t.bothBack, t.bothLimit], [0, 1]);
+  assert.deepEqual([t.zero, t.backNothing, t.limitNothing, t.bothNothing], [1, 1, 0, 0], "held, one ends with nothing; with the limit, none");
+  assert.deepEqual([t.limitCash, t.limitZeroCash, t.limitZeroStake], [c1.limit!.cash, c1.limit!.cash, c1.stake]);
   assert.equal(t.limitEnd, c1.limit!.cash + 2_000 * PAYOUT);
-  assert.equal(t.bothEnd, t.backCash + c1.limit!.cash + 2_000 * PAYOUT);
-  assert.equal(t.backZeroCash, t.backCash);
-  assert.ok(t.backZeroCash >= t.backZeroStake && t.backZeroStake === stakeCharged({ qty: 4_000, price: 2_500 }, COMBO_FEE));
-  // all three were worth more than they cost at some reading (C2 once the pick it was taken against had missed); C3 was worth double and lost
-  assert.deepEqual([t.ahead, t.zeroAhead, t.zeroDouble], [3, 2, 1]);
-  // at the first reading after the purchase: C1 20 cents (40 x 50), C2 33.5, C3 20 x 90 x 1.235 = 22.2 held to its first pick's 20, each less the fee
-  assert.deepEqual([t.soonN, t.soonWorth, t.soonStake], [3, 10_000 * netBid(COMBO_FEE, 2_000) + 2_000 * netBid(COMBO_FEE, 3_350) + 4_000 * netBid(COMBO_FEE, 2_000), t.stake]);
-  // by group and by picks
-  assert.deepEqual([r.groups.apart.n, r.groups.same.n, r.bands["2"].n, r.bands["3"].n], [2, 1, 3, 0]);
-  assert.equal(r.groups.same.back, 1);
+  assert.equal(t.bothEnd, t.limitEnd);
+  assert.equal(t.backEnd, t.hold);
+  // both were worth more than they cost at some reading (C2 once the pick it was taken against had missed)
+  assert.deepEqual([t.ahead, t.zeroAhead, t.zeroDouble], [2, 1, 0]);
+  // at the first reading after the purchase: C1 20 cents (40 x 50), C2 33.5, each less the fee
+  assert.deepEqual([t.soonN, t.soonWorth, t.soonStake], [2, 10_000 * netBid(COMBO_FEE, 2_000) + 2_000 * netBid(COMBO_FEE, 3_350), t.stake]);
+  // by the number of picks
+  assert.deepEqual([r.bands["2"].n, r.bands["3"].n, r.bands["2"].limit], [2, 0, 1]);
   assert.equal(comboGroup(LEGS, data.names), "apart");
   assert.equal(comboGroup([{ symbol: A, sell: false }, { symbol: A2, sell: true }], data.names), "same");
   assert.deepEqual([pickBandOf(2), pickBandOf(5), pickBandOf(6), pickBandOf(20)], ["2", "5", "6", "6"]);
@@ -538,10 +526,9 @@ test("the record replayed: which tickets are counted, how they finished, what ea
   // set against, and the one sold again within a minute is not a purchase.
   assert.deepEqual(r.check.apart.bought, { n: 6, low: 1_007, mid: 1_007, high: 1_007 });
   assert.deepEqual(r.check.apart.sold, { n: 1, low: 1_000, mid: 1_000, high: 1_000 });
-  assert.deepEqual(r.check.apart.soldPlain, r.check.apart.sold, "picks in different games: the quote is the product");
-  // picks sharing a game: bought at 1.235 times the product; the 10 contracts sold at 50 cents are set against the quote, 60, and against the plain product, 54
+  // picks sharing a game: bought at 25 cents over 22 x 92 = 20.24, and the 10 contracts sold at 50 cents over 60 x 90 = 54
   assert.deepEqual(r.check.same.bought, { n: 1, low: 1_235, mid: 1_235, high: 1_235 });
-  assert.deepEqual([r.check.same.sold.n, r.check.same.sold.mid, r.check.same.soldPlain.mid], [1, 833, 926]);
+  assert.deepEqual(r.check.same.sold, { n: 1, low: 926, mid: 926, high: 926 });
   assert.deepEqual(spreadOf([1, 2, 3, 4]), { n: 4, low: 2_000, mid: 3_000, high: 4_000 });
   assert.deepEqual(spreadOf([]), { n: 0, low: 0, mid: 0, high: 0 });
 
@@ -549,10 +536,10 @@ test("the record replayed: which tickets are counted, how they finished, what ea
   // was paid, and the combo then finished at $0; C3's sold 10 of its 40 contracts and kept the rest; C2's held
   assert.deepEqual(r.sales, { alone: 3, soldAll: 1, soldPart: 1, soldThenZero: 1, soldThenFull: 0, soldUp: 1, upPaid: 2_180, upSold: 2_800, downPaid: 0, downSold: 0, partThenZero: 1, partThenFull: 0, partShare: 25 });
 
-  // told: the limit on C1 (picks in different games) and stake back on C3, each with how its picks did
-  assert.deepEqual(r.stories.map((s) => [s.kind, s.group, s.value, s.atMs]), [["back", "same", 0, T + 20 * MIN], ["limit", "apart", 0, T + 5 * MIN]]);
-  assert.deepEqual(r.stories[1].picks.map((p) => p.came), [false, true]);
-  assert.equal(r.stories[1].cash, c1.limit!.cash);
+  // told: the limit on C1, with how its picks did. C3's picks share a game, so no rule is run on it and it is not told
+  assert.deepEqual(r.stories.map((s) => [s.kind, s.value, s.atMs]), [["limit", 0, T + 5 * MIN]]);
+  assert.deepEqual(r.stories[0].picks.map((p) => p.came), [false, true]);
+  assert.equal(r.stories[0].cash, c1.limit!.cash);
 
   // a keeper that was not reading when a ticket was bought: the ticket is left out, not followed from late
   const gap = dataOf({ readings: 3, ticks: { [A]: [[0, 40, 42]], [B]: [[0, 50, 52]] }, combos: { [C1]: LEGS }, trades: { [C1]: [buy(T + 30_000, 2_200, 1_000)] }, settled: { [C1]: [0, T + 400 * MIN] }, starts: { [A]: T - 400 * MIN, [B]: T - 400 * MIN } });
@@ -565,12 +552,12 @@ test("the record replayed: which tickets are counted, how they finished, what ea
   assert.deepEqual([frac([buy(T + 40 * MIN, 2_200, 100)]).alone, frac([buy(T + 40 * MIN, 2_200, 100)]).soldAll], [0, 0]);
   // a loser that was worth double what it cost on the way: 10 cents paid, 25 cents quoted, then nothing
   const twice = dataOf({ readings: 400, ticks: { [A]: [[0, 20, 22], [3, 50, 52]], [B]: [[0, 50, 52]] }, combos: { [C1]: LEGS }, trades: { [C1]: [buy(T + 30_000, 1_100, 1_000)] }, settled: { [C1]: [0, T + 90 * MIN] }, starts: { [A]: T, [B]: T } });
-  const tw = replayCombos(twice).all;
-  assert.deepEqual([tw.n, tw.zero, tw.zeroAhead, tw.zeroDouble, tw.back, tw.bothNothing], [1, 1, 1, 1, 1, 0]);
-  // the share of the product taken as the quote: at half, no quote returns a stake
-  const less = replayCombos(data, { sharePercent: 50 });
+  const tw = replayCombos(twice).apart;
+  assert.deepEqual([tw.n, tw.zero, tw.zeroAhead, tw.zeroDouble, tw.back, tw.backShut, tw.bothNothing], [1, 1, 1, 1, 1, 0, 0]);
+  // the share of the product taken as the quote: at half, no quote returns that stake
+  const less = replayCombos(twice, { sharePercent: 50 });
   assert.equal(less.sharePercent, 50);
-  assert.equal(less.all.back, 0);
+  assert.equal(less.apart.back, 0);
 });
 
 test("the keeper's directory read back and replayed, the record as a file, and the page", async () => {
@@ -610,7 +597,7 @@ test("the keeper's directory read back and replayed, the record as a file, and t
   assert.equal(data.names.get(B)?.name, "Keaton Mitchell Total Receptions 3+ (Los Angeles Chargers vs Baltimore Ravens)");
 
   const r = replayCombos(data, { builtAt: "2026-11-17T09:00:00.000Z" });
-  assert.deepEqual([r.tickets.counted, r.all.zero, r.all.back, r.all.limit], [2, 2, 1, 2]);
+  assert.deepEqual([r.tickets.counted, r.all.zero, r.same.n, r.apart.n, r.apart.back, r.apart.limit], [2, 2, 1, 1, 1, 1]);
   assert.deepEqual([r.sales.alone, r.sales.soldAll, r.sales.soldUp], [2, 1, 1]);
 
   const path = join(dir, "record.json");
@@ -631,6 +618,8 @@ test("the keeper's directory read back and replayed, the record as a file, and t
   assert.ok(html.includes("Jayson Tatum Total Points 35+ (Magic vs Celtics) <b class=\"bad\">missed</b>"));
   assert.ok(html.includes("Held to the end with nothing set: <b class=\"bad\">$0.00</b>. With the rule: <b class=\"ok\">$21.12</b>."));
   assert.ok(html.includes("Every pick in a different game") && html.includes("Picks that share a game"));
+  assert.ok(html.includes("The rules are replayed on these tickets.") && html.includes("The rules are not replayed on these tickets."));
+  assert.ok(html.includes("<h2>4 · The two rules, on tickets whose picks are all in different games</h2>\n<p>1 tickets."));
   assert.ok(!html.includes("—") && !html.includes("undefined") && !html.includes("NaN"), "no em dash, nothing unfilled");
   // with no record shipped the page says how one is made
   const none = renderCombosHtml(null, { nav: "" });
@@ -667,8 +656,9 @@ test("the record shipped with the code, when there is one: read by the service, 
   assert.equal(shipped.v, COMBO_REPLAY_VERSION);
   assert.ok(shipped.tickets.counted > 0 && shipped.all.n === shipped.tickets.counted);
   assert.equal(shipped.all.zero + shipped.all.full + shipped.all.part, shipped.all.n);
-  assert.equal(shipped.groups.apart.n + shipped.groups.same.n, shipped.all.n);
-  assert.equal(Object.values(shipped.bands).reduce((n, b) => n + b.n, 0), shipped.all.n);
+  assert.equal(shipped.apart.n + shipped.same.n, shipped.all.n);
+  assert.equal(Object.values(shipped.bands).reduce((n, b) => n + b.n, 0), shipped.apart.n);
+  assert.ok(shipped.apart.n > 0, "tickets the rules are replayed on");
   const html = renderCombosHtml(shipped, { nav: "" });
   assert.ok(!html.includes("—") && !html.includes("undefined") && !html.includes("NaN"));
 });
