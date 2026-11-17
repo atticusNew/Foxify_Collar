@@ -309,12 +309,13 @@ test("the page made for DraftKings: under its own key and no other, the record's
   const get = (path: string) => getFrom(collector, path);
 
   // the key: its own and long enough, in the list after the two that were there
-  assert.deepEqual(AUDIENCES.map((x) => [x.base, x.keyEnv, x.kind]).at(-1), ["/draftkings", "DRAFTKINGS_PAGE_KEY", "exchange"]);
-  const states = (env: Record<string, string>) => sportsCollectorFromEnv({ SPORTS_VENUES_DATA_DIR: join(dir, "env"), ...env }).health().audiencePages as string[];
-  assert.equal(states({}).at(-1), "off: its key is not set");
-  assert.equal(states({ DRAFTKINGS_PAGE_KEY: KEY }).at(-1), "on");
-  assert.equal(states({ DRAFTKINGS_PAGE_KEY: "short" }).at(-1), "off: its key is shorter than 16 characters");
-  for (const shared of ["PROSPECT_PAGE_KEY", "LOCK_IN_INTERNAL_KEY", "BTC_CURVE_TOKEN", "SPORTS_VENUES_TOKEN"]) assert.equal(states({ DRAFTKINGS_PAGE_KEY: KEY, [shared]: KEY }).at(-1), "off: its key is the same as another key of this service", shared);
+  const at = AUDIENCES.findIndex((x) => x.id === "draftkings");
+  assert.deepEqual(AUDIENCES.map((x) => [x.base, x.keyEnv, x.kind])[at], ["/draftkings", "DRAFTKINGS_PAGE_KEY", "exchange"]);
+  const state = (env: Record<string, string>) => (sportsCollectorFromEnv({ SPORTS_VENUES_DATA_DIR: join(dir, "env"), ...env }).health().audiencePages as string[])[at];
+  assert.equal(state({}), "off: its key is not set");
+  assert.equal(state({ DRAFTKINGS_PAGE_KEY: KEY }), "on");
+  assert.equal(state({ DRAFTKINGS_PAGE_KEY: "short" }), "off: its key is shorter than 16 characters");
+  for (const shared of ["PROSPECT_PAGE_KEY", "LOCK_IN_INTERNAL_KEY", "NOVIG_PAGE_KEY", "BTC_CURVE_TOKEN", "SPORTS_VENUES_TOKEN"]) assert.equal(state({ DRAFTKINGS_PAGE_KEY: KEY, [shared]: KEY }), "off: its key is the same as another key of this service", shared);
   // no other key opens it, it opens nothing else, and it is one address
   for (const path of ["/draftkings", "/draftkings?k=host-key", `/draftkings?k=${READER}`, `/draftkings?k=${INTERNAL}`, `/draftkings?k=${KEY}x`, `/draftkings/api?k=${KEY}`, `/draftkings/more?k=${KEY}`, `/prospect?k=${KEY}`, `/lockin?k=${KEY}`, `/lockin/brief?k=${KEY}`]) assert.deepEqual([get(path)?.status, get(path)?.body], [404, "not found"], path);
   const none = { writeHead: () => none, end: () => {} } as unknown as ServerResponse;

@@ -199,6 +199,8 @@ const READ_AT_RUNTIME: Readonly<Record<string, readonly string[]>> = {
   "services/api/src/sportsVenues/dkexRecord.ts": ["services/api/src/sportsVenues/dkexSeed/record.json"],
   // the combos bought on Crypto.com's exchange, replayed from the record kept of them, read on start-up
   "services/api/src/sportsVenues/combosRecord.ts": ["services/api/src/sportsVenues/combosSeed/record.json"],
+  // Novig's season replayed from its daily trade files, read on start-up
+  "services/api/src/sportsVenues/novigRecord.ts": ["services/api/src/sportsVenues/novigSeed/record.json"],
 };
 
 /** How a script finds files beside itself. A file using any of these must be in READ_AT_RUNTIME. */
