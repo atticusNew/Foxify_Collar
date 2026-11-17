@@ -386,7 +386,7 @@ test("the page made for Novig: under its own key and no other, the record's figu
     /Combos are 20% of the contracts and are not covered: the files do not name a combo's legs\./,
     /1 of the 3 that traded/,
     /9 of the 60 trades in those files and 10\.2% of the contracts/,
-    /<b>Trades under \$1\.<\/b> Not read, as a ticket or as a price: 2 trades, 22% of the trades on these markets and 0\.2% of the contracts\./,
+    /<b>Trades under \$1\.<\/b> Left out, as tickets and as prices: 2 trades, 22% of the trades on these markets and 0\.2% of the contracts\./,
     /a ticket larger than that trade would need more at that price than the files show/,
     /Here it is counted on every trade, on the purchase and again on the lock/,
     /Markets on a team to win a game in the NBA, NHL and NFL/,
