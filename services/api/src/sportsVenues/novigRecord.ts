@@ -30,10 +30,11 @@ export interface NovigRecord {
   leagues: string[];
   fee: FeeTerms;
   /**
-   * Every taker's trade on the venue in those days, and the part of it that is combos and the
-   * part that is game-winner markets of the leagues read; contracts are whole.
+   * Every taker's trade on the venue in those days, the part of it that is combos, the part
+   * that is game-winner markets of the leagues read, and of that part the trades of less than
+   * $1, which are not read; contracts are whole.
    */
-  exchange: { takes: number; contracts: number; comboTakes: number; comboContracts: number; winnerTakes: number; winnerContracts: number };
+  exchange: { takes: number; contracts: number; comboTakes: number; comboContracts: number; winnerTakes: number; winnerContracts: number; underTakes: number; underContracts: number };
   /** game-winner markets of those leagues with a trade in the days read; the report counts the ones that finished with a result */
   listed: number;
   /** of those, not settled by the end of the last day read: counted once their day is */

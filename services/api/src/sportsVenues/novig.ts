@@ -35,6 +35,14 @@
  *   costing up to 1.5 cents a contract more than it did.
  *
  *   The book. There is none in the files, so a lock is priced only at a trade.
+ *
+ * WHAT IS LEFT OUT. A trade of less than $1 (NOVIG_MIN_STAKE_MICRO). A quarter of the trades on
+ * these markets are of about a quarter of a contract, 10 to 20 cents each, the same size at
+ * the same price fifteen times a second for hours before a game. They are 0.04% of the money
+ * and are plainly made by a program, and counted as tickets they would be most of the tickets
+ * before some games. They are not used as a price either: 15 cents is not a size
+ * anyone could lock at. Larger runs of one size are in the files too ($10 every few seconds
+ * for days); nothing in the files tells them from customers, and they are counted.
  */
 
 import type { FeeTerms } from "./analytics";
@@ -48,7 +56,12 @@ export const NOVIG_API_HOST = "https://api.novig.com";
 /** the leagues read, as the files name them */
 export const NOVIG_LEAGUES: readonly string[] = ["NBA", "NHL", "NFL"];
 export const NOVIG_FEE: FeeTerms = { theta: 0.06 };
-export const NOVIG_FEE_WORDS = "6% of the price times one minus the price, a contract";
+/** the fee as a page says it after "the fee, ": it peaks at even prices */
+export const NOVIG_FEE_WORDS = "at most 1.5¢ a contract";
+/** the least a trade stakes to be read, millionths of a dollar: $1 */
+export const NOVIG_MIN_STAKE_MICRO = 1_000_000;
+/** What a take staked, millionths of a dollar: hundredths of a cent times hundredths of a contract. */
+export const novigStakeMicro = (k: Pick<NovigTake, "price" | "qty">): number => k.price * k.qty;
 
 const WHOLE = 10_000;
 
@@ -229,21 +242,30 @@ export function capsuleOfNovig(g: NovigGame): Capsule {
 /**
  * The takes of every day read, a row at a time and the days oldest first; then the games: the
  * markets the history has facts of. A take is held as four numbers, so a season fits in memory.
+ * A take of less than $1 is counted and not kept.
  */
 export class NovigAssembler {
   private readonly rows = new Map<string, { league: string; outcomes: string[]; flat: number[] }>();
+  /** every take given, and the contracts in them, hundredths */
   takes = 0;
-  /** contracts in them, hundredths */
   qty = 0;
+  /** of those, the ones of less than $1, which no game is given */
+  underTakes = 0;
+  underQty = 0;
 
   take(k: NovigTake): void {
     let m = this.rows.get(k.marketId);
     if (!m) this.rows.set(k.marketId, (m = { league: k.league, outcomes: [], flat: [] }));
+    this.takes += 1;
+    this.qty += k.qty;
+    if (novigStakeMicro(k) < NOVIG_MIN_STAKE_MICRO) {
+      this.underTakes += 1;
+      this.underQty += k.qty;
+      return;
+    }
     let o = m.outcomes.indexOf(k.outcomeId);
     if (o < 0) o = m.outcomes.push(k.outcomeId) - 1;
     m.flat.push(k.t, o, k.price, k.qty);
-    this.takes += 1;
-    this.qty += k.qty;
   }
 
   /** every market with a take */

@@ -206,7 +206,7 @@ async function main(): Promise<number> {
   );
 
   const novig = new NovigAssembler();
-  const exchange = { takes: 0, contracts: 0, comboTakes: 0, comboContracts: 0, winnerTakes: 0, winnerContracts: 0 };
+  const exchange = { takes: 0, contracts: 0, comboTakes: 0, comboContracts: 0, winnerTakes: 0, winnerContracts: 0, underTakes: 0, underContracts: 0 };
   let wholeBy = 0;
   for (const date of dates) {
     for await (const line of createInterface({ input: createReadStream(join(cache, `trades-${date}.csv`)), crlfDelay: Infinity })) {
@@ -222,6 +222,8 @@ async function main(): Promise<number> {
   }
   exchange.winnerTakes = novig.takes;
   exchange.winnerContracts = Math.round(novig.qty / 100);
+  exchange.underTakes = novig.underTakes;
+  exchange.underContracts = Math.round(novig.underQty / 100);
 
   // the games: what the file has, and the history for the rest
   const facts = existsSync(gamesPath) ? factsOfGamesFile(readFileSync(gamesPath, "utf8")) : new Map<string, NovigGameFacts>();
@@ -296,7 +298,7 @@ async function main(): Promise<number> {
   console.log(`${prev ? "Now" : "Record"}: ${line(record)}.`);
   console.log(
     `${record.listed.toLocaleString("en-US")} game-winner markets traded, ${record.unfinished.toLocaleString("en-US")} of them not finished in the days read, ${record.noResult.toLocaleString("en-US")} settled without a result. ` +
-      `${exchange.takes.toLocaleString("en-US")} trades on the venue, ${exchange.winnerTakes.toLocaleString("en-US")} of them on these markets.`,
+      `${exchange.takes.toLocaleString("en-US")} trades on the venue, ${exchange.winnerTakes.toLocaleString("en-US")} of them on these markets, ${exchange.underTakes.toLocaleString("en-US")} of those under $1 and not read.`,
   );
   console.log(`Written: ${out}`);
   return 0;
