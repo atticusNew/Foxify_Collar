@@ -13,7 +13,7 @@
  *
  *   api.novig.com, with a key, GET only: /v3/history/markets/{id} and /v3/history/events/{id},
  *   once for each market the games file does not have yet. The key is read from the
- *   environment (NOVIG_KEY_ID and NOVIG_PRIVATE_KEY_PEM) and is never written anywhere. With
+ *   environment (NOVIG_KEY_ID and NOVIG_API_PRIVATE_KEY_PEM) and is never written anywhere. With
  *   no key nothing is asked: the games file as it stands is used, and a market it does not
  *   have is left out and said.
  *
@@ -163,7 +163,8 @@ const statOf = (cache: string, date: string): DayStat | null => {
 /** The key the environment holds, or null. The PEM is never printed; a PEM that does not parse is an error. */
 function historyFromEnv(env: NodeJS.ProcessEnv = process.env): NovigHistory | null {
   const keyId = (env.NOVIG_KEY_ID ?? env.NOVIG_TRADE_KEY_ID ?? "").trim();
-  const pem = (env.NOVIG_PRIVATE_KEY_PEM ?? env.NOVIG_TRADE_PRIVATE_KEY_PEM ?? "").trim();
+  // the private key under the name it is kept by in Cursor's secrets, then the two older names
+  const pem = (env.NOVIG_API_PRIVATE_KEY_PEM ?? env.NOVIG_PRIVATE_KEY_PEM ?? env.NOVIG_TRADE_PRIVATE_KEY_PEM ?? "").trim();
   if (!keyId || !pem) return null;
   let signer;
   try {
@@ -261,7 +262,7 @@ async function main(): Promise<number> {
   if (unknown.length && !history) {
     console.error(
       `${unknown.length.toLocaleString("en-US")} markets with trades are not in the games file and were left out. ` +
-        (offline ? "Run without --offline and with a key to ask the venue for them." : "There is no key in the environment to ask the venue for them (NOVIG_KEY_ID and NOVIG_PRIVATE_KEY_PEM)."),
+        (offline ? "Run without --offline and with a key to ask the venue for them." : "There is no key in the environment to ask the venue for them (NOVIG_KEY_ID and NOVIG_API_PRIVATE_KEY_PEM)."),
     );
   }
   if (f.has("games-only")) {

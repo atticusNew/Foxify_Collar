@@ -740,7 +740,7 @@ is used unchanged.
 
 **The record.** `scripts/sportsNovigBuild.ts` downloads the day files (streamed; the kept rows
 are cached), asks the history for any market not yet in the games file (only with
-`NOVIG_KEY_ID` and `NOVIG_PRIVATE_KEY_PEM` in the environment; GET only, on those two paths),
+`NOVIG_KEY_ID` and `NOVIG_API_PRIVATE_KEY_PEM` in the environment, the names they have in Cursor's secrets; GET only, on those two paths),
 replays every finished game and writes `src/sportsVenues/novigSeed/record.json`. **The service
 only reads that record.** It calls Novig for nothing on this page and holds no Novig key.
 
