@@ -18,6 +18,7 @@ import { HolderRecord } from "./holder";
 import { buildReport, type ReportData } from "./report";
 import { renderReportHtml } from "./reportHtml";
 import { AUDIENCES, audienceOf, audienceState, keyMatches, type AudienceState } from "./audiences";
+import { cryptocomFirst, dkexFirst, firstCardOf, novigFirst, renderFirstCardHtml, renderFirstLookHtml } from "./firstLookHtml";
 import { lockAtPrice, lockChoices, lockNow, lockPast, pastMoments, type LockChoice, type LockQuote, type PastMoment } from "./lockNow";
 import { caseFrom } from "./brief";
 import { renderBriefHtml } from "./briefHtml";
@@ -561,6 +562,17 @@ export class SportsCollector {
           }),
         );
       else send(404, "text/plain", "not found");
+      return true;
+    }
+    if (state.kind === "first") {
+      // two addresses and nothing behind them: the page, and the card sized as an image
+      if (sub !== "/" && sub !== "/card") {
+        send(404, "text/plain", "not found");
+        return true;
+      }
+      const source = state.id === "novig-first" ? novigFirst(this.novig) : state.id === "draftkings-first" ? dkexFirst(this.dkex) : cryptocomFirst(this.tape.report(), this.feeWords);
+      const input = { audience: { name: state.name, short: state.short, base: state.base }, key: state.key, ...source };
+      send(200, "text/html", sub === "/card" ? renderFirstCardHtml(firstCardOf(input)) : renderFirstLookHtml(input));
       return true;
     }
     // a reader's page is one address: no tables behind it, no JSON
