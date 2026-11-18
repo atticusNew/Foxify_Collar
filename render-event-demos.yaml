@@ -121,6 +121,10 @@
 #                                   files, is a page for that reader at
 #                                   /draftkings, under DRAFTKINGS_PAGE_KEY, and
 #                                   on Novig's at /novig, under NOVIG_PAGE_KEY.
+#                                   A first look of each (a short page and a
+#                                   card, naming none of what those pages hold
+#                                   back) is under /first, each with a key of
+#                                   its own.
 #                                   docs/sports-venues-report.md
 #
 #   (no service) /pairs on          BTC pairs UI for a trader: the same
@@ -329,6 +333,17 @@ services:
       # calls no host. Same rules as the keys above, and it may equal none of them. This is a
       # key we make up for the page's address. Novig's API key is never set on this service.
       # - key: NOVIG_PAGE_KEY
+      #   sync: false
+      # The first looks: the short page and the card to send to a reader not yet met, at
+      # /first/novig, /first/draftkings and /first/cryptocom (the card at .../card). They give
+      # results and name none of the choices and rules the full pages do. Each key opens its
+      # own first look and nothing else, so a reader given one cannot reach the full page.
+      # Same rules as the keys above: 16 characters or more, and equal to no other key here.
+      # - key: NOVIG_FIRST_KEY
+      #   sync: false
+      # - key: DRAFTKINGS_FIRST_KEY
+      #   sync: false
+      # - key: CRYPTOCOM_FIRST_KEY
       #   sync: false
       # The standing engine's partners (docs/sports-venues-report.md, "The standing engine"): a
       # JSON list, [{"id":"acme","key":"<24+ chars>","signalUrl":"https://...","secret":"<24+

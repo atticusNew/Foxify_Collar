@@ -3,11 +3,17 @@
  * the key of one opens nothing else: not the service's own pages, not another entry's. The
  * service's own key does not open them either, and two entries may not share a key.
  *
- * Three kinds. "broker": the page made for one reader outside the company (prospectHtml.ts),
+ * Four kinds. "broker": the page made for one reader outside the company (prospectHtml.ts),
  * which shows results and holds back how they are produced. "exchange": the same for a reader
  * that owns the exchange its customers trade on (draftkingsHtml.ts, novigHtml.ts), from that
  * exchange's own public files. "internal": the full replay tables, the method and the lock card with its
- * order, for the company's own use; its key is never given to a reader.
+ * order, for the company's own use; its key is never given to a reader. "first": a first look
+ * (firstLookHtml.ts), the short page and the card sent to a reader not yet met, which name
+ * none of the choices and rules the full pages do.
+ *
+ * A first look sits under /first and not under the full page's address, and has a key of its
+ * own: a reader given it cannot reach the full page by changing the address, and the full
+ * page's key does not open it.
  *
  * A new reader is a new entry here and a key in the environment. The words of prospectHtml.ts
  * are written for a broker onto Crypto.com's exchange, those of draftkingsHtml.ts for
@@ -26,7 +32,7 @@ export interface Audience {
   name: string;
   /** the name in running text */
   short: string;
-  kind: "broker" | "exchange" | "internal";
+  kind: "broker" | "exchange" | "internal" | "first";
 }
 
 export const AUDIENCES: readonly Audience[] = [
@@ -34,6 +40,10 @@ export const AUDIENCES: readonly Audience[] = [
   { id: "internal", base: "/lockin", keyEnv: "LOCK_IN_INTERNAL_KEY", name: "Atticus", short: "Atticus", kind: "internal" },
   { id: "draftkings", base: "/draftkings", keyEnv: "DRAFTKINGS_PAGE_KEY", name: "DraftKings", short: "DraftKings", kind: "exchange" },
   { id: "novig", base: "/novig", keyEnv: "NOVIG_PAGE_KEY", name: "Novig", short: "Novig", kind: "exchange" },
+  { id: "novig-first", base: "/first/novig", keyEnv: "NOVIG_FIRST_KEY", name: "Novig", short: "Novig", kind: "first" },
+  { id: "draftkings-first", base: "/first/draftkings", keyEnv: "DRAFTKINGS_FIRST_KEY", name: "DraftKings", short: "DraftKings", kind: "first" },
+  // made for no one reader: it goes to the exchange and to platforms that send their orders to it
+  { id: "cryptocom-first", base: "/first/cryptocom", keyEnv: "CRYPTOCOM_FIRST_KEY", name: "", short: "", kind: "first" },
 ];
 
 /** a key shorter than this can be guessed: the page stays off */

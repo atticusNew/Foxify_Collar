@@ -174,6 +174,8 @@ Not under the sports page's key. Three addresses, each with its own key:
   figures are worked out when the page is opened, from the same replay as Prospect's page.
 - `/draftkings` under `DRAFTKINGS_PAGE_KEY`: the page made for DraftKings. Section 11.
 - `/novig` under `NOVIG_PAGE_KEY`: the page made for Novig. Section 13.
+- `/first/novig`, `/first/draftkings`, `/first/cryptocom`, each under its own key: the first
+  looks, the short page and the card to send before a meeting. Section 14.
 
 Mechanics are in `docs/sports-venues-report.md` under "Lock in on the trade tape" and "Pages
 with a key of their own".
@@ -617,3 +619,41 @@ history, read once with our API key. The page itself uses no key of Novig's.
 
 **Keeping it current.** The record is as of 16 November. To bring it up to date an agent runs
 the builder with the key and commits the two files. There is no button yet.
+
+## 14. First looks: what to send before a meeting
+
+Three short pages and three cards, one for each exchange we have a replay of.
+
+| Send | Address | Key |
+| --- | --- | --- |
+| Novig | `/first/novig` | `NOVIG_FIRST_KEY` |
+| DraftKings | `/first/draftkings` | `DRAFTKINGS_FIRST_KEY` |
+| Crypto.com's exchange, or a platform on it | `/first/cryptocom` | `CRYPTOCOM_FIRST_KEY` |
+
+Add `/card` to any of them for the card: one image with three numbers. Open it, take a
+screenshot, and put it in the message.
+
+**What a first look says.** How many retail tickets finished at $0. How many of those were
+ahead during the game. How many finish at $0 with Lock in. What the customers who lost keep.
+How many orders it adds if 10 in 100 use it. What it costs the tickets that win.
+
+**What it does not say.** How. It names no choice and no rule. It says a customer takes cash
+and keeps the rest riding, which is public, and that Lock in is more than that one button. The
+rest is for the call.
+
+**Which link for which moment.**
+
+- First message to someone not yet met: the card in the message, the first look as the link.
+- On the call, or after it: the full page (`/novig`, `/draftkings`, `/prospect`), on our screen.
+- Never send the full page's link cold. It names what we are holding.
+
+**The keys.** A first look's key opens that first look and its card, and nothing else. Changing
+the address does not get a reader from it to the full page. Each key is 16 characters or more
+and different from every other key on the service, or its page stays off.
+
+**Two things to say straight if asked.**
+
+- The "with Lock in" figure counts all of Lock in on every retail ticket. Not every customer
+  would use it. The page says so.
+- Crypto.com's figures are from a shorter record than the other two, and they move as games
+  are added.

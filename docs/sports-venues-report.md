@@ -317,7 +317,7 @@ play that returns the stake from 80% or less.
 ### Pages with a key of their own
 
 `audiences.ts` lists the pages that have their own address and their own key, read from the
-environment. Three entries:
+environment. Seven entries:
 
 | Address | Key | For | What it serves |
 | --- | --- | --- | --- |
@@ -325,6 +325,9 @@ environment. Three entries:
 | `/lockin` | `LOCK_IN_INTERNAL_KEY` | the company | `/lockin` every replay table and the method, `/lockin/lock` the lock card with its order, `/lockin/brief` the meeting brief, `/lockin/api` the report as JSON |
 | `/draftkings` | `DRAFTKINGS_PAGE_KEY` | DraftKings | one page: the same replay on DKeX's public daily files, held back the same way ("DraftKings' exchange, from its daily files" below) |
 | `/novig` | `NOVIG_PAGE_KEY` | Novig | one page: the same replay on Novig's public daily trade files, held back the same way ("Novig's exchange, from its daily trade files" below) |
+| `/first/novig` | `NOVIG_FIRST_KEY` | Novig, before a meeting | a first look: a short page, and a card at `/first/novig/card` ("First looks" below) |
+| `/first/draftkings` | `DRAFTKINGS_FIRST_KEY` | DraftKings, before a meeting | the same, of DKeX |
+| `/first/cryptocom` | `CRYPTOCOM_FIRST_KEY` | no one reader: Crypto.com's exchange, or a platform that sends its orders to it | the same, of the tape kept on the service |
 
 **The meeting brief** (`/lockin/brief`, `brief.ts` and `briefHtml.ts`) is the founder's own
 preparation page and is never sent. `brief.ts` takes the retail tallies of the replay (tickets
@@ -697,6 +700,46 @@ win, never the order or its size. The most to lose is per ticket. A limit across
 customer's open tickets is not built: the engine is told one ticket at a time and does not
 know which tickets are one customer's.
 
+## First looks
+
+`firstLookHtml.ts`. A first look is what is sent to a reader who has not been met: a short page
+and a card. There is one for each exchange with a replay: Novig and DKeX from the records
+shipped with the code, Crypto.com's exchange from the tape kept on the service.
+
+| Address | What it is |
+| --- | --- |
+| `/first/<exchange>?k=<its key>` | the page: five short sections and the notes |
+| `/first/<exchange>/card?k=<its key>` | the card, 1200 by 630: the exchange, the games and tickets counted, and three numbers. A screenshot of it at that size is the image to send |
+
+**What it gives.** Results only, from `firstFigures()`:
+
+| Figure | From the replay |
+| --- | --- |
+| Retail tickets that finished at $0 | `openTallyOf(all, small).lost` over `.n` |
+| Of those, ahead at some point | `.lostAheadEver` over `.lost` |
+| Finish at $0 with Lock in | `.lost` less the losers of `live_back_or_limit`, over `.n` |
+| Kept by customers whose team lost | `live_back_or_limit`'s `lostCash` |
+| Orders and contracts for every 10 in 100 | a tenth of its `n` and `sold` |
+| What it costs the winners | its `won` and `wonGaveUp` |
+
+**What it holds back.** The full pages name the choices a customer is given and the rules a
+customer can set. A first look names none of them: `FIRST_LOOK_HELD` lists the words, and
+`tests/sportsFirstLook.test.ts` holds every view to it. It has no ticket stories, no card to
+price a position, no finished game to run, no calculator, no script and no link to another
+page. It describes the one thing shown in public, cash taken off an open position with the rest
+left riding, and says plainly that Lock in is more than that and that the figures count all of
+it on every retail ticket. That sentence is what keeps the "with Lock in" figures honest: no
+single button gives them.
+
+**Why its own key and its own address.** A reader given `/first/novig` must not reach `/novig`
+by changing the address, and a reader given `/novig` loses nothing by not having the first
+look. So each first look is an entry of its own in `audiences.ts`, under `/first` and not under
+the full page's address (where the full page's key would be the one asked for), and no key
+opens two pages.
+
+**Crypto.com's.** It is made for no one reader, so it says "Prepared by Atticus" and names no
+platform. Its figures move with the tape: a card made today is not the card of next week.
+
 ## Novig's exchange, from its daily trade files
 
 `/novig?k=<NOVIG_PAGE_KEY>`: the page made for Novig. The DraftKings page's twin, on Novig's
@@ -925,14 +968,14 @@ keeps the BTC curve's files; `docs/btc-curve-report.md` has the detail.
 Endpoints: `/` (page, auto-refresh at the interval), `/api/report` (the page's data), `/api/latest`
 (the raw snapshot), `/replay` and `/api/replay`, `/lock` and `/api/lock` (`game=<key>|away` or
 `|home`, `n=` contracts, `paid=` cents), `/healthz` (no token). With `SPORTS_VENUES_TOKEN` set, the page and JSON need
-`?k=<token>`. `/prospect` needs `?k=<PROSPECT_PAGE_KEY>`; `/draftkings` needs `?k=<DRAFTKINGS_PAGE_KEY>`; `/novig` needs `?k=<NOVIG_PAGE_KEY>`; `/lockin`, `/lockin/lock` and `/lockin/api` need `?k=<LOCK_IN_INTERNAL_KEY>`
+`?k=<token>`. `/prospect` needs `?k=<PROSPECT_PAGE_KEY>`; `/draftkings` needs `?k=<DRAFTKINGS_PAGE_KEY>`; `/novig` needs `?k=<NOVIG_PAGE_KEY>`; `/first/novig`, `/first/draftkings` and `/first/cryptocom` (and `/card` under each) need their own `?k=<NOVIG_FIRST_KEY>`, `<DRAFTKINGS_FIRST_KEY>`, `<CRYPTOCOM_FIRST_KEY>`; `/lockin`, `/lockin/lock` and `/lockin/api` need `?k=<LOCK_IN_INTERNAL_KEY>`
 (`game=past:<event>|away` or `|home` with `at=<ms>` for a finished game); `/lockin/engine` the same key. `/standing/v1/...` needs a partner's key in a header (see "The standing engine").
 
 Env: `SPORTS_VENUES_PORT` (8870), `SPORTS_VENUES_DATA_DIR`, `SPORTS_VENUES_INTERVAL_SEC` (60),
 `SPORTS_VENUES_TOKEN`, `SPORTS_VENUES_RETAIN_DAYS` (unset: keep every day),
 `SPORTS_VENUES_DISK_BUDGET_MB` (unset: no budget), `SPORTS_VENUES_HORIZON_DAYS` (3),
 `SPORTS_VENUES_WINDOW_HOURS` (72), `SPORTS_VENUES_CRYPTOCOM_FEE` (`flat`, or `weighted`),
-`PROSPECT_PAGE_KEY` (unset: the reader's page is off), `LOCK_IN_INTERNAL_KEY` (unset: the internal pages are off), `DRAFTKINGS_PAGE_KEY` (unset: DraftKings' page is off), `NOVIG_PAGE_KEY` (unset: Novig's page is off),
+`PROSPECT_PAGE_KEY` (unset: the reader's page is off), `LOCK_IN_INTERNAL_KEY` (unset: the internal pages are off), `DRAFTKINGS_PAGE_KEY` (unset: DraftKings' page is off), `NOVIG_PAGE_KEY` (unset: Novig's page is off), `NOVIG_FIRST_KEY`, `DRAFTKINGS_FIRST_KEY`, `CRYPTOCOM_FIRST_KEY` (unset: that first look is off),
 `SPORTS_STANDING_PARTNERS` (unset: the partner API is off), `SPORTS_STANDING_POLL_SEC` (3), `SPORTS_STANDING_FEED` (`off`: no price feed), `SPORTS_STANDING_FINE` (`off`: no fine record), `SPORTS_STANDING_FINE_KEEP_DAYS` (30),
 `NOVIG_PUBLIC_HOST`, `PROPHETX_PUBLIC_HOST`, `CRYPTOCOM_PUBLIC_HOST`, `POLY_US_REST_BASE`, `KALSHI_REST_BASE`.
 
