@@ -211,6 +211,9 @@ export function renderFirstCardHtml(card: FirstCard | null): string {
 <style>${CARD_STYLE}</style></head><body>${body}</body></html>`;
 }
 
+/** The full pages' sheet. Their notes list is named for its heading, "Notes and limits": here it is `notes`, so the source says no more than the page. */
+const SHARED_STYLE = `${SPORTS_PAGE_STYLE}\n${PAGE_STYLE}`.replaceAll(".limits", ".notes");
+
 const FIRST_STYLE = `.tag{display:inline-block;font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:var(--k);background:#e8f0fb;border-radius:4px;padding:2px 8px;margin:0 0 10px}
 .kpis.now .with b{color:var(--ok)}.contact{font-size:16px}`;
 
@@ -246,7 +249,7 @@ export function renderFirstLookHtml(input: FirstLookInput): string {
   const adds = v.own ? `What it adds for ${reader}` : "What it adds";
   const share = v.own ? "" : `<p class="dim">These are counts for the whole exchange. A platform's part of them is its share of the exchange's retail tickets.</p>`;
   const next = v.own
-    ? `<li><b>After that.</b> The same count on ${reader}'s own records, where a customer can be told from every other trader. Nothing changes in the product for that, and nothing is shown to a customer.</li>`
+    ? `<li><b>After that.</b> The same count on ${reader}${input.audience.short.endsWith("s") ? "'" : "'s"} own records, where a customer can be told from every other trader. Nothing changes in the product for that, and nothing is shown to a customer.</li>`
     : "<li><b>After that.</b> The same count on a platform's own customers, where they can be told from every other trader on the exchange. Nothing changes in the product for that, and nothing is shown to a customer.</li>";
 
   const body = `${head}
@@ -297,7 +300,7 @@ ${next}</ol>
 </section>
 
 <h2>Notes</h2>
-<ul class="limits">
+<ul class="notes">
 <li><b>Whose trades.</b> Every trader on the exchange, market makers among them. Nothing public says which trades are customers'.</li>
 <li><b>Retail.</b> A ticket that cost $${num(SMALL_USD)} or less. Larger ones would move the price and are left out.</li>
 <li><b>A ticket.</b> A purchase of a team to win, between 5¢ and 95¢, followed to the result as if held. One person's three purchases are three tickets.</li>
@@ -312,8 +315,7 @@ function page(input: FirstLookInput, body: string): string {
   return `<!doctype html><html lang="en"><head>${HEAD}
 <title>Lock in on ${esc(input.venue.exchange)} · a first look</title>
 <style>
-${SPORTS_PAGE_STYLE}
-${PAGE_STYLE}
+${SHARED_STYLE}
 ${FIRST_STYLE}
 </style></head><body><main>
 ${body}

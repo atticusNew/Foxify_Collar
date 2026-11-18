@@ -72,6 +72,8 @@ const words = (html: string): string =>
 const holdsBack = (html: string, what: string) => {
   const text = words(html);
   assert.equal(text.match(FIRST_LOOK_HELD), null, `${what}: ${text.match(FIRST_LOOK_HELD)?.[0]}`);
+  // nor in the page's source: its style sheet, its class names
+  assert.equal(html.match(FIRST_LOOK_HELD), null, `${what}, in the source: ${html.match(FIRST_LOOK_HELD)?.[0]}`);
   assert.equal(text.match(/\byou\b|\byour\b|guarantee|risk-free|risk free|protect/i), null, what);
   assert.ok(!html.includes("—") && !html.includes("<script") && !html.includes("<form") && !html.includes('http-equiv="refresh"'), what);
   // no way from it to another page of the service
@@ -116,6 +118,7 @@ test("a first look of Novig and of DKeX: the record's own figures with all of Lo
     assert.ok(text.includes(`The ${num(f.wonUsed)} tickets that used it and went on to win collect ${usd(f.gaveUp)} less than by riding to the end.`), name);
     assert.ok(text.includes("counted with Lock in on every retail ticket") && text.includes("Lock in is more than that one button, and the figures on this page count all of it. The rest is not described here."), name);
     assert.ok(text.includes(`For ${name} it is one more order on its own exchange`) && text.includes("Atticus takes no side of it."), name);
+    assert.ok(text.includes(`The same count on ${name === "Novig" ? "Novig's" : "DraftKings'"} own records, where a customer can be told from every other trader.`), name);
     for (const l of Object.keys(rec.report.byLeague)) assert.ok(html.includes(`<td class="lbl">${source.venue.league(l).replace("&", "&amp;")}<small>`), `${name} ${l}`);
     holdsBack(html, name);
 
