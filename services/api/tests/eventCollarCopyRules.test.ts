@@ -458,12 +458,17 @@ test("copy rules, served: every page of the shadow record service, the demo serv
   // The same render functions with the inputs the services' defaults do not reach.
   const embed = await import("../scripts/eventProtectEmbedHtml");
   const member = await import("../scripts/memberAppHtml");
+  const gate = await import("../src/eventCollar/crossVenue/accessGate");
   const rendered: Array<[label: string, html: string]> = [
     ["render renderEventEmbedHtml, venues named (eventProtectEmbedHtml.ts)", embed.renderEventEmbedHtml({ brand: "DraftKings", nameVenues: true, trackRecordUrl: "https://shadow.example", recordIsSlate: true })],
     ["render renderEventEmbedHtml, light skin, sports only, no video (eventProtectEmbedHtml.ts)", embed.renderEventEmbedHtml({ brand: "Kalshi", skin: "light", sportsOnly: true, liveVideo: null })],
     ["render memberAppHtml, not configured (memberAppHtml.ts)", member.memberAppHtml({ venueName: "STX", configured: false, recordUrl: "https://shadow.example" })],
     ["render memberAppHtml, with the venue link (memberAppHtml.ts)", member.memberAppHtml({ venueName: "STX", configured: true, recordUrl: "https://shadow.example", venueUrl: "https://venue.example" })],
     ["render memberPrivacyHtml, with a contact (memberAppHtml.ts)", member.memberPrivacyHtml({ venueName: "STX", recordUrl: "https://shadow.example", appUrl: "/app", contact: "privacy@example.com" })],
+    ["render memberPrivacyHtml, behind an access code (memberAppHtml.ts)", member.memberPrivacyHtml({ venueName: "STX", recordUrl: "https://shadow.example", appUrl: "/app", accessDays: 30 })],
+    ["render renderAccessGateHtml (crossVenue/accessGate.ts)", gate.renderAccessGateHtml({ product: "Lock in", action: "/app/access", next: "/app", contact: "michael@atticustrade.com", mark: "" })],
+    ["render renderAccessGateHtml, a code refused (crossVenue/accessGate.ts)", gate.renderAccessGateHtml({ product: "Lock in", action: "/access", next: "/", problem: "bad", contact: "michael@atticustrade.com", mark: "" })],
+    ["render renderAccessGateHtml, too many attempts (crossVenue/accessGate.ts)", gate.renderAccessGateHtml({ product: "Lock in", action: "/access", next: "/", problem: "wait", contact: "michael@atticustrade.com", mark: "" })],
   ];
   for (const [label, html] of rendered) {
     served.push(label);

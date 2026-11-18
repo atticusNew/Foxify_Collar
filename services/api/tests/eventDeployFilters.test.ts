@@ -190,7 +190,10 @@ async function importClosure(entry: string): Promise<Closure> {
  * serves its recording from scripts/assets (MEDIA_DIR), and the shadow worker imports it.
  */
 const READ_AT_RUNTIME: Readonly<Record<string, readonly string[]>> = {
-  "services/api/scripts/eventProtectXDemoService.ts": Object.keys(MEDIA_FILES).map((name) => `services/api/scripts/assets/${name}`),
+  // the recording on the demo page, and the mark on the access code's page (crossVenue/accessGate.ts)
+  "services/api/scripts/eventProtectXDemoService.ts": [...Object.keys(MEDIA_FILES).map((name) => `services/api/scripts/assets/${name}`), "services/api/scripts/assets/atticus-lockup.svg"],
+  // the mark on the hosted member page's access code page
+  "services/api/scripts/eventShadowWorker.ts": ["services/api/scripts/assets/atticus-lockup.svg"],
   // the games captured before the service ran, copied onto the disk on start-up
   "services/api/src/sportsVenues/tape.ts": readdirSync(join(REPO_ROOT, "services/api/src/sportsVenues/tapeSeed"))
     .filter((name) => name.endsWith(".tape.jsonl"))

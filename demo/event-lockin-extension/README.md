@@ -555,7 +555,11 @@ STX", the public record, **How it works** (a sheet: the three steps, the sale in
 consent given on STX's own page and revocable there, what the page never holds), **Privacy** (`/app/privacy`, or
 `/privacy` on the page's own host: what the page reads, writes, stores and never holds, in the
 same skin; the URL the STX app registration asks for; `MEMBER_APP_CONTACT` names who to write
-to), and on a phone Disconnect. Everything
+to), and on a phone Disconnect. While `MEMBER_APP_ACCESS_CODES` is set the page is open by
+invitation: a browser that has not entered a code sees one page (our mark, "Private preview", one
+field, who to write to) and nothing of the page behind it; a right code is remembered on that
+browser for 30 days (`name:code, name:code`; the name shows in the log and the operator's health
+when the code is used, the code never does). Everything
 below about the sale, Details, Compared and Leave early is the page's behaviour too; the two
 surfaces call the same routes.
 

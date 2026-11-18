@@ -959,6 +959,8 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
       assert.deepEqual([f, r.status, r.headers.get("content-type"), bytes.subarray(1, 4).toString("ascii")], [f, 200, "image/png", "PNG"]);
     }
     assert.equal((await fetch(`${base}/app/nope.png`)).status, 404);
+    // no access code is set (MEMBER_APP_ACCESS_CODES): the page is open, as above, and the code's own path does not exist
+    assert.equal((await fetch(`${base}/app/access`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "code=anything-at-all" })).status, 404);
     const ck = { cookie: setCookie.split(";")[0] };
     // THE PAGE'S OWN HOST (MEMBER_APP_HOSTNAME): the root is the page, the page's files and the API answer
     // as always, and any other path is sent to the record URL, so nothing venue-neutral is served under a venue's name

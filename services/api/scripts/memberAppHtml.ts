@@ -103,6 +103,8 @@ export interface PrivacyPageOptions {
   appUrl: string;
   /** who to write to for removal; the sentence is left out when unset */
   contact?: string;
+  /** set while the page is behind an access code: how many days that cookie is kept */
+  accessDays?: number;
 }
 
 /** THE PRIVACY PAGE: what the page reads, writes, stores and never holds, in plain words, in the same skin. Linked from the foot and named on the venue's app registration. */
@@ -158,7 +160,7 @@ ${CSS}
 <p>No one. No analytics, no advertising, nothing shared or passed on. Pricing a lock reads other venues' public order books; none of your data is sent to them.</p>
 
 <h2>Your session</h2>
-<p>A random id in an HttpOnly cookie, kept 180 days, so the page knows which connection is yours. No tracking cookies.</p>
+<p>A random id in an HttpOnly cookie, kept 180 days, so the page knows which connection is yours.${o.accessDays ? ` While the page is open by invitation, a second HttpOnly cookie, kept ${o.accessDays} days, remembers that this browser entered the access code.` : ""} No tracking cookies.</p>
 
 <h2>Your control</h2>
 <p>Disconnect on the page, or revoke the app on ${V}; either ends our access at once and deletes the token.${o.contact ? ` Write to <a href="mailto:${esc(o.contact)}">${esc(o.contact)}</a> to have lock records that name your alias removed from our server; the public record keeps its neutral entries.` : ""}</p>

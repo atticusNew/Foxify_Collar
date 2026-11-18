@@ -293,7 +293,7 @@ ${body}
 </html>`;
 }
 
-async function readFormBody(req: IncomingMessage, maxBytes = 4096): Promise<URLSearchParams> {
+export async function readFormBody(req: IncomingMessage, maxBytes = 4096): Promise<URLSearchParams> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
