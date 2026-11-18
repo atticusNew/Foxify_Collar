@@ -493,6 +493,19 @@ services:
         value: "michael@atticustrade.com"
       - key: EVENT_X_PARTNER_SHARE_PCT
         value: "50"
+      # AN ACCESS CODE ON THE DEMO (crossVenue/accessGate.ts). Not set here, and the demo is
+      # open as it always was. Add EVENT_X_ACCESS_CODES in the dashboard (it is a secret) and
+      # the demo is open by invitation: a browser that has not entered a code gets one page
+      # on every address (our mark, "Private preview", one field, EVENT_X_CONTACT_EMAIL to
+      # write to), and the JSON routes answer 401. A right code sets a cookie for 30 days and
+      # goes on to the address that was asked for, brand and all. /healthz, the operator's
+      # sign-in and the operator's own routes are not asked for a code.
+      #   EVENT_X_ACCESS_CODES=novig:Some-Long-Code-01, card:Another-Long-Code-02
+      # Each entry is name:code (or a bare code): the name is who it was given to and is what
+      # the log shows when it is used; the code is never logged. 8+ characters, no comma or
+      # colon. Take an entry out and the browsers that came in with it are signed out.
+      # While it is set, every link to the demo already sent out (a brand link, the card's
+      # QR, /onchain, a page shown inside another site's frame) lands on the code's page.
 
   # Shadow run: the cross-venue router quoted continuously, every position
   # marked against official results as events settle. The persistent disk is
@@ -855,6 +868,22 @@ services:
       #   MEMBER_APP_CONTACT=you@example.com     optional; named on the privacy page (/privacy on the page's host,
       #                                         /app/privacy anywhere) as who to write to for removal; the page
       #                                         is what the venue's app registration asks for as the privacy URL
+      #   MEMBER_APP_ACCESS_CODES=stx:Harbor-Finch-4821, board:Quiet-Meadow-7730
+      #                                         optional; an access code on the hosted page. Unset: the page is open,
+      #                                         as it always was. Set: the page is open by invitation. A browser that
+      #                                         has not entered a code gets one page at /app (and at / on the page's
+      #                                         own host): our mark, "Private preview", one field, who to write to
+      #                                         (MEMBER_APP_CONTACT, else michael@atticustrade.com). A right code sets
+      #                                         a cookie for 30 days and the page opens as it always did; without it
+      #                                         the page's session does not count on the API either. Each entry is
+      #                                         name:code (or a bare code): the name is who it was given to and is
+      #                                         what the log and the operator's /healthz show when it is used
+      #                                         (lock.member.access); the code is never logged or shown. 8+
+      #                                         characters, no comma or colon. Take an entry out and the browsers
+      #                                         that came in with it are signed out; the others are not. Not asked
+      #                                         for a code: the privacy page and the page's files, the venue's
+      #                                         callback, the extension's keys, the operator. Set it in the
+      #                                         dashboard (it is a secret), never here.
       #   MEMBER_APP_ORDER_WAIT_MS=3000          optional; how long a member's limit order rests before
       #                                         the rest is cancelled and the record written from the fills
       #   MEMBER_APP_IN_PLAY=0                   optional; on by default. On: a member may lock while the

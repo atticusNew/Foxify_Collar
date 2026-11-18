@@ -84,6 +84,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { createReadStream, existsSync, readdirSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { basename, dirname, extname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import {
   CASH_LEGS,
@@ -143,6 +144,7 @@ import { TIER_RULES } from "../src/eventCollar/crossVenue/collarSearch";
 import { parseAdminAuthFromEnv, tokenBucketLimiter } from "../src/eventCollar/crossVenue/eventFunnel";
 import { keptFileByName, keptFiles, type KeptBase, type KeptFilesList } from "../src/eventCollar/crossVenue/keptFiles";
 import { refuseBadAddress, requestUrl } from "../src/eventCollar/requestUrl";
+import { ACCESS_CONTACT_DEFAULT, ACCESS_DAYS, accessGateFromEnv, accessGranted, accessTally, answerAccessRequired, handleAccessForm, readMark, type AccessDeps } from "../src/eventCollar/crossVenue/accessGate";
 import { handleOperatorSignIn, isPagePath, OPERATOR_SIGN_IN_PATH, OPERATOR_SIGN_OUT_PATH, operatorCheck, operatorSessionConfigFromEnv, signInLocation, wantsHtml, type SignInDeps } from "../src/eventCollar/crossVenue/operatorSession";
 import {
   BookHedgeExecutor,
@@ -954,6 +956,16 @@ const executableFor = (ticker: string): Record<HedgeRoute, boolean> =>
  * early and the receipt see that alias's own ledger. POSTs from the cookie must carry the
  * x-member-app header, which a cross-site form cannot. The venue's redirect sends a cookie
  * member back to /app, not to the one-line page the extension's flow lands on.
+ *
+ * THE ACCESS CODE (crossVenue/accessGate.ts), MEMBER_APP_ACCESS_CODES: while it is set the hosted
+ * page is open by invitation. A browser that has not entered a code gets one page at /app (and at
+ * the root of the page's own host): the mark, one field, who to write to. A right code sets a
+ * 30-day cookie and the page opens as it always did. Without that cookie the page's session
+ * cookie is not issued and does not count on the routes above, so nothing of the member lane
+ * answers. The privacy page and the page's files (marks, icons, manifest) stay open, the venue's
+ * callback is unchanged (the one-time state it checks is only issued on the routes above), and
+ * the extension's keys and the operator are not asked for a code. Unset: no gate.
+ *   MEMBER_APP_ACCESS_CODES=name:code, name:code   (a bare code is allowed; 8+ characters, no comma or colon)
  */
 const MEMBER_VENUE = "stx" as const;
 const MEMBER_CALLBACK_PATH = "/api/shadow/member/callback";
@@ -974,6 +986,14 @@ const MEMBER_APP_HOSTNAME = (process.env.MEMBER_APP_HOSTNAME ?? "").trim().toLow
 const MEMBER_APP_ORIGIN = MEMBER_APP_HOSTNAME ? `https://${MEMBER_APP_HOSTNAME}` : null;
 /** who a member writes to for removal, named on the privacy page; the sentence is left out when unset */
 const MEMBER_APP_CONTACT = (process.env.MEMBER_APP_CONTACT ?? "").trim() || null;
+/** The access code on the hosted page: off unless MEMBER_APP_ACCESS_CODES is set. */
+const MEMBER_ACCESS = accessGateFromEnv(process.env.MEMBER_APP_ACCESS_CODES, "MEMBER_APP_ACCESS_CODES");
+const MEMBER_ACCESS_PATH = `${MEMBER_APP_PATH}/access`;
+const memberAccessTally = accessTally(MEMBER_ACCESS);
+const memberAccessAttempts = tokenBucketLimiter(8, 60_000);
+const memberAccessAttemptsAll = tokenBucketLimiter(120, 60_000);
+for (const note of MEMBER_ACCESS.notes) console.warn(`[member app] ${note}`);
+const ACCESS_MARK = readMark(join(dirname(fileURLToPath(import.meta.url)), "assets", "atticus-lockup.svg"));
 /** where each member's connect began (the page's own host, or "" for the record URL), so the venue's callback sends them back to the same origin, where their cookie is */
 const memberConnectOrigin = new Map<string, string>();
 const isMemberAppHost = (req: IncomingMessage): boolean => {
@@ -981,6 +1001,24 @@ const isMemberAppHost = (req: IncomingMessage): boolean => {
   const fwd = req.headers["x-forwarded-host"];
   const host = (Array.isArray(fwd) ? fwd[0] : fwd)?.split(",")[0].trim() || req.headers.host || "";
   return host.split(":")[0].toLowerCase() === MEMBER_APP_HOSTNAME;
+};
+const memberAccessDeps = (req: IncomingMessage): AccessDeps => {
+  const ownHost = isMemberAppHost(req);
+  return {
+    gate: MEMBER_ACCESS,
+    product: "Lock in",
+    action: MEMBER_ACCESS_PATH,
+    fallback: ownHost ? "/" : MEMBER_APP_PATH,
+    allowedNext: (pathname) => pathname === MEMBER_APP_PATH || pathname === `${MEMBER_APP_PATH}/` || (ownHost && pathname === "/"),
+    contact: MEMBER_APP_CONTACT ?? ACCESS_CONTACT_DEFAULT,
+    mark: ACCESS_MARK,
+    // per caller, and across all callers: the caller's address is read from a header a caller can write
+    allowAttempt: (who, nowMs) => memberAccessAttempts.allow(who, nowMs) && memberAccessAttemptsAll.allow("all", nowMs),
+    onResult: (r, nowMs) => {
+      memberAccessTally.record(r, nowMs);
+      console.log(r.ok ? `[member app] access code "${r.name}" accepted` : `[member app] access code refused (${r.why === "wait" ? "too many attempts" : "no match"})`);
+    },
+  };
 };
 /** the page's files under /app/: the marks, the icons, the manifest (so the page can live on a home screen) */
 const MEMBER_APP_FILES: Record<string, { type: string; body: Buffer }> = {
@@ -5017,6 +5055,8 @@ function healthBody(): Record<string, unknown> {
       member: {
         configured: Boolean(memberSessions),
         venue: MEMBER_VENUE,
+        // the hosted page's access code (accessGate.ts): on or off, the codes by name, how often each was entered since start; never a code
+        access: memberAccessTally.summary(),
         ...(memberSessions
           ? {
               host: memberSessions.cfg.host,
@@ -5206,6 +5246,7 @@ function answer(req: IncomingMessage, res: ServerResponse, url: URL): void {
 }
 
 function route(req: IncomingMessage, res: ServerResponse, url: URL): void {
+  const askedPath = url.pathname;
   const opCheck = operatorCheck({ auth: adminAuth, cfg: OP_SESSION, headers: req.headers, method: req.method ?? "GET", url, operatorOnlyPath: isOperatorOnlyPath(url.pathname), nowMs: Date.now() });
   const operator = opCheck.operator;
   try {
@@ -5272,7 +5313,19 @@ function route(req: IncomingMessage, res: ServerResponse, url: URL): void {
       return;
     }
     if (url.pathname === `${MEMBER_APP_PATH}/privacy`) {
-      sendHtml(res, 200, memberPrivacyHtml({ venueName: VENUE_NAMES[MEMBER_VENUE], recordUrl: RECORD_URL, appUrl: isMemberAppHost(req) ? "/" : MEMBER_APP_PATH, ...(MEMBER_APP_CONTACT ? { contact: MEMBER_APP_CONTACT } : {}) }));
+      sendHtml(res, 200, memberPrivacyHtml({ venueName: VENUE_NAMES[MEMBER_VENUE], recordUrl: RECORD_URL, appUrl: isMemberAppHost(req) ? "/" : MEMBER_APP_PATH, ...(MEMBER_APP_CONTACT ? { contact: MEMBER_APP_CONTACT } : {}), ...(MEMBER_ACCESS.on ? { accessDays: ACCESS_DAYS } : {}) }));
+      return;
+    }
+    if (url.pathname === MEMBER_ACCESS_PATH) {
+      // the access code's form (accessGate.ts); with no code set the path does not exist
+      if (!MEMBER_ACCESS.on) {
+        sendJson(res, 404, { ok: false, error: "not found" });
+        return;
+      }
+      void handleAccessForm(req, res, memberAccessDeps(req)).catch((err: unknown) => {
+        if (!res.headersSent) sendJson(res, 500, { ok: false, error: String(err instanceof Error ? err.message : err) });
+        else res.end();
+      });
       return;
     }
     if (url.pathname.startsWith(`${MEMBER_APP_PATH}/`) && url.pathname !== `${MEMBER_APP_PATH}/`) {
@@ -5288,7 +5341,14 @@ function route(req: IncomingMessage, res: ServerResponse, url: URL): void {
     }
     if (url.pathname === MEMBER_APP_PATH || url.pathname === `${MEMBER_APP_PATH}/`) {
       // THE HOSTED MEMBER PAGE: the session cookie is set here, once, and the page does the rest
-      // against the routes below with it. No key is ever on the page.
+      // against the routes below with it. No key is ever on the page. While an access code is set,
+      // a browser that has not entered one gets the code's page here and no session cookie.
+      if (MEMBER_ACCESS.on && !accessGranted(MEMBER_ACCESS, req.headers, Date.now())) {
+        const shown = new URL(url.toString());
+        if (askedPath === "/") shown.pathname = "/";
+        answerAccessRequired(req, res, shown, memberAccessDeps(req), true);
+        return;
+      }
       const headers: Record<string, string> = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex, nofollow" };
       if (memberSessions && !memberCookieValue(req)) headers["set-cookie"] = memberCookieHeader(randomBytes(32).toString("base64url"));
       res.writeHead(200, headers);
@@ -5304,6 +5364,11 @@ function route(req: IncomingMessage, res: ServerResponse, url: URL): void {
         // the hosted page's member: the cookie names them, and a POST must carry the page's own header
         const cookieHolder = memberCookieHolder(req);
         if (cookieHolder && (req.method === "GET" || req.headers["x-member-app"] === "1")) {
+          // the page's session counts only on a browser that has come through the access code
+          if (MEMBER_ACCESS.on && !accessGranted(MEMBER_ACCESS, req.headers, Date.now())) {
+            answerAccessRequired(req, res, url, memberAccessDeps(req), false);
+            return;
+          }
           void handleLockRoutes(req, res, url, cookieHolder, false, true).catch((err: unknown) => sendJson(res, 500, { ok: false, error: String(err instanceof Error ? err.message : err) }));
           return;
         }

@@ -77,6 +77,12 @@
  *      EVENT_X_IN_PLAY (on by default; 0 turns it off. A game that has started stays on the board
  *      and can be quoted and locked in from the books as they stand, for EVENT_X_IN_PLAY_HOURS
  *      after the start, default 4. One rule for the board and the lock path: crossVenue/lockWindow.ts.)
+ *      EVENT_X_ACCESS_CODES (unset: the demo is open, as it always was. Set: the demo is open by
+ *      invitation. A browser that has not entered a code gets one page on every address: the mark,
+ *      one field, who to write to; a right code sets a 30-day cookie and goes on to the address
+ *      asked for. /healthz, the operator's sign-in and the operator's own routes are not asked.
+ *      `name:code, name:code`; a bare code is allowed; 8+ characters, no comma or colon.
+ *      crossVenue/accessGate.ts.)
  */
 
 import { timingSafeEqual } from "node:crypto";
@@ -85,6 +91,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { refuseBadAddress, requestUrl } from "../src/eventCollar/requestUrl";
+import { accessGateFromEnv, accessGranted, answerAccessRequired, handleAccessForm, readMark, type AccessDeps } from "../src/eventCollar/crossVenue/accessGate";
 import { handleOperatorSignIn, isPagePath, OPERATOR_SIGN_IN_PATH, OPERATOR_SIGN_OUT_PATH, operatorCheck, operatorSessionConfigFromEnv, signInLocation, wantsHtml, type OperatorCheck, type SignInDeps } from "../src/eventCollar/crossVenue/operatorSession";
 import {
   coerceEventFunnel,
@@ -476,6 +483,24 @@ const SIGN_IN_DEPS: SignInDeps = {
   // per caller, and across all callers: the caller's address is read from a header a caller can write
   allowAttempt: (who, nowMs) => signInAttempts.allow(who, nowMs) && signInAttemptsAll.allow("all", nowMs),
   operatorOnlyPath: isOperatorOnlyPath,
+};
+/** The access code (crossVenue/accessGate.ts): off unless EVENT_X_ACCESS_CODES is set. */
+const ACCESS = accessGateFromEnv(process.env.EVENT_X_ACCESS_CODES, "EVENT_X_ACCESS_CODES");
+const ACCESS_PATH = "/access";
+const accessAttempts = tokenBucketLimiter(8, 60_000);
+const accessAttemptsAll = tokenBucketLimiter(120, 60_000);
+const ACCESS_DEPS: AccessDeps = {
+  gate: ACCESS,
+  product: "Lock in",
+  action: ACCESS_PATH,
+  fallback: "/",
+  allowedNext: (pathname) => isPagePath(pathname) && pathname !== ACCESS_PATH && pathname !== OPERATOR_SIGN_IN_PATH && pathname !== OPERATOR_SIGN_OUT_PATH,
+  contact: CONTACT_EMAIL,
+  mark: readMark(join(dirname(fileURLToPath(import.meta.url)), "assets", "atticus-lockup.svg")),
+  // per caller, and across all callers: the caller's address is read from a header a caller can write
+  allowAttempt: (who, nowMs) => accessAttempts.allow(who, nowMs) && accessAttemptsAll.allow("all", nowMs),
+  // eslint-disable-next-line no-console
+  onResult: (r) => console.log(r.ok ? `[event-protect-x] access code "${r.name}" accepted` : `[event-protect-x] access code refused (${r.why === "wait" ? "too many attempts" : "no match"})`),
 };
 const metricsLimiter = tokenBucketLimiter(Number(process.env.EVENT_X_RATE_METRICS_PER_MIN || 30), 60_000);
 /** early-close quotes hit the venues' books live on every call; one bucket per visitor keeps that honest */
@@ -2170,8 +2195,20 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
       // brandRecordLinks says where a branded shell's record link goes: "slate" when
       // EVENT_SHADOW_SLATE_KEY is set (the same value as the shadow service), else the
       // full public record. A boolean about configuration, never the value.
-      sendJson(res, h.ready ? 200 : 503, { ok: h.ready, warm: h.warm, service: "event-protect-cross-venue-demo", inPlay: IN_PLAY, brandRecordLinks: SLATE_KEY?.trim() ? "slate" : "full record" });
+      sendJson(res, h.ready ? 200 : 503, { ok: h.ready, warm: h.warm, service: "event-protect-cross-venue-demo", inPlay: IN_PLAY, brandRecordLinks: SLATE_KEY?.trim() ? "slate" : "full record", accessCode: ACCESS.on ? "required" : "off" });
       return;
+    }
+    // THE ACCESS CODE (accessGate.ts): while one is set, every address below is open by invitation.
+    // The operator's own routes keep their own answer, and the operator is not asked for a code.
+    if (ACCESS.on) {
+      if (url.pathname === ACCESS_PATH) {
+        await handleAccessForm(req, res, ACCESS_DEPS);
+        return;
+      }
+      if (!isOperatorOnlyPath(url.pathname) && !operatorOf(req, url).operator && !accessGranted(ACCESS, req.headers, Date.now())) {
+        answerAccessRequired(req, res, url, ACCESS_DEPS, isPagePath(url.pathname));
+        return;
+      }
     }
     if (await ONCHAIN_DEMO.handle(req, res, url.pathname)) return;
     if (serveMedia(req, res, url.pathname, MEDIA_DIR)) return;
@@ -2412,6 +2449,8 @@ if (process.env.NODE_ENV !== "test" && process.env.EVENT_X_EMBED !== "1") {
   server.listen(PORT, () => {
     // eslint-disable-next-line no-console
     console.log(`[event-protect-x] listening on :${PORT} (Lock in router: games + crypto)`);
+    // eslint-disable-next-line no-console
+    for (const note of ACCESS.notes) console.warn(`[event-protect-x] ${note}`);
     // prewarm so the first visitor is not the one paying for venue round-trips;
     // a failed prewarm must never crash the process (retried on first request)
     getCachedScan().catch(() => {});
