@@ -17,6 +17,7 @@
  */
 
 import { SMALL_USD, contracts, esc, league, num, pct, usd } from "./replayHtml";
+import { atticusMarkSvg } from "../btcCurve/atticusMark";
 import { PAGE_STYLE } from "./prospectHtml";
 import { SPORTS_PAGE_STYLE } from "./reportHtml";
 import { DKEX_FEE_WORDS, dkexLeague, type DkexRecord } from "./dkexRecord";
@@ -187,11 +188,11 @@ const HEAD = `<meta charset="utf-8"><meta name="viewport" content="width=device-
 export const FIRST_CARD_SIZE = { width: 1200, height: 630 };
 
 const CARD_STYLE = `*{box-sizing:border-box}html,body{margin:0;background:#0b0f17}
-.card{width:${FIRST_CARD_SIZE.width}px;height:${FIRST_CARD_SIZE.height}px;padding:54px 64px 44px;display:flex;flex-direction:column;justify-content:space-between;background:#0b0f17;color:#fff;font:20px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif}
+.card{width:${FIRST_CARD_SIZE.width}px;height:${FIRST_CARD_SIZE.height}px;padding:54px 64px 34px;display:flex;flex-direction:column;justify-content:space-between;background:#0b0f17;color:#fff;font:20px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif}
 .top b{display:block;font-size:34px;letter-spacing:-.01em}.top span{display:block;color:#9aa4b2;font-size:21px;margin-top:6px}
 .nums{display:grid;grid-template-columns:repeat(3,1fr);gap:36px}.nums b{display:block;font-size:112px;line-height:1;letter-spacing:-.03em;font-variant-numeric:tabular-nums}.nums span{display:block;font-size:24px;line-height:1.3;color:#d5dbe3;margin-top:14px}
 .nums .with b{color:#d9ab01}.nums .with span{color:#fff}
-.foot{display:flex;justify-content:space-between;gap:24px;color:#9aa4b2;font-size:18px;border-top:1px solid #263041;padding-top:16px}.foot b{color:#fff;font-weight:600;white-space:nowrap}`;
+.foot{display:flex;justify-content:space-between;align-items:center;gap:24px;color:#9aa4b2;font-size:17px;border-top:1px solid #263041;padding-top:14px}.foot .mark{flex:none;display:block;height:46px;width:auto;margin-right:-11px}`;
 
 /** The card: three numbers, sized as an image. A screenshot of it at its own size is the picture to send. */
 export function renderFirstCardHtml(card: FirstCard | null): string {
@@ -203,7 +204,7 @@ export function renderFirstCardHtml(card: FirstCard | null): string {
 <div><b>${esc(card.ahead)}</b><span>of those were ahead at some point in the game</span></div>
 <div class="with"><b>${esc(card.withLock)}</b><span>finish at $0 with Lock in on the same tickets</span></div>
 </div>
-<div class="foot"><span>Worked out from ${esc(card.source)}, each ticket followed to the result. Nothing is simulated.</span><b>Atticus</b></div>
+<div class="foot"><span>Worked out from ${esc(card.source)}, each ticket followed to the result. Nothing is simulated.</span>${atticusMarkSvg()}</div>
 </div>`
     : `<div class="card"><div class="top"><b>Lock in</b><span>The record of these games is not on this service yet.</span></div></div>`;
   return `<!doctype html><html lang="en"><head>${HEAD}
