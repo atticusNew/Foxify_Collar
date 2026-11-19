@@ -317,7 +317,7 @@ play that returns the stake from 80% or less.
 ### Pages with a key of their own
 
 `audiences.ts` lists the pages that have their own address and their own key, read from the
-environment. Seven entries:
+environment. Nine entries:
 
 | Address | Key | For | What it serves |
 | --- | --- | --- | --- |
@@ -328,6 +328,8 @@ environment. Seven entries:
 | `/first/novig` | `NOVIG_FIRST_KEY` | Novig, before a meeting | a first look: a short page, and a card at `/first/novig/card` ("First looks" below) |
 | `/first/draftkings` | `DRAFTKINGS_FIRST_KEY` | DraftKings, before a meeting | the same, of DKeX |
 | `/first/cryptocom` | `CRYPTOCOM_FIRST_KEY` | no one reader: Crypto.com's exchange, or a platform that sends its orders to it | the same, of the tape kept on the service |
+| `/robinhood` | `ROBINHOOD_PAGE_KEY` | Robinhood | one page: the same replay on the public daily files of Rothera, the exchange Robinhood owns with Susquehanna, held back the same way ("Rothera, from its public daily files" below) |
+| `/first/robinhood` | `ROBINHOOD_FIRST_KEY` | Robinhood, before a meeting | the same first look, of Rothera |
 
 **The meeting brief** (`/lockin/brief`, `brief.ts` and `briefHtml.ts`) is the founder's own
 preparation page and is never sent. `brief.ts` takes the retail tallies of the replay (tickets
@@ -703,8 +705,8 @@ know which tickets are one customer's.
 ## First looks
 
 `firstLookHtml.ts`. A first look is what is sent to a reader who has not been met: a short page
-and a card. There is one for each exchange with a replay: Novig and DKeX from the records
-shipped with the code, Crypto.com's exchange from the tape kept on the service.
+and a card. There is one for each exchange with a replay: Novig, DKeX and Rothera from the
+records shipped with the code, Crypto.com's exchange from the tape kept on the service.
 
 | Address | What it is |
 | --- | --- |
@@ -815,6 +817,86 @@ than the trade it is priced at would need more at that price than the files show
 in Novig's words. The calculator's last box starts at 1¢ a contract. It says nothing about
 whether Novig's app has a cash-out of its own. It holds back the same things as the Prospect
 page, and the word "taker" is not on it.
+
+## Rothera, from its public daily files
+
+`/robinhood?k=<ROBINHOOD_PAGE_KEY>`: the page made for Robinhood. The DraftKings page's twin,
+on the trades of Rothera, the exchange Robinhood owns with Susquehanna and sends its customers'
+sports orders to. Four leagues, MLB, the NFL, the NBA and the NHL, and contracts on a team to
+win a game only.
+
+**Two sources, neither with a key.**
+
+| What | Where |
+| --- | --- |
+| Every trade: time, contract, price, size | `publicfiles.rotheramarkets.com/exchange/outbound/trade_data/trades_eod_<day>.csv` (packed as `.csv.gz` from late August) |
+| Every listed contract each day: volume, the settlement price, the contracts delivered | `publicfiles.rotheramarkets.com/clearing/outbound/mkt_eod_<day>.csv` |
+| Each game's start, its clubs' names and its result | ESPN's public scoreboard, one league and one day at a time |
+
+A contract is `{LEAGUE}GAME-{yy}{MON}{d}{AWAY}{HOME}-{CLUB}`, with a 1 or 2 after the clubs for
+the games of a doubleheader. A contract has settled on the day its row shows contracts
+delivered: at $1 it won, at $0 it lost, at 50¢ the game was a tie or void.
+
+**What the files do not say, and what is done about each** (`rothera.ts`, its header).
+
+- **Which way a trade went.** Read from the price with `sideOfPrints`, the reading made for
+  DKeX. Rothera's book is wider than DKeX's: of the trades whose price and the other contract's
+  last price add to more than $1, 95.6% add to no more than $1.03 (the record keeps the count
+  in `pairs`). So a trade read as a sale is counted three cents under its price
+  (`ROTHERA_SALE_UNDER`), where DKeX's is counted one cent under. If the reading is wrong and
+  the trade was a buy, the price counted is still at or under the bid of a book up to three
+  cents wide.
+- **How far that reading is off.** `ROTHERA_READING`, measured on the 31 tapes in `tapeSeed`,
+  which do publish the side, read the way Rothera is read: tickets counted 11% under the true
+  count, the share that could take the whole stake back 3 points under, the cash the lock
+  returns to losing tickets 8 points under, the share of losing tickets that had been ahead 2
+  points under, the cash a loss limit at half returns 3 points over. The page gives these
+  figures in its notes, and `tests/sportsRothera.test.ts` measures them again on every run.
+- **The start, the names, who was at home.** The symbol gives the Eastern day and the two
+  clubs' codes, away first. The schedule is matched on the league, the day and the two codes
+  (`scheduleMatch`; the codes that differ are in `SCHEDULE_CODE`). The day either side is tried
+  for the NFL only, for a game played abroad. Two games of the same pair in a day with no
+  number on the symbol is no match. The start used is the scheduled one.
+- **A check on the result.** A game is counted only when the schedule has it as final with the
+  same winner the exchange paid on. Through 18 November 2026 three games are left out for
+  this and five for having no one game on the schedule.
+- **The fee.** `ROTHERA_FEE` is a flat 2¢ a contract, on the purchase and again on the lock:
+  Robinhood's commission is no more than 1¢ a contract and it gives the exchange's fee as up to
+  1¢. Rothera's filed schedule charges nothing, so most tickets are counted as costing more
+  than they did.
+- **The book.** None is published, so a lock is priced only at a trade read as a sale.
+- **Who traded.** Every member. Nothing says which trades are Robinhood's customers'.
+
+College football is listed on the exchange and left out: its club codes are the exchange's own
+and could not be matched to a schedule with certainty.
+
+**The record.** `scripts/sportsRotheraBuild.ts` reads the index of each folder, downloads the
+day files it does not have (streamed; the game rows are cached), asks the schedule about every
+settled game not yet in `src/sportsVenues/rotheraSeed/games.jsonl`, replays every game and
+writes `src/sportsVenues/rotheraSeed/record.json`. **The service only reads that record.** It
+calls neither the exchange nor the schedule.
+
+```
+npx tsx services/api/scripts/sportsRotheraBuild.ts             # new days and new games
+npx tsx services/api/scripts/sportsRotheraBuild.ts --offline   # from the cache and the games file
+```
+
+Then commit `rotheraSeed/record.json` and `rotheraSeed/games.jsonl`. No key is needed, so a
+daily workflow like DraftKings' (`.github/workflows/draftkings-update.yml`) could do this; none
+is set up yet. A rebuild that reads fewer days or counts fewer games than the record in place
+is refused (`rotheraStepsBack`).
+
+**Limits, beyond those of the tape replay.** Game winners in these four leagues are 65% of the
+contracts traded on the exchange in the days read; the rest (college football, spreads, totals,
+season winners and other markets) is not covered. A game that started late is read as in play
+from its scheduled start. A ticket larger than the trade it is priced at would need more at
+that price than the files show.
+
+**The page** (`robinhoodHtml.ts`) has the DraftKings page's eight sections and uses its helpers
+(`draftkingsHtml.ts`), in Robinhood's words. A told ticket's lock is given as the trade's price
+and the price counted three cents under it. The calculator's last box starts at 1¢ a contract,
+the most Robinhood's commission comes to. It names no other exchange and no other reader, and
+holds back the same things as the Prospect page.
 
 ## Combos on Crypto.com's exchange, kept and replayed
 
@@ -968,14 +1050,14 @@ keeps the BTC curve's files; `docs/btc-curve-report.md` has the detail.
 Endpoints: `/` (page, auto-refresh at the interval), `/api/report` (the page's data), `/api/latest`
 (the raw snapshot), `/replay` and `/api/replay`, `/lock` and `/api/lock` (`game=<key>|away` or
 `|home`, `n=` contracts, `paid=` cents), `/healthz` (no token). With `SPORTS_VENUES_TOKEN` set, the page and JSON need
-`?k=<token>`. `/prospect` needs `?k=<PROSPECT_PAGE_KEY>`; `/draftkings` needs `?k=<DRAFTKINGS_PAGE_KEY>`; `/novig` needs `?k=<NOVIG_PAGE_KEY>`; `/first/novig`, `/first/draftkings` and `/first/cryptocom` (and `/card` under each) need their own `?k=<NOVIG_FIRST_KEY>`, `<DRAFTKINGS_FIRST_KEY>`, `<CRYPTOCOM_FIRST_KEY>`; `/lockin`, `/lockin/lock` and `/lockin/api` need `?k=<LOCK_IN_INTERNAL_KEY>`
+`?k=<token>`. `/prospect` needs `?k=<PROSPECT_PAGE_KEY>`; `/draftkings` needs `?k=<DRAFTKINGS_PAGE_KEY>`; `/novig` needs `?k=<NOVIG_PAGE_KEY>`; `/robinhood` needs `?k=<ROBINHOOD_PAGE_KEY>`; `/first/novig`, `/first/draftkings`, `/first/cryptocom` and `/first/robinhood` (and `/card` under each) need their own `?k=<NOVIG_FIRST_KEY>`, `<DRAFTKINGS_FIRST_KEY>`, `<CRYPTOCOM_FIRST_KEY>`, `<ROBINHOOD_FIRST_KEY>`; `/lockin`, `/lockin/lock` and `/lockin/api` need `?k=<LOCK_IN_INTERNAL_KEY>`
 (`game=past:<event>|away` or `|home` with `at=<ms>` for a finished game); `/lockin/engine` the same key. `/standing/v1/...` needs a partner's key in a header (see "The standing engine").
 
 Env: `SPORTS_VENUES_PORT` (8870), `SPORTS_VENUES_DATA_DIR`, `SPORTS_VENUES_INTERVAL_SEC` (60),
 `SPORTS_VENUES_TOKEN`, `SPORTS_VENUES_RETAIN_DAYS` (unset: keep every day),
 `SPORTS_VENUES_DISK_BUDGET_MB` (unset: no budget), `SPORTS_VENUES_HORIZON_DAYS` (3),
 `SPORTS_VENUES_WINDOW_HOURS` (72), `SPORTS_VENUES_CRYPTOCOM_FEE` (`flat`, or `weighted`),
-`PROSPECT_PAGE_KEY` (unset: the reader's page is off), `LOCK_IN_INTERNAL_KEY` (unset: the internal pages are off), `DRAFTKINGS_PAGE_KEY` (unset: DraftKings' page is off), `NOVIG_PAGE_KEY` (unset: Novig's page is off), `NOVIG_FIRST_KEY`, `DRAFTKINGS_FIRST_KEY`, `CRYPTOCOM_FIRST_KEY` (unset: that first look is off),
+`PROSPECT_PAGE_KEY` (unset: the reader's page is off), `LOCK_IN_INTERNAL_KEY` (unset: the internal pages are off), `DRAFTKINGS_PAGE_KEY` (unset: DraftKings' page is off), `NOVIG_PAGE_KEY` (unset: Novig's page is off), `ROBINHOOD_PAGE_KEY` (unset: Robinhood's page is off), `NOVIG_FIRST_KEY`, `DRAFTKINGS_FIRST_KEY`, `CRYPTOCOM_FIRST_KEY`, `ROBINHOOD_FIRST_KEY` (unset: that first look is off),
 `SPORTS_STANDING_PARTNERS` (unset: the partner API is off), `SPORTS_STANDING_POLL_SEC` (3), `SPORTS_STANDING_FEED` (`off`: no price feed), `SPORTS_STANDING_FINE` (`off`: no fine record), `SPORTS_STANDING_FINE_KEEP_DAYS` (30),
 `NOVIG_PUBLIC_HOST`, `PROPHETX_PUBLIC_HOST`, `CRYPTOCOM_PUBLIC_HOST`, `POLY_US_REST_BASE`, `KALSHI_REST_BASE`.
 

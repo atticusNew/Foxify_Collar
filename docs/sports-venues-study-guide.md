@@ -174,8 +174,9 @@ Not under the sports page's key. Three addresses, each with its own key:
   figures are worked out when the page is opened, from the same replay as Prospect's page.
 - `/draftkings` under `DRAFTKINGS_PAGE_KEY`: the page made for DraftKings. Section 11.
 - `/novig` under `NOVIG_PAGE_KEY`: the page made for Novig. Section 13.
-- `/first/novig`, `/first/draftkings`, `/first/cryptocom`, each under its own key: the first
-  looks, the short page and the card to send before a meeting. Section 14.
+- `/robinhood` under `ROBINHOOD_PAGE_KEY`: the page made for Robinhood. Section 15.
+- `/first/novig`, `/first/draftkings`, `/first/cryptocom`, `/first/robinhood`, each under its
+  own key: the first looks, the short page and the card to send before a meeting. Section 14.
 
 Mechanics are in `docs/sports-venues-report.md` under "Lock in on the trade tape" and "Pages
 with a key of their own".
@@ -622,13 +623,14 @@ the builder with the key and commits the two files. There is no button yet.
 
 ## 14. First looks: what to send before a meeting
 
-Three short pages and three cards, one for each exchange we have a replay of.
+Four short pages and four cards, one for each exchange we have a replay of.
 
 | Send | Address | Key |
 | --- | --- | --- |
 | Novig | `/first/novig` | `NOVIG_FIRST_KEY` |
 | DraftKings | `/first/draftkings` | `DRAFTKINGS_FIRST_KEY` |
 | Crypto.com's exchange, or a platform on it | `/first/cryptocom` | `CRYPTOCOM_FIRST_KEY` |
+| Robinhood | `/first/robinhood` | `ROBINHOOD_FIRST_KEY` |
 
 Add `/card` to any of them for the card: one image with three numbers. Open it, take a
 screenshot, and put it in the message.
@@ -644,7 +646,7 @@ rest is for the call.
 **Which link for which moment.**
 
 - First message to someone not yet met: the card in the message, the first look as the link.
-- On the call, or after it: the full page (`/novig`, `/draftkings`, `/prospect`), on our screen.
+- On the call, or after it: the full page (`/novig`, `/draftkings`, `/robinhood`, `/prospect`), on our screen.
 - Never send the full page's link cold. It names what we are holding.
 
 **The keys.** A first look's key opens that first look and its card, and nothing else. Changing
@@ -657,3 +659,64 @@ and different from every other key on the service, or its page stays off.
   would use it. The page says so.
 - Crypto.com's figures are from a shorter record than the other two, and they move as games
   are added.
+
+## 15. The page made for Robinhood
+
+`/robinhood?k=<ROBINHOOD_PAGE_KEY>`. The same idea as the DraftKings and Novig pages, on
+Rothera, the exchange Robinhood owns with Susquehanna and sends its customers' sports orders
+to. Mechanics are in `docs/sports-venues-report.md` under "Rothera, from its public daily
+files".
+
+**What it is built on.** Every trade on a team to win a game in MLB, the NFL, the NBA and the
+NHL in the files Rothera publishes each day, 28 July to 18 November 2026: 1,505 finished
+games, 5.08 million retail tickets, $245 million paid. No key and no account was used. Each
+game's start, its clubs' names and its result come from ESPN's public schedule.
+
+**The numbers to know (through 18 November 2026).**
+
+- 55% of retail tickets finished at $0.
+- 50% of those were ahead at some point in the game.
+- 51% of all retail tickets could have taken their whole stake back in play.
+- 853,042 of those then lost. They paid $35.8 million and got $0. With the lock, $35.8 million back.
+- If 10 in 100 lock: 259,447 more orders and 21.7 million more contracts on Rothera.
+
+**The next version (section 6 of the page).**
+
+- 69% of retail tickets fell to half of what was paid at some point in play. 76% of those
+  finished at $0. A loss limit there leaves them 45¢ on each dollar paid.
+- Retail tickets that finish at $0: 55% today, 38% with stake back, 2% with stake back and the
+  loss limit together.
+- The cost: 826,504 tickets the limit closed went on to win.
+- The chance to take the stake back closed again within five minutes 55% of the time.
+- 13% of retail tickets were bought where stake back can never happen.
+
+**How Rothera differs, in one line each.**
+
+- The files give a trade's time, price and size. Not which way it went, and not who made it.
+- So we read the side from the price, and count every lock three cents under a price that
+  traded. On DraftKings' files it is one cent, because that book is a cent wide. Rothera's is
+  up to three.
+- We checked that reading on 31 games where the truth is published. It counts 11% fewer
+  tickets than there were and puts the stake-back share 3 points too low. The page says so.
+  The figures err against us, except the loss limit's cash, which reads 3 points high.
+- The fee is counted at 2¢ a contract each way, the most a Robinhood customer pays. Most paid
+  less.
+- College football is on the exchange and not on the page. Its team codes could not be matched
+  to a schedule with certainty.
+
+**What to say if asked.**
+
+- "How do you know these are our customers?" We do not, and the page says so. The files hold
+  every member's trades, market makers' among them. Their records answer it, which is the ask
+  in section 8.
+- "How do you know a trade was a buy?" We read it from the price, and the notes say how far
+  that is off. Their records say it outright.
+- "Where did you get this?" From the files Rothera publishes for anyone, and ESPN's schedule.
+  Nothing from an account, nothing from an API of theirs.
+- "Robinhood already lets a customer close a position." Yes. Selling the whole ticket ends it.
+  Lock in takes the stake back and keeps part riding, and can be set once in advance.
+- The same hold-back as Prospect's page applies: results, not how a lock is made.
+
+**Keeping it current.** The record is as of 18 November. To bring it up to date an agent runs
+the builder and commits the two files. It needs no key. There is no daily button for it yet;
+one can be added the way DraftKings' was.

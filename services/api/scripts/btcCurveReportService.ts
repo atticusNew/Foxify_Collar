@@ -55,10 +55,14 @@
  *                               its public daily trade files. Same rules; it may equal no
  *                               other key here. It is not Novig's API key: the service calls
  *                               Novig with no key at all.)
- *       NOVIG_FIRST_KEY, DRAFTKINGS_FIRST_KEY, CRYPTOCOM_FIRST_KEY
+ *       ROBINHOOD_PAGE_KEY      (optional; the key of the page made for Robinhood at /robinhood,
+ *                               from the public daily files of Rothera, the exchange it owns.
+ *                               Same rules; it may equal no other key here.)
+ *       NOVIG_FIRST_KEY, DRAFTKINGS_FIRST_KEY, CRYPTOCOM_FIRST_KEY, ROBINHOOD_FIRST_KEY
  *                               (optional; the keys of the first looks at /first/novig,
- *                               /first/draftkings and /first/cryptocom, each with its card at
- *                               .../card. Same rules; each may equal no other key here.)
+ *                               /first/draftkings, /first/cryptocom and /first/robinhood, each
+ *                               with its card at .../card. Same rules; each may equal no other
+ *                               key here.)
  *       POLY_US_EXTRA_EVENT_SLUGS  comma-separated Polymarket US event slugs to add
  *       POLY_US_REST_BASE / KALSHI_REST_BASE / DERIBIT_REST_BASE / OKX_REST_BASE (relays)
  *

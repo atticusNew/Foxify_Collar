@@ -36,9 +36,11 @@
  *       LOCK_IN_INTERNAL_KEY        (optional; the company's own Lock in pages at /lockin)
  *       DRAFTKINGS_PAGE_KEY         (optional; the page made for DraftKings at /draftkings)
  *       NOVIG_PAGE_KEY              (optional; the page made for Novig at /novig)
- *       NOVIG_FIRST_KEY, DRAFTKINGS_FIRST_KEY, CRYPTOCOM_FIRST_KEY
+ *       ROBINHOOD_PAGE_KEY          (optional; the page made for Robinhood at /robinhood)
+ *       NOVIG_FIRST_KEY, DRAFTKINGS_FIRST_KEY, CRYPTOCOM_FIRST_KEY, ROBINHOOD_FIRST_KEY
  *                                   (optional; the first looks at /first/novig,
- *                                   /first/draftkings and /first/cryptocom, and their cards)
+ *                                   /first/draftkings, /first/cryptocom and
+ *                                   /first/robinhood, and their cards)
  *       NOVIG_PUBLIC_HOST           (default https://api.novig.com)
  *       POLY_US_REST_BASE / KALSHI_REST_BASE (relays)
  */
