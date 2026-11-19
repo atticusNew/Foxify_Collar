@@ -120,7 +120,10 @@
 #                                   DraftKings' exchange, from its public daily
 #                                   files, is a page for that reader at
 #                                   /draftkings, under DRAFTKINGS_PAGE_KEY, and
-#                                   on Novig's at /novig, under NOVIG_PAGE_KEY.
+#                                   on Novig's at /novig, under NOVIG_PAGE_KEY,
+#                                   and on Rothera's (the exchange Robinhood
+#                                   owns) at /robinhood, under
+#                                   ROBINHOOD_PAGE_KEY.
 #                                   A first look of each (a short page and a
 #                                   card, naming none of what those pages hold
 #                                   back) is under /first, each with a key of
@@ -334,8 +337,15 @@ services:
       # key we make up for the page's address. Novig's API key is never set on this service.
       # - key: NOVIG_PAGE_KEY
       #   sync: false
+      # The page made for Robinhood at /robinhood (Lock in replayed on the trades in the public
+      # daily files of Rothera, the exchange Robinhood owns: results only, one address). It reads
+      # a record that ships with the code and calls no host. Same rules as the keys above, and
+      # it may equal none of them.
+      # - key: ROBINHOOD_PAGE_KEY
+      #   sync: false
       # The first looks: the short page and the card to send to a reader not yet met, at
-      # /first/novig, /first/draftkings and /first/cryptocom (the card at .../card). They give
+      # /first/novig, /first/draftkings, /first/cryptocom and /first/robinhood (the card at
+      # .../card). They give
       # results and name none of the choices and rules the full pages do. Each key opens its
       # own first look and nothing else, so a reader given one cannot reach the full page.
       # Same rules as the keys above: 16 characters or more, and equal to no other key here.
@@ -344,6 +354,8 @@ services:
       # - key: DRAFTKINGS_FIRST_KEY
       #   sync: false
       # - key: CRYPTOCOM_FIRST_KEY
+      #   sync: false
+      # - key: ROBINHOOD_FIRST_KEY
       #   sync: false
       # The standing engine's partners (docs/sports-venues-report.md, "The standing engine"): a
       # JSON list, [{"id":"acme","key":"<24+ chars>","signalUrl":"https://...","secret":"<24+

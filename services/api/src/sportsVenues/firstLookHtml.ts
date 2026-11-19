@@ -1,10 +1,10 @@
 /**
  * A first look: the page and the card sent to a reader who has not been met yet. One for each
- * exchange there is a replay of: Novig and DKeX from the records shipped with the code,
- * Crypto.com's exchange from the tape kept on the service.
+ * exchange there is a replay of: Novig, DKeX and Rothera from the records shipped with the
+ * code, Crypto.com's exchange from the tape kept on the service.
  *
  * It gives results and nothing of how they are produced. The full pages (novigHtml.ts,
- * draftkingsHtml.ts, prospectHtml.ts) name the choices a customer is given and the rules a
+ * draftkingsHtml.ts, robinhoodHtml.ts, prospectHtml.ts) name the choices a customer is given and the rules a
  * customer can set; this one names none of them. It says the one thing that has been shown in
  * public, that a customer takes cash off an open position and keeps the rest riding, and that
  * there is more to Lock in than that. Every figure "with Lock in" is the replay with all of it
@@ -21,6 +21,8 @@ import { PAGE_STYLE } from "./prospectHtml";
 import { SPORTS_PAGE_STYLE } from "./reportHtml";
 import { DKEX_FEE_WORDS, dkexLeague, type DkexRecord } from "./dkexRecord";
 import type { NovigRecord } from "./novigRecord";
+import { ROTHERA_READING } from "./rothera";
+import { ROTHERA_FEE_WORDS, type RotheraRecord } from "./rotheraRecord";
 import { lockTallyOf, openTallyOf, type ReplayCounts, type ReplayReport, type ReplayTotals } from "./tapeReplay";
 
 /** Words a first look never uses: the choices and rules the full pages name, and how a lock is made. */
@@ -33,7 +35,7 @@ export interface FirstVenue {
   by: string;
   /** after "worked out from": where the trades are */
   source: string;
-  /** the reader owns the exchange (Novig, DraftKings); false for a platform that sends its orders to one */
+  /** the reader owns the exchange (Novig, DraftKings, Robinhood); false for a platform that sends its orders to one */
   own: boolean;
   /** a league as the page names it */
   league: (l: string) => string;
@@ -101,6 +103,29 @@ export function dkexFirst(rec: DkexRecord | null): FirstSource {
             `<b>What is covered.</b> Contracts on a team to win a game: ${pct(x.winnerContracts, x.contracts, 1)} of the contracts in those files. Combos are ${pct(x.comboContracts, x.contracts)} of the contracts and are not covered, nor is any other market.`,
             "<b>Which way a trade went.</b> The files give a trade's minute, price and size, not which way it went. It is read from the price. Checked on 58 games of a public tape that does say: read this way, the tickets counted came out 12% under the true count, and the share of losing tickets that had been ahead 2 points over.",
             `<b>Fees.</b> The customer's fee is counted as ${esc(DKEX_FEE_WORDS)}.`,
+          ]
+        : [],
+    },
+    report: rec?.report ?? null,
+    span: rec ? `${dayOf(rec.firstDay)} to ${dayOf(rec.lastDay)}` : "",
+  };
+}
+
+export function rotheraFirst(rec: RotheraRecord | null): FirstSource {
+  const x = rec?.exchange;
+  return {
+    venue: {
+      exchange: "Rothera",
+      by: "From Rothera's public daily files",
+      source: "Rothera's own public daily files",
+      own: true,
+      league: dkexLeague,
+      notes: rec && x
+        ? [
+            `<b>Source.</b> Rothera's public daily files of trades and markets, ${num(rec.days)} days of them. Each game's start is from ESPN's public schedule.`,
+            `<b>What is covered.</b> Contracts on a team to win a game in ${esc(rec.leagues.length > 1 ? `${rec.leagues.slice(0, -1).join(", ")} and ${rec.leagues[rec.leagues.length - 1]}` : (rec.leagues[0] ?? ""))}: ${pct(x.winnerContracts, x.contracts, 1)} of the contracts in those files. College football games and every other market are not covered.`,
+            `<b>Which way a trade went.</b> The files give a trade's time, price and size, not which way it went. It is read from the price. Checked on ${num(ROTHERA_READING.games)} games of a public tape that does say: read this way, the tickets counted came out ${ROTHERA_READING.ticketsUnder}% under the true count, and the share of losing tickets that had been ahead ${ROTHERA_READING.aheadUnder} points under.`,
+            `<b>Fees.</b> The customer's fee is counted as ${esc(ROTHERA_FEE_WORDS)}, the most it comes to.`,
           ]
         : [],
     },
