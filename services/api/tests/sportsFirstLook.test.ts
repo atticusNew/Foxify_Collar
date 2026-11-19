@@ -16,9 +16,10 @@ import { join } from "node:path";
 import { AUDIENCES } from "../src/sportsVenues/audiences";
 import { SportsCollector, sportsCollectorFromEnv } from "../src/sportsVenues/collector";
 import { loadDkexRecord } from "../src/sportsVenues/dkexRecord";
-import { FIRST_CARD_SIZE, FIRST_LOOK_HELD, cryptocomFirst, dkexFirst, firstCardOf, firstFigures, novigFirst, renderFirstCardHtml, renderFirstLookHtml } from "../src/sportsVenues/firstLookHtml";
+import { FIRST_CARD_SIZE, FIRST_LOOK_HELD, cryptocomFirst, dkexFirst, firstCardOf, firstFigures, novigFirst, renderFirstCardHtml, renderFirstLookHtml, rotheraFirst } from "../src/sportsVenues/firstLookHtml";
 import { loadNovigRecord } from "../src/sportsVenues/novigRecord";
 import { contracts, num, pct, usd } from "../src/sportsVenues/replayHtml";
+import { loadRotheraRecord } from "../src/sportsVenues/rotheraRecord";
 import { lockTallyOf, openTallyOf, parseCapsule, replayGame, sumReplays } from "../src/sportsVenues/tapeReplay";
 
 const KEYS = {
@@ -29,11 +30,14 @@ const KEYS = {
   "novig-first": "novig-first-key-0123456789",
   "draftkings-first": "draftkings-first-key-0123456789",
   "cryptocom-first": "cryptocom-first-key-0123456789",
+  robinhood: "robinhood-key-0123456789",
+  "robinhood-first": "robinhood-first-key-0123456789",
 };
 const FIRST = [
   { id: "novig-first", base: "/first/novig", keyEnv: "NOVIG_FIRST_KEY", exchange: "Novig", full: "/novig" },
   { id: "draftkings-first", base: "/first/draftkings", keyEnv: "DRAFTKINGS_FIRST_KEY", exchange: "DKeX", full: "/draftkings" },
   { id: "cryptocom-first", base: "/first/cryptocom", keyEnv: "CRYPTOCOM_FIRST_KEY", exchange: "Crypto.com's exchange", full: "/prospect" },
+  { id: "robinhood-first", base: "/first/robinhood", keyEnv: "ROBINHOOD_FIRST_KEY", exchange: "Rothera", full: "/robinhood" },
 ] as const;
 
 const FEE = { theta: 0, flat: 2 };
@@ -91,10 +95,11 @@ test("the words a first look never uses are the ones the full pages use for what
   for (const fine of ["Lock in", "takes cash now and keeps the rest riding", "finished at $0", "40%", "captured", "ahead at some point"]) assert.doesNotMatch(fine, FIRST_LOOK_HELD, fine);
 });
 
-test("a first look of Novig and of DKeX: the record's own figures with all of Lock in on every retail ticket, and nothing of how", () => {
+test("a first look of Novig, of DKeX and of Rothera: the record's own figures with all of Lock in on every retail ticket, and nothing of how", () => {
   for (const [name, source, rec] of [
     ["Novig", novigFirst(loadNovigRecord()), loadNovigRecord()],
     ["DraftKings", dkexFirst(loadDkexRecord()), loadDkexRecord()],
+    ["Robinhood", rotheraFirst(loadRotheraRecord()), loadRotheraRecord()],
   ] as const) {
     assert.ok(rec && source.report, name);
     const t = rec.report.all;
@@ -118,7 +123,7 @@ test("a first look of Novig and of DKeX: the record's own figures with all of Lo
     assert.ok(text.includes(`The ${num(f.wonUsed)} tickets that used it and went on to win collect ${usd(f.gaveUp)} less than by riding to the end.`), name);
     assert.ok(text.includes("counted with Lock in on every retail ticket") && text.includes("Lock in is more than that one button, and the figures on this page count all of it. The rest is not described here."), name);
     assert.ok(text.includes(`For ${name} it is one more order on its own exchange`) && text.includes("Atticus takes no side of it."), name);
-    assert.ok(text.includes(`The same count on ${name === "Novig" ? "Novig's" : "DraftKings'"} own records, where a customer can be told from every other trader.`), name);
+    assert.ok(text.includes(`The same count on ${name.endsWith("s") ? `${name}'` : `${name}'s`} own records, where a customer can be told from every other trader.`), name);
     for (const l of Object.keys(rec.report.byLeague)) assert.ok(html.includes(`<td class="lbl">${source.venue.league(l).replace("&", "&amp;")}<small>`), `${name} ${l}`);
     holdsBack(html, name);
 
@@ -131,8 +136,14 @@ test("a first look of Novig and of DKeX: the record's own figures with all of Lo
   }
   assert.match(novigFirst(loadNovigRecord()).span, /^Aug 3, 2026 to [A-Z][a-z]{2} \d{1,2}, 2026$/);
   assert.match(dkexFirst(loadDkexRecord()).span, /^Jun 11, 2026 to [A-Z][a-z]{2} \d{1,2}, 2026$/);
+  assert.match(rotheraFirst(loadRotheraRecord()).span, /^Jul 28, 2026 to [A-Z][a-z]{2} \d{1,2}, 2026$/);
+  // Rothera's files do not say which way a trade went, nor when a game starts: the first look says both, and how far the reading is off
+  const rothera = words(renderFirstLookHtml({ audience: { name: "Robinhood", short: "Robinhood", base: "/first/robinhood" }, key: "k", ...rotheraFirst(loadRotheraRecord()) }));
+  assert.ok(rothera.includes("From Rothera's public daily files · Prepared for Robinhood by Atticus") && rothera.includes("Each game's start is from ESPN's public schedule.") && rothera.includes("College football games and every other market are not covered."));
+  assert.match(rothera, /It is read from the price\. Checked on 31 games of a public tape that does say: read this way, the tickets counted came out 11% under the true count, and the share of losing tickets that had been ahead 2 points under\./);
+  assert.ok(!/DraftKings|DKeX|Novig|Crypto\.com|Prospect|Kalshi/.test(rothera));
   // with no record: said, and nothing else
-  for (const source of [novigFirst(null), dkexFirst(null), cryptocomFirst(null, "2¢ a contract")]) {
+  for (const source of [novigFirst(null), dkexFirst(null), rotheraFirst(null), cryptocomFirst(null, "2¢ a contract")]) {
     const input = { audience: { name: "", short: "", base: "/first/x" }, key: "k", ...source };
     assert.equal(firstCardOf(input), null);
     assert.ok(renderFirstLookHtml(input).includes("The record of these games is not on this service yet.") && renderFirstCardHtml(null).includes("The record of these games is not on this service yet."));
@@ -189,7 +200,7 @@ test("the first looks on the service: each under its own key and no other, the p
   // nothing sits at /first itself
   assert.equal(get(`/first?k=${KEYS["novig-first"]}`), null);
   // the full pages are still there under their own keys, and they do name what a first look does not
-  for (const [path, key] of [["/novig", KEYS.novig], ["/draftkings", KEYS.draftkings], ["/prospect", KEYS.prospect]] as const) {
+  for (const [path, key] of [["/novig", KEYS.novig], ["/draftkings", KEYS.draftkings], ["/prospect", KEYS.prospect], ["/robinhood", KEYS.robinhood]] as const) {
     const full = get(`${path}?k=${key}`)!;
     assert.equal(full.status, 200, path);
     assert.match(words(full.body), /stake back/i, path);
@@ -209,7 +220,8 @@ test("the first looks on the service: each under its own key and no other, the p
   assert.ok(cdc.includes("For the platform the customer trades on, it is one more order, sent to the exchange like any other. Nobody takes the other side: not the platform, not Atticus.") && !/Prospect|Novig|DraftKings|DKeX/.test(cdc));
   const cdcCard = words(get(`/first/cryptocom/card?k=${KEYS["cryptocom-first"]}`)!.body);
   assert.ok(cdcCard.includes("Lock in on Crypto.com's exchange 1 games · 2 retail tickets on a team to win · Nov 11, 2026 to Nov 11, 2026") && cdcCard.includes("50% of retail tickets finished at $0 100% of those were ahead at some point in the game 0% finish at $0 with Lock in on the same tickets"));
-  // the first looks of the two exchanges with files are of the records shipped with the code
+  // the first looks of the three exchanges with files are of the records shipped with the code
   assert.ok(words(get(`/first/novig?k=${KEYS["novig-first"]}`)!.body).includes(`Across ${num(loadNovigRecord()!.report.all.games)} games on Novig`));
   assert.ok(words(get(`/first/draftkings?k=${KEYS["draftkings-first"]}`)!.body).includes(`Across ${num(loadDkexRecord()!.report.all.games)} games on DKeX`));
+  assert.ok(words(get(`/first/robinhood?k=${KEYS["robinhood-first"]}`)!.body).includes(`Across ${num(loadRotheraRecord()!.report.all.games)} games on Rothera`));
 });

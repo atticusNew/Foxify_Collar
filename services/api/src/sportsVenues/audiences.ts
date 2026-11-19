@@ -5,8 +5,8 @@
  *
  * Four kinds. "broker": the page made for one reader outside the company (prospectHtml.ts),
  * which shows results and holds back how they are produced. "exchange": the same for a reader
- * that owns the exchange its customers trade on (draftkingsHtml.ts, novigHtml.ts), from that
- * exchange's own public files. "internal": the full replay tables, the method and the lock card with its
+ * that owns the exchange its customers trade on (draftkingsHtml.ts, novigHtml.ts,
+ * robinhoodHtml.ts), from that exchange's own public files. "internal": the full replay tables, the method and the lock card with its
  * order, for the company's own use; its key is never given to a reader. "first": a first look
  * (firstLookHtml.ts), the short page and the card sent to a reader not yet met, which name
  * none of the choices and rules the full pages do.
@@ -17,7 +17,8 @@
  *
  * A new reader is a new entry here and a key in the environment. The words of prospectHtml.ts
  * are written for a broker onto Crypto.com's exchange, those of draftkingsHtml.ts for
- * DraftKings and DKeX, those of novigHtml.ts for Novig; a reader of another kind needs its own.
+ * DraftKings and DKeX, those of novigHtml.ts for Novig, those of robinhoodHtml.ts for Robinhood
+ * and Rothera; a reader of another kind needs its own.
  */
 
 import { timingSafeEqual } from "node:crypto";
@@ -44,6 +45,8 @@ export const AUDIENCES: readonly Audience[] = [
   { id: "draftkings-first", base: "/first/draftkings", keyEnv: "DRAFTKINGS_FIRST_KEY", name: "DraftKings", short: "DraftKings", kind: "first" },
   // made for no one reader: it goes to the exchange and to platforms that send their orders to it
   { id: "cryptocom-first", base: "/first/cryptocom", keyEnv: "CRYPTOCOM_FIRST_KEY", name: "", short: "", kind: "first" },
+  { id: "robinhood", base: "/robinhood", keyEnv: "ROBINHOOD_PAGE_KEY", name: "Robinhood", short: "Robinhood", kind: "exchange" },
+  { id: "robinhood-first", base: "/first/robinhood", keyEnv: "ROBINHOOD_FIRST_KEY", name: "Robinhood", short: "Robinhood", kind: "first" },
 ];
 
 /** a key shorter than this can be guessed: the page stays off */
