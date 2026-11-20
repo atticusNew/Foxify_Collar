@@ -36,6 +36,7 @@ import { mismatchWords, type LedgerFingerprintStatus } from "../src/eventCollar/
 import { REFERENCE_PRINT_WORDS } from "../src/eventCollar/crossVenue/venuePrints";
 import type { PilotReport } from "../src/eventCollar/crossVenue/pilotCheck";
 import type { CapitalModel, CapitalShape } from "../src/eventCollar/crossVenue/capitalModel";
+import type { MemberUsage } from "../src/eventCollar/crossVenue/memberUsage";
 
 /** Public URL of the interactive demo, for the cross-link. */
 function demoUrl(): string {
@@ -2036,6 +2037,186 @@ ${shapeRows("Collar, our book", m.collar)}
     <div class="sub">The most out at once on each route, paid back at the result.</div>
     <div class="tablewrap"><table><tr><th>route</th><th>lines</th><th>most out at once</th></tr>${routes}</table></div>
     <a class="back" href="/api/shadow/capital">Raw JSON</a> <a class="back" href="/pilot-check">Pilot check</a> <a class="back" href="/holders">Holders</a>
+  </div>
+</div>
+</body>
+</html>`;
+}
+
+/** What the access code on the hosted page has counted since this process started (accessGate.ts); null when there is no hosted page. */
+export interface UsageGate {
+  on: boolean;
+  entered: Array<{ name: string; times: number; lastAt: string }>;
+  refused: number;
+  sinceIso: string;
+}
+
+/**
+ * USAGE of the hosted member page (memberUsage.ts), for the operator: who came, what they did and
+ * what it came to, read from the records the service already keeps. Members are the page's own
+ * aliases. No client JS: the two filters are a plain form.
+ */
+export function renderUsageHtml(input: { usage: MemberUsage; venueName: string; demo: boolean; gate: UsageGate | null; query: { from: string; exclude: string } }): string {
+  const u = input.usage;
+  const V = escapeHtml(input.venueName);
+  const n = (x: number): string => x.toLocaleString("en-US");
+  const pct = (x: number | null): string => (x === null ? "n/a" : `${x}%`);
+  const of = (a: number, b: number): string => (b > 0 ? `${Math.floor((a * 200 + b) / (2 * b))}%` : "n/a");
+  const dayWords = (day: string): string => new Date(`${day}T12:00:00Z`).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
+  const href = (from: string, exclude: string[]): string => {
+    const q = [from ? `from=${encodeURIComponent(from)}` : "", exclude.length ? `exclude=${encodeURIComponent(exclude.join(","))}` : ""].filter(Boolean).join("&");
+    return q ? `/usage?${q}` : "/usage";
+  };
+  const p = u.people;
+  const l = u.locks;
+  const o = u.outcomes;
+  const money = input.demo ? `${V} paper money` : "real money";
+
+  const funnel: Array<[string, string, number, number | null]> = [
+    ["On the record", "accepted the terms, bought or locked, or connected now", p.known, null],
+    ...(p.acceptedTerms > 0 ? ([["Accepted the terms", "ticked the box and connected", p.acceptedTerms, p.known]] as Array<[string, string, number, number | null]>) : []),
+    ["Placed an order", "bought a side or took a lock", p.traded, p.known],
+    ["Took a lock", "the thing we are here to learn about", p.locked, p.traded],
+    ["Locked again", "a second lock, any game", p.lockedAgain, p.locked],
+    ["Came back", "orders on two or more days", p.cameBack, p.traded],
+  ];
+  const funnelRows = funnel.map(([name, what, count, base]) => `<tr><td class="c"><b>${name}</b><i>${what}</i></td><td class="hi">${n(count)}</td><td>${base === null ? "" : of(count, base)}</td></tr>`).join("");
+
+  // newest first; the quiet days before the first day anything happened are not drawn
+  const quiet = (d: MemberUsage["byDay"][number]): boolean => d.newPeople + d.active + d.buys + d.locks + d.left === 0;
+  let lastBusy = -1;
+  u.byDay.forEach((d, i) => {
+    if (!quiet(d)) lastBusy = i;
+  });
+  const dayRows = u.byDay
+    .slice(0, lastBusy + 1)
+    .map((d) => `<tr><td>${escapeHtml(dayWords(d.day))}</td><td>${n(d.newPeople)}</td><td class="${d.active ? "hi" : ""}">${n(d.active)}</td><td>${n(d.buys)}</td><td>${usd(d.buyCents)}</td><td class="${d.locks ? "hi" : ""}">${n(d.locks)}</td><td>${usd(d.cashOutCents)}</td><td>${n(d.left)}</td></tr>`)
+    .join("");
+  const leagueRows = u.byLeague.map((r) => `<tr><td>${escapeHtml(r.league.toUpperCase())}</td><td>${n(r.buys)}</td><td>${usd(r.buyCents)}</td><td class="hi">${n(r.locks)}</td><td>${usd(r.cashOutCents)}</td></tr>`).join("");
+  const split = (rows: Array<[string, number]>, total: number): string => rows.map(([name, count]) => `<tr><td>${name}</td><td class="hi">${n(count)}</td><td>${of(count, total)}</td></tr>`).join("");
+  const memberRows = u.members
+    .slice(0, 200)
+    .map(
+      (m) =>
+        `<tr><td><code>${escapeHtml(m.member)}</code>${m.connected ? "" : ' <span class="off">not connected</span>'}</td><td>${escapeHtml(shortEt(m.firstAt))}</td><td>${escapeHtml(shortEt(m.lastAt))}</td><td>${n(m.activeDays)}</td><td>${n(m.buys)}</td><td class="${m.locks ? "hi" : ""}">${n(m.locks)}</td><td>${n(m.left)}</td><td>${usd(m.volumeCents)}</td><td><a href="${escapeHtml(href(input.query.from, [...u.excluded, m.member]))}">leave out</a></td></tr>`,
+    )
+    .join("");
+
+  const period = u.fromDay ? `From ${escapeHtml(dayWords(u.fromDay))}, US Eastern.` : "Everything on the record.";
+  const leftOut = u.excluded.length ? ` Left out: ${u.excluded.map((m) => `<code>${escapeHtml(m)}</code>`).join(", ")}. <a href="${escapeHtml(href(input.query.from, []))}">Count everyone</a>.` : "";
+  const other = u.notThePage.locks + u.notThePage.buys > 0 ? ` Not counted: ${n(u.notThePage.locks)} locks and ${n(u.notThePage.buys)} buys made with a key instead of the page.` : "";
+  const outcomeBits: string[] = [];
+  if (o.losses) outcomeBits.push(`${n(o.losses)} ${o.losses === 1 ? "loss" : "losses"} paid <b>${usd(o.keptCents)}</b> where riding it out paid $0`);
+  if (o.wins) outcomeBits.push(`${n(o.wins)} ${o.wins === 1 ? "win" : "wins"} gave up ${usd(o.gaveUpCents)} of the full payout`);
+  if (o.left) outcomeBits.push(`${n(o.left)} left early for ${o.leftNetCents < 0 ? "-" : ""}${usd(Math.abs(o.leftNetCents))} net`);
+  const outcomeLine =
+    outcomeBits.length === 0
+      ? "No lock has ended yet."
+      : `${outcomeBits.join("; ")}. Against riding every ticket out, members are <b>${o.netCents < 0 ? `${usd(-o.netCents)} behind` : `${usd(o.netCents)} ahead`}</b>.`;
+  const gate = input.gate;
+  const gateLine = !gate
+    ? ""
+    : !gate.on
+      ? "<li><b>The access code is off</b>, so the page is open to anyone with the address.</li>"
+      : `<li><b>Access codes entered</b> since this service last started (${escapeHtml(shortEt(gate.sinceIso))}): ${gate.entered.length ? gate.entered.map((e) => `${escapeHtml(e.name)} ${n(e.times)} ${e.times === 1 ? "time" : "times"}`).join(", ") : "none"}; ${n(gate.refused)} wrong tries. This count is kept in memory only and starts again at each deploy.</li>`;
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex,nofollow" />
+<link rel="icon" href="data:," />
+<title>Usage · operator · Earn &amp; Protect</title>
+<style>${SHADOW_CSS}
+.wrap,.topbar .in{max-width:1000px}
+@media(min-width:700px){.wrap,.topbar .in{max-width:1000px}}
+td.c{white-space:normal;text-align:left;vertical-align:top}
+td.c b{display:block;font-size:13.5px;color:var(--ink)}
+td.c i{display:block;color:var(--dim);font-style:normal;font-size:12px;font-weight:500;line-height:1.45}
+h2{font-size:12px;font-weight:650;color:var(--dim);text-transform:uppercase;letter-spacing:.05em;margin-top:14px}
+.two{display:grid;grid-template-columns:1fr;gap:0 24px}
+@media(min-width:700px){.two{grid-template-columns:1fr 1fr}.bignum{min-width:0}}
+.bignum .n{font-size:24px}
+.bignum small{display:block;color:var(--dim);font-size:11.5px;margin-top:2px}
+form.f{display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-top:12px}
+form.f label{display:block;font-size:11.5px;color:var(--dim);font-weight:600}
+form.f input{display:block;margin-top:3px;font:inherit;font-size:13px;padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:var(--card2);color:var(--ink)}
+form.f input[name=exclude]{width:min(100%,340px)}
+form.f button{font:inherit;font-size:13px;font-weight:650;padding:8px 14px;border:0;border-radius:8px;background:var(--ink);color:var(--card);cursor:pointer}
+code{font-size:12px}
+.off{color:var(--faint);font-size:11px}
+ul.notes{margin:8px 0 0 18px;color:var(--ink);font-size:13px;line-height:1.55}
+ul.notes li{margin-top:5px}
+</style>
+</head>
+<body>
+<div class="topbar"><div class="in">
+  <div class="wordmark">Earn &amp; Protect <span>· usage · operator only</span></div>
+</div></div>
+<div class="wrap">
+  <div class="card">
+    <h1>Who used the ${V} page, and what they did</h1>
+    <div class="sub">Read from what the service already keeps: each member's locks, the buys placed from the page, and the terms acceptances. ${input.demo ? `Every dollar here is ${money}.` : ""}</div>
+    <div class="rule">${period}${leftOut}${other} Read ${escapeHtml(shortEt(u.at))}.</div>
+    <form class="f" method="get" action="/usage">
+      <label>Count from this day<input type="date" name="from" value="${escapeHtml(input.query.from)}" /></label>
+      <label>Leave out these members (our own)<input type="text" name="exclude" value="${escapeHtml(input.query.exclude)}" placeholder="m-..., m-..." /></label>
+      <button type="submit">Show</button>
+    </form>
+  </div>
+  <div class="card">
+    <div class="bignums">
+      <div class="bignum"><div class="n">${n(p.known)}</div><div class="l">people</div><small>${n(p.connectedNow)} connected now</small></div>
+      <div class="bignum"><div class="n green">${n(p.locked)}</div><div class="l">took a lock</div><small>${pct(u.rates.lockedOfTraded)} of those who placed an order</small></div>
+      <div class="bignum"><div class="n">${n(p.lockedAgain)}</div><div class="l">locked again</div><small>${pct(u.rates.lockedAgainOfLocked)} of those who locked</small></div>
+      <div class="bignum"><div class="n">${usd(u.volume.totalCents)}</div><div class="l">orders sent to ${V}</div><small>${n(u.volume.orders)} orders${u.volume.feeCents ? `, ${usd(u.volume.feeCents)} in ${V} fees` : ""}</small></div>
+    </div>
+    <div class="read">${outcomeLine}</div>
+  </div>
+  <div class="card">
+    <h1>From arriving to locking again</h1>
+    <div class="sub">Each step as a share of the step it depends on.</div>
+    <div class="tablewrap"><table><tr><th>step</th><th>people</th><th>share</th></tr>${funnelRows}</table></div>
+    <div class="rule">By how much each person did: ${n(u.depth.none)} placed no order, ${n(u.depth.one)} placed one, ${n(u.depth.twoToFour)} placed two to four, ${n(u.depth.fivePlus)} placed five or more.</div>
+  </div>
+  <div class="card">
+    <h1>By day</h1>
+    <div class="sub">US Eastern days, newest first. New is a member's first line of any kind. Active is anyone who bought, locked or left a lock that day.</div>
+    <div class="tablewrap"><table><tr><th>day</th><th>new</th><th>active</th><th>buys</th><th>bought</th><th>locks</th><th>cash out</th><th>left early</th></tr>${dayRows || `<tr><td colspan="8">Nothing yet.</td></tr>`}</table></div>
+  </div>
+  <div class="card">
+    <h1>The locks</h1>
+    <div class="sub">${n(l.count)} in all: ${n(l.open)} open, ${n(l.settled)} settled, ${n(l.left)} left early${l.voided ? `, ${n(l.voided)} voided` : ""}. ${usd(l.cashOutCents)} taken out as cash${l.medianCashCents !== null ? `, ${usd(l.medianCashCents)} on the middle lock` : ""}. ${l.sharePercent !== null ? `On average ${l.sharePercent}% of the position was locked and the rest rode on.` : ""}${l.partial ? ` ${n(l.partial)} filled in part.` : ""}${l.combos ? ` ${n(l.combos)} were parlays.` : ""}</div>
+    <div class="two">
+      <div><h2>Which shape they picked</h2><table>${split([["Max upside", l.byShape.wide], ["Balanced", l.byShape.balanced], ["Max floor", l.byShape.tight], ...(l.byShape.unknown ? ([["Not recorded", l.byShape.unknown]] as Array<[string, number]>) : [])], l.count)}</table></div>
+      <div><h2>When they locked</h2><table>${split([["Before the game", l.timing.before], ["During the game", l.timing.during], ...(l.timing.unknown ? ([["Parlay or no start time", l.timing.unknown]] as Array<[string, number]>) : [])], l.count)}</table></div>
+      <div><h2>Where the position stood</h2><table>${split([["Ahead of what they paid", l.standing.ahead], ["Behind what they paid", l.standing.behind], ["Level", l.standing.level], ...(l.standing.unknown ? ([["Not known", l.standing.unknown]] as Array<[string, number]>) : [])], l.count)}</table></div>
+      <div><h2>Buys placed here</h2><table><tr><td>Buys</td><td class="hi">${n(u.buys.count)}</td><td>${usd(u.buys.costCents)}</td></tr><tr><td>Later locked by the same member</td><td class="hi">${n(u.buys.lockedAfter)}</td><td>${pct(u.rates.buysLocked)}</td></tr></table></div>
+    </div>
+  </div>
+  ${leagueRows ? `<div class="card">
+    <h1>By league</h1>
+    <div class="tablewrap"><table><tr><th>league</th><th>buys</th><th>bought</th><th>locks</th><th>cash out</th></tr>${leagueRows}</table></div>
+  </div>` : ""}
+  <div class="card">
+    <h1>Members</h1>
+    <div class="sub">The page's own alias for each connection, most recent first. It is not a ${V} id or a name. Use "leave out" on our own accounts so the figures are the community's.</div>
+    <div class="tablewrap"><table><tr><th>member</th><th>first</th><th>last</th><th>days</th><th>buys</th><th>locks</th><th>left early</th><th>orders</th><th></th></tr>${memberRows || `<tr><td colspan="9">No one yet.</td></tr>`}</table></div>
+    ${u.members.length > 200 ? `<div class="rule">The newest 200 of ${n(u.members.length)}. The JSON has them all.</div>` : ""}
+  </div>
+  <div class="card">
+    <h1>How to read it</h1>
+    <ul class="notes">
+      <li><b>Took a lock, of those who placed an order</b> is the number to lead with: of the people who traded at all, how many used the lock.</li>
+      <li><b>Locked again</b> and <b>came back</b> say whether it was a one time try or a habit.</li>
+      <li><b>Orders sent to ${V}</b> is every buy, every lock and every early leave from this page, at what the fills came to. It is the figure behind any builder or referral fee.</li>
+      <li><b>Which shape, when, and where the position stood</b> say what people use the lock for: taking a profit, cutting a loss, before the game or during it.</li>
+      <li><b>What this does not see.</b> No visit is counted and no browser is tracked, as the page's privacy notice says. Someone who opened the page and never connected is not here. Someone who connected, placed no order and disconnected is not remembered. Quotes looked at and not taken are not kept.</li>
+      ${gateLine}
+      <li><b>A reconnect can be a new member.</b> A person who clears their browser or uses a second device gets a new alias, so people can be counted a little high.</li>
+    </ul>
+    <a class="back" href="${escapeHtml(href(input.query.from, u.excluded).replace("/usage", "/api/shadow/usage"))}">Raw JSON</a> <a class="back" href="/holders">Holders</a> <a class="back" href="/pilot-check">Pilot check</a> <a class="back" href="/healthz?as=operator">Status</a>
   </div>
 </div>
 </body>
