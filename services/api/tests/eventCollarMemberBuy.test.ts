@@ -15,12 +15,13 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MemberSessions, memberAppConfigFromEnv, type RawMemberPosition } from "../src/eventCollar/crossVenue/memberApp";
+import { MemberSessions, memberAppConfigFromEnv, memberDemoFromEnv, type RawMemberPosition } from "../src/eventCollar/crossVenue/memberApp";
 import {
   appendMemberBuy,
   buyRecordOf,
   buyStillGood,
   loadMemberBuys,
+  memberBuysOf,
   memberBuyFromEnv,
   memberBuyTotals,
   memberBuyView,
@@ -46,6 +47,22 @@ const quoted = (asks: VenueLevel[], spendCents: number, maxPriceMicro = DOLLAR):
 // ---------------------------------------------------------------------------
 // units
 // ---------------------------------------------------------------------------
+
+test("the page calls itself a demo when told to, or when the venue's own host is its demo", () => {
+  const says = (env: Record<string, string>, host: string | null) => memberDemoFromEnv(env as NodeJS.ProcessEnv, host);
+  // unset: the venue's API host decides, by a "demo" label in its name
+  assert.deepEqual(
+    ["https://demo.stxapp.io", "https://api-demo.example.com", "https://api.demo.example.com:8443/v1", "https://DEMO.example.com"].map((h) => says({}, h)),
+    [true, true, true, true],
+  );
+  assert.deepEqual(["https://api.stxapp.io", "https://demonstration.example.com", "https://example.com/demo", "http://127.0.0.1:8080", "not a url", ""].map((h) => says({}, h)), [false, false, false, false, false, false]);
+  assert.equal(says({}, null), false);
+  // set: the setting decides, either way
+  assert.deepEqual(["1", "true", "on", " yes "].map((v) => says({ MEMBER_APP_DEMO: v }, "https://api.stxapp.io")), [true, true, true, true]);
+  assert.deepEqual(["0", "false", "off", "no"].map((v) => says({ MEMBER_APP_DEMO: v }, "https://demo.stxapp.io")), [false, false, false, false]);
+  // anything else is not a setting: the host decides
+  assert.deepEqual([says({ MEMBER_APP_DEMO: "maybe" }, "https://demo.stxapp.io"), says({ MEMBER_APP_DEMO: "maybe" }, "https://api.stxapp.io")], [true, false]);
+});
 
 test("buy settings: off unless MEMBER_APP_BUY is on; the cap is whole dollars, $100 unset, and an unreadable cap keeps the ticket off and says why", () => {
   assert.deepEqual(memberBuyFromEnv({}), { on: false, maxOrderCents: 10_000, notes: [] });
@@ -201,6 +218,14 @@ test("buy record and totals: one line per filled buy from the venue's fills; a t
     ],
   });
   assert.deepEqual(memberBuyTotals([]), { orders: 0, members: 0, contracts: 0, costCents: 0, feeCents: 0, firstAt: null, lastAt: null, byDay: [], byLeague: [] });
+
+  // a member's own History: their lines alone, newest first, what was bought and what it cost; no order id, no fills, no alias
+  const mine = memberBuysOf(all, r.holder);
+  assert.deepEqual(mine.map((b) => [b.at, b.ticker, b.contracts, b.costCents]), [["2026-11-20T19:00:00.000Z", "KXNBAGAME-26NOV20GSWSAC-SAC", 20, 940], ["2026-11-20T18:00:00.000Z", r.ticker, 51, 2439]]);
+  assert.deepEqual(Object.keys(mine[1]).sort(), ["at", "avgPriceCents", "contracts", "costCents", "event", "eventTimeIso", "feeCents", "league", "payoutCents", "side", "ticker"]);
+  assert.equal("feeCents" in mine[0], false, "a fee the venue did not report is not written as zero");
+  assert.deepEqual(memberBuysOf(all, "m-fedcba9876543210").map((b) => b.ticker), ["KXNHLGAME-X"]);
+  assert.deepEqual(memberBuysOf(all, "m-0000000000000000"), []);
 });
 
 // ---------------------------------------------------------------------------
@@ -408,16 +433,19 @@ test("shadow worker buy routes: off by default; on, a member prices a side from 
     assert.deepEqual([offBuy.status, offBuy.body.code], [404, "member_buy_off"]);
     assert.equal(venue.orders.length, 0, "nothing reached the venue");
     const offHtml = await page.text();
-    assert.ok(offHtml.includes("<small>A game winner, any size. It shows here with its Lock in line.</small>") && offHtml.includes('"buy":false'), "How it works, as it was");
+    assert.ok(offHtml.includes("<small>A game winner on STX, any size. It shows here.</small>") && offHtml.includes('"buy":false') && offHtml.includes("No past locks yet.<br>Open ones are on Portfolio."), "How it works, as it was");
     const offPrivacy = await (await fetch(`${base}/app/privacy`)).text();
     assert.ok(offPrivacy.includes("<p>Only the orders you tap: <b>one order</b> to lock part of a position you hold, and, if you choose to leave early, <b>one buy</b> of the same contracts. Nothing else is ever placed.") && !offPrivacy.includes("Games tab") && offPrivacy.includes("<li>A record of each lock: the market, the size, the prices, the times.</li>"), "privacy, as it was");
     let health = await get("/healthz", { "x-admin-token": "op-secret" });
     assert.deepEqual(health.body.lock.member.buy, { on: false, maxOrderUsd: 100 });
+    assert.equal(health.body.lock.member.demo, false);
+    assert.ok(!offHtml.includes('class="demo-t"') && offHtml.includes('"demo":false'), "not a demo: the page says nothing about one");
 
-    // ON
-    worker.wireLockEngine({ ...engine, memberBuy: { on: true, maxOrderCents: 10_000, notes: [] } });
+    // ON, and on the venue's demo
+    worker.wireLockEngine({ ...engine, memberBuy: { on: true, maxOrderCents: 10_000, notes: [] }, memberDemo: true });
     health = await get("/healthz", { "x-admin-token": "op-secret" });
     assert.deepEqual(health.body.lock.member.buy, { on: true, maxOrderUsd: 100 });
+    assert.equal(health.body.lock.member.demo, true);
     games = await get("/api/shadow/member/games");
     assert.equal(games.body.buy.on, true);
     // each side carries the venue's best offer (what a buy pays first) beside its best bid; the game inside the cutoff is not listed
@@ -427,7 +455,9 @@ test("shadow worker buy routes: off by default; on, a member prices a side from 
     );
     // the page's words now say a side can be bought here, and the page carries the ticket
     const onHtml = await (await fetch(`${base}/app`, { headers: ck })).text();
-    assert.ok(onHtml.includes("<small>A game winner, from the Games tab here or on STX itself. It shows on Portfolio with its Lock in line.</small>"), "How it works");
+    assert.ok(onHtml.includes("<small>On the Games tab here, or on STX itself. It shows on Portfolio.</small>"), "How it works");
+    // paper money is said where the name is, on the connect card, in How it works and on the balance
+    assert.ok(onHtml.includes('<span class="demo-t" title="STX paper money, not real money">Demo</span>') && onHtml.includes('<p class="demo-l"><b>Demo.</b> STX paper money, not real money.</p>') && onHtml.includes(`(CFG.demo ? '<p class="demo-l"><b>Demo.</b> ' + esc(VN) + " paper money, not real money.</p>" : "")`) && onHtml.includes('const BAL = esc(VN) + (CFG.demo ? " demo balance" : " balance");') && onHtml.includes('"demo":true'), "the page says it is a demo");
     assert.ok(onHtml.includes("const buyCfg = () => (S.games && S.games.buy && S.games.buy.on ? S.games.buy : null);") && onHtml.includes('api("/api/shadow/member/buy", "POST", { ticker: s.ticker, spendCents: b.spend, shown: { venueContracts: q.venueContracts, limitPriceCents: q.limitPriceCents } })') && onHtml.includes("One limit order in your own ' + esc(VN) + \" account, at the price shown or better.") && onHtml.includes('<a class="buy" href="\' + esc(v.url) + \'" target="_blank" rel="noopener">Buy on \' + esc(VN) + OUT + "</a>"'), "the ticket, and the link to the venue where there is no ticket");
     // with the ticket on a Games row is the club and the price to buy at (no bid and floor chips, no line above the list); the ticket is
     // the amount, what it buys, what it pays and the button; the cost to the cent, the order's own words and the lock line are behind Details
@@ -541,9 +571,18 @@ test("shadow worker buy routes: off by default; on, a member prices a side from 
       [lines[0].type, lines[0].holder, lines[0].venue, lines[0].ticker, lines[0].marketId, lines[0].spendCents, lines[0].requestedContracts, lines[0].boughtContracts, lines[0].limitPriceCents, lines[0].costCents, lines[0].payoutCents, lines[0].orderId, lines[0].figuresFrom, lines[0].venueFills],
       ["member_buy", alias, "stx", SAC, "m-sac", 2500, 51, 51, 49, 2439, 5100, orderId, "fills", [{ price: "0.47", filled: "30", tradeFee: "0.00" }, { price: "0.49", filled: "21", tradeFee: "0.00" }]],
     );
-    // a buy is not a lock: no lock ledger was made for the member, and nothing is on their history
+    // a buy is not a lock: no lock ledger was made for the member, and there is no lock on their history; the buy itself is there,
+    // as what was bought and what it cost (no order id, no fills)
     assert.equal(existsSync(join(dir, `lock-ledger-${alias}.jsonl`)), false);
-    assert.deepEqual((await get("/api/shadow/member/history")).body.records, []);
+    const hist = (await get("/api/shadow/member/history")).body;
+    assert.deepEqual(hist.records, []);
+    assert.deepEqual(hist.buys.map((b: Any) => [b.ticker, b.side, b.contracts, b.avgPriceCents, b.costCents, b.payoutCents]), [[SAC, "Sacramento Kings", 51, 48, 2439, 5100]]);
+    assert.ok(!JSON.stringify(hist.buys).includes(String(orderId)) && !("holder" in hist.buys[0]) && !("venueFills" in hist.buys[0]));
+    // another visitor (their own cookie) sees none of it
+    const other = { cookie: ((await fetch(`${base}/app`)).headers.get("set-cookie") ?? "").split(";")[0] };
+    assert.deepEqual((await get("/api/shadow/member/history", other)).body.buys, []);
+    // the page: History lists the buys with the past locks, newest first, and reads them again after a buy
+    assert.ok(onHtml.includes('lineHtml("off", "Bought", "<b>" + esc(b.contracts) + "</b> at " + cents(b.avgPriceCents) + " · <b>" + usd(b.costCents)') && onHtml.includes("if (r.ok && r.json && r.json.ok) { S.history = r.json.records || []; S.buys = r.json.buys || []; }") && onHtml.includes("setTimeout(() => void loadGames(), 1800);\n      void loadHistory();") && onHtml.includes("No buys or past locks yet.<br>Open locks are on Portfolio."), "History carries the buys");
     // the position is in the account at once (the caches were dropped), with the balance less the cost; the Games row is held, and buying it again is refused
     const pos = await get("/api/shadow/positions");
     assert.deepEqual(pos.body.positions.map((p: Any) => [p.ticker, p.contracts, p.entryCents]).sort(), [[BOS, 50, 42], [SAC, 51, 48]].sort());
@@ -584,6 +623,7 @@ test("shadow worker buy routes: off by default; on, a member prices a side from 
     const miaCost = nq.costCents as number;
     assert.deepEqual([tally.body.on, tally.body.maxOrderUsd, tally.body.totals.orders, tally.body.totals.members, tally.body.totals.contracts, tally.body.totals.costCents, tally.body.totals.byLeague], [true, 100, 3, 1, 51 + 17 + nq.contracts, 2439 + 901 + miaCost, [{ league: "nba", orders: 3, contracts: 51 + 17 + nq.contracts, costCents: 2439 + 901 + miaCost }]]);
     assert.deepEqual([tally.body.records.length, tally.body.records[0].ticker, tally.body.records[2].ticker, tally.body.totals.byDay.length], [3, MIA, SAC, 1], "newest first");
+    assert.deepEqual((await get("/api/shadow/member/history")).body.buys.map((b: Any) => b.ticker), [MIA, GSW, SAC], "the member's History, newest first");
     assert.ok(!JSON.stringify(tally.body).includes("stxapp_"), "no token in the operator's read");
   } finally {
     await new Promise<void>((r) => worker.server.close(() => r()));

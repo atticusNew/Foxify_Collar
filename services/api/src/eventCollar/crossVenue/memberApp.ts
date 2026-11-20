@@ -24,6 +24,7 @@
  * Env (service only): MEMBER_APP_HOST · MEMBER_APP_CLIENT_ID · MEMBER_APP_CLIENT_SECRET ·
  * MEMBER_APP_REDIRECT_URI (exactly as registered) · MEMBER_APP_TOKEN_KEY (32 bytes, hex or
  * base64) · MEMBER_APP_TOKENS_PATH · MEMBER_APP_SCOPES. Unset, nothing here is on.
+ * MEMBER_APP_DEMO (optional) says whether the page calls itself a demo; unset, the host decides.
  *
  * Logs and views never carry a token, a code, a verifier or a secret: fingerprints only.
  */
@@ -55,6 +56,25 @@ export interface MemberAppConfig {
   key: Buffer;
   /** the venue's competition codes by league, as the reference reader has them (venueBooks.ts) */
   competitionCodes: OutcomeCompetitionCodes;
+}
+
+/**
+ * Whether the hosted page says it is a demo: paper money on the venue's demo, nothing real.
+ * MEMBER_APP_DEMO=1 or =0 decides. Unset, it is read from the venue's own API host
+ * (MEMBER_APP_HOST): a host name with a "demo" label (demo.example.com, api-demo.example.com) is a
+ * demo. So the line shows on the venue's demo with nothing to set, and is gone the day the host
+ * is the venue's production one.
+ */
+export function memberDemoFromEnv(env: NodeJS.ProcessEnv, host: string | null): boolean {
+  const raw = (env.MEMBER_APP_DEMO ?? "").trim();
+  if (/^(1|true|yes|on)$/i.test(raw)) return true;
+  if (/^(0|false|no|off)$/i.test(raw)) return false;
+  if (!host) return false;
+  try {
+    return /(^|[.-])demo([.-]|$)/i.test(new URL(host).hostname);
+  } catch {
+    return false;
+  }
 }
 
 /** A 32-byte key as 64 hex chars or as base64 (standard or url-safe); anything else is null. */

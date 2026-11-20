@@ -948,6 +948,13 @@ services:
       #                                         10000, default 100. Unreadable: the ticket stays off and
       #                                         /healthz says why (lock.member.buy.notes).
       #   MEMBER_APP_BUYS_PATH=...               optional; default member-buys.jsonl beside the lock ledger
+      #   MEMBER_APP_DEMO=1                      optional; whether the page calls itself a demo ("Demo" beside
+      #                                         the name, "paper money, not real money" on the connect card
+      #                                         and in How it works, "demo balance"). Unset: read from
+      #                                         MEMBER_APP_HOST, on when the host name has a "demo" label
+      #                                         (https://demo....), so it is on for the venue's demo with
+      #                                         nothing to set and off on its production host. 1 or 0
+      #                                         decides either way. /healthz says which (lock.member.demo).
       #   The competition map is REFERENCE_BOOK_OUTCOME_COMPETITIONS (shared with the reference read).
       # Operator (admin token): GET /api/shadow/member/raw?holder=<alias> is one member's venue account as the
       #   wire gives it (positions unfiltered, the markets for their ids and which were missing, probes of
