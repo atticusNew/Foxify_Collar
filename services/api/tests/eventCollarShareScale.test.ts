@@ -121,7 +121,8 @@ test("every surface says the share with the service's two sentences, and takes t
   // the member page and the demo board carry the sentence around the quote's own number
   const member = await import("../scripts/memberAppHtml");
   const memberHtml = member.memberAppHtml({ venueName: "STX", configured: true, recordUrl: "https://shadow.example" });
-  assert.ok(memberHtml.includes(`'<span class="ael-share">locks ' + sel.sharePercent + "% of your position</span>"`));
+  // on the member page the share is a row in the details, as in the extension; the shape picker is the three choices alone
+  assert.ok(memberHtml.includes(`if (typeof t.sharePercent === "number") rows += '<div class="ael-dl">Share</div><div class="ael-dv">locks ' + t.sharePercent + "% of your position</div>";`));
   const { renderEventXAppHtml } = await import("../scripts/eventProtectXAppHtml");
   const board = renderEventXAppHtml();
   assert.ok(board.includes(`(typeof t.sharePercent==='number'?'<div class="tc">locks '+t.sharePercent+'%</div>':'')`));
