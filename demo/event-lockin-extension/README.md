@@ -394,10 +394,10 @@ games listed, past locks):
   has been played and has left the open listing the leg still turns to **Hit** or **Missed**
   (the venue's result word, or the settlement price). The ticket's line is a status, never a
   promise: "4 legs · first tips Sun 1:00 PM ET", "1 live · 0 of 4 hit", "2 of 4 hit · next
-  Sun 4:05 PM ET", "Missed · Hawks", "All 4 hit · settles on STX"; under the legs the panel says
-  one thing, "Rides to settlement on STX.", and its Details hold the why (STX's combo market has
-  no bids to sell into, so a combo cannot be partly sold the way a single pick can; locking in the
-  last open pick on its own is a separate step, not on this page yet). STX
+  Sun 4:05 PM ET", "Missed · Hawks", "All 4 hit · settles on STX"; with combos off (see
+  **Combos through STX's combo negotiation**) the panel under the legs says one thing, "Rides to
+  settlement on STX.", and its Details hold the why (STX's combo market has no resting bids, so a
+  combo is priced by request, not from a book). STX
   writes a long's average premium negative (cash out), so the entry is read as its size. Locked
   positions come first, then the offers; both groups read live first, then whatever starts next
   (STX's own order breaks ties), and a combo sorts by its next open leg, so a leg already final
@@ -455,68 +455,77 @@ games listed, past locks):
   cutoff stands. Ask the venue two things before turning it on: that member OAuth tokens may trade
   in play, and the delay it applies.
 
-  **Combos through STX's quote** (the default wherever STX quotes: `MEMBER_APP_COMBO_RFQ` unset or
-  `=auto` finds out from the venue. When a member holds a live combo the service asks STX's quote
-  path for a bid on it, in the background of a positions read, the same request the page would
-  make. A well-formed answer turns the combo rows on for everyone from the next read; a 404, which
-  is what STX answers today, leaves them riding to settlement and is asked again half an hour
-  later; anything else is asked again in five minutes. The operator's `/healthz` says where it stands under
-  `lock.member.comboRfq`. `=1` forces it on without asking, `=0` forces it off, and
-  `MEMBER_APP_COMBO_RFQ=preview` shows the flow before STX quotes, see the end of this paragraph). A
-  combo (parlay) ticket has no resting book, so it cannot be partly sold into bids the way a single
-  can. STX is building a "cash out" request-for-quote for combo holders; when it ships, the same
-  OAuth path and `orders.write` scope carry it (confirmed by STX), and this flag locks in any
-  combo the member holds, any leg, not only the last: part of the ticket is sold to STX's makers at
-  the price they quote, the rest rides to settlement. Built now against an **assumed** API shape
-  (`memberApp.ts`, `RawMemberRfq`: `POST /api/v1/rfqs {market_id, action:"sell", quantity,
-  client_rfq_id}` answers a quote, priced at once or on `GET /api/v1/rfqs/{id}`, with a price per
-  contract, the quantity the makers will take, when it lapses and a status; `POST
-  /api/v1/rfqs/{id}/accept {quantity, price}` fills it and answers with the order the fill posted
-  as). Only the field names would change when the real docs land. On: a live combo row (no leg
-  missed, not every leg in) carries a synthetic ticker `STXCOMBO-<market id>` and `combo: true`
-  on `/api/shadow/positions` (the payload says `comboRfq: true`), and the page quotes and locks it
-  like a single, in the ticket's own words: "Still get $0.90 if a leg misses.", the ledger **All
-  legs hit** / **A leg misses**, "Bid from STX's makers · the rest rides to settlement", the legs
-  listed in the open panel, Details "Sell 3 of 9 at about 30¢ to STX's makers · 6 keep riding"
-  and one Rules sentence (STX's own combo rules; a voided leg drops out and the ticket re-prices).
-  The quote asks STX's makers for one bid on the largest shape's size (Max floor, 80% of the
-  ticket) and reads it as one book level, so the three shapes walk it like a book and a maker
-  taking fewer than asked is a depth-limited shape; the row re-quotes every 60 s, never every 5 s
-  (each quote is a request to the makers). The tap asks again and accepts that quote for the
-  shape's size, so the fill is at the price the makers stand at, never more than the makers
-  offered; the fill posts as a regular order, the ticket shrinks in the positions read and the
-  cash lands in the balance like any sale. The record is `route: member_sale` with
-  `memberSale.combo` (the quote's id, price, expiry, the legs), no Kalshi comparison (a combo has
-  no twin elsewhere to price), the ticket's own text pinned as STX describes it, and it settles on STX's
-  own word for the combo market after the last leg (not on a Kalshi result). **No leave early on a
-  combo** (`combo_no_buyback`): there are no offers to buy a combo back from; the panel says
-  "Stays to settlement." Refusals in words: **Not yet** (`combo_quotes_unavailable`, STX's quote
-  path answers 404), **Missed** (`combo_missed`), **All hit** (`combo_settling`), **Quote
-  lapsed** (`quote_lapsed`, the quote expired between the tap and the accept; nothing sold), and
-  the makers passing or not pricing in time reads as no bids. Off (`=0`, and auto while STX's path
-  has not answered), a combo row reads as before, "Rides to settlement on STX.", and a synthetic
-  ticker is refused (`parlay_unsupported`). The quote path proves itself before auto turns a row
-  on; the accept is proven only by the first tap, so run one combo on STX's paper exchange the day
-  the path ships. Three things were open with STX before real money rides on it; two are answered
-  (STX, Nov 6 2026). Answered: the accepted fill shows in `/orders` and `/fills` like any order
-  and `/positions` drops by the contracts filled (the record and the page lean on exactly that).
-  Answered: a request lives 5 minutes and each maker's quote carries its own expiry
-  (`expires_in_ms`, shown as `expires_at`); expiry sends no push, so the client must act on
-  `expires_at`, which is what `requestRfqBid` already does (it polls, never waits on a push, and a
-  quote past its `expires_at` reads as expired; the tap re-asks). One structural note from that
-  answer: a request can carry several makers' quotes, each with its own price, size and expiry,
-  where the assumed shape reads one; when the docs land the client should take the best live bid
-  among them and accept that quote by its id, that quote's `expires_at` governing. Still open: the
-  quote path's real field names and whether partial sizes are quoted (the client takes the
-  quantity the venue returns). **Preview** (`MEMBER_APP_COMBO_RFQ=preview`) is for
-  seeing the page before STX ships the quote path: every live combo row quotes from a stand-in bid a
-  tenth under the ticket's own last price (its entry when STX shows none), the open panel says
-  "Preview · a stand-in bid, not STX's quote" in amber, nothing is asked of STX, and the tap is
-  refused in words under the button ("A preview: STX's cash-out quote isn't live yet, so nothing
-  was sold."; `combo_preview`); no record is written and the ticket is untouched. On a combo whose
-  leg is in play the live line is "Live price" alone (the tap re-asks the makers; "never less than
-  shown" is a single's limit-order promise and is not made here). `/api/shadow/positions` says
-  `comboRfq: "preview"`, the quote carries `rfq.preview: true`.
+  **Combos through STX's combo negotiation** (`memberCombo.ts`; STX's published protocol:
+  <https://docs.stxapp.io/websockets/channels/combo-negotiation/>). A combo (parlay) ticket has no
+  resting book, so it is priced by request: STX's firms answer on a socket, and the member takes
+  the answer or not. The service opens that socket as the member (`wss://<the REST
+  host>/socket/websocket?vsn=2.0.0`, the member's OAuth token in the handshake, topic
+  `rfq:{user id}`, one socket per member, opened on first use and closed when idle), and keeps
+  each request's state as STX pushes it (`best_quote`, `placed`, `negotiation_closed`). Two things
+  are built on it.
+  *Locking a combo the member holds.* The lock is for the **whole ticket**: STX's `cash_out`
+  request has no size of its own (STX sets it: the holding, less what the member's own resting
+  orders offer), so the firms' answer is one amount for everything. A live combo row (no leg
+  missed, not every leg in) carries a synthetic ticker `STXCOMBO-<market id>` and `combo: true` on
+  `/api/shadow/positions` (the payload says `comboRfq: true`). The row first reads "Tap for STX's
+  price" (`combo_idle`: no firm is asked until the member looks), then "Waiting on a price from
+  STX…" (`combo_waiting`), then "**$4.20** for the whole ticket, win or lose." Open, the panel is
+  two lines ("Win or lose $4.20 yours to keep", "Without the lock $0 or $14.00") and one button.
+  One request per ticket is kept open for its five minutes and read again, so a page that polls
+  costs STX nothing. The tap sends the amount the member saw as the floor of the accept: STX
+  binds the best standing answer when it is at least that, and under it nothing is sent and the
+  row prices again (`price_moved`). STX places the order in the member's account (the price is
+  the amount over the size, down to its four-place grid); the service follows that order to its
+  fills, cancels whatever of it is left, and writes the record from the fills: `route:
+  member_sale`, `memberSale.combo` (the request's id, the firm's amount, the order's price, the
+  legs), `keptContracts: 0`. A whole lock leaves Portfolio and shows on History ("Locked in
+  **$4.20** for the whole ticket, win or lose"); there is nothing left to settle or to leave.
+  STX gives a cash out price **only while every leg is still to play**: a ticket with a leg
+  already decided says so before anything is asked (`combo_leg_decided`, "rides to settlement").
+  *A part of a ticket* (`MEMBER_APP_COMBO_PART=1`, **off by default and not for members until STX
+  answers**): because the request has no size, the service rests an order of the member's own for
+  the part that should ride (one tick under the ceiling, where nobody trades), asks for the cash
+  out of what is left, requires STX's size to be exactly that part and the firm's answer to be at
+  least what was shown, accepts, then cancels the resting order whatever happened (an alert to
+  the operator if that cancel fails). It is tested against the stand-in only; whether STX wants a
+  member's account used that way, or will add a size to the request, is one of the questions put
+  to STX on Nov 20 2026.
+  *Building a combo on the Games tab* (with `MEMBER_APP_BUY=1` and combos live). A **Single |
+  Combo** switch shows above the list. In Combo each side's button is a pick (one per game; the
+  other side of a game replaces it), and a slip at the foot holds the picks (2 to 5), the stake
+  and what STX's firms answer: "Pays if all 3 win **$16.00** · Costs up to $5.00". `POST
+  /api/shadow/member/combo/quote {legs: [tickers], stakeCents}` asks (`request_quote`, each leg
+  `outcome: "won"`; the request before it is let go, so one build is open per member), `GET
+  /api/shadow/member/combo/quote?rfq=` reads it as it stands (the page reads every 2.5 s while
+  the slip is open), `POST /api/shadow/member/combo/buy {rfqId, amount}` takes the amount shown
+  as the floor, and `POST /api/shadow/member/combo/cancel {rfqId}` lets it go. The order STX
+  places is at `max price x stake / (stake + the firm's amount)`, up to the tick, for
+  `floor(stake / price)` contracts, so it never costs more than the stake. A fill writes one line
+  to `member-buys.jsonl` (`league: "combo"`, `combo` with the request, the amount that bound, the
+  order's price and the picks); the ticket is then on Portfolio with its own Lock in line, and
+  the buy is on History under the picks' names. The same terms gate, order bounds and
+  one-at-a-time guard as the single buy ticket.
+  **The switch.** `MEMBER_APP_COMBO_RFQ` unset or `=auto` finds out from STX: the first time a
+  member holds a live combo, or opens Games with the buy ticket on, the service joins the combo
+  topic as that member. A join that is accepted turns combos on for everyone; `unmatched topic`
+  (STX's word for an exchange with no combos) leaves them off and is asked again in half an hour;
+  anything else is asked again in five minutes. No firm is asked anything by the join. `=1` forces
+  on, `=0` forces off. The old `preview` mode is retired (it reads as auto). The operator's
+  `/healthz` says where it stands under `lock.member.comboRfq` (mode, live, part, path,
+  checkedAt, why, and the desk's counts: sockets, open requests, placed; never a token).
+  **Refusals in words:** `combo_quotes_unavailable` (STX is not running combos here),
+  `combo_leg_decided`, `combo_missed`, `combo_settling`, `combo_not_booked` (STX shows nothing of
+  the ticket free yet), `combo_unavailable`, `combo_busy`, `combo_maker_refused` (the firm backed
+  out), `quote_lapsed`, `price_moved`, `insufficient_balance`, `combo_legs`, `combo_leg_closed`,
+  `not_filled`, and `combo_unknown`: the one case where STX did not say whether an order went in
+  (the accept's reply never came), on which nothing is written, the member is told to check
+  their orders on STX, and the operator is alerted (`member_order_unknown`). Off, a combo row
+  reads "Rides to settlement on STX." and a synthetic ticker is refused (`parlay_unsupported`).
+  **Not proven yet:** everything here is tested against a stand-in that speaks the published
+  frames (`tests/eventCollarComboStandIn.ts`); no request has been run against STX's demo
+  exchange from this service, so run one whole-ticket lock and one build there before pointing
+  members at either. If no firm answers on the demo, both read "no price yet" and nothing is
+  placed.
 - **Games** lists the games this service can lock in that STX lists right now, by day (**Today**,
   **Tomorrow**, then the weekday; two days at a time, "Show 3 more games on later days" for the
   rest), with filters when there is more than one league and an **In your portfolio** filter when
