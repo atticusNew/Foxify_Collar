@@ -146,6 +146,23 @@ Each question below gives the facts, why it matters, and what we would change de
 
 **Question.** Carried over from the September map: do performance advertising rules apply, and what wording is required?
 
+## 11. A buy placed from our page
+
+Added 20 November 2026.
+
+**Facts.** Built, switched off, tested against a scripted venue only. When switched on for a venue, our hosted page lists that venue's game-winner markets. The member picks a side and names an amount in dollars. Our page shows the contracts and the limit price. On the tap our server places one limit order to buy in the member's own account, never for more than the amount named. If the price is worse than the page showed, nothing is sent. We hold no money and take no position. The page then shows the Lock in line for the new position. Our page chooses which markets are listed (the ones Lock in can cover) and offers preset amounts ($10, $25, $50, $100). It does not suggest a side. We charge nothing today. The plan is the same builder or referral fee per trade as in question 1.
+
+**Questions.**
+1. Question 1 asked about a sale of a position the holder already has. Does opening a position from our page change the answer on soliciting or accepting orders?
+2. Does listing only some of the venue's markets, or offering preset amounts, count as a recommendation?
+3. Does the line under the ticket ("a lock now would keep $X if they lose") need its own disclosure, since the lock is a second order that may fill at another price or not at all?
+4. Must the venue approve this page as a way to place buys, apart from its approval of the connected app?
+5. Does the venue's fee have to be shown before the tap? Today the ticket says the venue's fee, if any, is on top.
+
+**Why it matters.** It makes the page a place to trade and not only a place to lock. It also gives a number to the per-trade fee: the buys the page sends to the venue.
+
+**What we would change.** Leave it off (`MEMBER_APP_BUY` unset) and keep the link to the venue's own ticket. Remove the preset amounts. Show every market the venue lists. Charge a flat fee.
+
 ## Where this list differs from earlier documents
 
 - `docs/AGENT_HANDOFF.md` section 4 says the business-to-business path "is clean" and the direct-to-consumer path "is a counsel question". This list does not treat the first as settled: questions 1 and 3 ask it.
@@ -171,6 +188,7 @@ Each question below gives the facts, why it matters, and what we would change de
 - Privacy notices: `demo/event-lockin-extension/PRIVACY.md`; `memberPrivacyHtml` in `services/api/scripts/memberAppHtml.ts` (tokens sealed, cookie 180 days, public record in neutral words). The one-line notice: same file and `demo/event-lockin-extension/content.js`.
 - No terms of use or risk disclosure: none found on the event branch.
 - During a game: `MEMBER_APP_IN_PLAY` and `EVENT_X_IN_PLAY` in `render-event-demos.yaml`; `lockWindow.ts` on pull request #400 (open); the body of pull request #400 for "tested against a scripted venue".
+- A buy placed from our page: `services/api/src/eventCollar/crossVenue/memberBuy.ts`; `MEMBER_APP_BUY` and `MEMBER_APP_BUY_MAX_USD` in `render-event-demos.yaml`; the ticket's wording in `services/api/scripts/memberAppHtml.ts`.
 - Parlays: `MEMBER_APP_COMBO_RFQ` in `render-event-demos.yaml` on pull request #402 (open): auto by default, the venue's path answers "not found" today, shape assumed.
 - No location check: a search for one (geofence, geoblock, country headers) in `services/api/scripts/event*.ts`, `services/api/scripts/memberAppHtml.ts` and `services/api/src/eventCollar/` finds nothing.
 - States and tribes: `docs/reports/submission/nextpredict/internal/prediction-market-stack-reference.md`.
