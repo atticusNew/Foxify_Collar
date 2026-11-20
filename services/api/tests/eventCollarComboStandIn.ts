@@ -8,6 +8,7 @@
  */
 import { randomUUID } from "node:crypto";
 import type { Server } from "node:http";
+// @ts-ignore the repository carries no type declarations for "ws"
 import { WebSocketServer, type WebSocket as ServerSocket } from "ws";
 
 export interface StandInLeg {
@@ -151,7 +152,7 @@ export function attachComboStandIn(server: Server, hooks: ComboStandInHooks): Co
       return;
     }
     S.tokens.push(token);
-    wss.handleUpgrade(req, socket, head, (ws) => {
+    wss.handleUpgrade(req, socket, head, (ws: ServerSocket) => {
       sockets.add(ws);
       let topic = "";
       ws.on("close", () => {
@@ -159,7 +160,7 @@ export function attachComboStandIn(server: Server, hooks: ComboStandInHooks): Co
         // a request belongs to the socket that opened it
         for (const n of negs.values()) if (n.socket === ws) n.over = true;
       });
-      ws.on("message", (data) => {
+      ws.on("message", (data: unknown) => {
         const [joinRef, ref, t, event, payload] = JSON.parse(String(data)) as [string | null, string, string, string, Record<string, unknown>];
         const reply = (status: "ok" | "error", response: Record<string, unknown>) => send(ws, [joinRef, ref, t, "phx_reply", { status, response }]);
         if (t === "phoenix" && event === "heartbeat") return reply("ok", {});

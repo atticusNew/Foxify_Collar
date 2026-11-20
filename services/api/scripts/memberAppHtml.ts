@@ -120,7 +120,7 @@ ${CSS}
       <h3>Leaving</h3>
       <p>On a single game, Leave early buys it back before it settles. A combo lock stays to settlement.</p>
       <h3>Combos</h3>
-      <p>A combo is locked whole: ${VN}'s firms name a cash out price for the ticket, you see it, and the lock takes it, never for less than shown. ${VN} gives a price only while every leg is still to play; once a leg is decided the ticket rides to settlement.</p>
+      <p>A combo is locked whole: ${VN}'s firms name a cash out price for the ticket, you see it, and the lock takes it, never for less than shown. ${VN} gives a price only while every leg is still to play; once a leg is decided the ticket rides to settlement.${o.buy ? ` Where ${VN} runs combos you can build one on the Games tab: switch to Combo, pick 2 to 5 games and name a stake. ${VN}'s firms price it, and it pays only if every pick wins.` : ""}</p>
       <h3>Connecting</h3>
       <p>You sign in on ${VN}'s own page and allow five permissions once: read your profile, balance, portfolio and orders, and place orders. You can revoke them on ${VN} at any time. This page never holds your money, your login or your keys.</p>
       <h3>Your orders</h3>
@@ -200,7 +200,7 @@ ${CSS}
 <p>With your consent, given on ${V}'s own page: your ${V} user id, account id, handle and avatar; your balance; your open positions; and your orders. Positions and balance are read when you open the page and kept for at most fifteen seconds.</p>
 
 <h2>What it writes</h2>
-<p>Only the orders you tap: ${o.buy ? "<b>one buy</b> of a side you pick on the Games tab, for the amount you name; " : ""}<b>one order</b> to lock part of a position you hold${o.buy ? ";" : ","} and, if you choose to leave early, <b>one buy</b> of the same contracts. Nothing else is ever placed. Every order is attributed to this app in your ${V} order history.</p>
+<p>Only the orders you tap: ${o.buy ? "<b>one buy</b> of a side you pick on the Games tab, or of a combo you build there, for the amount you name; " : ""}<b>one order</b> to lock a position you hold, or part of it${o.buy ? ";" : ","} and, if you choose to leave early, <b>one buy</b> of the same contracts. On a combo, ${V} places the order in your account when you take its firms' price. Nothing else is ever placed. Every order is attributed to this app in your ${V} order history.</p>
 
 <h2>What it stores</h2>
 <ul>
@@ -512,6 +512,20 @@ h2.grp[hidden] { display: none; }
 .side button.buy { appearance: none; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; font-variant-numeric: tabular-nums; }
 .side button.buy[aria-expanded="true"] { background: var(--ael-accent-wash-3); border-color: var(--ael-accent); }
 .side button.buy small { font-size: 12px; font-weight: 500; color: var(--ael-soft); }
+/* combo mode: the switch above the list, a side's button as a pick, and the slip fixed at the foot while a combo is being built */
+.gmode { display: inline-flex; margin: 0 0 14px; border: 1px solid var(--ael-edge); border-radius: 999px; padding: 2px; }
+.gmode:empty { display: none; }
+.gmode button { appearance: none; border: 0; background: transparent; color: var(--ael-muted); font: inherit; font-size: 12.5px; font-weight: 600; padding: 6px 14px; border-radius: 999px; cursor: pointer; }
+.gmode button[aria-pressed="true"] { background: var(--ael-accent); color: var(--ael-accent-ink); }
+.side button.buy[aria-pressed="true"] { background: var(--ael-accent); border-color: var(--ael-accent); color: var(--ael-accent-ink); }
+.slip { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; padding: 0 max(12px, calc((100% - 720px) / 2)) calc(10px + env(safe-area-inset-bottom)); pointer-events: none; }
+.slip:empty { display: none; }
+.slip .ticket { pointer-events: auto; margin: 0; box-shadow: 0 -10px 32px rgba(0, 0, 0, 0.7); }
+.slip-pad { display: none; }
+.slip:not(:empty) + .slip-pad { display: block; height: 300px; }
+.slip-pks { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
+.slip-pk { appearance: none; display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--ael-edge); background: var(--ael-bg-raise); color: var(--ael-fg-strong); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.slip-pk i { font-style: normal; color: var(--ael-muted); }
 /* the buy ticket: opens under the side it buys; amounts, what they buy at the venue's offers, one button */
 .ticket { margin: -2px 0 2px; padding: 12px 12px 8px; border: 1px solid var(--ael-accent-line); border-radius: var(--ael-radius); background: var(--ael-bg-deep); }
 .ticket.done { border-color: rgba(79, 212, 138, 0.5); }
@@ -1376,7 +1390,7 @@ const JS = String.raw`
   const gamesScaffold = () => {
     // with the buy ticket on (CFG.buy) a row is the club and its price: no chips, so no line above them and nothing to explain
     // without it: one line, and what the two chips mean behind the ? beside the heading
-    main.innerHTML = (CFG.buy ? '<h1 class="pg">Games</h1>' : '<h1>Games<button type="button" class="qm" id="g-help" aria-expanded="false" aria-label="What bid and floor mean">' + INFO + "</button></h1>" + '<p class="sub" id="g-sub">Buy a side on ' + esc(VN) + ". It lands here with its Lock in line.</p>" + '<p class="sub help" id="g-help-p" hidden><b>Bid</b> is ' + esc(VN) + "'s best bid right now. <b>Floor</b> is what a Max floor lock keeps per contract on a loss.</p>") + '<div class="gbar" id="gbar"></div><div id="glist"></div><div id="gmore"></div><div class="status" id="g-at"></div>';
+    main.innerHTML = (CFG.buy ? '<h1 class="pg">Games</h1>' : '<h1>Games<button type="button" class="qm" id="g-help" aria-expanded="false" aria-label="What bid and floor mean">' + INFO + "</button></h1>" + '<p class="sub" id="g-sub">Buy a side on ' + esc(VN) + ". It lands here with its Lock in line.</p>" + '<p class="sub help" id="g-help-p" hidden><b>Bid</b> is ' + esc(VN) + "'s best bid right now. <b>Floor</b> is what a Max floor lock keeps per contract on a loss.</p>") + '<div><div class="gmode" id="gmode" role="group" aria-label="One game or a combo"></div></div><div class="gbar" id="gbar"></div><div id="glist"></div><div id="gmore"></div><div class="status" id="g-at"></div><div class="slip" id="gslip"></div><div class="slip-pad"></div>';
     const h = document.getElementById("g-help"), hp = document.getElementById("g-help-p");
     if (h && hp) h.onclick = () => { hp.hidden = !hp.hidden; h.setAttribute("aria-expanded", String(!hp.hidden)); };
   };
@@ -1462,7 +1476,7 @@ const JS = String.raw`
   const ticketHtml = (s) => {
     const cfg = buyCfg();
     const b = BUYS.get(s.ticker);
-    if (!b || !(b.open || b.done)) return "";
+    if (!b || !(b.open || b.done) || comboMode()) return "";
     const v = s.venue || {};
     const nick = esc(nickOf(s.side));
     if (b.done) {
@@ -1503,6 +1517,7 @@ const JS = String.raw`
   const bindTickets = (gel, g) => {
     const side = (t) => g.sides.find((x) => x.ticker === t);
     gel.querySelectorAll("[data-buy]").forEach((el) => { el.onclick = () => { const s = side(el.getAttribute("data-buy")); if (s) buyOpen(s); }; });
+    gel.querySelectorAll("[data-pick]").forEach((el) => { el.onclick = () => { const s = side(el.getAttribute("data-pick")); if (s) comboPick(s); }; });
     gel.querySelectorAll("[data-bx]").forEach((el) => { el.onclick = () => { const b = BUYS.get(el.getAttribute("data-bx")); if (b && !b.busy) { b.open = false; b.done = null; b.err = null; b.errCode = null; b.moved = false; syncGames(); } }; });
     gel.querySelectorAll("[data-bgo]").forEach((el) => { el.onclick = () => { const s = side(el.getAttribute("data-bgo")); if (s) void buyNow(s); }; });
     gel.querySelectorAll("[data-btg]").forEach((el) => { el.onclick = () => { const b = BUYS.get(el.getAttribute("data-btg")); if (b) { b.details = !b.details; syncGames(); } }; });
@@ -1514,6 +1529,164 @@ const JS = String.raw`
       inp.oninput = () => buyOther(s, inp.value);
     });
   };
+  // ---- building a combo (only when the service says combos are live: G.combo.on) ----
+  // Combo mode turns each side's button into a pick. The slip at the foot holds the picks and the stake; the service asks the
+  // venue's firms and the slip shows what they answer. The tap sends back the amount shown: that price or better, or nothing.
+  const CB = { on: false, picks: [], spend: 0, other: "", q: null, loading: false, err: null, errCode: null, busy: false, moved: false, lapsed: false, done: null, seq: 0, polling: false };
+  const comboCfg = () => (buyCfg() && S.games.combo && S.games.combo.on ? S.games.combo : null);
+  const comboMode = () => !!(comboCfg() && CB.on);
+  const comboPicked = (ticker) => CB.picks.some((p) => p.ticker === ticker);
+  const comboReady = () => { const c = comboCfg(); return !!c && CB.picks.length >= c.minLegs && CB.spend > 0; };
+  // the request the slip was showing is let go at the venue, so no firm is left pricing a slip that has changed
+  const comboLetGo = () => { const q = CB.q; CB.q = null; CB.moved = false; CB.lapsed = false; CB.seq++; CB.loading = false; if (q && q.rfqId) void api("/api/shadow/member/combo/cancel", "POST", { rfqId: q.rfqId }); };
+  const comboAsk = async () => {
+    if (!comboReady() || CB.busy) return;
+    const seq = ++CB.seq;
+    CB.loading = true; CB.err = null; CB.errCode = null; CB.lapsed = false; CB.q = null; syncGames();
+    const r = await api("/api/shadow/member/combo/quote", "POST", { legs: CB.picks.map((p) => p.ticker), stakeCents: CB.spend });
+    if (seq !== CB.seq) return;
+    CB.loading = false;
+    if (r.ok && r.json && r.json.ok) CB.q = r.json.combo;
+    else { CB.err = buyWords(r); CB.errCode = (r.json && (r.json.code || r.json.error)) || null; }
+    syncGames();
+  };
+  let comboT = 0;
+  const comboChanged = () => {
+    clearTimeout(comboT);
+    CB.done = null; CB.err = null; CB.errCode = null;
+    comboLetGo();
+    if (comboReady()) { CB.loading = true; comboT = setTimeout(() => void comboAsk(), 350); }
+    syncGames();
+  };
+  const comboPick = (s) => {
+    const c = comboCfg(); if (!c || CB.busy) return;
+    const k = gameKey(s);
+    if (comboPicked(s.ticker)) CB.picks = CB.picks.filter((p) => p.ticker !== s.ticker);
+    else {
+      // one pick per game: the other side of the same game is replaced
+      const rest = CB.picks.filter((p) => p.game !== k);
+      if (rest.length >= c.maxLegs) { toast("A combo takes up to <b>" + esc(c.maxLegs) + "</b> picks"); return; }
+      CB.picks = rest.concat([{ ticker: s.ticker, side: s.side, game: k }]);
+      if (!CB.spend && !CB.other) CB.spend = buyCfg().picksCents[0];
+    }
+    comboChanged();
+  };
+  const comboSetMode = (on) => {
+    if (CB.busy || CB.on === on) return;
+    CB.on = on;
+    BUYS.forEach((x) => { if (!x.busy) { x.open = false; x.done = null; } });
+    if (on) comboChanged();
+    else { clearTimeout(comboT); comboLetGo(); syncGames(); }
+  };
+  const comboClear = () => { if (CB.busy) return; CB.picks = []; CB.other = ""; comboChanged(); };
+  const comboSpend = (centsOrNull) => { CB.spend = centsOrNull == null ? 0 : centsOrNull; comboChanged(); };
+  const comboOther = (raw) => {
+    const cfg = buyCfg(); if (!cfg) return;
+    CB.other = raw;
+    clearTimeout(otherT);
+    otherT = setTimeout(() => {
+      const t = String(CB.other || "").trim().replace(/^\$/, "");
+      if (!t) { comboSpend(null); return; }
+      const bad = (m) => { CB.spend = 0; comboChanged(); CB.err = m; syncGames(); };
+      if (!/^\d{1,5}(\.\d{1,2})?$/.test(t)) { bad("Enter an amount in dollars, like 20 or 12.50."); return; }
+      const parts = t.split(".");
+      const c = Number(parts[0]) * 100 + (parts[1] ? Number((parts[1] + "0").slice(0, 2)) : 0);
+      if (c < cfg.minOrderCents || c > cfg.maxOrderCents) { bad("One order here is from " + dollars(cfg.minOrderCents) + " to " + dollars(cfg.maxOrderCents) + "."); return; }
+      comboSpend(c);
+    }, 450);
+  };
+  // the firms' answer can move while the slip is open: it is read again every few seconds, and a request that has run out says so
+  const comboPoll = async () => {
+    if (S.screen !== "games" || !comboMode() || !CB.q || CB.busy || CB.done || CB.polling || CB.loading) return;
+    const q = CB.q;
+    if (Date.parse(q.untilIso) <= Date.now()) { CB.q = null; CB.lapsed = true; syncGames(); return; }
+    CB.polling = true;
+    const seq = CB.seq;
+    const r = await api("/api/shadow/member/combo/quote?rfq=" + encodeURIComponent(q.rfqId));
+    CB.polling = false;
+    if (seq !== CB.seq || CB.busy) return;
+    if (r.ok && r.json && r.json.ok) CB.q = r.json.combo;
+    else if (r.ok && r.json && r.json.code === "quote_lapsed") { CB.q = null; CB.lapsed = true; }
+    syncGames();
+  };
+  const comboBuy = async () => {
+    const q = CB.q;
+    if (CB.busy || !q || !q.best) return;
+    CB.busy = true; CB.err = null; CB.errCode = null; CB.moved = false; CB.seq++; syncGames();
+    const r = await api("/api/shadow/member/combo/buy", "POST", { rfqId: q.rfqId, amount: q.best.amount });
+    CB.busy = false;
+    if (r.ok && r.json && r.json.ok) {
+      const d = r.json.buy || {};
+      CB.done = Object.assign({ partial: !!r.json.partial, legs: CB.picks.length }, d); CB.q = null; CB.picks = []; CB.other = "";
+      syncGames();
+      setTimeout(() => void loadPositions(true), 1200);
+      setTimeout(() => { void loadAccount(true).then(() => creditBalance(-((d.costCents || 0) + (d.feeCents || 0)))); }, 1200);
+      void loadHistory();
+      return;
+    }
+    const j = (r.ok && r.json) || {};
+    const code = j.code || j.error || null;
+    // the request is still open at the venue only when the answer carries it; otherwise the slip asks again
+    CB.q = j.build || null;
+    if (code === "price_moved" && j.build) { CB.moved = true; syncGames(); return; }
+    CB.err = buyWords(r); CB.errCode = code;
+    syncGames();
+  };
+  const slipHtml = () => {
+    const c = comboCfg(), cfg = buyCfg();
+    if (!c || !cfg || !CB.on) return "";
+    if (CB.done) {
+      const d = CB.done;
+      return '<div class="ticket done"><div class="tk-h"><b>' + TICK + "Bought a " + esc(d.legs) + "-leg combo</b><span>" + usd(d.costCents || 0) + (d.feeCents ? " · " + esc(VN) + " fee " + usd(d.feeCents) : "") + "</span></div>" +
+        '<div class="ael-fine">' + esc((d.picks || []).map(nickOf).join(" + ")) + "</div>" +
+        (d.partial ? '<div class="ael-fine">' + esc(VN) + " filled " + esc(d.boughtContracts) + " of " + esc(d.requestedContracts) + " at this price; the rest was cancelled.</div>" : "") +
+        '<div class="ael-fine">Pays <b>' + usd(d.payoutCents || 0) + "</b> if all " + esc(d.legs) + " win.</div>" +
+        '<div class="ael-leave-acts"><button type="button" class="ael-go" data-tab="portfolio">See it on Portfolio</button><button type="button" class="ael-go ael-quiet" data-cx="1">Done</button></div></div>';
+    }
+    const n = CB.picks.length;
+    if (!n) return "";
+    const a = S.account && S.account.balance;
+    const avail = CB.q && CB.q.availableCents != null ? CB.q.availableCents : a && a.availableCents != null ? a.availableCents : null;
+    const chips = CB.picks.map((p) => '<button type="button" class="slip-pk" data-unpick="' + esc(p.ticker) + '" aria-label="Take ' + esc(p.side) + ' out"' + (CB.busy ? " disabled" : "") + ">" + esc(nickOf(p.side)) + "<i>×</i></button>").join("");
+    const head = '<div class="tk-h"><b>Combo · ' + n + (n === 1 ? " pick" : " picks") + "</b>" + (avail != null ? "<span>" + usd(avail) + " available</span>" : "") + '</div><div class="slip-pks">' + chips + "</div>";
+    const clear = '<button type="button" class="ael-go ael-quiet" data-cx="1"' + (CB.busy ? " disabled" : "") + ">Clear</button>";
+    if (n < c.minLegs) return '<div class="ticket">' + head + '<div class="tk-wait">Add ' + (c.minLegs - n === 1 ? "one more game" : (c.minLegs - n) + " more games") + ". A combo is " + esc(c.minLegs) + " to " + esc(c.maxLegs) + ' picks and pays only if all of them win.</div><div class="ael-leave-acts">' + clear + "</div></div>";
+    const picks = cfg.picksCents.map((x) => '<button type="button" class="tk-amt" data-camt="' + x + '" aria-pressed="' + (CB.spend === x && !CB.other) + '"' + (CB.busy ? " disabled" : "") + ">" + dollars(x) + "</button>").join("");
+    const other = '<label class="tk-other' + (CB.other ? " on" : "") + '"><span>$</span><input type="text" inputmode="decimal" autocomplete="off" maxlength="8" placeholder="Other" aria-label="Another amount, in dollars" data-cother="1" value="' + esc(CB.other) + '"' + (CB.busy ? " disabled" : "") + "></label>";
+    const q = CB.q, b = q && q.best;
+    let body = "";
+    if (b) body = (CB.moved ? '<div class="ael-fine ael-warn">' + esc(VN) + "'s price moved; nothing was sent. This is the price now.</div>" : "") +
+      '<div class="ael-lr ael-last ael-hero"><span class="ael-l">Pays if all ' + n + " win</span><b>" + usd(b.payoutCents) + "</b></div>" +
+      '<div class="ael-fine">Costs up to <b>' + usd(b.maxCostCents) + "</b> from your " + esc(VN) + " balance; " + esc(VN) + "'s own fee, if any, is on top. This price or better, or nothing is bought.</div>";
+    else if (CB.loading) body = '<div class="tk-wait">Asking ' + esc(VN) + "'s firms for a price…</div>";
+    else if (q) body = '<div class="tk-wait">No price from ' + esc(VN) + "'s firms yet. Still asking…</div>";
+    else if (!CB.spend && !CB.err) body = '<div class="tk-wait">Pick an amount.</div>';
+    else if (CB.lapsed && !CB.err) body = '<div class="tk-wait">That price ran out.</div>';
+    const err = CB.err ? '<div class="ael-fine ael-err">' + esc(CB.err) + (CB.errCode === "terms_not_accepted" ? ' <a href="#" data-tab="portfolio">Open Portfolio</a>' : "") + "</div>" : "";
+    // with no request open and a stake named, the one button asks the firms again
+    const go = !q && !CB.loading && CB.spend > 0
+      ? '<button type="button" class="ael-go" data-cask="1">Ask again</button>'
+      : '<button type="button" class="ael-go' + (CB.busy ? " ael-busy" : "") + '" data-cgo="1"' + (CB.busy || !b ? " disabled" : "") + ">" + (CB.busy ? "Buying on " + esc(VN) + "…" : b ? "Buy combo · " + usd(b.maxCostCents) : "Buy combo") + "</button>";
+    return '<div class="ticket">' + head + '<div class="tk-amts">' + picks + other + "</div>" + body + err + '<div class="ael-leave-acts">' + go + clear + "</div></div>";
+  };
+  const syncSlip = () => {
+    const el = document.getElementById("gslip");
+    if (!el) return;
+    // the amount field keeps its focus and caret across a repaint of the slip
+    const typing = !!(document.activeElement && document.activeElement.getAttribute && document.activeElement.getAttribute("data-cother"));
+    if (!setHtml(el, slipHtml())) return;
+    el.querySelectorAll("[data-tab]").forEach((x) => { x.onclick = (e) => { e.preventDefault(); showTab("portfolio"); }; });
+    el.querySelectorAll("[data-unpick]").forEach((x) => { x.onclick = () => { if (CB.busy) return; const t = x.getAttribute("data-unpick"); CB.picks = CB.picks.filter((p) => p.ticker !== t); comboChanged(); }; });
+    el.querySelectorAll("[data-camt]").forEach((x) => { x.onclick = () => { CB.other = ""; clearTimeout(otherT); comboSpend(Number(x.getAttribute("data-camt"))); }; });
+    el.querySelectorAll("[data-cx]").forEach((x) => { x.onclick = () => comboClear(); });
+    el.querySelectorAll("[data-cgo]").forEach((x) => { x.onclick = () => void comboBuy(); });
+    el.querySelectorAll("[data-cask]").forEach((x) => { x.onclick = () => void comboAsk(); });
+    const inp = el.querySelector("[data-cother]");
+    if (inp) {
+      inp.oninput = () => comboOther(inp.value);
+      if (typing && document.activeElement !== inp) { inp.focus(); try { inp.setSelectionRange(inp.value.length, inp.value.length); } catch (e) {} }
+    }
+  };
   const syncGames = () => {
     if (S.screen !== "games") return;
     const G = S.games;
@@ -1521,6 +1694,13 @@ const JS = String.raw`
     if (S.gamesErr) { setHtml(glist, '<div class="note err">' + esc(S.gamesErr) + "</div>"); return; }
     if (!G) { setHtml(glist, skeleton(3)); return; }
     const B = buyCfg();
+    // the switch shows only where a combo can be built; picks are kept while the member looks at single games and back
+    const CM = comboMode();
+    const gmode = document.getElementById("gmode");
+    if (gmode && setHtml(gmode, comboCfg() ? '<button type="button" data-m="single" aria-pressed="' + !CM + '">Single</button><button type="button" data-m="combo" aria-pressed="' + CM + '">Combo</button>' : "")) {
+      gmode.querySelectorAll("[data-m]").forEach((b) => { b.onclick = () => comboSetMode(b.getAttribute("data-m") === "combo"); });
+    }
+    syncSlip();
     // the amount field keeps its focus and caret across a repaint of its row
     const focused = document.activeElement && document.activeElement.getAttribute ? document.activeElement.getAttribute("data-other") : null;
     const all = G.games || [];
@@ -1559,7 +1739,9 @@ const JS = String.raw`
             const px = B ? "" : v.bestBidCents != null ? '<span class="chip price"><small>bid</small>' + cents(v.bestBidCents) + "</span>" + (v.floorFromCents != null ? '<span class="chip floor">floor ≈ <b>' + cents(v.floorFromCents) + "</b></span>" : "") : v.lastCents != null ? '<span class="chip">last ' + cents(v.lastCents) + "</span>" : '<span class="chip">no bid yet</span>';
             const bs = BUYS.get(s.ticker);
             // with the ticket on: a button that opens it, carrying the venue's best offer; off, or with nothing to buy at, the link to the venue as before
-            const act = s.held ? '<a class="have" href="#" data-tab="portfolio">' + TICK + "Held</a>" : B && v.trading !== false && v.bestAskCents != null ? '<button type="button" class="buy" data-buy="' + esc(s.ticker) + '" aria-expanded="' + !!(bs && bs.open) + '">Buy <small>' + cents(v.bestAskCents) + "</small></button>" : v.url ? '<a class="buy" href="' + esc(v.url) + '" target="_blank" rel="noopener">Buy on ' + esc(VN) + OUT + "</a>" : "";
+            // in combo mode the button is a pick: any side the venue is trading, held or not (a combo is its own ticket)
+            const on = CM && comboPicked(s.ticker);
+            const act = CM ? (v.trading !== false ? '<button type="button" class="buy" data-pick="' + esc(s.ticker) + '" aria-pressed="' + on + '">' + (on ? TICK + "Picked" : "Add" + (v.bestAskCents != null ? " <small>" + cents(v.bestAskCents) + "</small>" : "")) + "</button>" : "") : s.held ? '<a class="have" href="#" data-tab="portfolio">' + TICK + "Held</a>" : B && v.trading !== false && v.bestAskCents != null ? '<button type="button" class="buy" data-buy="' + esc(s.ticker) + '" aria-expanded="' + !!(bs && bs.open) + '">Buy <small>' + cents(v.bestAskCents) + "</small></button>" : v.url ? '<a class="buy" href="' + esc(v.url) + '" target="_blank" rel="noopener">Buy on ' + esc(VN) + OUT + "</a>" : "";
             return '<div class="side' + (s.held ? " held" : "") + '"><span class="mk">' + markHtml(s.side, "sm") + (B ? "" : s.home === true ? '<i title="home">H</i>' : s.home === false ? '<i title="away">A</i>' : "") + '</span><div class="sn">' + esc(s.side) + (B ? "" : "<small>" + (s.opponent ? (s.home === false ? "at " : "vs ") + esc(s.opponent) : "") + "</small>") + "</div>" + (px ? '<div class="px">' + px + "</div>" : "") + act + "</div>" + ticketHtml(s);
           }).join("") + "</div>";
         if (setHtml(gel, html)) { gel.querySelectorAll("[data-tab]").forEach((a) => { a.onclick = (e) => { e.preventDefault(); showTab("portfolio"); }; }); bindTickets(gel, g); }
@@ -1587,7 +1769,9 @@ const JS = String.raw`
   const histKey = (r) => "h:" + r.ticker + ":" + r.at;
   // History is everything this page did for the member, newest first: the past locks and the buys from the Games tab
   const histItems = (past) => past.map((r) => ({ k: histKey(r), at: r.at, r })).concat((S.buys || []).map((b) => ({ k: "b:" + b.ticker + ":" + b.at, at: b.at, b }))).sort((x, y) => (Date.parse(y.at) || 0) - (Date.parse(x.at) || 0));
-  const buyLineHtml = (b) => '<div class="pos-h">' + markHtml(b.side) + '<div class="pos-t"><div class="name">' + esc(b.side) + '<small>to win</small></div><div class="evt"><b>' + esc(opponentWords(b.side, b.event)) + "</b>" + (b.eventTimeIso ? " · " + esc(fmtAt(b.eventTimeIso)) : "") + "</div></div></div>" +
+  const buyLineHtml = (b) => (b.picks && b.picks.length
+    ? '<div class="pos-h">' + PARLAY_MARK + '<div class="pos-t"><div class="name">' + esc(b.picks.length + "-leg Combo") + '</div><div class="evt"><b>' + esc(b.picks.map(nickOf).join(" + ")) + "</b>" + (b.eventTimeIso ? " · last leg " + esc(fmtAt(b.eventTimeIso)) : "") + "</div></div></div>"
+    : '<div class="pos-h">' + markHtml(b.side) + '<div class="pos-t"><div class="name">' + esc(b.side) + '<small>to win</small></div><div class="evt"><b>' + esc(opponentWords(b.side, b.event)) + "</b>" + (b.eventTimeIso ? " · " + esc(fmtAt(b.eventTimeIso)) : "") + "</div></div></div>") +
     '<div class="ael-row"><div class="ael-box">' + lineHtml("off", "Bought", "<b>" + esc(b.contracts) + "</b> at " + cents(b.avgPriceCents) + " · <b>" + usd(b.costCents) + '</b> <span class="ael-dim">· ' + esc(fmtAt(b.at)) + "</span>", false) + "</div></div>";
   const historyScaffold = () => { main.innerHTML = '<h1 class="pg">History</h1>' + '<div id="htally"></div><div id="hlist" class="rows"></div><div id="hempty"></div>'; };
   // what the locks have done, in money, against riding every ticket out: a loss paid the floor instead of $0, a win paid the cap instead
@@ -1803,6 +1987,7 @@ const JS = String.raw`
     setInterval(() => { if (S.screen === "portfolio") S.positions.forEach((p) => { const st = stateOf(posKey(p)); if (p.ticker && !(p.lock && p.lock.status !== "closed") && !st.busy && (!st.open || p.combo) && !timing(p)) void quoteFor(p, false); }); }, 5000);
     // an open buy ticket is priced again every few seconds, quietly, so the tap is on a price the member has just seen
     setInterval(() => { if (S.screen !== "games" || !buyCfg()) return; BUYS.forEach((b, ticker) => { if (b.open && !b.busy && !b.done && b.spend && Date.now() - b.quoteAt > 7000) { const s = ((S.games && S.games.games) || []).find((x) => x.ticker === ticker); if (s && !s.held) void buyQuote(s, true); } }); }, 4000);
+    setInterval(() => void comboPoll(), 2500);
     // the relative stamps, without repainting anything else
     setInterval(() => { stampBalance(); const b = document.getElementById("pos-at"); if (b && S.posAt) b.textContent = "Positions updated " + ago(S.posAt); const g = document.getElementById("g-at"); if (g && S.games && S.games.readAt) g.textContent = VN + " updated " + ago(Date.parse(S.games.readAt)); }, 10000);
     // back from the venue (a buy, a look at the balance) or from the home screen: read again at once

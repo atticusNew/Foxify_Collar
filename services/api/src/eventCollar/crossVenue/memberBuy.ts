@@ -211,11 +211,31 @@ export interface MemberBuyRecord {
   status: string;
   figuresFrom: MemberFiguresFrom;
   venueFills?: MemberVenueFill[];
+  /** a combination built here through the venue's combo negotiation: the request, the firm's answer taken, the order's own price, and the picks */
+  combo?: MemberComboBuy;
+}
+
+/** One pick of a combination built on this page. */
+export interface MemberComboPick {
+  ticker: string;
+  league: string;
+  side: string;
+  event: string;
+  eventTimeIso: string;
+}
+
+export interface MemberComboBuy {
+  rfqId: string;
+  /** what the firm put up against the member's stake, as the venue wrote it */
+  amount: string;
+  /** the price of the order the venue placed, on its four-place grid */
+  price: string;
+  picks: MemberComboPick[];
 }
 
 export function buyRecordOf(
   o: OrderOutcome,
-  p: { at: string; holder: string; venue: string; ticker: string; league: string; side: string; event: string; eventTimeIso: string; marketId: string; maxPriceMicro: number; spendCents: number; limitPriceCents: number; clientOrderId: string; requested: number },
+  p: { at: string; holder: string; venue: string; ticker: string; league: string; side: string; event: string; eventTimeIso: string; marketId: string; maxPriceMicro: number; spendCents: number; limitPriceCents: number; clientOrderId: string; requested: number; combo?: MemberComboBuy },
 ): MemberBuyRecord {
   return {
     type: "member_buy",
@@ -242,6 +262,7 @@ export function buyRecordOf(
     status: o.status,
     figuresFrom: o.figuresFrom,
     ...(o.venueFills.length > 0 ? { venueFills: o.venueFills } : {}),
+    ...(p.combo ? { combo: p.combo } : {}),
   };
 }
 
@@ -278,13 +299,15 @@ export interface MemberBuyLine {
   costCents: number;
   feeCents?: number;
   payoutCents: number;
+  /** a combination: the sides picked, in the order picked */
+  picks?: string[];
 }
 
 /** One member's own buys, newest first. Only the lines written under that member's alias; no order id, no fills. */
 export function memberBuysOf(records: readonly MemberBuyRecord[], holder: string): MemberBuyLine[] {
   return records
     .filter((r) => r.holder === holder)
-    .map((r) => ({ at: r.at, ticker: r.ticker, league: r.league, side: r.side, event: r.event, eventTimeIso: r.eventTimeIso, contracts: r.boughtContracts, avgPriceCents: r.avgPriceCents, costCents: r.costCents, ...(r.feeCents !== undefined ? { feeCents: r.feeCents } : {}), payoutCents: r.payoutCents }))
+    .map((r) => ({ at: r.at, ticker: r.ticker, league: r.league, side: r.side, event: r.event, eventTimeIso: r.eventTimeIso, contracts: r.boughtContracts, avgPriceCents: r.avgPriceCents, costCents: r.costCents, ...(r.feeCents !== undefined ? { feeCents: r.feeCents } : {}), payoutCents: r.payoutCents, ...(r.combo ? { picks: r.combo.picks.map((x) => x.side) } : {}) }))
     .sort((a, b) => b.at.localeCompare(a.at));
 }
 

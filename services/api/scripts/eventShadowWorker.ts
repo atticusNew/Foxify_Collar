@@ -247,9 +247,9 @@ import { saleSharePercent } from "../src/eventCollar/shareScale";
 import { appendTermsAcceptance, loadTermsAcceptances, parseAcceptRequest, TERMS_NOT_ACCEPTED, termsInForceFromEnv, termsOnRecordFor, termsRefusalMessage, termsStanding, type TermsInForce } from "../src/eventCollar/crossVenue/termsAcceptance";
 import { ComboLegMemory, MemberApiError, MemberSessions, clientOrderIdFor, comboTickerOf, isComboTicker, leagueOfCompetition, marketResultWord, matchMemberMarket, maxPriceMicroOf, memberAppConfigFromEnv, memberDemoFromEnv, memberHolderPositions, memberKeyOf, winnerClubOf, type MemberBalance, type MemberClient, type MemberHolderPosition, type RawMemberOrder } from "../src/eventCollar/crossVenue/memberApp";
 import { askLevels, bidLevels, buyBackRecordOf, centsPerDollarOf, executeLimitOrder, followOrder, memberTailTerms, ownContracts, priceString, quoteBuyBack, quoteSaleTiers, saleEvCostBps, saleRecordOf, venueContractsOf, type ExecuteOptions, type OrderOutcome, type SaleTierQuote } from "../src/eventCollar/crossVenue/memberSale";
-import { COMBO_MAX_LEGS, COMBO_MIN_LEGS, ComboDesk, ComboError, comboBuyTerms, comboCashOutTerms, comboPriceString, comboTickMicroOf, isMoneyString, isRfqId, type ComboBest, type ComboPlaced, type ComboRequest } from "../src/eventCollar/crossVenue/memberCombo";
-import { MICRO_PER_CENT, MILLI_PER_CONTRACT, decimalUnits, divInt, mulDiv } from "../src/eventCollar/crossVenue/exactDecimal";
-import { appendMemberBuy, buyRecordOf, buyStillGood, loadMemberBuys, memberBuyFromEnv, memberBuyTotals, memberBuyView, memberBuysOf, parseBuyShown, parseSpendCents, quoteBuy, usdWords, type BuyQuote, type MemberBuySettings } from "../src/eventCollar/crossVenue/memberBuy";
+import { COMBO_MAX_LEGS, COMBO_MIN_LEGS, COMBO_REQUEST_LIFE_MS, ComboDesk, ComboError, comboBuyTerms, comboCashOutTerms, comboPriceString, comboTickMicroOf, isMoneyString, isRfqId, type ComboBest, type ComboLegAsk, type ComboPlaced, type ComboRequest } from "../src/eventCollar/crossVenue/memberCombo";
+import { MICRO_PER_CENT, MICRO_PER_DOLLAR, MILLI_PER_CONTRACT, decimalUnits, divInt, mulDiv } from "../src/eventCollar/crossVenue/exactDecimal";
+import { appendMemberBuy, buyRecordOf, buyStillGood, loadMemberBuys, memberBuyFromEnv, memberBuyTotals, memberBuyView, memberBuysOf, parseBuyShown, parseSpendCents, quoteBuy, usdWords, type BuyQuote, type MemberBuySettings, type MemberComboPick } from "../src/eventCollar/crossVenue/memberBuy";
 import type { MemberComboSale, MemberSaleComparison, MemberSaleRecord } from "../src/eventCollar/crossVenue/shadowLedger";
 import type { RawOutcomeMarket } from "../src/eventCollar/crossVenue/venueMarkets";
 import { outcomeCompetitionCode } from "../src/eventCollar/crossVenue/venueBooks";
@@ -604,7 +604,7 @@ let TERMS: TermsInForce = termsInForceFromEnv(process.env);
 const TERMS_PATH = process.env.EVENT_SHADOW_TERMS_PATH || join(dirname(LOCK_LEDGER_PATH), "terms-acceptances.jsonl");
 let termsRefusals = 0;
 const LOCK_ROUTES_ON = Boolean(LOCK_KEY) || HOLDER_KEYS.holders.length > 0;
-const LOCK_PATHS = new Set(["/api/shadow/terms", "/api/shadow/terms/accept", "/api/shadow/lock", "/api/shadow/quote", "/api/shadow/markets", "/api/shadow/picks", "/api/shadow/positions", "/api/shadow/receipt", "/api/shadow/unwind", "/api/shadow/unwind/quote", "/api/shadow/ext-telemetry", "/api/shadow/member", "/api/shadow/member/connect", "/api/shadow/member/disconnect", "/api/shadow/member/account", "/api/shadow/member/games", "/api/shadow/member/history", "/api/shadow/member/buy", "/api/shadow/member/buy/quote"]);
+const LOCK_PATHS = new Set(["/api/shadow/terms", "/api/shadow/terms/accept", "/api/shadow/lock", "/api/shadow/quote", "/api/shadow/markets", "/api/shadow/picks", "/api/shadow/positions", "/api/shadow/receipt", "/api/shadow/unwind", "/api/shadow/unwind/quote", "/api/shadow/ext-telemetry", "/api/shadow/member", "/api/shadow/member/connect", "/api/shadow/member/disconnect", "/api/shadow/member/account", "/api/shadow/member/games", "/api/shadow/member/history", "/api/shadow/member/buy", "/api/shadow/member/buy/quote", "/api/shadow/member/combo/quote", "/api/shadow/member/combo/buy", "/api/shadow/member/combo/cancel"]);
 /**
  * THE EXTENSION'S SWITCHES, served with the markets list so the service, not the build, decides:
  * EVENT_SHADOW_EXT_MIN_VERSION   the version below which the extension shows "update" and draws nothing
@@ -1140,8 +1140,10 @@ let memberComboRfq: ComboRfqMode = comboRfqModeOf(process.env.MEMBER_APP_COMBO_R
 let memberComboPart = /^(1|true|yes|on)$/i.test((process.env.MEMBER_APP_COMBO_PART ?? "").trim());
 /** auto: what the venue's combo topic has answered so far, and when it was last asked */
 let comboRfqPath: { state: "unknown" | "available" | "unavailable"; checkedAtMs: number; why: string | null } = { state: "unknown", checkedAtMs: 0, why: null };
-let comboRfqProbing = false;
+let comboRfqProbing: Promise<void> | null = null;
 const COMBO_RFQ_RECHECK_MS = { unavailable: 30 * 60_000, unknown: 5 * 60_000 };
+/** how long the Games list holds for the venue's answer on whether it runs combos, the first time it is asked */
+const COMBO_PROBE_WAIT_MS = 1500;
 /** whether combos go through the venue right now: forced on, or auto with the topic proven */
 const comboRfqLive = (): boolean => memberComboRfq === "on" || (memberComboRfq === "auto" && comboRfqPath.state === "available");
 const noteComboRfqPath = (state: "unknown" | "available" | "unavailable", why: string | null = null): void => {
@@ -1509,11 +1511,11 @@ const comboLockable = (p: MemberHolderPosition): boolean => comboRfqLive() && co
  * join at a time, in the background of a read, no more often than the recheck windows. Nothing is
  * asked of any firm: the join itself is the answer.
  */
-function probeComboRfq(member: string): void {
-  if (memberComboRfq !== "auto" || comboRfqProbing || comboRfqPath.state === "available" || !memberSessions) return;
-  if (Date.now() - comboRfqPath.checkedAtMs < COMBO_RFQ_RECHECK_MS[comboRfqPath.state]) return;
-  comboRfqProbing = true;
-  void comboDesk()
+function probeComboRfq(member: string): Promise<void> {
+  if (memberComboRfq !== "auto" || comboRfqPath.state === "available" || !memberSessions) return Promise.resolve();
+  if (comboRfqProbing) return comboRfqProbing;
+  if (Date.now() - comboRfqPath.checkedAtMs < COMBO_RFQ_RECHECK_MS[comboRfqPath.state]) return Promise.resolve();
+  comboRfqProbing = comboDesk()
     .reach(member)
     .then(() => noteComboRfqPath("available"))
     .catch((err: unknown) => {
@@ -1522,9 +1524,20 @@ function probeComboRfq(member: string): void {
       noteComboRfqPath(code === "unmatched topic" ? "unavailable" : "unknown", code);
     })
     .finally(() => {
-      comboRfqProbing = false;
+      comboRfqProbing = null;
     });
+  return comboRfqProbing;
 }
+
+/**
+ * What a combination is called on the record: the venue's own title, unless that only counts the
+ * legs ("3-Leg Combo"), in which case the picks themselves, which is what tells one ticket from another.
+ */
+const comboTitleOf = (pos: MemberHolderPosition, legs: NonNullable<MemberHolderPosition["legs"]>): string => {
+  const title = (pos.event ?? "").trim();
+  const picks = legs.map((l) => l.side.trim()).filter(Boolean);
+  return (!title || /^\d+-leg combo$/i.test(title)) && picks.length === legs.length && picks.length > 0 ? picks.join(" + ") : title;
+};
 
 /** The member's combination ticket the synthetic ticker names, among their positions. */
 const comboPositionOf = (positions: MemberHolderPosition[], ticker: string): MemberHolderPosition | undefined => positions.find((p) => p.reason === "parlay" && comboTickerOf(p.marketId) === ticker);
@@ -1750,7 +1763,7 @@ async function memberComboPriced(member: string, ticker: string, contracts: numb
       contracts: pos.contracts,
       venueContracts,
       entryCents: entryCents ?? pos.entryCents,
-      game: { league: pos.league ?? "combo", sideName: pos.side || `${legs.length}-leg combo`, eventTitle: pos.event || (market.symbol ?? "").trim() || "Combo", eventTimeIso: lastLegIso, markCents },
+      game: { league: pos.league ?? "combo", sideName: pos.side || `${legs.length}-leg combo`, eventTitle: comboTitleOf(pos, legs) || (market.symbol ?? "").trim() || "Combo", eventTimeIso: lastLegIso, markCents },
       tiers,
       bestBidCents: bidCents,
       bidDepth: size,
@@ -2444,6 +2457,212 @@ async function memberBuyNow(res: ServerResponse, holder: string | null, ticker: 
       requestedContracts: record.requestedContracts,
       boughtContracts: record.boughtContracts,
       limitPriceCents: record.limitPriceCents,
+      avgPriceCents: record.avgPriceCents,
+      costCents: record.costCents,
+      ...(record.feeCents !== undefined ? { feeCents: record.feeCents } : {}),
+      payoutCents: record.payoutCents,
+      orderId: record.orderId,
+      status: record.status,
+      note: outcome.note,
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// BUILDING A COMBINATION (the Games tab, with the buy ticket on and combos live)
+//
+// The member picks two to five sides and names a stake; the venue's firms answer with what they
+// put up against it (the win above the stake). Nothing is placed until the member taps the price
+// shown: the amount they saw is the floor of the accept, and the best standing answer binds. The
+// order is the venue's own placement in the member's account; it is followed to its fills and the
+// line is written from those, like a single buy.
+// ---------------------------------------------------------------------------
+
+/** the picks behind each open request this service asked for, so a later read or tap names them without asking the venue again */
+const comboBuilds = new Map<string, { member: string; picks: MemberComboPick[]; atMs: number }>();
+const tidyComboBuilds = (): void => {
+  const cut = Date.now() - COMBO_REQUEST_LIFE_MS - 60_000;
+  for (const [id, b] of comboBuilds) if (b.atMs < cut) comboBuilds.delete(id);
+};
+
+/** Whether a member can build a combination here: the buy ticket on and the venue's combo topic live. */
+const comboBuildOn = (): boolean => memberBuy.on && comboRfqLive();
+
+/** A request as the page shows it: the picks, the stake, and, once a firm has answered, what the stake buys at that answer. */
+function comboBuildView(r: ComboRequest, picks: MemberComboPick[], availableCents: number | null) {
+  const best = comboDesk().liveBest(r);
+  const terms = best && r.stakeCents ? comboBuyTerms(r.stakeCents, best.amountMicro) : null;
+  return {
+    rfqId: r.rfqId,
+    stakeCents: r.stakeCents,
+    picks,
+    untilIso: new Date(r.expiresAtMs).toISOString(),
+    availableCents,
+    best:
+      best && terms
+        ? { amount: best.amount, price: comboPriceString(terms.priceMicro), contracts: terms.contracts, maxCostCents: terms.maxCostCents, payoutCents: terms.payoutCents, expiresAtIso: new Date(best.expiresAtMs).toISOString() }
+        : null,
+  };
+}
+
+type ComboBuildResult = { ok: true; body: Record<string, unknown> } | { ok: false; status: number; body: Record<string, unknown> };
+
+/** Ask the venue's firms for a price on a new combination of these sides at this stake. Nothing is placed. */
+async function comboBuildAsk(member: string, tickers: string[], stakeCents: number): Promise<ComboBuildResult> {
+  const VN = VENUE_NAMES[MEMBER_VENUE];
+  const no = (status: number, code: string, message: string, more: Record<string, unknown> = {}): ComboBuildResult => ({ ok: false, status, body: { ok: false, error: code, code, combo: true, message, ...more } });
+  if (tickers.length < COMBO_MIN_LEGS || tickers.length > COMBO_MAX_LEGS || new Set(tickers).size !== tickers.length) return no(200, "combo_legs", `A combo takes ${COMBO_MIN_LEGS} to ${COMBO_MAX_LEGS} picks, each a different game.`);
+  let listed: Awaited<ReturnType<typeof memberListedMarkets>>;
+  let availableCents: number | null = null;
+  try {
+    listed = await memberListedMarkets(member);
+    availableCents = (await memberAccount(member, false)).balance?.availableCents ?? null;
+  } catch (err) {
+    return { ok: false, ...memberRefusal(err) };
+  }
+  const picks: MemberComboPick[] = [];
+  const legs: ComboLegAsk[] = [];
+  const games = new Set<string>();
+  for (const ticker of tickers) {
+    const row = listed.rows.find((x) => x.ticker === ticker);
+    const hit = listed.byTicker.get(ticker);
+    if (!row || !row.startIso || !hit) return no(200, "combo_leg_closed", "One of those picks is no longer on the Games list. Take it out and ask again.", { ticker });
+    // one pick per game: two sides of one game cannot both win
+    const game = hit.market.event_id ?? hit.market.grouping_id?.split(":")[0] ?? `${row.title}|${row.startIso}`;
+    if (games.has(game)) return no(200, "combo_legs", "Two of those picks are the same game; one pick per game.", { ticker });
+    games.add(game);
+    const club = winnerClubOf(hit.market);
+    picks.push({ ticker, league: row.league, side: club?.name ?? row.sideName, event: (hit.market.event_title ?? "").trim() || row.title, eventTimeIso: row.startIso });
+    legs.push({ marketId: hit.market.market_id, outcome: "won" });
+  }
+  if (availableCents !== null && stakeCents > availableCents) return no(200, "insufficient_balance", `Your ${VN} balance has ${usdWords(availableCents)} available; this combo costs up to ${usdWords(stakeCents)}.`, { availableCents });
+  const desk = comboDesk();
+  // one build at a time per member: the request before this one is let go, so no firm is left pricing a slip the member has changed
+  for (const old of desk.openRequests(member, "buy")) {
+    comboBuilds.delete(old.rfqId);
+    await desk.cancel(member, old.rfqId).catch(() => undefined);
+  }
+  let request: ComboRequest;
+  try {
+    request = await desk.requestQuote(member, legs, stakeCents);
+  } catch (err) {
+    return { ok: false, ...comboRefusal(err, "buy") };
+  }
+  tidyComboBuilds();
+  comboBuilds.set(request.rfqId, { member, picks, atMs: Date.now() });
+  await desk.waitBest(member, request.rfqId, comboWaits.buyMs);
+  return { ok: true, body: { combo: comboBuildView(request, picks, availableCents) } };
+}
+
+/** A request this member opened here, still open at the venue; null when it lapsed, was taken or was never theirs. */
+function comboBuildOpen(member: string, rfqId: string): { request: ComboRequest; picks: MemberComboPick[] } | null {
+  const b = comboBuilds.get(rfqId);
+  if (!b || b.member !== member) return null;
+  const request = comboDesk().get(member, rfqId);
+  if (!request || request.side !== "buy" || !comboDesk().open(request)) return null;
+  return { request, picks: b.picks };
+}
+
+/**
+ * THE TAP on a combination: the amount the member saw is the floor. If the best answer standing
+ * is under it, nothing is sent and the page gets the price now; otherwise the venue binds the
+ * best answer and places the member's order, which is followed to its fills. A fill writes the
+ * line; no fill writes nothing. The member's order stands whether or not our line could be written.
+ */
+async function comboBuildBuy(res: ServerResponse, holder: string | null, rfqId: string, amount: string, atIso: string): Promise<void> {
+  const VN = VENUE_NAMES[MEMBER_VENUE];
+  const member = memberKeyOf(holder);
+  const desk = comboDesk();
+  const lapsed = () => sendJson(res, 200, { ok: false, at: atIso, code: "quote_lapsed", combo: true, message: `${VN}'s price lapsed; nothing was bought. Ask again.` });
+  const open = comboBuildOpen(member, rfqId);
+  if (!open) return lapsed();
+  const { request, picks } = open;
+  const stakeCents = request.stakeCents ?? 0;
+  const view = () => comboBuildView(request, picks, null);
+  const best = desk.liveBest(request);
+  if (!best) {
+    sendJson(res, 200, { ok: false, at: atIso, code: "combo_waiting", combo: true, message: `The firms on ${VN} have no price standing right now; nothing was bought. A new one shows here when they answer.`, build: view() });
+    return;
+  }
+  const floorMicro = decimalUnits(amount, 6, "up");
+  if (floorMicro === null || best.amountMicro < floorMicro) {
+    sendJson(res, 200, { ok: false, at: atIso, code: "price_moved", combo: true, message: `${VN}'s price moved since it was shown; nothing was sent. Here is the price now.`, build: view() });
+    return;
+  }
+  const what = `a ${picks.length}-leg combo for ${member} (${picks.map((x) => x.ticker).join(", ")})`;
+  let placed: ComboPlaced;
+  try {
+    placed = await desk.accept(member, rfqId, amount);
+  } catch (err) {
+    const r = comboAcceptRefusal(err, "buy", what);
+    const still = comboBuildOpen(member, rfqId);
+    sendJson(res, r.status, { at: atIso, ...r.body, ...(still ? { build: view() } : {}) });
+    return;
+  }
+  comboBuilds.delete(rfqId);
+  const client = memberSessions!.client(member);
+  const outcome = await followComboOrder(client, placed, false);
+  memberPositionsCache.delete(member);
+  memberBalanceCache.delete(member);
+  if (outcome.filled <= 0) {
+    sendJson(res, 200, { ok: false, at: atIso, code: "not_filled", combo: true, message: `${VN} placed the order but nothing filled, and what was left of it was cancelled; nothing was bought.`, order: { id: outcome.orderId, status: outcome.status, note: outcome.note } });
+    return;
+  }
+  // what one contract of the new combo pays, from the venue's own description of it; $1 when it cannot be read
+  let maxPriceMicro = MICRO_PER_DOLLAR;
+  try {
+    const m = (await client.markets([placed.marketId]))[0];
+    if (m) maxPriceMicro = maxPriceMicroOf(m);
+  } catch {
+    // the record is written on the venue's standard contract
+  }
+  const at = new Date().toISOString();
+  const ticker = comboTickerOf(placed.marketId);
+  const lastLegIso = picks.map((x) => x.eventTimeIso).sort().at(-1) ?? at;
+  const record = buyRecordOf(outcome, {
+    at,
+    holder: member,
+    venue: MEMBER_VENUE,
+    ticker,
+    league: "combo",
+    side: `${picks.length}-leg combo`,
+    event: picks.map((x) => x.side).join(" + "),
+    eventTimeIso: lastLegIso,
+    marketId: placed.marketId,
+    maxPriceMicro,
+    spendCents: stakeCents,
+    limitPriceCents: divInt(placed.priceMicro, MICRO_PER_CENT, "up"),
+    clientOrderId: rfqId,
+    requested: placed.contracts,
+    combo: { rfqId, amount: desk.get(member, rfqId)?.best?.amount ?? best.amount, price: placed.price, picks },
+  });
+  let recorded = true;
+  try {
+    appendMemberBuy(MEMBER_BUYS_PATH, record);
+  } catch (err) {
+    recorded = false;
+    void alerter({ kind: "ledger_write_failed", message: `could not append the member combo buy ${ticker} for ${member} to ${MEMBER_BUYS_PATH}: ${String(err instanceof Error ? err.message : err)}; the member's order stands (order ${record.orderId ?? "unknown"})` });
+  }
+  sendJson(res, 200, {
+    ok: true,
+    at,
+    ticker,
+    ...(holder ? { holder } : {}),
+    recorded,
+    combo: true,
+    partial: record.boughtContracts < record.requestedContracts,
+    buy: {
+      venue: MEMBER_VENUE,
+      venueName: VN,
+      league: record.league,
+      side: record.side,
+      event: record.event,
+      eventTimeIso: record.eventTimeIso,
+      picks: picks.map((x) => x.side),
+      spendCents: stakeCents,
+      requestedContracts: record.requestedContracts,
+      boughtContracts: record.boughtContracts,
+      price: placed.price,
       avgPriceCents: record.avgPriceCents,
       costCents: record.costCents,
       ...(record.feeCents !== undefined ? { feeCents: record.feeCents } : {}),
@@ -3477,6 +3696,84 @@ async function handleLockRoutes(req: IncomingMessage, res: ServerResponse, url: 
       sendJson(res, 404, { ok: false, error: "member_app_off", message: "The member app is not configured on this service.", ...(memberApp.notes.length ? { notes: memberApp.notes } : {}) });
       return;
     }
+    if (url.pathname.startsWith("/api/shadow/member/combo/")) {
+      // BUILDING A COMBINATION: POST .../combo/quote {legs: [tickers], stakeCents} asks the venue's firms,
+      // nothing placed; GET .../combo/quote?rfq= reads the answer as it stands; POST .../combo/buy
+      // {rfqId, amount} takes the price shown, or answers with the price now; POST .../combo/cancel {rfqId}.
+      const VN = VENUE_NAMES[MEMBER_VENUE];
+      const act = url.pathname.slice("/api/shadow/member/combo/".length);
+      if (!comboBuildOn() || !["quote", "buy", "cancel"].includes(act)) {
+        sendJson(res, 404, { ok: false, error: "combo_off", code: "combo_off", message: `Combos are not switched on here; build one on ${VN} and it lands in your portfolio.` });
+        return;
+      }
+      if (act === "quote" && req.method === "GET") {
+        const rfqId = url.searchParams.get("rfq");
+        const open = isRfqId(rfqId) ? comboBuildOpen(member, rfqId) : null;
+        if (!open) {
+          sendJson(res, 200, { ok: false, at: atIso, code: "quote_lapsed", combo: true, message: `${VN}'s price lapsed. Ask again.` });
+          return;
+        }
+        if (!comboDesk().liveBest(open.request)) await comboDesk().waitBest(member, open.request.rfqId, comboWaits.buyMs);
+        sendJson(res, 200, { ok: true, at: atIso, ...(holder ? { holder } : {}), combo: comboBuildView(open.request, open.picks, null) });
+        return;
+      }
+      if (req.method !== "POST") {
+        sendJson(res, 405, { ok: false, error: "method_not_allowed", message: "POST a JSON body" });
+        return;
+      }
+      const body = ((await readJsonBody(req)) ?? {}) as Record<string, unknown>;
+      if (act === "cancel") {
+        if (isRfqId(body.rfqId) && comboBuilds.get(body.rfqId)?.member === member) {
+          comboBuilds.delete(body.rfqId);
+          await comboDesk().cancel(member, body.rfqId).catch(() => undefined);
+        }
+        sendJson(res, 200, { ok: true, at: atIso });
+        return;
+      }
+      if (standing.asked && !standing.accepted) {
+        // the same gate as the lock and the buy: refused before anything is asked of the venue
+        termsRefusals += 1;
+        sendJson(res, 200, { ok: false, at: atIso, ...TERMS_NOT_ACCEPTED, message: standing.terms ? "Read and accept the terms on Portfolio to buy here." : termsRefusalMessage(standing.terms), ...(standing.terms ? { terms: standing.terms } : {}) });
+        return;
+      }
+      if (!memberSessions.state(member).connected) {
+        sendJson(res, 409, { ok: false, error: "member_not_connected", code: "member_not_connected", message: `Connect your ${VN} account first.`, member: memberView(member) });
+        return;
+      }
+      if (act === "quote") {
+        const legs = Array.isArray(body.legs) ? body.legs : null;
+        if (!legs || legs.length > 12 || legs.some((t) => typeof t !== "string" || !t.trim() || t.length > 80)) {
+          sendJson(res, 400, { ok: false, at: atIso, error: "bad_request", code: "bad_request", message: "legs is required: the tickers picked" });
+          return;
+        }
+        const spend = parseSpendCents(body.stakeCents, memberBuy);
+        if (!spend.ok) {
+          sendJson(res, spend.code === "bad_request" ? 400 : 200, { ok: false, at: atIso, error: spend.code, code: spend.code, message: spend.message });
+          return;
+        }
+        const r = await comboBuildAsk(member, (legs as string[]).map((t) => t.trim()), spend.spendCents);
+        if (!r.ok) sendJson(res, r.status, { at: atIso, ...r.body });
+        else sendJson(res, 200, { ok: true, at: atIso, ...(holder ? { holder } : {}), ...r.body });
+        return;
+      }
+      if (!isRfqId(body.rfqId) || !isMoneyString(body.amount)) {
+        sendJson(res, 400, { ok: false, at: atIso, error: "bad_request", code: "bad_request", message: "rfqId and amount are required: the request and the firm's amount the member was shown" });
+        return;
+      }
+      // one combo buy at a time per member: a second tap while the first is at the venue is not a second order
+      const flight = inFlightKey(holder, "combo-buy");
+      if (lockInFlight.has(flight)) {
+        sendJson(res, 409, { ok: false, at: atIso, error: "buy_in_flight", code: "buy_in_flight", message: "This buy is at the venue right now." });
+        return;
+      }
+      lockInFlight.add(flight);
+      try {
+        await comboBuildBuy(res, holder, body.rfqId, body.amount, atIso);
+      } finally {
+        lockInFlight.delete(flight);
+      }
+      return;
+    }
     if (url.pathname === "/api/shadow/member/buy" || url.pathname === "/api/shadow/member/buy/quote") {
       // THE BUY TICKET (memberBuy.ts): GET .../buy/quote?ticker=&spend=<cents> prices it, nothing sent;
       // POST .../buy {ticker, spendCents, shown} sends the order shown, or answers with the new price.
@@ -3552,7 +3849,10 @@ async function handleLockRoutes(req: IncomingMessage, res: ServerResponse, url: 
         }
         for (const p of positions) if (p.ticker) held.add(p.ticker);
         const g = await memberGames(member, held);
-        sendJson(res, 200, { ok: true, at: atIso, ...(holder ? { holder } : {}), cutoffMinutes: protectCutoffMinutes, inPlay: memberInPlay, venueUrl: MEMBER_APP_VENUE_URL, buy: memberBuyView(memberBuy), ...g });
+        // auto: with the buy ticket on, a look at the games is when the venue is asked whether it runs combos. The list waits
+        // a moment for that answer (the join is one round trip, asked once per recheck window), so the first look carries it.
+        if (memberBuy.on) await Promise.race([probeComboRfq(member), new Promise<void>((r) => setTimeout(r, COMBO_PROBE_WAIT_MS).unref())]);
+        sendJson(res, 200, { ok: true, at: atIso, ...(holder ? { holder } : {}), cutoffMinutes: protectCutoffMinutes, inPlay: memberInPlay, venueUrl: MEMBER_APP_VENUE_URL, buy: memberBuyView(memberBuy), ...(comboBuildOn() ? { combo: { on: true, minLegs: COMBO_MIN_LEGS, maxLegs: COMBO_MAX_LEGS } } : {}), ...g });
       } catch (err) {
         const r = memberRefusal(err);
         sendJson(res, r.status, { at: atIso, ...r.body });
@@ -3668,7 +3968,7 @@ async function handleLockRoutes(req: IncomingMessage, res: ServerResponse, url: 
       ...(comboRfqLive() ? { comboRfq: true, comboPart: memberComboPart } : {}),
     });
     // auto: a member holding a live combo is when the service finds out whether the venue runs them; the answer shows on a later read
-    if (memberRows.some(comboTicketLive)) probeComboRfq(member);
+    if (memberRows.some(comboTicketLive)) void probeComboRfq(member);
     return;
   }
   if (url.pathname === "/api/shadow/quote") {
