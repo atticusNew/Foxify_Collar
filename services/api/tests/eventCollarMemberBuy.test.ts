@@ -625,6 +625,13 @@ test("shadow worker buy routes: off by default; on, a member prices a side from 
     assert.deepEqual([tally.body.records.length, tally.body.records[0].ticker, tally.body.records[2].ticker, tally.body.totals.byDay.length], [3, MIA, SAC, 1], "newest first");
     assert.deepEqual((await get("/api/shadow/member/history")).body.buys.map((b: Any) => b.ticker), [MIA, GSW, SAC], "the member's History, newest first");
     assert.ok(!JSON.stringify(tally.body).includes("stxapp_"), "no token in the operator's read");
+    // the usage read counts the same buys under the member's alias: one person who bought and has not locked yet
+    const usage = await get("/api/shadow/usage", { "x-admin-token": "op-secret" });
+    assert.deepEqual(
+      [usage.status, usage.body.demo, usage.body.people.bought, usage.body.people.locked, usage.body.buys.count, usage.body.buys.costCents, usage.body.buys.lockedAfter, usage.body.volume.orders, usage.body.volume.totalCents, usage.body.rates.lockedOfTraded],
+      [200, true, 1, 0, 3, 2439 + 901 + miaCost, 0, 3, 2439 + 901 + miaCost, 0],
+    );
+    assert.deepEqual(usage.body.members.filter((m: Any) => m.buys > 0).map((m: Any) => [m.member, m.buys, m.locks, m.activeDays]), [[alias, 3, 0, 1]]);
   } finally {
     await new Promise<void>((r) => worker.server.close(() => r()));
     venue.close();

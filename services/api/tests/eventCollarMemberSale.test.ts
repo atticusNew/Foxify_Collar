@@ -1093,6 +1093,37 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
     assert.equal(loadShadowPositions(ledger).length, sharedBefore);
     const cpos = await get<Any>("/api/shadow/positions", ck);
     assert.equal(cpos.body.positions.find((p: Any) => p.ticker === TICKER).lock.status, "open");
+    // THE OPERATOR'S USAGE READ (memberUsage.ts): the page's members by alias, what they did, from the records already kept.
+    // Operator only: the member's cookie and the lock key are refused, and a browser is sent to the sign-in.
+    assert.equal((await get<Any>("/api/shadow/usage", ck)).status, 403);
+    assert.equal((await get<Any>("/api/shadow/usage", { "x-lock-key": "lock-key-0123456789" })).status, 403);
+    const usagePage = await fetch(`${base}/usage`, { headers: { ...ck, accept: "text/html" }, redirect: "manual" });
+    assert.deepEqual([usagePage.status, usagePage.headers.get("location")], [303, "/operator?next=%2Fusage"]);
+    const usage = await get<Any>("/api/shadow/usage", { "x-admin-token": "op-secret" });
+    assert.equal(usage.status, 200, JSON.stringify(usage.body).slice(0, 300));
+    const ub = usage.body;
+    // two people are connected (the one who came by the page's own host earlier did nothing). This one accepted the terms and
+    // took one lock from the page (Max upside, the default, before the game), still open
+    assert.deepEqual([ub.ok, ub.venue, ub.fromDay, ub.excluded], [true, "stx", null, []]);
+    assert.deepEqual(ub.people, { known: 2, connectedNow: 2, acceptedTerms: 1, bought: 0, locked: 1, lockedAgain: 0, traded: 1, cameBack: 0 });
+    assert.deepEqual([ub.rates.lockedOfKnown, ub.depth], [50, { none: 1, one: 1, twoToFour: 0, fivePlus: 0 }]);
+    assert.deepEqual([ub.locks.count, ub.locks.open, ub.locks.byShape, ub.locks.timing, ub.locks.cashOutCents, ub.locks.sharePercent], [1, 1, { wide: 1, balanced: 0, tight: 0, unknown: 0 }, { before: 1, during: 0, unknown: 0 }, clb.memberSale.cashNowCents, 40]);
+    assert.deepEqual([ub.volume.orders, ub.volume.totalCents, ub.rates.lockedOfTraded], [1, clb.memberSale.cashNowCents, 100]);
+    assert.deepEqual(ub.members.filter((m: Any) => m.member === alias).map((m: Any) => [m.connected, m.terms, m.locks, m.volumeCents]), [[true, true, 1, clb.memberSale.cashNowCents]]);
+    assert.ok(ub.members.length === 2 && ub.members.every((m: Any) => /^m-[0-9a-f]{16}$/.test(m.member)), "aliases only");
+    // the locks made with the shared key are not the page's: they are in none of the figures
+    assert.ok(loadShadowPositions(ledger).length > 0 && ub.locks.count === 1);
+    assert.deepEqual(ub.access, { on: false, entered: [], refused: 0, sinceIso: ub.access.sinceIso });
+    assert.ok(!JSON.stringify(ub).includes("stxapp_") && !JSON.stringify(ub).includes('"u1"'), "an alias, never a token or a venue id");
+    // leaving our own account out, and a day that is not a day
+    const usageNone = await get<Any>(`/api/shadow/usage?exclude=${alias}`, { "x-admin-token": "op-secret" });
+    assert.deepEqual([usageNone.body.excluded, usageNone.body.people.known, usageNone.body.locks.count, usageNone.body.members.length], [[alias], 1, 0, 1]);
+    const usageBad = await get<Any>("/api/shadow/usage?from=yesterday", { "x-admin-token": "op-secret" });
+    assert.deepEqual([usageBad.status, usageBad.body.code], [400, "bad_from"]);
+    const usageHtml = await fetch(`${base}/usage`, { headers: { "x-admin-token": "op-secret", accept: "text/html" } });
+    const usageText = await usageHtml.text();
+    assert.equal(usageHtml.status, 200);
+    assert.ok(usageText.includes("Who used the STX page, and what they did") && usageText.includes(`<code>${alias}</code>`) && usageText.includes('<div class="l">took a lock</div><small>100% of those who placed an order</small>'), "the page");
     // disconnect from the page, with its header
     const cdc = await fetch(`${base}/api/shadow/member/disconnect`, { method: "POST", headers: pageHeaders, body: "{}" });
     assert.equal(cdc.status, 200);

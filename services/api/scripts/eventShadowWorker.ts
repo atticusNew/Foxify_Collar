@@ -190,7 +190,8 @@ import { sentUnitsMilliOn, tickerArmed } from "../src/eventCollar/crossVenue/liv
 import { KALSHI_SHARDS, KalshiAccountClient, KalshiApiError, shardForTicker, type KalshiAccountSnapshot, type KalshiApiKeyInfo } from "../src/eventCollar/crossVenue/kalshiAccount";
 import { kalshiRfqCredentialsFromEnv } from "../src/eventCollar/crossVenue/kalshiRfq";
 import { AggregatorApiError } from "../src/eventCollar/crossVenue/aggregatorMarkets";
-import { FEE_RULE_TEXT, renderCapitalHtml, renderHoldersHtml, renderPilotCheckHtml, renderShadowHtml, renderShadowReportHtml, renderSlateHtml, renderVenuesHtml } from "./eventShadowHtml";
+import { FEE_RULE_TEXT, renderCapitalHtml, renderHoldersHtml, renderPilotCheckHtml, renderShadowHtml, renderShadowReportHtml, renderSlateHtml, renderUsageHtml, renderVenuesHtml } from "./eventShadowHtml";
+import { memberUsage, parseUsageDay, parseUsageExclude, type MemberUsage } from "../src/eventCollar/crossVenue/memberUsage";
 import { publicPosition } from "../src/eventCollar/crossVenue/publicRecord";
 import { buildRealizedBook, lockKeyOf, publicRealSummary, realizedMonthlyCsv, type RealizedBook } from "../src/eventCollar/crossVenue/realizedBook";
 import { VERDICT_WORDS, isUtcDay, reconcileDay, type DayRecon } from "../src/eventCollar/crossVenue/realizedRecon";
@@ -485,6 +486,8 @@ const OPERATOR_PATHS = new Set([
   "/api/shadow/realized",
   "/api/shadow/realized.csv",
   "/api/shadow/realized/check",
+  "/usage",
+  "/api/shadow/usage",
 ]);
 
 const alertCfg = parseShadowAlertsFromEnv(process.env);
@@ -4249,6 +4252,51 @@ function handleCashInFull(req: IncomingMessage, res: ServerResponse): void {
 }
 
 /**
+ * USAGE OF THE HOSTED PAGE (memberUsage.ts), for the operator: who came, what they did, what it
+ * came to. A read of what is already kept for other reasons (each member's own ledger, the buys
+ * file, the terms acceptances, the connections as they stand); nothing is collected for it and
+ * nothing is written, so the page's privacy notice stands. Members are the page's aliases.
+ */
+function usageSummary(fromDay: string | null, exclude: string[]): MemberUsage {
+  return memberUsage({
+    nowIso: new Date().toISOString(),
+    fromDay,
+    exclude,
+    locks: allLocks().flatMap(({ p, holder }) =>
+      holder && p.route === "member_sale" && p.memberSale
+        ? [
+            {
+              holder,
+              at: p.at,
+              ticker: p.ticker,
+              league: p.league,
+              eventTimeIso: p.eventTimeIso,
+              status: p.status,
+              ...(p.tier ? { tier: p.tier } : {}),
+              ...(p.entryCents !== undefined ? { entryCents: p.entryCents } : {}),
+              ...(p.result ? { result: p.result } : {}),
+              ...(p.protectedCents !== undefined ? { protectedCents: p.protectedCents } : {}),
+              ...(p.nakedCents !== undefined ? { nakedCents: p.nakedCents } : {}),
+              ...(p.closedAt ? { closedAt: p.closedAt } : {}),
+              closeNetCents: closeNetCents(p),
+              combo: Boolean(p.memberSale.combo),
+              lockedContracts: p.memberSale.soldContracts,
+              ridingContracts: p.memberSale.keptContracts,
+              requestedContracts: p.memberSale.requestedContracts,
+              cashNowCents: p.memberSale.cashNowCents,
+              ...(p.memberSale.feeCents !== undefined ? { feeCents: p.memberSale.feeCents } : {}),
+              ...(p.closeMemberBuyBack ? { backCostCents: p.closeMemberBuyBack.costCents, ...(p.closeMemberBuyBack.feeCents !== undefined ? { backFeeCents: p.closeMemberBuyBack.feeCents } : {}) } : {}),
+            },
+          ]
+        : [],
+    ),
+    buys: loadMemberBuys(MEMBER_BUYS_PATH),
+    terms: loadTermsAcceptances(TERMS_PATH),
+    connected: memberSessions ? memberSessions.summary().map((c) => ({ member: c.member, since: c.since })) : [],
+  });
+}
+
+/**
  * GET /api/shadow/holders (operator): every holder with locks on the record (the shared ledger is
  * "(shared)"), each lock's cash legs, and the totals outstanding each way: what the writer still
  * owes the person (credit at the tap, floor on a loss) and what the person owes the writer (the
@@ -5481,6 +5529,7 @@ const SIGN_IN_DEPS: SignInDeps = {
   links: [
     { href: "/pilot-check", label: "Pilot check" },
     { href: "/holders", label: "Holders" },
+    { href: "/usage", label: "Usage" },
     { href: "/capital", label: "Capital" },
     { href: "/venues", label: "Venues" },
     { href: "/report", label: "Rule comparison" },
@@ -6190,6 +6239,31 @@ function route(req: IncomingMessage, res: ServerResponse, url: URL): void {
     }
     if (url.pathname === "/api/shadow/holders") {
       sendJson(res, 200, holdersSummary());
+      return;
+    }
+    if (url.pathname === "/api/shadow/usage" || url.pathname === "/usage") {
+      // USAGE OF THE HOSTED PAGE: people, orders and locks, from the records already kept.
+      // ?from=YYYY-MM-DD counts from that US Eastern day; ?exclude=m-...,m-... leaves our own
+      // accounts out. Operator only: it lists the page's aliases.
+      const rawFrom = url.searchParams.get("from") ?? "";
+      const rawExclude = url.searchParams.get("exclude") ?? "";
+      const fromDay = parseUsageDay(rawFrom);
+      if (rawFrom.trim() && !fromDay) {
+        sendJson(res, 400, { ok: false, code: "bad_from", message: "from is a day, written YYYY-MM-DD" });
+        return;
+      }
+      const exclude = parseUsageExclude(rawExclude);
+      const usage = usageSummary(fromDay, exclude);
+      const access = memberAccessTally.summary();
+      const gate = memberSessions
+        ? { on: access.gate === "on", entered: Object.entries(access.entered).map(([name, v]) => ({ name, times: v.times, lastAt: v.lastAt })), refused: access.refused, sinceIso: new Date(BOOT_MS).toISOString() }
+        : null;
+      if (url.pathname === "/api/shadow/usage") {
+        sendJson(res, 200, { ok: true, venue: MEMBER_VENUE, demo: memberDemo, ...usage, access: gate });
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+      res.end(renderUsageHtml({ usage, venueName: VENUE_NAMES[MEMBER_VENUE], demo: memberDemo, gate, query: { from: fromDay ?? "", exclude: exclude.join(", ") } }));
       return;
     }
     if (url.pathname === "/api/shadow/pilot-check" || url.pathname === "/pilot-check") {

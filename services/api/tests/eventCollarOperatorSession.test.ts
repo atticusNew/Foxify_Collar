@@ -301,7 +301,7 @@ test("record service: a right token at the sign-in sets the cookie and goes on; 
 
   // signed in: the sign-in page says so and offers the views
   const signed = await (await get(`${base}/operator`, { ...BROWSER, cookie: cookiePair(ok) })).text();
-  assert.ok(signed.includes("Signed in on this browser.") && signed.includes('href="/pilot-check"') && signed.includes('action="/operator/sign-out"'));
+  assert.ok(signed.includes("Signed in on this browser.") && signed.includes('href="/pilot-check"') && signed.includes('href="/usage"') && signed.includes('action="/operator/sign-out"'));
   // the box that opens an address from this page (how a writing GET is run from a browser); it goes nowhere off the service
   const goScript = /<script>\n(document\.getElementById\('go'\)[\s\S]*?)<\/script>/.exec(signed)?.[1] ?? "";
   const went: string[] = [];
@@ -360,7 +360,7 @@ test("record service: signed in, the public pages stay public until the address 
 
 test("record service: every operator page opens on the cookie and none of them draws a token on a link", async () => {
   const cookie = cookiePair(await signIn(base, TOKEN, { "x-forwarded-for": "203.0.113.61" }));
-  for (const path of ["/report", "/holders", "/pilot-check", "/capital", "/venues"]) {
+  for (const path of ["/report", "/holders", "/usage", "/pilot-check", "/capital", "/venues"]) {
     const res = await get(`${base}${path}`, { ...BROWSER, cookie });
     assert.equal(res.status, 200, path);
     const html = await res.text();
@@ -368,7 +368,7 @@ test("record service: every operator page opens on the cookie and none of them d
     if (path !== "/report" && path !== "/capital") assert.ok(html.includes('href="/healthz?as=operator"'), `${path} links the operator's status`);
   }
   // and the JSON behind them, for a browser tab
-  for (const path of ["/api/shadow/report", "/api/shadow/holders", "/api/shadow/pilot-check", "/api/shadow/capital", "/api/shadow/lock/pending"]) assert.equal((await get(`${base}${path}`, { cookie })).status, 200, path);
+  for (const path of ["/api/shadow/report", "/api/shadow/holders", "/api/shadow/pilot-check", "/api/shadow/capital", "/api/shadow/usage", "/api/shadow/lock/pending"]) assert.equal((await get(`${base}${path}`, { cookie })).status, 200, path);
 });
 
 test("record service: the cookie does not write from another site; from this service's own page it does; a header token writes as before", async () => {

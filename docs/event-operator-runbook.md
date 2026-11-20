@@ -138,6 +138,25 @@ curl -s -H "x-admin-token: $EVENT_X_ADMIN_TOKEN" "$S/api/shadow/member/buys" | j
 
 This is the volume the page sends to the venue. It is the number behind any builder or referral fee. The file is `member-buys.jsonl`; the backup in section 8 copies it with the rest.
 
+**Who used the hosted page.** People, orders and locks, in one read. In a browser, sign in at `/operator` and open `/usage`. From a terminal:
+
+```
+curl -s -H "x-admin-token: $EVENT_X_ADMIN_TOKEN" "$S/api/shadow/usage" | jq '{people, rates, volume, locks: .locks | {count, byShape, timing, standing}, outcomes}'
+```
+
+What the figures are:
+
+- `people`: how many are on the record, connected now, accepted the terms, bought, took a lock, locked again, and came back on a second day.
+- `rates`: the shares to quote. `lockedOfTraded` is the one to lead with: of the people who placed any order, how many took a lock.
+- `volume`: every buy, every lock and every early leave from the page, at what the fills came to.
+- `locks`: which shape was picked, before or during the game, and whether the position was ahead of or behind what the member paid.
+- `outcomes`: the locks that have ended, against riding every ticket out.
+- `byDay`, `byLeague`, `members`: the same, split. A day is a US Eastern day. A member is the page's own alias, never a venue id or a name.
+
+Two filters, on the page or on the address: `?from=2026-11-21` counts from that day (the day the page is announced), and `?exclude=m-...,m-...` leaves our own accounts out. Find our own aliases in the Members table and use "leave out" beside each.
+
+It is a read of what the service already keeps: each member's lock ledger, `member-buys.jsonl`, `terms-acceptances.jsonl` and the connections as they stand. Nothing is collected for it, so the page's privacy notice stands. What it cannot see: someone who opened the page and never connected, someone who connected, placed no order and disconnected, and quotes looked at and not taken. The access code's count on the page is kept in memory only and starts again at each deploy. Counting visits would mean changing the privacy notice first.
+
 **Alerts. [today]** The service sends alerts to Telegram (`EVENT_SHADOW_ALERT_BOT_TOKEN` with `EVENT_SHADOW_ALERT_CHAT_ID`) or to a web address (`EVENT_SHADOW_ALERT_WEBHOOK_URL`). If `alertsConfigured` is `false`, nothing will page you: [founder to fill: which one is set]. Each kind of alert is sent at most once in 6 hours. After #399, a stray hedge is the exception: it is sent every time.
 
 **The hourly check. [after #404]** A GitHub workflow asks each service's `/healthz` once an hour. See the caveat in section 8: until the repo's default branch is changed, the hourly run does not start on its own.
