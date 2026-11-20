@@ -317,7 +317,7 @@ play that returns the stake from 80% or less.
 ### Pages with a key of their own
 
 `audiences.ts` lists the pages that have their own address and their own key, read from the
-environment. Nine entries:
+environment. Ten entries:
 
 | Address | Key | For | What it serves |
 | --- | --- | --- | --- |
@@ -330,6 +330,7 @@ environment. Nine entries:
 | `/first/cryptocom` | `CRYPTOCOM_FIRST_KEY` | no one reader: Crypto.com's exchange, or a platform that sends its orders to it | the same, of the tape kept on the service |
 | `/robinhood` | `ROBINHOOD_PAGE_KEY` | Robinhood | one page: the same replay on the public daily files of Rothera, the exchange Robinhood owns with Susquehanna, held back the same way ("Rothera, from its public daily files" below) |
 | `/first/robinhood` | `ROBINHOOD_FIRST_KEY` | Robinhood, before a meeting | the same first look, of Rothera |
+| `/first/kalshi` | `KALSHI_FIRST_KEY` | Kalshi, before a meeting | the same first look, of Kalshi's own public trade data ("Kalshi, from its public trade data" below). A first look only: there is no full page for Kalshi |
 
 **The meeting brief** (`/lockin/brief`, `brief.ts` and `briefHtml.ts`) is the founder's own
 preparation page and is never sent. `brief.ts` takes the retail tallies of the replay (tickets
@@ -705,8 +706,8 @@ know which tickets are one customer's.
 ## First looks
 
 `firstLookHtml.ts`. A first look is what is sent to a reader who has not been met: a short page
-and a card. There is one for each exchange with a replay: Novig, DKeX and Rothera from the
-records shipped with the code, Crypto.com's exchange from the tape kept on the service.
+and a card. There is one for each exchange with a replay: Novig, DKeX, Rothera and Kalshi from
+the records shipped with the code, Crypto.com's exchange from the tape kept on the service.
 
 | Address | What it is |
 | --- | --- |
@@ -898,6 +899,100 @@ and the price counted three cents under it. The calculator's last box starts at 
 the most Robinhood's commission comes to. It names no other exchange and no other reader, and
 holds back the same things as the Prospect page.
 
+## Kalshi, from its public trade data
+
+`/first/kalshi?k=<KALSHI_FIRST_KEY>` and `/first/kalshi/card`: a first look made for Kalshi, and
+nothing else. There is no full page for Kalshi. Four leagues, the NFL, the NBA, the NHL and MLB,
+and markets on a team to win a game only.
+
+**Two sources, neither with a key.** GET only.
+
+| What | Where |
+| --- | --- |
+| The settled markets of a series, with each market's result and the contracts traded on it | `api.elections.kalshi.com/trade-api/v2/markets?series_ticker=<KXNFLGAME, KXNBAGAME, KXNHLGAME, KXMLBGAME>&status=settled` |
+| Every trade of a market: time to the microsecond, price, size, and which side took the price | `/markets/trades?ticker=<market>`, and `/historical/trades?ticker=<market>` for the older ones |
+| The fee of a series | `/series/<series>`: `fee_multiplier` times 0.07 × price × (1 − price) a contract |
+| Each game's start, its clubs' names and its result | ESPN's public scoreboard, one league and one day at a time (the reader made for Rothera) |
+
+A game is one event with two markets, one for each club:
+`KX{LEAGUE}GAME-{yy}{MON}{dd}[{HHMM}]{AWAY}{HOME}[G1|G2]-{CLUB}`. Baseball carries the scheduled
+start and a G1 or G2 on the games of a doubleheader.
+
+**How a trade is read** (`kalshiTape.ts`, its header). Each market is a Yes and a No on one
+club. Selling a Yes and buying a No are the same order on Kalshi's book, and the feed gives the
+side of the order that took the price. So nothing is read from the price, which is what sets
+this record apart from DKeX's and Rothera's.
+
+- **A ticket.** An order that took the price on the Yes side of a club's market: that many
+  contracts, at that price, at that moment.
+- **A price a holder was paid.** An order that took the price on the No side of that market: a
+  Yes sold to a resting buyer. These are the only prices a lock is counted at, and nothing is
+  taken off them.
+- **One order, several fills.** Fills of one microsecond on one side of one market are one
+  order filled against several resting ones. They are one ticket at the order's average price,
+  rounded up; as a price a holder was paid they are kept at the lowest of them. On the game
+  this was checked on (LAC at BAL, 16 November 2026) no microsecond had fills on both sides.
+- **Tickets not counted.** A club backed by taking No on the other club's market. A holder of a
+  Yes who gets out is on the No side too and nothing tells the two apart, so those orders are
+  not tickets and the count is under the true one.
+- **Block trades** are left out and counted (`exchange.blocks`).
+- **Trades of every size are kept.** On Novig trades under $1 are left out. Here an order of
+  about $1 is what a customer who asks for a dollar's worth is filled at, and leaving them out
+  was tried on one game: the share of retail tickets finishing at $0 did not move (60.8%), and
+  the share finishing at $0 with Lock in moved from 2.8% to 2.2%.
+- **The start, the names, who was at home.** `kalshiScheduleMatch`: the league, the Eastern day
+  and the two clubs, whichever the ticker writes first; home and away are the schedule's word.
+  The codes that differ are in `SCHEDULE_CODE`. The day either side is tried for the NFL only.
+  A doubleheader's games are told apart by their number, or by the start the ticker carries.
+- **A check on the result.** A game is counted only when Kalshi paid $1 on one club and $0 on
+  the other and the schedule has the game as final with the same winner.
+- **A check that a market is whole.** The trades kept for a market must add to the contracts
+  Kalshi gives for it (`volume_fp`), to the hundredth of a contract. A market that was open
+  when Kalshi moved its older trades has some under `/markets/trades` and all of them under
+  `/historical/trades`; both are read and the trades are told apart by their id. A game with a
+  market that is not whole is not counted (`short`).
+  In the first build two markets were not whole, both of NFL games of 13 September 2026
+  (`KXNFLGAME-26SEP13ARILAC-LAC`, 11 contracts short of 11,217,505.77, and
+  `KXNFLGAME-26SEP13MIALV-LV`, 7 short of 3,797,806.98). Read again by hand, both lists gave
+  the same trades. Their two games are not counted, and each build asks for them again.
+- **The fee.** Each league at its series' own: `KALSHI_FEES` is what they were when the record
+  was first built, and the build reads them again.
+- **Who traded.** Every trader. Nothing public says which trades are customers'.
+
+**The record.** `scripts/sportsKalshiBuild.ts` lists the settled markets, asks the schedule
+about every game `src/sportsVenues/kalshiSeed/games.jsonl` does not have as final, reads the
+trades of every market it does not have whole in its cache, replays every game and writes
+`src/sportsVenues/kalshiSeed/record.json`. **The service only reads that record.** It calls
+neither Kalshi nor the schedule.
+
+```
+npx tsx services/api/scripts/sportsKalshiBuild.ts             # new games
+npx tsx services/api/scripts/sportsKalshiBuild.ts --offline   # from the cache and the games file
+```
+
+Then commit `kalshiSeed/record.json` and `kalshiSeed/games.jsonl`. Kalshi allows four reads
+of trades a second, and a read is 1,000 trades: the first build read 43,730,372 trades and
+took about three and a half hours. The build spaces its reads out (`--per-second`) and asks again
+when one is refused. A rebuild that ends earlier, starts later or counts fewer games than the
+record in place is refused (`kalshiStepsBack`).
+
+**How far back.** Kalshi's list of settled markets reaches back about two months (to 11
+September 2026 when the record was first built). Older games are under `/historical/markets`:
+the same code would read them, at about three and a half hours for two months like these. A
+game in the games file stays in the record after it leaves the list.
+
+**The first record (built 20 November 2026).** 1,111 games listed, 1,102 counted (NFL 145, NBA
+288, NHL 405, MLB 264), from 11 September to 18 November 2026. Not counted: 3 the schedule has
+no one game for, 2 it does not bear out, 2 settled with no winner, 2 with a market that is not
+whole. 43,730,372 trades for 7,117,996,741 contracts, in 33,227,501 orders, 26,992,444 of them
+on the Yes side. No block trade.
+
+**Limits, beyond those of the tape replay.** College games, combos, spreads, totals and every
+other market are not covered. Preseason games are counted with the rest. A game that started
+late is read as in play from its scheduled start. A ticket larger than the trade it is priced
+at would need more at that price than the feed shows. Kalshi's terms for the reuse of its
+market data have not been read: the first look is made to be sent to Kalshi, of its own data.
+
 ## Combos on Crypto.com's exchange, kept and replayed
 
 `/lockin/combos?k=<LOCK_IN_INTERNAL_KEY>`: the two standing rules, stake back and the loss
@@ -1050,14 +1145,14 @@ keeps the BTC curve's files; `docs/btc-curve-report.md` has the detail.
 Endpoints: `/` (page, auto-refresh at the interval), `/api/report` (the page's data), `/api/latest`
 (the raw snapshot), `/replay` and `/api/replay`, `/lock` and `/api/lock` (`game=<key>|away` or
 `|home`, `n=` contracts, `paid=` cents), `/healthz` (no token). With `SPORTS_VENUES_TOKEN` set, the page and JSON need
-`?k=<token>`. `/prospect` needs `?k=<PROSPECT_PAGE_KEY>`; `/draftkings` needs `?k=<DRAFTKINGS_PAGE_KEY>`; `/novig` needs `?k=<NOVIG_PAGE_KEY>`; `/robinhood` needs `?k=<ROBINHOOD_PAGE_KEY>`; `/first/novig`, `/first/draftkings`, `/first/cryptocom` and `/first/robinhood` (and `/card` under each) need their own `?k=<NOVIG_FIRST_KEY>`, `<DRAFTKINGS_FIRST_KEY>`, `<CRYPTOCOM_FIRST_KEY>`, `<ROBINHOOD_FIRST_KEY>`; `/lockin`, `/lockin/lock` and `/lockin/api` need `?k=<LOCK_IN_INTERNAL_KEY>`
+`?k=<token>`. `/prospect` needs `?k=<PROSPECT_PAGE_KEY>`; `/draftkings` needs `?k=<DRAFTKINGS_PAGE_KEY>`; `/novig` needs `?k=<NOVIG_PAGE_KEY>`; `/robinhood` needs `?k=<ROBINHOOD_PAGE_KEY>`; `/first/novig`, `/first/draftkings`, `/first/cryptocom`, `/first/robinhood` and `/first/kalshi` (and `/card` under each) need their own `?k=<NOVIG_FIRST_KEY>`, `<DRAFTKINGS_FIRST_KEY>`, `<CRYPTOCOM_FIRST_KEY>`, `<ROBINHOOD_FIRST_KEY>`, `<KALSHI_FIRST_KEY>`; `/lockin`, `/lockin/lock` and `/lockin/api` need `?k=<LOCK_IN_INTERNAL_KEY>`
 (`game=past:<event>|away` or `|home` with `at=<ms>` for a finished game); `/lockin/engine` the same key. `/standing/v1/...` needs a partner's key in a header (see "The standing engine").
 
 Env: `SPORTS_VENUES_PORT` (8870), `SPORTS_VENUES_DATA_DIR`, `SPORTS_VENUES_INTERVAL_SEC` (60),
 `SPORTS_VENUES_TOKEN`, `SPORTS_VENUES_RETAIN_DAYS` (unset: keep every day),
 `SPORTS_VENUES_DISK_BUDGET_MB` (unset: no budget), `SPORTS_VENUES_HORIZON_DAYS` (3),
 `SPORTS_VENUES_WINDOW_HOURS` (72), `SPORTS_VENUES_CRYPTOCOM_FEE` (`flat`, or `weighted`),
-`PROSPECT_PAGE_KEY` (unset: the reader's page is off), `LOCK_IN_INTERNAL_KEY` (unset: the internal pages are off), `DRAFTKINGS_PAGE_KEY` (unset: DraftKings' page is off), `NOVIG_PAGE_KEY` (unset: Novig's page is off), `ROBINHOOD_PAGE_KEY` (unset: Robinhood's page is off), `NOVIG_FIRST_KEY`, `DRAFTKINGS_FIRST_KEY`, `CRYPTOCOM_FIRST_KEY`, `ROBINHOOD_FIRST_KEY` (unset: that first look is off),
+`PROSPECT_PAGE_KEY` (unset: the reader's page is off), `LOCK_IN_INTERNAL_KEY` (unset: the internal pages are off), `DRAFTKINGS_PAGE_KEY` (unset: DraftKings' page is off), `NOVIG_PAGE_KEY` (unset: Novig's page is off), `ROBINHOOD_PAGE_KEY` (unset: Robinhood's page is off), `NOVIG_FIRST_KEY`, `DRAFTKINGS_FIRST_KEY`, `CRYPTOCOM_FIRST_KEY`, `ROBINHOOD_FIRST_KEY`, `KALSHI_FIRST_KEY` (unset: that first look is off),
 `SPORTS_STANDING_PARTNERS` (unset: the partner API is off), `SPORTS_STANDING_POLL_SEC` (3), `SPORTS_STANDING_FEED` (`off`: no price feed), `SPORTS_STANDING_FINE` (`off`: no fine record), `SPORTS_STANDING_FINE_KEEP_DAYS` (30),
 `NOVIG_PUBLIC_HOST`, `PROPHETX_PUBLIC_HOST`, `CRYPTOCOM_PUBLIC_HOST`, `POLY_US_REST_BASE`, `KALSHI_REST_BASE`.
 
