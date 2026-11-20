@@ -116,16 +116,18 @@ Each question below gives the facts, why it matters, and what we would change de
 
 ## 8. Parlays by request for quote
 
-**Facts.** On one venue, a member will be able to sell part of a parlay at any leg through the venue's request-for-quote path. Our code asks the venue for a quote and the member accepts it. The venue has not shipped the path yet, so our code is built to an assumed shape, and it switches itself on when the venue ships. On other venues a parlay can be locked only at the last pick.
+**Facts.** On one venue, a member can take cash out of a parlay they hold, and build a new parlay, through the venue's published combo negotiation. Our code asks the venue's firms for a price as the member, shows the member the best answer, and passes on the member's acceptance; the venue then places the order in the member's own account. Cash out is for the whole ticket and only while every leg is still to play. The code is built to the venue's published protocol and tested against a stand-in; it switches itself on when the venue's combo channel accepts a member. A lock on part of a ticket is built and switched off: it would rest an order of the member's own to hold part of the ticket back while the rest is priced. On other venues a parlay can be locked only at the last pick.
 
 **Questions.**
 1. Is asking for a quote on a member's behalf, and passing on their acceptance, anything more than the own sale in question 1?
 2. Do the venue's quote rules need the member to see more than one quote, or a minimum quote life?
 3. Should a feature that turns itself on when a venue changes have a person sign it off first?
+4. Is building a new parlay for a member (asking for a price and passing on their acceptance of a new position) different in kind from locking one they already hold?
+5. Is resting an order of the member's own that is not meant to trade, to shape what the venue prices, acceptable under the venue's rules and ours?
 
 **Why it matters.** The answer to question 1 may not carry over to a negotiated trade.
 
-**What we would change.** Set `MEMBER_APP_COMBO_RFQ=0` until signed off. Add the venue's required steps.
+**What we would change.** Set `MEMBER_APP_COMBO_RFQ=0` until signed off. Keep `MEMBER_APP_COMBO_PART` off. Add the venue's required steps.
 
 ## 9. State by state
 
@@ -189,7 +191,7 @@ Added 20 November 2026.
 - No terms of use or risk disclosure: none found on the event branch.
 - During a game: `MEMBER_APP_IN_PLAY` and `EVENT_X_IN_PLAY` in `render-event-demos.yaml`; `lockWindow.ts` on pull request #400 (open); the body of pull request #400 for "tested against a scripted venue".
 - A buy placed from our page: `services/api/src/eventCollar/crossVenue/memberBuy.ts`; `MEMBER_APP_BUY` and `MEMBER_APP_BUY_MAX_USD` in `render-event-demos.yaml`; the ticket's wording in `services/api/scripts/memberAppHtml.ts`.
-- Parlays: `MEMBER_APP_COMBO_RFQ` in `render-event-demos.yaml` on pull request #402 (open): auto by default, the venue's path answers "not found" today, shape assumed.
+- Parlays: `MEMBER_APP_COMBO_RFQ` (auto by default) and `MEMBER_APP_COMBO_PART` (off) in `render-event-demos.yaml`; the client is `services/api/src/eventCollar/crossVenue/memberCombo.ts`, built to the venue's published combo negotiation.
 - No location check: a search for one (geofence, geoblock, country headers) in `services/api/scripts/event*.ts`, `services/api/scripts/memberAppHtml.ts` and `services/api/src/eventCollar/` finds nothing.
 - States and tribes: `docs/reports/submission/nextpredict/internal/prediction-market-stack-reference.md`.
 - Real and simulated wording on the record page: `services/api/scripts/eventShadowHtml.ts`.

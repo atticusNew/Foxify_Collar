@@ -450,7 +450,7 @@ export interface PlaceOrderBody {
   action: "buy" | "sell";
   market_id: string;
   order_type: "limit";
-  /** dollars, two decimals, strictly under the market's max_price */
+  /** dollars, strictly under the market's max_price: two decimals on a game market; a combo market takes as many places as its tick (four) */
   price: string;
   /** whole contracts */
   quantity: string;
@@ -459,49 +459,6 @@ export interface PlaceOrderBody {
 
 /** The live statuses: the order is still working. Anything else is terminal. */
 export const LIVE_ORDER_STATUSES = new Set(["created", "requested", "accepted", "delayed", "open"]);
-
-/**
- * THE COMBO REQUEST FOR QUOTE (assumed shape; the venue has not shipped it). A combination market
- * has no resting book, so part of a ticket is sold by asking the venue's makers for a bid on a
- * size and accepting it. Assumed, to be confirmed against the venue's docs when they land:
- * POST /api/v1/rfqs {market_id, action:"sell", quantity, client_rfq_id} answers a quote that is
- * either priced at once or priced on a later GET /api/v1/rfqs/{id}; it carries a price per
- * contract, the quantity the makers will take (at most what was asked: partials), when it lapses,
- * and a status (quoted / pending / expired / declined). POST /api/v1/rfqs/{id}/accept
- * {quantity, price} fills it, and the fill posts as a regular order (orders.write), so the fills
- * read and the positions read see it like any sale.
- * Confirmed by STX (Nov 6 2026): the fill shows in /orders and /fills and /positions drops by the
- * contracts filled; a request lives 5 minutes and each maker's quote carries its own expiry
- * (expires_in_ms, shown as expires_at) with no push on expiry, so expires_at is the authority.
- * Still assumed: the field names, partial sizes, and that one request answers with ONE quote;
- * STX's answer reads as several makers' quotes per request, so the real shape likely carries a
- * list and the client should take the best live bid and accept it by its id.
- */
-export interface RawMemberRfq {
-  id: string;
-  status: string;
-  market_id?: string;
-  action?: string;
-  /** the size the makers will take, at most what was asked */
-  quantity?: string | null;
-  /** per contract, dollars; null until priced */
-  price?: string | null;
-  expires_at?: string | null;
-  client_rfq_id?: string | null;
-  rejection_reason?: string | null;
-}
-
-export interface RfqRequestBody {
-  market_id: string;
-  action: "sell";
-  quantity: string;
-  client_rfq_id: string;
-}
-
-/** the quote is still being priced */
-export const PENDING_RFQ_STATUSES = new Set(["created", "requested", "pending", "open"]);
-/** the quote stands and can be accepted */
-export const QUOTED_RFQ_STATUSES = new Set(["quoted", "priced", "active", "ready"]);
 
 /** The synthetic ticker a combination ticket is keyed by on the record and on the page (it has no Kalshi market): the venue's market id, upper-cased, after the prefix. */
 export const COMBO_TICKER_PREFIX = "STXCOMBO-";
@@ -664,27 +621,6 @@ export class MemberClient {
     const r = await this.call<{ settlements?: RawMemberSettlement[] }>("GET", `/api/v1/portfolio/settlements?market_ids=${encodeURIComponent(marketIds.join(","))}`);
     return r.settlements ?? [];
   }
-
-  /** ask the venue's makers for a bid on part of a combination ticket (assumed shape; see RawMemberRfq) */
-  async requestRfq(body: RfqRequestBody): Promise<RawMemberRfq> {
-    const r = await this.call<{ rfq?: RawMemberRfq } | RawMemberRfq>("POST", "/api/v1/rfqs", body);
-    const q = (r as { rfq?: RawMemberRfq }).rfq ?? (r as RawMemberRfq);
-    if (!q || typeof q.id !== "string") throw new MemberApiError(0, "rfq_shape", "the venue answered the quote request without an id");
-    return q;
-  }
-
-  async rfq(rfqId: string): Promise<RawMemberRfq> {
-    const r = await this.call<{ rfq?: RawMemberRfq } | RawMemberRfq>("GET", `/api/v1/rfqs/${encodeURIComponent(rfqId)}`);
-    return (r as { rfq?: RawMemberRfq }).rfq ?? (r as RawMemberRfq);
-  }
-
-  /** accept the quote at the size and price it stands at; the venue answers with the order the fill posted as */
-  async acceptRfq(rfqId: string, body: { quantity: string; price: string }): Promise<RawMemberOrder> {
-    const r = await this.call<{ order?: RawMemberOrder } | RawMemberOrder>("POST", `/api/v1/rfqs/${encodeURIComponent(rfqId)}/accept`, body);
-    const o = (r as { order?: RawMemberOrder }).order ?? (r as RawMemberOrder);
-    if (!o || typeof o.id !== "string") throw new MemberApiError(0, "order_shape", "the venue answered the accept without an order id");
-    return o;
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -813,6 +749,15 @@ export class MemberSessions {
       this.refreshing.set(member, p);
     }
     return (await p).accessToken;
+  }
+
+  /**
+   * The member's access token, fresh, for the one place a header cannot be set per call: the
+   * venue's socket handshake (memberCombo.ts). `force` rotates it first, for a handshake the
+   * venue refused. It is handed to the socket and never logged, stored or sent anywhere else.
+   */
+  accessToken(member: string, force = false): Promise<string> {
+    return this.bearer(member, force);
   }
 
   client(member: string): MemberClient {
@@ -1207,4 +1152,4 @@ export async function memberHolderPositions(client: MemberClient, protectable: P
 }
 
 /** an id of ours on the venue's order, so a placement whose answer was lost can be found and never sent twice */
-export const clientOrderIdFor = (kind: "lock" | "leave" | "rfq" | "buy", ticker: string): string => `atticus-${kind}-${ticker.toLowerCase().slice(-24)}-${randomUUID().slice(0, 8)}`;
+export const clientOrderIdFor = (kind: "lock" | "leave" | "hold" | "buy", ticker: string): string => `atticus-${kind}-${ticker.toLowerCase().slice(-24)}-${randomUUID().slice(0, 8)}`;
