@@ -47,6 +47,8 @@ export const AUDIENCES: readonly Audience[] = [
   { id: "cryptocom-first", base: "/first/cryptocom", keyEnv: "CRYPTOCOM_FIRST_KEY", name: "", short: "", kind: "first" },
   { id: "robinhood", base: "/robinhood", keyEnv: "ROBINHOOD_PAGE_KEY", name: "Robinhood", short: "Robinhood", kind: "exchange" },
   { id: "robinhood-first", base: "/first/robinhood", keyEnv: "ROBINHOOD_FIRST_KEY", name: "Robinhood", short: "Robinhood", kind: "first" },
+  // a first look only: there is no full page for Kalshi
+  { id: "kalshi-first", base: "/first/kalshi", keyEnv: "KALSHI_FIRST_KEY", name: "Kalshi", short: "Kalshi", kind: "first" },
 ];
 
 /** a key shorter than this can be guessed: the page stays off */
