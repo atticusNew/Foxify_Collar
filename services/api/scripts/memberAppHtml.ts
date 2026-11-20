@@ -23,9 +23,15 @@
  *
  * As little on the page as it can carry. A row is what it is and its one figure; a panel is the
  * outcomes, the choice and the button. Everything else is one tap away: the figures behind a row
- * under Details, the order's own words under the ticket's Details, and who is connected, how it
- * works, the terms, privacy, the way back to the venue and disconnect behind the menu in the top
- * bar. The third-party line is on the connect card and in the foot.
+ * under Details (three or four short lines), the order's own words under the ticket's Details,
+ * and who is connected, how it works, the terms, privacy, the way back to the venue and
+ * disconnect behind the menu in the top bar. The explanations in full (how a lock works on this
+ * position, the rules for a tie or a game called off, the terms, the permissions) are kept, one
+ * tap further: a sheet opened from Details, and "The full details" in How it works. The
+ * third-party line is on the connect card and in the foot.
+ *
+ * On the venue's demo the page says so (o.demo): a tag in the top bar, a line on the connect card
+ * and in How it works, and the balance is named a demo balance.
  *
  * Painting is keyed: the header is drawn once per identity, each row is patched in place only
  * when its own words change, lists are reconciled by key, so a poll never repaints the page or
@@ -46,13 +52,17 @@ export interface MemberAppPageOptions {
   venueUrl?: string;
   /** the buy ticket is switched on (MEMBER_APP_BUY): How it works says a side can be bought here */
   buy?: boolean;
+  /** the venue behind the page is its demo (paper money): the page says so */
+  demo?: boolean;
 }
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch] as string);
 
 export function memberAppHtml(o: MemberAppPageOptions): string {
-  const cfg = JSON.stringify({ venueName: o.venueName, configured: o.configured, recordUrl: o.recordUrl, venueUrl: o.venueUrl ?? null, buy: o.buy === true }).replace(/</g, "\\u003c");
+  const cfg = JSON.stringify({ venueName: o.venueName, configured: o.configured, recordUrl: o.recordUrl, venueUrl: o.venueUrl ?? null, buy: o.buy === true, demo: o.demo === true }).replace(/</g, "\\u003c");
   const venueMark = `<img class="vmark" src="/app/stx.png" alt="${esc(o.venueName)}">`;
+  const chevron = '<span class="ael-tgc"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></span>';
+  const VN = esc(o.venueName);
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -74,7 +84,7 @@ ${CSS}
 <body class="ael-v-stx">
 <div class="ptr" id="ptr" aria-hidden="true"><span class="ptr-i"></span><span class="ptr-t">Pull to refresh</span></div>
 <header class="top">
-  <div class="brand">${o.venueUrl ? `<a class="venue" href="${esc(o.venueUrl)}" rel="noopener" aria-label="${esc(o.venueName)}">${venueMark}</a>` : `<span class="venue">${venueMark}</span>`}<span class="sep" aria-hidden="true"></span><span class="app"><img src="/app/bird.png" alt="">Lock in</span></div>
+  <div class="brand">${o.venueUrl ? `<a class="venue" href="${esc(o.venueUrl)}" rel="noopener" aria-label="${esc(o.venueName)}">${venueMark}</a>` : `<span class="venue">${venueMark}</span>`}<span class="sep" aria-hidden="true"></span><span class="app"><img src="/app/bird.png" alt="">Lock in</span>${o.demo ? `<span class="demo-t" title="${VN} paper money, not real money">Demo</span>` : ""}</div>
   <div class="menu-w">
     <button type="button" class="menu-b" id="menu-b" aria-haspopup="true" aria-expanded="false" aria-controls="menu" aria-label="Menu"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/></svg></button>
     <div class="menu" id="menu" hidden>
@@ -91,21 +101,39 @@ ${CSS}
 <nav class="tabs" id="tabs" aria-label="Sections" hidden></nav>
 <main id="main" class="main"><div class="ael-wait">Loading…</div></main>
 <footer class="foot"><span>Lock in by <img class="amark" src="/app/atticus.png" alt="Atticus">, a third party; not a product of ${esc(o.venueName)}.</span><a href="/app/privacy">Privacy</a></footer>
-<!-- how it works: the one place the page explains itself; opened from the menu, the connect card and the empty portfolio -->
+<!-- how it works: three steps; the rest, in full, behind "The full details". Opened from the menu, the connect card and the empty portfolio -->
 <div class="sheet" id="how" hidden role="dialog" aria-modal="true" aria-labelledby="how-h">
   <div class="sheet-c">
     <button type="button" class="x" aria-label="Close">×</button>
     <h2 id="how-h">How Lock in works</h2>
     <ol class="steps">
-      <li><div><b>Buy a side on ${esc(o.venueName)}</b><small>${o.buy ? `A game winner, from the Games tab here or on ${esc(o.venueName)} itself. It shows on Portfolio with its Lock in line.` : "A game winner, any size. It shows here with its Lock in line."}</small></div></li>
-      <li><div><b>Tap Lock in</b><small>Cash comes out of the position at ${esc(o.venueName)}'s price, in your own account. It lands in your ${esc(o.venueName)} balance when the lock fills.</small></div></li>
-      <li><div><b>Keep the floor, win or lose</b><small>Lose, and the cash from the lock is yours. Win, and each contract you keep pays $1 as well. On a single game, Leave early buys it back before it settles. A combo lock stays to settlement.</small></div></li>
+      <li><div><b>Buy a side</b><small>${o.buy ? `On the Games tab here, or on ${VN} itself. It shows on Portfolio.` : `A game winner on ${VN}, any size. It shows here.`}</small></div></li>
+      <li><div><b>Tap Lock in</b><small>Cash comes out of the position at ${VN}'s price and lands in your ${VN} balance.</small></div></li>
+      <li><div><b>Keep the floor, win or lose</b><small>Lose, and the cash is yours. Win, and each contract you kept pays $1 as well.</small></div></li>
     </ol>
-    <p>To connect, you sign in on ${esc(o.venueName)}'s own page and allow five permissions once: read your profile, balance, portfolio and orders, and place orders. An order is placed only when you tap.</p>
-    <p>No one is on the other side of a lock, nothing is hedged for you, and there is no fee. Every order is placed under the consent you gave on ${esc(o.venueName)}'s own page and shows in your ${esc(o.venueName)} orders; you can revoke it there at any time. This page never holds your money, your login or your keys.</p>
-    <p>Every lock fills on ${esc(o.venueName)}, where you hold the position, and is written to a public record in neutral words, with no account ids.</p>
-    <p id="how-hs" hidden></p>
+    ${o.demo ? `<p class="demo-l"><b>Demo.</b> ${VN} paper money, not real money.</p>` : ""}
+    <button type="button" class="ael-tg more" id="how-more" aria-expanded="false" aria-controls="how-full">The full details${chevron}</button>
+    <div class="full" id="how-full" hidden>
+      <h3>Leaving</h3>
+      <p>On a single game, Leave early buys it back before it settles. A combo lock stays to settlement.</p>
+      <h3>Connecting</h3>
+      <p>You sign in on ${VN}'s own page and allow five permissions once: read your profile, balance, portfolio and orders, and place orders. You can revoke them on ${VN} at any time. This page never holds your money, your login or your keys.</p>
+      <h3>Your orders</h3>
+      <p>An order is placed only when you tap, in your own ${VN} account, and shows in your ${VN} orders.</p>
+      <h3>The other side</h3>
+      <p>No one is on the other side of a lock, nothing is hedged for you, and there is no fee. Every lock fills on ${VN}, where you hold the position.</p>
+      <h3>The record</h3>
+      <p>Every lock is written to a public record in neutral words, with no account ids.</p>
+      <div id="how-hs" hidden></div>
+    </div>
     <div class="links"><a href="/app/privacy">Privacy</a><a href="${esc(o.recordUrl)}" rel="noopener">Public record</a></div>
+  </div>
+</div>
+<!-- one lock in full: how it works on this position, the rules, the terms; filled when Details' last line is tapped -->
+<div class="sheet" id="full" hidden role="dialog" aria-modal="true" aria-labelledby="full-h">
+  <div class="sheet-c">
+    <button type="button" class="x" aria-label="Close">×</button>
+    <div id="full-b"></div>
   </div>
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
@@ -237,6 +265,10 @@ img { display: block; }
 .brand .sep { width: 1px; height: 20px; background: #2c2c2c; }
 .brand .app { display: inline-flex; align-items: center; gap: 7px; color: var(--ael-fg-strong); font-weight: 600; font-size: 15px; letter-spacing: 0.01em; white-space: nowrap; }
 .brand .app img { height: 18px; width: auto; }
+/* on the venue's demo: paper money, said where the name is */
+.demo-t { flex: none; font-size: 10.5px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ael-accent-text); border: 1px solid var(--ael-accent-line); border-radius: 999px; padding: 2px 8px; line-height: 1.4; }
+.demo-l { color: var(--ael-soft); font-size: 13px; }
+.demo-l b { color: var(--ael-accent-text); font-weight: 600; }
 /* the menu: everything that is not a position or a game (who is connected, how it works, the terms, privacy, the way back, disconnect) behind one button */
 .menu-w { margin-left: auto; position: relative; flex: none; }
 .menu-b { display: inline-flex; align-items: center; justify-content: center; width: 38px; height: 38px; padding: 0; border: 1px solid var(--ael-edge); border-radius: 999px; background: transparent; color: var(--ael-soft); cursor: pointer; }
@@ -286,7 +318,20 @@ img { display: block; }
 .sheet-c .x:hover { color: var(--ael-fg-strong); border-color: var(--ael-edge-hover); }
 .sheet-c .steps { margin-bottom: 16px; }
 .sheet-c p { margin: 0 0 10px; color: var(--ael-muted); font-size: 13px; }
-.sheet-c .links { display: flex; gap: 16px; margin-top: 12px; font-size: 13px; }
+/* a heading reads as a heading: white and bold over grey text */
+.sheet-c h3 { margin: 14px 0 3px; font-size: 13px; font-weight: 600; color: var(--ael-fg-strong); }
+.sheet-c .demo-l { color: var(--ael-soft); }
+.sheet-c .more { padding-left: 0; color: var(--ael-soft); }
+.sheet-c .full { padding-bottom: 4px; }
+.sheet-c .full h3:first-child { margin-top: 4px; }
+.sheet-c .ael-rgrid { gap: 8px; font-size: 13px; margin: 0 0 10px; }
+.sheet-c .ael-rg { grid-template-columns: 1fr; row-gap: 1px; }
+.sheet-c .ael-rg > span { color: var(--ael-soft); font-weight: 600; }
+.sheet-c .ael-rg > span::first-letter { text-transform: uppercase; }
+.sheet-c .ael-rg > b { color: var(--ael-muted); font-weight: 400; }
+.sheet-c code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.sheet-c .links .lnk { background: none; border: 0; padding: 0; font: inherit; color: var(--ael-soft); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.sheet-c .links { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--ael-divider); font-size: 13px; }
 .sheet-c .links a { color: var(--ael-soft); }
 @keyframes ael-up { from { transform: translateY(24px); opacity: 0; } to { transform: none; opacity: 1; } }
 
@@ -574,16 +619,18 @@ h2.grp[hidden] { display: none; }
 .ael-offer-acts.ael-tight { margin-top: 6px; }
 .ael-offer-acts.ael-tight .ael-fine { margin: 0; }
 .ael-tg { display: inline-flex; align-items: center; gap: 3px; min-height: 36px; color: var(--ael-muted); text-decoration: none; font-size: 13.5px; font-weight: 500; padding: 8px 2px; white-space: nowrap; cursor: pointer; background: none; border: 0; font-family: inherit; }
-@media (pointer: coarse) { .ael-tg, .gbar .f, .note .x { min-height: 44px; } .ael-dl .ael-tg { min-height: 36px; } .mi { min-height: 46px; } }
+@media (pointer: coarse) { .ael-tg, .gbar .f, .note .x { min-height: 44px; } .mi { min-height: 46px; } }
 .ael-tg:hover, .ael-tg[aria-expanded="true"] { color: var(--ael-fg-strong); }
 .ael-tgc { display: inline-flex; width: 14px; height: 14px; transition: transform 0.18s ease; }
 .ael-tgc svg { width: 14px; height: 14px; display: block; }
 .ael-tg[aria-expanded="true"] .ael-tgc { transform: rotate(180deg); }
 .ael-details { margin: 10px 0 2px; padding-top: 8px; border-top: 1px solid var(--ael-divider); }
 .ael-drows { display: grid; grid-template-columns: max-content 1fr; column-gap: 14px; row-gap: 8px; align-items: baseline; font-size: 13px; line-height: 1.45; margin: 0 0 8px; }
-.ael-dl { color: var(--ael-muted); white-space: nowrap; }
-.ael-dl .ael-tg { font-size: 13px; padding: 0; }
-.ael-dv { color: var(--ael-soft); min-width: 0; overflow-wrap: anywhere; }
+/* a label is small capitals in grey, its value is full size and bright: told apart at a glance, side by side or stacked */
+.ael-dl { color: var(--ael-dim); font-size: 10.5px; font-weight: 600; letter-spacing: 0.07em; text-transform: uppercase; white-space: nowrap; }
+.ael-dv { color: var(--ael-fg); min-width: 0; overflow-wrap: anywhere; }
+.ael-full { padding: 0; min-height: 32px; margin-top: 6px; color: var(--ael-soft); }
+.ael-full .ael-tgc { transform: rotate(-90deg); }
 .ael-dv b { font-weight: 600; color: var(--ael-fg-strong); }
 .ael-dv .ael-dim { color: var(--ael-muted); }
 .ael-dv code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
@@ -602,8 +649,6 @@ h2.grp[hidden] { display: none; }
 /* the third-party line that closes every open panel: one small centred line, with room to spare at 375px */
 .ael-disclose { font-size: 11px; color: var(--ael-dim); text-align: center; margin: 12px 0 0; line-height: 1.4; letter-spacing: 0.01em; }
 .ael-fine.ael-warn { color: var(--ael-accent-text); }
-.ael-how { font-size: 13px; color: var(--ael-soft); margin: 6px 0 6px; max-width: 70ch; line-height: 1.5; }
-.ael-how p { margin: 0 0 6px; }
 .ael-leave { margin: 12px 0 2px; padding: 10px 12px 8px; border: 1px solid var(--ael-border); border-radius: var(--ael-radius); background: var(--ael-bg-deep); }
 .ael-leave-h { display: flex; align-items: baseline; gap: 10px; margin: 0 0 2px; flex-wrap: wrap; }
 .ael-leave-h b { font-size: 14px; font-weight: 600; color: var(--ael-fg-strong); }
@@ -613,8 +658,6 @@ h2.grp[hidden] { display: none; }
 .ael-leave-acts .ael-go.ael-quiet { flex: none; }
 .ael-acts { display: flex; align-items: center; gap: 10px; margin: 10px 0 0; }
 .ael-acts .ael-go.ael-quiet { flex: none; }
-.ael-meta { font-size: 12.5px; color: var(--ael-muted); margin: 10px 0 4px; line-height: 1.45; }
-.ael-meta b { color: var(--ael-soft); font-weight: 600; }
 @media (max-width: 640px) {
   .top { gap: 12px; padding-left: 14px; padding-right: 14px; height: 52px; }
   .brand .vmark { height: 19px; }
@@ -647,8 +690,8 @@ h2.grp[hidden] { display: none; }
   .pos .ael-row { margin-left: 0; }
   .ael-lr s { width: 72px; }
   .ael-offer-acts .ael-go.ael-pillgo { flex: 1; justify-content: center; }
-  .ael-drows { grid-template-columns: 1fr; row-gap: 3px; }
-  .ael-drows .ael-dl { margin-top: 6px; }
+  .ael-drows { grid-template-columns: 1fr; row-gap: 1px; }
+  .ael-drows .ael-dl { margin-top: 9px; }
   .ael-drows .ael-dl:first-child { margin-top: 0; }
   .ael-leave-acts { flex-wrap: wrap; }
   .ael-leave-acts .ael-go.ael-quiet { flex: 1; }
@@ -797,7 +840,7 @@ const JS = String.raw`
   // every row opens on Max upside; a shape picked on one row carries to the rows opened after it this visit, and no further (a remembered Max floor had been greeting members as the default)
   let pickedTier = "wide";
   const rememberTier = (t) => { pickedTier = t; };
-  const stateOf = (ticker) => { let st = S.st.get(ticker); if (!st) { st = { open: false, tier: pickedTier, quote: null, quoteAt: 0, details: false, rules: false, how: false, lock: null, rcpt: null, leave: false, leaveQ: null, busy: null, err: null, justNow: false, ms: 0, cashAfter: null }; S.st.set(ticker, st); } return st; };
+  const stateOf = (ticker) => { let st = S.st.get(ticker); if (!st) { st = { open: false, tier: pickedTier, quote: null, quoteAt: 0, details: false, lock: null, rcpt: null, leave: false, leaveQ: null, busy: null, err: null, justNow: false, ms: 0, cashAfter: null }; S.st.set(ticker, st); } return st; };
   const standalone = () => (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) || window.navigator.standalone === true;
   const phone = () => window.matchMedia && window.matchMedia("(max-width: 640px)").matches;
 
@@ -837,6 +880,7 @@ const JS = String.raw`
     const reason = m.reason === "grant_revoked" ? "Your " + VN + " connection was revoked. Connect again when you are ready." : m.reason === "account_pending" ? "Your " + VN + " account is still pending on their side; connect again once it is open." : m.reason === "refresh_failed" ? "Your " + VN + " connection lapsed. Connect again to continue." : "";
     return '<div class="connect"><h2>Lock in your ' + esc(VN) + ' positions</h2>' +
       "<p>Take cash out of a position you hold on " + esc(VN) + ". Keep it, win or lose.</p>" +
+      (CFG.demo ? '<p class="demo-l"><b>Demo.</b> ' + esc(VN) + " paper money, not real money.</p>" : "") +
       (why ? '<div class="denied">' + WARN + "<div><b>" + esc(VN) + " didn't connect</b>" + esc(why) + " Nothing is connected; your account is untouched.</div></div>" : "") +
       (reason ? '<div class="ael-fine" style="margin-bottom:12px;text-align:left">' + esc(reason) + "</div>" : "") +
       '<button type="button" class="ael-go" id="connect">' + SHIELD + "Connect " + esc(VN) + " account</button>" +
@@ -854,7 +898,7 @@ const JS = String.raw`
   const disconnect = async () => {
     const r = await api("/api/shadow/member/disconnect", "POST", {});
     if (r.ok && r.json && r.json.member) S.member = r.json.member;
-    S.positions = []; S.account = null; S.games = null; S.history = null; S.st.clear(); S.posAt = 0;
+    S.positions = []; S.account = null; S.games = null; S.history = null; S.buys = null; S.st.clear(); S.posAt = 0;
     render();
   };
 
@@ -907,33 +951,48 @@ const JS = String.raw`
     const order = ms.orderId ? " · " + VN + " order <code>" + esc(String(ms.orderId).slice(0, 8)) + "…</code>" : "";
     return "<b>Locked " + ms.soldContracts + " of " + (ms.soldContracts + ms.keptContracts) + " at " + cents(ms.avgPriceCents) + "</b>" + order + " · " + ms.keptContracts + " still riding" + (ms.feeCents ? ' <span class="ael-dim">· ' + VN + " fee " + usd(ms.feeCents) + "</span>" : "");
   };
-  const detailsHtml = (p, st, locked, src0) => {
-    const q = st.quote;
-    const src = locked ? (src0 || st.rcpt || st.lock || p.lock || {}) : q;
-    const o = locked ? null : outcomes(tierOf(st));
-    const t = locked ? null : tierOf(st);
+  // Details is the row's own figures, three or four short lines. How the lock works on this position, the rules for a tie or a
+  // game called off and the terms are kept in full one tap further (fullHtml), so the panel stays short and nothing is left out.
+  const detailsHtml = (p, st, locked, src0, when) => {
+    const src = locked ? (src0 || st.rcpt || st.lock || p.lock || {}) : st.quote;
     let rows = positionRows(p);
     if (!locked) {
-      if (typeof t.sharePercent === "number") rows += '<div class="ael-dl">Share</div><div class="ael-dv">locks ' + t.sharePercent + "% of your position</div>";
-      rows += '<div class="ael-dl">Lock</div><div class="ael-dv">Lock <b>' + t.soldContracts + " of " + p.contracts + "</b> at about " + cents(t.avgPriceCents) + (p.combo ? " with " + esc(VN) + "'s makers · " : " on " + esc(VN) + "'s book · ") + t.keptContracts + " keep riding</div>";
-      rows += '<div class="ael-dl"><button type="button" class="ael-tg" data-tg="how" aria-expanded="' + st.how + '">How' + TGC + "</button></div><div class=\"ael-dv\">" + (st.how ? '<div class="ael-how"><p>The lock takes ' + t.soldContracts + " of your " + p.contracts + " contracts " + (p.combo ? "with " + esc(VN) + "'s makers now, at the price they quoted for this ticket; " : "on " + esc(VN) + "'s book now, at the best prices there; ") + usd(o.cash) + " lands in your " + esc(VN) + " balance when the lock fills. The other " + t.keptContracts + " ride to the game as they always did.</p><p>Lose, and you keep the " + usd(o.cash) + ". Win, and each contract you keep pays $1 on top: " + usd(o.cap) + " all in. No one else is on the other side, nothing is hedged for you, and there is no fee.</p>" + (q.live ? (p.combo ? "<p>A leg is on, so the price moves; the tap asks " + esc(VN) + "'s makers again and locks at what they quote then, never more than they offer." : "<p>The game is on, so the price moves. You never get less than the price shown; if the price moves away first, fewer or none lock and the row says so.") + (Number(q.inPlayDelaySec) > 0 ? " " + esc(VN) + " holds in-play orders " + Number(q.inPlayDelaySec) + "s before they can match." : "") + "</p>" : "") + "</div>" : '<span class="ael-dim">an order on your own position</span>') + "</div>";
+      const t = tierOf(st);
+      rows += '<div class="ael-dl">Lock</div><div class="ael-dv"><b>' + t.soldContracts + " of " + p.contracts + "</b> at about " + cents(t.avgPriceCents) + (typeof t.sharePercent === "number" ? " · locks " + t.sharePercent + "% of your position" : "") + "</div>";
     } else {
       const ms = src.memberSale;
-      if (ms) rows += '<div class="ael-dl">Locked</div><div class="ael-dv">' + saleWords(ms) + "</div>";
-      if (ms) rows += '<div class="ael-dl">In your ' + esc(VN) + ' balance</div><div class="ael-dv"><b>' + usd(ms.cashNowCents) + '</b> <span class="ael-dim">· ' + esc(ms.status || "filled") + "</span></div>";
-      if (ms) rows += '<div class="ael-dl">Still riding</div><div class="ael-dv"><b>' + ms.keptContracts + " contracts</b> · each pays $1 if it wins (" + usd(ms.capTotalCents - ms.floorTotalCents) + " in all), $0 if it loses, as they always did</div>";
-      if (src.memberBuyBack) rows += '<div class="ael-dl">Bought back</div><div class="ael-dv"><b>' + src.memberBuyBack.boughtContracts + " at " + cents(src.memberBuyBack.avgPriceCents) + "</b> · cost " + usd(src.memberBuyBack.costCents) + (src.memberBuyBack.orderId ? ' <span class="ael-dim">· ' + VN + " order <code>" + esc(String(src.memberBuyBack.orderId).slice(0, 8)) + "…</code></span>" : "") + "</div>";
+      if (ms) rows += '<div class="ael-dl">Locked</div><div class="ael-dv"><b>' + ms.soldContracts + " of " + (ms.soldContracts + ms.keptContracts) + "</b> at " + cents(ms.avgPriceCents) + (when ? " · " + when : "") + "</div>";
+      else if (when) rows += '<div class="ael-dl">Locked</div><div class="ael-dv">' + when + "</div>";
+      // on Portfolio the panel's own third line says what landed in the balance; a History row has no panel above it
+      if (ms && src0) rows += '<div class="ael-dl">Cash</div><div class="ael-dv"><b>' + usd(ms.cashNowCents) + "</b> in your " + esc(VN) + ' balance <span class="ael-dim">· ' + esc(ms.status || "filled") + "</span></div>";
+      if (src.memberBuyBack) rows += '<div class="ael-dl">Bought back</div><div class="ael-dv"><b>' + src.memberBuyBack.boughtContracts + " at " + cents(src.memberBuyBack.avgPriceCents) + "</b> · cost " + usd(src.memberBuyBack.costCents) + "</div>";
       if (src.venueSettlement) rows += '<div class="ael-dl">' + esc(VN) + ' settled</div><div class="ael-dv"><b>' + esc(src.venueSettlement.result || "") + "</b>" + (src.venueSettlement.payoutCents != null ? " · " + usd(src.venueSettlement.payoutCents) + " on the riding contracts" : "") + "</div>";
     }
-    // the other venues' prices (compared) stay in the record, not on the page: the position is here and the sale fills here
-    // a combo settles under the venue's own combo rules, one sentence; a single has the league's tails behind Rules
-    if (p.combo) rows += '<div class="ael-dl">Rules</div><div class="ael-dv">' + esc((src && src.comboNote) || (VN + " settles the riding contracts by its own combo rules: a voided leg drops out and the ticket re-prices. The contracts you locked stay locked.")) + "</div>";
-    else {
-      rows += '<div class="ael-dl"><button type="button" class="ael-tg" data-tg="rules" aria-expanded="' + st.rules + '">Rules' + TGC + "</button></div><div class=\"ael-dv\">" + (st.rules ? "" : '<span class="ael-dim">tie · postponement · called off · corrected result</span>') + "</div>";
-      if (st.rules) rows += '<div class="ael-dwide">' + rulesGrid(src, t) + "</div>";
-    }
-    rows += '<div class="ael-dl">Terms</div><div class="ael-dv">' + termsWords(src) + "</div>";
+    rows += '<div class="ael-dwide"><button type="button" class="ael-tg ael-full" data-full="' + (locked ? "locked" : "offer") + '">' + (locked ? "The order and the rules" : "How it works and the rules") + TGC + "</button></div>";
     return '<div class="ael-details"><div class="ael-drows">' + rows + "</div></div>";
+  };
+  // one lock in full, for the sheet: how it works on this position (or the order as it filled), the rules, the terms.
+  // The other venues' prices (compared) stay in the record, not on the page: the position is here and the lock fills here.
+  const fullHtml = (p, st, locked, src0) => {
+    const q = st.quote;
+    const src = locked ? (src0 || st.rcpt || st.lock || p.lock || {}) : (q || {});
+    const t = locked ? null : tierOf(st);
+    let h = '<h2 id="full-h">This lock, in full</h2>';
+    if (t) {
+      const o = outcomes(t);
+      h += "<h3>How it works</h3><p>The lock takes " + t.soldContracts + " of your " + p.contracts + " contracts " + (p.combo ? "with " + esc(VN) + "'s makers now, at the price they quoted for this ticket; " : "on " + esc(VN) + "'s book now, at the best prices there; ") + usd(o.cash) + " lands in your " + esc(VN) + " balance when the lock fills. The other " + t.keptContracts + " ride to the game as they always did.</p><p>Lose, and you keep the " + usd(o.cash) + ". Win, and each contract you keep pays $1 on top: " + usd(o.cap) + " all in. No one else is on the other side, nothing is hedged for you, and there is no fee.</p>" +
+        (p.startsIso && !q.live ? "<h3>When</h3><p>" + windowWords(p) + ".</p>" : "") +
+        (q.live ? "<h3>During the game</h3>" + (p.combo ? "<p>A leg is on, so the price moves; the tap asks " + esc(VN) + "'s makers again and locks at what they quote then, never more than they offer." : "<p>The game is on, so the price moves. You never get less than the price shown; if the price moves away first, fewer or none lock and the row says so.") + (Number(q.inPlayDelaySec) > 0 ? " " + esc(VN) + " holds in-play orders " + Number(q.inPlayDelaySec) + "s before they can match." : "") + "</p>" : "");
+    }
+    const ms = locked ? src.memberSale : null;
+    if (ms) h += "<h3>The order</h3><p>" + saleWords(ms) + "</p><h3>Still riding</h3><p>" + ms.keptContracts + " contracts. Each pays $1 if it wins (" + usd(ms.capTotalCents - ms.floorTotalCents) + " in all), $0 if it loses, as they always did.</p>";
+    const bb = locked ? src.memberBuyBack : null;
+    if (bb) h += "<h3>Bought back</h3><p>" + bb.boughtContracts + " at " + cents(bb.avgPriceCents) + " · cost " + usd(bb.costCents) + (bb.orderId ? " · " + esc(VN) + " order <code>" + esc(String(bb.orderId).slice(0, 8)) + "…</code>" : "") + "</p>";
+    // a combo settles under the venue's own combo rules, one sentence; a single has the league's sentences for a tie, a postponement, a game called off, a corrected result
+    const rules = p.combo ? "<p>" + esc((src && src.comboNote) || (VN + " settles the riding contracts by its own combo rules: a voided leg drops out and the ticket re-prices. The contracts you locked stay locked.")) + "</p>" : rulesGrid(src, t);
+    if (rules) h += "<h3>Rules</h3>" + rules;
+    h += "<h3>Terms</h3><p>" + termsWords(src) + "</p>";
+    return h + '<div class="links"><button type="button" class="lnk" data-how="1">How Lock in works</button><a href="/app/privacy">Privacy</a>' + (CFG.recordUrl ? '<a href="' + esc(CFG.recordUrl) + '" rel="noopener">Public record</a>' : "") + "</div>";
   };
 
   // ---- leaving early: the buy-back ----
@@ -1015,18 +1074,17 @@ const JS = String.raw`
       const ms = lock.memberSale || {};
       line = lineHtml("on", "Locked in", "<b>" + usd(lock.floorTotalCents) + "</b> or <b>" + usd(lock.capTotalCents) + "</b>", st.open);
       if (st.open) {
-        const meta = ["Locked " + esc(fmtAt(lock.at))];
+        const meta = [esc(fmtAt(lock.at))];
         if (st.justNow && st.ms) meta.push("filled " + (st.ms < 100 ? "at once" : "in " + (st.ms / 1000).toFixed(1) + "s"));
         // a lock that filled in part says so on the panel; when and how fast it filled is behind Details
         const part = ms.requestedContracts != null && ms.soldContracts < ms.requestedContracts ? '<div class="ael-fine" style="margin-top:8px">' + ms.soldContracts + " of the " + ms.requestedContracts + " asked filled; the rest rides</div>" : "";
-        if (st.cashAfter != null) meta.push("<b>" + signed(ms.cashNowCents || 0) + "</b> in your " + esc(VN) + " balance · now <b>" + usd(st.cashAfter) + "</b>");
         // a combo lock has nothing to buy back from (no offers on a combo market): no Leave early, the legs in its place
         panel = '<div class="ael-panel ael-on">' + slipRows(nick, { floor: lock.floorTotalCents, cap: lock.capTotalCents, cash: ms.cashNowCents || 0 }, ms.soldContracts + ms.keptContracts, true, p.combo) +
           (st.leave && !p.combo ? leaveHtml(p, st) : "") +
           (!st.leave || p.combo ? '<div class="ael-acts ael-offer-acts">' + (p.combo ? '<span class="ael-fine">Stays to settlement.</span>' : '<button type="button" class="ael-go ael-quiet" data-act="leave-open">Leave early</button>') + '<span class="ael-links"><button type="button" class="ael-tg" data-tg="details" aria-expanded="' + st.details + '">Details' + TGC + "</button></span></div>" : "") +
           (p.combo ? legsHtml(p) : "") +
           part +
-          (st.details ? '<div class="ael-meta">' + meta.join(" · ") + "</div>" + detailsHtml(p, st, true) : "") + "</div>";
+          (st.details ? detailsHtml(p, st, true, null, meta.join(" · ")) : "") + "</div>";
       }
     } else if (st.closedNow && !(st.quote && st.quote.ok)) {
       // the row closes on the leave; this line holds the receipt until the fresh offer takes its place
@@ -1078,6 +1136,7 @@ const JS = String.raw`
     const line = el.querySelector(".ael-line");
     if (line && !line.classList.contains("ael-line-wait") && !(line.classList.contains("ael-line-off") && !line.classList.contains("t-parlay"))) line.onclick = () => { st.open = !st.open; if (st.open && p.lock && p.lock.status !== "closed" && !st.rcpt && p.ticker) loadReceipt(p); paintRow(p); };
     el.querySelectorAll("[data-tg]").forEach((b) => { b.onclick = (e) => { e.stopPropagation(); const k = b.getAttribute("data-tg"); st[k] = !st[k]; paintRow(p); }; });
+    el.querySelectorAll("[data-full]").forEach((b) => { b.onclick = (e) => { e.stopPropagation(); openFull(fullHtml(p, st, b.getAttribute("data-full") === "locked")); }; });
     el.querySelectorAll(".ael-shape-b").forEach((b) => { b.onclick = () => { st.tier = b.getAttribute("data-tier"); rememberTier(st.tier); paintRow(p); }; });
     el.querySelectorAll("[data-act]").forEach((b) => {
       b.onclick = () => {
@@ -1142,7 +1201,7 @@ const JS = String.raw`
       const u = r.json.unwind || {}, bb = u.buyBack || {}, back = r.json.memberBuyBack || {};
       st.closedNow = { at: Date.now(), contracts: bb.contracts != null ? bb.contracts : back.boughtContracts || 0, avgPriceCents: bb.avgPriceCents != null ? bb.avgPriceCents : back.avgPriceCents || 0, costCents: bb.costCents != null ? bb.costCents : back.costCents || 0, cashCents: u.cashNowCents || 0, netCents: u.closeNetCents || 0 };
       // the row folds to its line and forgets what was open in the panel, so the offer that follows opens clean
-      st.leave = false; st.open = false; st.details = false; st.rules = false; st.how = false; st.quote = null; st.quoteAt = 0; st.rcpt = null; st.lock = null; st.cashAfter = null;
+      st.leave = false; st.open = false; st.details = false; st.quote = null; st.quoteAt = 0; st.rcpt = null; st.lock = null; st.cashAfter = null;
       p.lock = null;
       paintRow(p); paintTabs();
       toast("Left early · <b>" + signed(st.closedNow.netCents) + "</b> net to your " + esc(VN) + " balance");
@@ -1179,12 +1238,12 @@ const JS = String.raw`
     if (p.costCents != null) bits.push("paid " + usd(p.costCents) + (p.entryCents != null ? " (avg " + cents(p.entryCents) + ")" : ""));
     else if (p.entryCents != null) bits.push("avg " + cents(p.entryCents));
     const w = !sold && !(p.lock && p.lock.status !== "closed") ? worthOf(p) : null;
-    if (w) bits.push("worth " + usd(w.worth) + " at " + esc(VN) + "'s " + cents(w.px) + (w.bid ? " bid" : " last trade") + (w.since ? " · " + sinceWords(w.since) : ""));
     if (parlay && p.multiplier) bits.push((Math.round(p.multiplier * 100) / 100) + "× payout");
     // a parlay whose legs carry no dates: the ticket's own date, which STX sets to its last leg; legs with dates show them in the list
     if (parlay && p.startsIso && !(p.legs || []).some((l) => l.startsIso)) bits.push("last leg " + esc(fmtAt(p.startsIso)));
     let rows = '<div class="ael-dl">Position</div><div class="ael-dv">' + bits.join(" · ") + "</div>";
-    if (p.startsIso && !timing(p) && !(p.lock && p.lock.status !== "closed")) rows += '<div class="ael-dl">Window</div><div class="ael-dv">' + windowWords(p) + "</div>";
+    // what it is worth now is its own short line; when it can be locked is in the lock's full sheet, and under the button when there is a deadline
+    if (w) rows += '<div class="ael-dl">Worth</div><div class="ael-dv"><b>' + usd(w.worth) + "</b> at " + esc(VN) + "'s " + cents(w.px) + (w.bid ? " bid" : " last trade") + (w.since ? " · " + sinceWords(w.since) : "") + "</div>";
     return rows;
   };
   const windowWords = (p) => S.inPlay ? (isLive(p) ? (p.combo ? "While a leg is on" : "While the game is on") : "Before or during the game") : "Until " + cutoffClock(p);
@@ -1196,14 +1255,15 @@ const JS = String.raw`
     const row = el.querySelector(".ael-row");
     if (setHtml(row, rowHtml(p))) bindRow(row, p);
   };
+  const BAL = esc(VN) + (CFG.demo ? " demo balance" : " balance");
   const balanceHtml = () => {
     const a = S.account;
-    if (!a) return '<div class="bal"><span>' + esc(VN) + ' balance</span><span class="sk" style="width:90px;height:18px"></span></div>';
-    if (a.balanceScope === false) return '<div class="bal"><span>' + esc(VN) + ' balance</span><span>not shared with this page yet</span><span class="r"><button type="button" class="lnk" id="reconnect">Reconnect to show it</button></span></div>';
+    if (!a) return '<div class="bal"><span>' + BAL + "</span>" + '<span class="sk" style="width:90px;height:18px"></span></div>';
+    if (a.balanceScope === false) return '<div class="bal"><span>' + BAL + '</span><span>not shared with this page yet</span><span class="r"><button type="button" class="lnk" id="reconnect">Reconnect to show it</button></span></div>';
     const b = a.balance || {};
     const pulse = Date.now() - S.pulse < 2000 ? " pulse" : "";
     const delta = S.delta && Date.now() - S.delta.at < 6000 ? '<span class="delta' + (S.delta.cents < 0 ? " neg" : "") + '">' + signed(S.delta.cents) + "</span>" : "";
-    return '<div class="bal"><span class="fig' + pulse + '">' + esc(VN) + ' balance <b id="bal-fig">' + (b.accountCents != null ? usd(b.accountCents) : "n/a") + "</b>" + delta + "</span>" + (b.availableCents != null && b.availableCents !== b.accountCents ? '<span class="av">available ' + usd(b.availableCents) + "</span>" : "") + '<span class="r" id="bal-at"></span></div>';
+    return '<div class="bal"><span class="fig' + pulse + '">' + BAL + ' <b id="bal-fig">' + (b.accountCents != null ? usd(b.accountCents) : "n/a") + "</b>" + delta + "</span>" + (b.availableCents != null && b.availableCents !== b.accountCents ? '<span class="av">available ' + usd(b.availableCents) + "</span>" : "") + '<span class="r" id="bal-at"></span></div>';
   };
   const stampBalance = () => { const a = document.getElementById("bal-at"); if (a) a.textContent = S.acctAt ? "updated " + ago(S.acctAt) : ""; };
   const paintBalance = () => { const el = document.getElementById("bal"); if (el && setHtml(el, balanceHtml())) { const rc = document.getElementById("reconnect"); if (rc) rc.onclick = () => void connect(); } stampBalance(); };
@@ -1332,6 +1392,7 @@ const JS = String.raw`
       setTimeout(() => void loadPositions(true), 1200);
       setTimeout(() => { void loadAccount(true).then(() => creditBalance(-((d.costCents || 0) + (d.feeCents || 0)))); }, 1200);
       setTimeout(() => void loadGames(), 1800);
+      void loadHistory();
       return;
     }
     if (r.ok && r.json && r.json.code === "price_moved" && r.json.buy) { b.quote = r.json.buy; b.quoteAt = Date.now(); b.moved = true; syncGames(); return; }
@@ -1459,6 +1520,10 @@ const JS = String.raw`
     return ["Locked in", "<b>" + usd(r.floorTotalCents || 0) + "</b> or <b>" + usd(r.capTotalCents || 0) + "</b>", "on"];
   };
   const histKey = (r) => "h:" + r.ticker + ":" + r.at;
+  // History is everything this page did for the member, newest first: the past locks and the buys from the Games tab
+  const histItems = (past) => past.map((r) => ({ k: histKey(r), at: r.at, r })).concat((S.buys || []).map((b) => ({ k: "b:" + b.ticker + ":" + b.at, at: b.at, b }))).sort((x, y) => (Date.parse(y.at) || 0) - (Date.parse(x.at) || 0));
+  const buyLineHtml = (b) => '<div class="pos-h">' + markHtml(b.side) + '<div class="pos-t"><div class="name">' + esc(b.side) + '<small>to win</small></div><div class="evt"><b>' + esc(opponentWords(b.side, b.event)) + "</b>" + (b.eventTimeIso ? " · " + esc(fmtAt(b.eventTimeIso)) : "") + "</div></div></div>" +
+    '<div class="ael-row"><div class="ael-box">' + lineHtml("off", "Bought", "<b>" + esc(b.contracts) + "</b> at " + cents(b.avgPriceCents) + " · <b>" + usd(b.costCents) + '</b> <span class="ael-dim">· ' + esc(fmtAt(b.at)) + "</span>", false) + "</div></div>";
   const historyScaffold = () => { main.innerHTML = '<h1 class="pg">History</h1>' + '<div id="htally"></div><div id="hlist" class="rows"></div><div id="hempty"></div>'; };
   // what the locks have done, in money, against riding every ticket out: a loss paid the floor instead of $0, a win paid the cap instead
   // of the full payout, an early leave its round trip. The record's own settled figures, summed; nothing projected.
@@ -1485,16 +1550,19 @@ const JS = String.raw`
     if (!S.history) { setHtml(document.getElementById("hempty"), skeleton(2)); return; }
     const past = S.history.filter((r) => r.status !== "open");
     if (setHtml(document.getElementById("htally"), tallyHtml(past))) { const t = document.querySelector("#htally .tally"); if (t) t.onclick = () => { S.tallyOpen = !S.tallyOpen; syncHistory(); }; }
-    setHtml(document.getElementById("hempty"), past.length ? "" : '<div class="empty">No past locks yet.<br>Open ones are on Portfolio.</div>');
-    syncList(hlist, past, histKey, "hist", (el, r) => {
+    const items = histItems(past);
+    setHtml(document.getElementById("hempty"), items.length ? "" : '<div class="empty">' + (CFG.buy ? "No buys or past locks yet.<br>Open locks are on Portfolio." : "No past locks yet.<br>Open ones are on Portfolio.") + "</div>");
+    syncList(hlist, items, (it) => it.k, "hist", (el, it) => {
+      if (it.b) { setHtml(el, buyLineHtml(it.b)); return; }
+      const r = it.r;
       const st = stateOf(histKey(r));
       const w = histWords(r);
       const html = '<div class="pos-h">' + markHtml(r.side) + '<div class="pos-t"><div class="name">' + esc(r.side) + '<small>to win</small></div><div class="evt"><b>' + esc(opponentWords(r.side, r.event)) + "</b>" + (r.eventTimeIso ? " · " + esc(fmtAt(r.eventTimeIso)) : "") + "</div></div></div>" +
-        '<div class="ael-row"><div class="ael-box">' + lineHtml(w[2], w[0], w[1], st.open, w[2] === "off" ? "hist" : "") + (st.open ? '<div class="ael-panel ael-on">' + detailsHtml({ contracts: r.contracts }, st, true, r) + '<div class="ael-meta">Locked ' + esc(fmtAt(r.at)) + (r.closedAt ? " · left " + esc(fmtAt(r.closedAt)) : r.settledAt ? " · settled " + esc(fmtAt(r.settledAt)) : "") + "</div></div>" : "") + "</div></div>";
+        '<div class="ael-row"><div class="ael-box">' + lineHtml(w[2], w[0], w[1], st.open, w[2] === "off" ? "hist" : "") + (st.open ? '<div class="ael-panel ael-on">' + detailsHtml({ contracts: r.contracts }, st, true, r, esc(fmtAt(r.at)) + (r.closedAt ? " · left " + esc(fmtAt(r.closedAt)) : r.settledAt ? " · settled " + esc(fmtAt(r.settledAt)) : "")) + "</div>" : "") + "</div></div>";
       if (setHtml(el, html)) {
         const line = el.querySelector(".ael-line");
         if (line) line.onclick = () => { st.open = !st.open; syncHistory(); };
-        el.querySelectorAll("[data-tg]").forEach((b) => { b.onclick = (e) => { e.stopPropagation(); st[b.getAttribute("data-tg")] = !st[b.getAttribute("data-tg")]; syncHistory(); }; });
+        el.querySelectorAll("[data-full]").forEach((b) => { b.onclick = (e) => { e.stopPropagation(); openFull(fullHtml({ contracts: r.contracts }, st, true, r)); }; });
       }
     });
   };
@@ -1512,7 +1580,7 @@ const JS = String.raw`
   };
   const tabsHtml = () => {
     const live = S.positions.filter((p) => p.ticker && p.lock && p.lock.status !== "closed").length;
-    const past = S.history ? S.history.filter((r) => r.status !== "open").length : 0;
+    const past = (S.history ? S.history.filter((r) => r.status !== "open").length : 0) + (S.buys ? S.buys.length : 0);
     const games = S.games ? new Set((S.games.games || []).map(gameKey)).size : 0;
     return [["portfolio", "Portfolio", live], ["games", "Games", games], ["history", "History", past]].map(([k, w, n]) => '<button type="button" role="tab" data-tab="' + k + '" aria-selected="' + (S.tab === k) + '">' + w + (n ? '<span class="n">' + n + "</span>" : "") + "</button>").join("");
   };
@@ -1613,7 +1681,7 @@ const JS = String.raw`
   };
   const loadHistory = async () => {
     const r = await api("/api/shadow/member/history");
-    if (r.ok && r.json && r.json.ok) S.history = r.json.records || [];
+    if (r.ok && r.json && r.json.ok) { S.history = r.json.records || []; S.buys = r.json.buys || []; }
     render();
   };
   const refreshAll = async (fresh) => {
@@ -1654,8 +1722,8 @@ const JS = String.raw`
     // a phone's browser tab: the menu offers the home screen, and How it works says how
     if (phone() && !standalone()) {
       const hs = document.getElementById("how-hs"), mh = document.getElementById("menu-hs");
-      if (hs) { hs.innerHTML = "<b>On your home screen.</b> " + (/iPhone|iPad/.test(navigator.userAgent) ? "Tap Share, then Add to Home Screen." : "Open the browser menu, then Add to Home screen.") + " One tap back here after a buy."; hs.hidden = false; }
-      if (mh) { mh.hidden = false; mh.onclick = () => { openHow(); if (hs && hs.scrollIntoView) hs.scrollIntoView({ block: "nearest" }); }; }
+      if (hs) { hs.innerHTML = "<h3>On your home screen</h3><p>" + (/iPhone|iPad/.test(navigator.userAgent) ? "Tap Share, then Add to Home Screen." : "Open the browser menu, then Add to Home screen.") + " One tap back here after a buy.</p>"; hs.hidden = false; }
+      if (mh) { mh.hidden = false; mh.onclick = () => { openHow(true); if (hs && hs.scrollIntoView) hs.scrollIntoView({ block: "nearest" }); }; }
     }
     await loadMember();
     if (S.connecting && !(S.member && S.member.connected)) S.connecting = false;
@@ -1677,15 +1745,27 @@ const JS = String.raw`
     window.addEventListener("focus", back);
     window.addEventListener("pageshow", (e) => { if (e.persisted) back(); });
   };
-  // how it works: one sheet; the menu, the connect card and the empty portfolio open it; ×, the backdrop or Esc close it
-  const how = document.getElementById("how");
-  let howFrom = null;
-  const openHow = () => { if (!how) return; howFrom = document.activeElement; how.hidden = false; document.body.style.overflow = "hidden"; const x = how.querySelector(".x"); if (x) x.focus(); };
-  const closeHow = () => { if (!how || how.hidden) return; how.hidden = true; document.body.style.overflow = ""; if (howFrom && howFrom.focus) howFrom.focus(); howFrom = null; };
-  if (how) {
-    how.addEventListener("click", (e) => { if (e.target === how || e.target.closest(".x")) closeHow(); });
-    document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeHow(); });
-  }
+  // the sheets: How it works (the menu, the connect card and the empty portfolio open it) and one lock in full (Details' last line
+  // opens it); ×, the backdrop or Esc close them
+  const how = document.getElementById("how"), full = document.getElementById("full");
+  let sheetFrom = null;
+  const openSheet = (el) => { if (!el) return; if (!sheetFrom) sheetFrom = document.activeElement; el.hidden = false; document.body.style.overflow = "hidden"; const x = el.querySelector(".x"); if (x) x.focus(); };
+  const closeSheet = (el) => { if (!el || el.hidden) return; el.hidden = true; document.body.style.overflow = ""; if (sheetFrom && sheetFrom.focus) sheetFrom.focus(); sheetFrom = null; };
+  [how, full].forEach((el) => { if (el) el.addEventListener("click", (e) => { if (e.target === el || e.target.closest(".x")) closeSheet(el); }); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeSheet(how); closeSheet(full); } });
+  // How it works opens on its three steps; the rest is behind "The full details"
+  const howMore = document.getElementById("how-more"), howFull = document.getElementById("how-full");
+  const setHowFull = (on) => { if (!howMore || !howFull) return; howFull.hidden = !on; howMore.setAttribute("aria-expanded", String(on)); };
+  if (howMore) howMore.onclick = () => setHowFull(howFull.hidden);
+  const openHow = (all) => { setHowFull(all === true); openSheet(how); };
+  const openFull = (html) => {
+    const body = document.getElementById("full-b");
+    if (!full || !body) return;
+    body.innerHTML = html;
+    const hb = body.querySelector("[data-how]");
+    if (hb) hb.onclick = () => { full.hidden = true; openHow(true); };
+    openSheet(full);
+  };
   // the menu: one button in the top bar; a tap on an item, outside it, or Esc closes it
   const menuB = document.getElementById("menu-b"), menu = document.getElementById("menu");
   const closeMenu = () => { if (menu && !menu.hidden) { menu.hidden = true; menuB.setAttribute("aria-expanded", "false"); } };
@@ -1696,7 +1776,7 @@ const JS = String.raw`
     document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenu(); });
   }
   const aboutTg = document.getElementById("about-tg");
-  if (aboutTg) aboutTg.onclick = openHow;
+  if (aboutTg) aboutTg.onclick = () => openHow();
   void start();
 })();
 `;
