@@ -36,7 +36,8 @@
  * THE RECORD. Each filled buy is one line in its own append-only file beside the lock ledgers
  * (member-buys.jsonl): who (the page's alias, never a venue id of the person), which market, the
  * size, the prices, the venue's own fills. It is not on the public record (a buy is not a lock).
- * It is what the service can show the venue: the orders this page originated.
+ * It is what the service can show the venue: the orders this page originated. The member sees
+ * their own lines on the page's History tab (memberBuysOf): what was bought and what it cost.
  */
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
@@ -262,6 +263,29 @@ export function loadMemberBuys(path: string): MemberBuyRecord[] {
     }
   }
   return out;
+}
+
+/** One buy as the member's own History shows it: what was bought, at what price, what it cost. */
+export interface MemberBuyLine {
+  at: string;
+  ticker: string;
+  league: string;
+  side: string;
+  event: string;
+  eventTimeIso: string;
+  contracts: number;
+  avgPriceCents: number;
+  costCents: number;
+  feeCents?: number;
+  payoutCents: number;
+}
+
+/** One member's own buys, newest first. Only the lines written under that member's alias; no order id, no fills. */
+export function memberBuysOf(records: readonly MemberBuyRecord[], holder: string): MemberBuyLine[] {
+  return records
+    .filter((r) => r.holder === holder)
+    .map((r) => ({ at: r.at, ticker: r.ticker, league: r.league, side: r.side, event: r.event, eventTimeIso: r.eventTimeIso, contracts: r.boughtContracts, avgPriceCents: r.avgPriceCents, costCents: r.costCents, ...(r.feeCents !== undefined ? { feeCents: r.feeCents } : {}), payoutCents: r.payoutCents }))
+    .sort((a, b) => b.at.localeCompare(a.at));
 }
 
 export interface MemberBuyTotals {

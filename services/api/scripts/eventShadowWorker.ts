@@ -244,10 +244,10 @@ import { letterScoreboardVenues, venueScoreboard, venueScoreboardCsv } from "../
 import { retailCrossQuote } from "../src/eventCollar/retailShowcase";
 import { saleSharePercent } from "../src/eventCollar/shareScale";
 import { appendTermsAcceptance, loadTermsAcceptances, parseAcceptRequest, TERMS_NOT_ACCEPTED, termsInForceFromEnv, termsOnRecordFor, termsRefusalMessage, termsStanding, type TermsInForce } from "../src/eventCollar/crossVenue/termsAcceptance";
-import { ComboLegMemory, MemberApiError, MemberSessions, clientOrderIdFor, comboTickerOf, isComboTicker, leagueOfCompetition, marketResultWord, matchMemberMarket, maxPriceMicroOf, memberAppConfigFromEnv, memberHolderPositions, memberKeyOf, winnerClubOf, type MemberBalance, type MemberHolderPosition } from "../src/eventCollar/crossVenue/memberApp";
+import { ComboLegMemory, MemberApiError, MemberSessions, clientOrderIdFor, comboTickerOf, isComboTicker, leagueOfCompetition, marketResultWord, matchMemberMarket, maxPriceMicroOf, memberAppConfigFromEnv, memberDemoFromEnv, memberHolderPositions, memberKeyOf, winnerClubOf, type MemberBalance, type MemberHolderPosition } from "../src/eventCollar/crossVenue/memberApp";
 import { acceptRfq, askLevels, bidLevels, buyBackRecordOf, centsPerDollarOf, executeLimitOrder, memberTailTerms, ownContracts, priceString, quoteBuyBack, quoteSaleTiers, quotedPriceOf, requestRfqBid, saleEvCostBps, saleRecordOf, tierSaleContracts, venueContractsOf, type ExecuteOptions, type OrderOutcome, type RfqBid, type SaleTierQuote } from "../src/eventCollar/crossVenue/memberSale";
 import { MICRO_PER_CENT, MILLI_PER_CONTRACT, decimalUnits, divInt, mulDiv } from "../src/eventCollar/crossVenue/exactDecimal";
-import { appendMemberBuy, buyRecordOf, buyStillGood, loadMemberBuys, memberBuyFromEnv, memberBuyTotals, memberBuyView, parseBuyShown, parseSpendCents, quoteBuy, usdWords, type BuyQuote, type MemberBuySettings } from "../src/eventCollar/crossVenue/memberBuy";
+import { appendMemberBuy, buyRecordOf, buyStillGood, loadMemberBuys, memberBuyFromEnv, memberBuyTotals, memberBuyView, memberBuysOf, parseBuyShown, parseSpendCents, quoteBuy, usdWords, type BuyQuote, type MemberBuySettings } from "../src/eventCollar/crossVenue/memberBuy";
 import type { MemberSaleComparison, MemberSaleRecord } from "../src/eventCollar/crossVenue/shadowLedger";
 import type { RawOutcomeMarket } from "../src/eventCollar/crossVenue/venueMarkets";
 import { outcomeCompetitionCode } from "../src/eventCollar/crossVenue/venueBooks";
@@ -995,6 +995,11 @@ const MEMBER_APP_CONTACT = (process.env.MEMBER_APP_CONTACT ?? "").trim() || null
  * Each filled buy is a line in its own file beside the lock ledgers.
  */
 let memberBuy: MemberBuySettings = memberBuyFromEnv(process.env);
+/**
+ * The page says it is a demo (paper money, nothing real) when the venue's host is its demo, or
+ * when MEMBER_APP_DEMO says so (memberDemoFromEnv).
+ */
+let memberDemo = memberDemoFromEnv(process.env, memberApp.config?.host ?? null);
 for (const note of memberBuy.notes) console.warn(`[member app] ${note}`);
 const MEMBER_BUYS_PATH = process.env.MEMBER_APP_BUYS_PATH || join(dirname(LOCK_LEDGER_PATH), "member-buys.jsonl");
 /** The access code on the hosted page: off unless MEMBER_APP_ACCESS_CODES is set. */
@@ -3282,12 +3287,19 @@ async function handleLockRoutes(req: IncomingMessage, res: ServerResponse, url: 
       return;
     }
     if (url.pathname === "/api/shadow/member/history") {
-      // every lock this member ever made, newest first: open ones are on Portfolio, the rest is History
+      // every lock this member ever made, newest first: open ones are on Portfolio, the rest is History;
+      // beside them the member's own buys from the Games tab (memberBuy.ts), so History is everything this page did for them
+      let buys: ReturnType<typeof memberBuysOf> = [];
+      try {
+        buys = memberBuysOf(loadMemberBuys(MEMBER_BUYS_PATH), member);
+      } catch {
+        // the locks stand without the buys; the file is the operator's count, not the member's position
+      }
       const all = loadShadowPositions(ownLedger)
         .filter((L) => L.holderVenue === MEMBER_VENUE || L.route === "member_sale")
         .map((L) => ({ ticker: L.ticker, league: L.league, side: L.sideName, event: L.eventTitle, ...lockSummaryOf(L) }))
         .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
-      sendJson(res, 200, { ok: true, at: atIso, ...(holder ? { holder } : {}), records: all });
+      sendJson(res, 200, { ok: true, at: atIso, ...(holder ? { holder } : {}), records: all, buys });
       return;
     }
     if (url.pathname === "/api/shadow/member/connect") {
@@ -5329,6 +5341,8 @@ function healthBody(): Record<string, unknown> {
               tokensPath: memberSessions.cfg.storePath,
               orderWaitMs: memberOrderOpts.waitMs ?? 3000,
               inPlay: memberInPlay,
+              // the page calls itself a demo: paper money on the venue's demo (MEMBER_APP_DEMO, else read from the venue's host)
+              demo: memberDemo,
               // combos at any leg through the venue's quote: the mode, and in auto what its quote path has answered
               comboRfq: {
                 mode: memberComboRfq,
@@ -5617,7 +5631,7 @@ function route(req: IncomingMessage, res: ServerResponse, url: URL): void {
       const headers: Record<string, string> = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex, nofollow" };
       if (memberSessions && !memberCookieValue(req)) headers["set-cookie"] = memberCookieHeader(randomBytes(32).toString("base64url"));
       res.writeHead(200, headers);
-      res.end(memberAppHtml({ venueName: VENUE_NAMES[MEMBER_VENUE], configured: Boolean(memberSessions), recordUrl: RECORD_URL, ...(MEMBER_APP_VENUE_URL ? { venueUrl: MEMBER_APP_VENUE_URL } : {}), buy: memberBuy.on }));
+      res.end(memberAppHtml({ venueName: VENUE_NAMES[MEMBER_VENUE], configured: Boolean(memberSessions), recordUrl: RECORD_URL, ...(MEMBER_APP_VENUE_URL ? { venueUrl: MEMBER_APP_VENUE_URL } : {}), buy: memberBuy.on, demo: memberDemo }));
       return;
     }
     if (LOCK_PATHS.has(url.pathname)) {
@@ -6495,6 +6509,8 @@ export function wireLockEngine(fns: {
   memberInPlay?: boolean;
   /** the buy ticket on the hosted page, in place of MEMBER_APP_BUY and MEMBER_APP_BUY_MAX_USD */
   memberBuy?: MemberBuySettings;
+  /** whether the hosted page calls itself a demo, in place of MEMBER_APP_DEMO and the venue's host */
+  memberDemo?: boolean;
   /** whether a hedged lock may be taken while the game is on, in place of EVENT_X_IN_PLAY (on unless set to 0); the fake engine's own window is the test's */
   inPlay?: boolean;
   /** the exposure caps, in place of the env's */
@@ -6526,6 +6542,7 @@ export function wireLockEngine(fns: {
   if (fns.memberOrder) memberOrderOpts = fns.memberOrder;
   if (fns.memberInPlay !== undefined) memberInPlay = fns.memberInPlay;
   if (fns.memberBuy) memberBuy = fns.memberBuy;
+  if (fns.memberDemo !== undefined) memberDemo = fns.memberDemo;
   if (fns.inPlay !== undefined) lockInPlay = fns.inPlay;
   if (fns.exposureCaps) exposureCaps = fns.exposureCaps;
   if (fns.realOnly) REAL_ONLY = fns.realOnly;
