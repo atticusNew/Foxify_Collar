@@ -119,6 +119,8 @@ ${CSS}
     <div class="full" id="how-full" hidden>
       <h3>Leaving</h3>
       <p>On a single game, Leave early buys it back before it settles. A combo lock stays to settlement.</p>
+      <h3>Combos</h3>
+      <p>A combo is locked whole: ${VN}'s firms name a cash out price for the ticket, you see it, and the lock takes it, never for less than shown. ${VN} gives a price only while every leg is still to play; once a leg is decided the ticket rides to settlement.</p>
       <h3>Connecting</h3>
       <p>You sign in on ${VN}'s own page and allow five permissions once: read your profile, balance, portfolio and orders, and place orders. You can revoke them on ${VN} at any time. This page never holds your money, your login or your keys.</p>
       <h3>Your orders</h3>
@@ -814,13 +816,18 @@ const JS = String.raw`
       case "already_on_record": return ["Locked in", "This market is already locked."];
       case "lock_in_flight": return ["One moment", "This position is being locked right now."];
       case "venue_unreachable": return ["Unavailable", VN + " could not be reached."];
-      case "combo_quotes_unavailable": return ["Not yet", VN + " isn't quoting combo tickets yet."];
+      case "combo_quotes_unavailable": return ["Not yet", VN + " isn't running combos here yet."];
+      case "combo_leg_decided": return ["Rides", "A leg is decided; " + VN + " gives no cash out price after that."];
+      case "combo_idle": return ["Lock in", "Tap for " + VN + "'s price."];
+      case "combo_waiting": return ["Waiting", words(p, "No firm on " + VN + " has priced this ticket yet.")];
+      case "combo_unavailable": return ["Unavailable", VN + " is not pricing this ticket right now."];
+      case "price_moved": return ["Price moved", p && p.cashCents ? VN + "'s price for that part is " + usd(p.cashCents) + ". Tap again to lock at that." : VN + "'s price moved; nothing was locked. Tap again to lock at the new one."];
+      case "combo_not_booked": case "combo_busy": case "combo_maker_refused": case "combo_part_unavailable": case "combo_unknown": case "insufficient_balance": return ["Not locked", words(p, VN + " did not take the order; nothing was locked.")];
       case "combo_missed": return ["Missed", "A leg missed; the ticket has settled its way."];
       case "combo_settling": return ["All hit", "Every leg hit; " + VN + " is settling it."];
-      case "quote_lapsed": return ["Quote lapsed", VN + "'s quote lapsed before the tap reached it; nothing was locked."];
+      case "quote_lapsed": return ["Price lapsed", VN + "'s price lapsed before the tap reached it; nothing was locked."];
       case "combo_no_buyback": return ["Stays to settlement", "A combo lock has nothing to buy back from."];
       case "terms_not_accepted": return ["Terms", p && p.terms ? "Read and accept the terms at the top of this page to lock in." : words(p, "Lock in is not open right now: the terms are being updated.")];
-      case "combo_preview": return ["Preview", "A preview: " + VN + "'s cash-out quote isn't live yet, so nothing was locked."];
       case "venue_refused": return ["Unavailable", words(p, VN + " refused the order.")];
       default: return ["Unavailable", words(p, "Lock in isn't available on this position right now.")];
     }
@@ -909,17 +916,23 @@ const JS = String.raw`
   // ---- quotes and the slip ----
   const quoteFor = async (p, force) => {
     const st = stateOf(p.ticker);
-    // a combo's quote is a request to the venue's makers, not a book read: never every few seconds
-    if (!force && st.quote && Date.now() - st.quoteAt < (isLive(p) && st.quote.ok && !p.combo ? REQUOTE_LIVE_MS : REQUOTE_MS)) return;
+    // a combo's price is the venue's firms' answer to a request the service keeps open: an open row reads it every few seconds
+    // (the read costs the venue nothing), a closed one once a minute; a new request is asked for on the first look, an open row and a tap
+    const every = p.combo ? (st.open ? REQUOTE_LIVE_MS : REQUOTE_MS) : isLive(p) && st.quote && st.quote.ok ? REQUOTE_LIVE_MS : REQUOTE_MS;
+    if (!force && st.quote && Date.now() - st.quoteAt < every) return;
     if (st.closedNow && Date.now() - st.closedNow.at < 8000) return;
     if (st.quoting) return;
     st.quoting = true;
-    const r = await api("/api/shadow/quote?ticker=" + encodeURIComponent(p.ticker) + "&contracts=" + p.contracts + (p.entryCents != null ? "&entry=" + p.entryCents : "") + "&venue=stx");
+    const ask = p.combo && (force || st.open || !st.asked);
+    st.asked = true;
+    const r = await api("/api/shadow/quote?ticker=" + encodeURIComponent(p.ticker) + "&contracts=" + p.contracts + (p.entryCents != null ? "&entry=" + p.entryCents : "") + "&venue=stx" + (ask ? "&ask=1" : ""));
     st.quoting = false;
     if (st.busy) return;
     st.quoteAt = Date.now();
     st.quote = r.ok ? (r.json || { ok: false, code: "unavailable" }) : { ok: false, code: "venue_unreachable" };
     if (st.quote.ok && !(st.quote.quote.tiers && st.quote.quote.tiers[st.tier])) st.tier = st.quote.quote.tier;
+    // a lower figure the last tap was told about stands only for the shape it was for
+    if (st.partFloor && st.partFloor.tier !== st.tier) st.partFloor = null;
     paintRow(p);
   };
   const tierOf = (st) => { const q = st.quote && st.quote.quote; if (!q) return null; return (q.tiers && q.tiers[st.tier]) || q; };
@@ -936,6 +949,12 @@ const JS = String.raw`
       '<div class="ael-lr ael-last"><span class="ael-l">In your ' + esc(VN) + ' balance</span><b>' + signed(o.cash) + '</b><s></s></div>' +
       "</div>";
   };
+  // a combo locked whole has one figure, win or lose; beside it, what riding the ticket pays
+  const wholeRows = (o, n) => '<div class="ael-ledger">' +
+    '<div class="ael-lr ael-hero"><span class="ael-l">Win or lose</span><b>' + usd(o.cash) + '</b><s>yours to keep</s></div>' +
+    '<div class="ael-lr ael-last"><span class="ael-l">Without the lock</span><b>$0 or ' + usd(hundredths(n)) + '</b><s></s></div>' +
+    "</div>";
+  const isWhole = (p, t) => !!(p.combo && t && t.keptContracts === 0);
   const shapeHtml = (st) => {
     const q = st.quote.quote;
     const tiers = TIER_ORDER.filter((k) => q.tiers && q.tiers[k]);
@@ -954,7 +973,7 @@ const JS = String.raw`
   const saleWords = (ms) => {
     if (!ms) return "";
     const order = ms.orderId ? " · " + VN + " order <code>" + esc(String(ms.orderId).slice(0, 8)) + "…</code>" : "";
-    return "<b>Locked " + ms.soldContracts + " of " + (ms.soldContracts + ms.keptContracts) + " at " + cents(ms.avgPriceCents) + "</b>" + order + " · " + ms.keptContracts + " still riding" + (ms.feeCents ? ' <span class="ael-dim">· ' + VN + " fee " + usd(ms.feeCents) + "</span>" : "");
+    return "<b>Locked " + ms.soldContracts + " of " + (ms.soldContracts + ms.keptContracts) + " at " + cents(ms.avgPriceCents) + "</b>" + order + " · " + (ms.keptContracts > 0 ? ms.keptContracts + " still riding" : "nothing riding") + (ms.feeCents ? ' <span class="ael-dim">· ' + VN + " fee " + usd(ms.feeCents) + "</span>" : "");
   };
   // Details is the row's own figures, three or four short lines. How the lock works on this position, the rules for a tie or a
   // game called off and the terms are kept in full one tap further (fullHtml), so the panel stays short and nothing is left out.
@@ -985,16 +1004,20 @@ const JS = String.raw`
     let h = '<h2 id="full-h">This lock, in full</h2>';
     if (t) {
       const o = outcomes(t);
-      h += "<h3>How it works</h3><p>The lock takes " + t.soldContracts + " of your " + p.contracts + " contracts " + (p.combo ? "with " + esc(VN) + "'s makers now, at the price they quoted for this ticket; " : "on " + esc(VN) + "'s book now, at the best prices there; ") + usd(o.cash) + " lands in your " + esc(VN) + " balance when the lock fills. The other " + t.keptContracts + " ride to the game as they always did.</p><p>Lose, and you keep the " + usd(o.cash) + ". Win, and each contract you keep pays $1 on top: " + usd(o.cap) + " all in. No one else is on the other side, nothing is hedged for you, and there is no fee.</p>" +
+      const part = !!(p.combo && q.rfq && q.rfq.mode === "part");
+      h += "<h3>How it works</h3>" + (isWhole(p, t)
+        ? "<p>The lock takes cash out of the whole ticket at " + esc(VN) + "'s cash out price, the best its firms are naming for it; " + usd(o.cash) + " lands in your " + esc(VN) + " balance when the lock fills. Nothing rides after that.</p><p>Win or lose, the " + usd(o.cash) + " is yours. You never get less than the price shown: if it has moved under it, nothing locks and the row shows the new price. There is no fee of ours; " + esc(VN) + "'s own fee on the order comes off the cash.</p>"
+        : "<p>The lock takes " + t.soldContracts + " of your " + p.contracts + " contracts " + (p.combo ? "at " + esc(VN) + "'s cash out price, the best its firms are naming" + (part ? " for that part at the tap" : " for this ticket") + "; " + (part ? "about " : "") : "on " + esc(VN) + "'s book now, at the best prices there; ") + usd(o.cash) + " lands in your " + esc(VN) + " balance when the lock fills. The other " + t.keptContracts + " ride to the game as they always did.</p><p>Lose, and you keep the " + usd(o.cash) + ". Win, and each contract you keep pays $1 on top: " + usd(o.cap) + " all in. No one else is on the other side, nothing is hedged for you, and there is no fee.</p>") +
         (p.startsIso && !q.live ? "<h3>When</h3><p>" + windowWords(p) + ".</p>" : "") +
-        (q.live ? "<h3>During the game</h3>" + (p.combo ? "<p>A leg is on, so the price moves; the tap asks " + esc(VN) + "'s makers again and locks at what they quote then, never more than they offer." : "<p>The game is on, so the price moves. You never get less than the price shown; if the price moves away first, fewer or none lock and the row says so.") + (Number(q.inPlayDelaySec) > 0 ? " " + esc(VN) + " holds in-play orders " + Number(q.inPlayDelaySec) + "s before they can match." : "") + "</p>" : "");
+        (q.live ? "<h3>During the game</h3>" + (p.combo ? "<p>A leg is on, so the price moves. You never get less than the price shown; if it has moved under it, nothing locks and the row shows the new price." : "<p>The game is on, so the price moves. You never get less than the price shown; if the price moves away first, fewer or none lock and the row says so.") + (Number(q.inPlayDelaySec) > 0 ? " " + esc(VN) + " holds in-play orders " + Number(q.inPlayDelaySec) + "s before they can match." : "") + "</p>" : "");
     }
     const ms = locked ? src.memberSale : null;
-    if (ms) h += "<h3>The order</h3><p>" + saleWords(ms) + "</p><h3>Still riding</h3><p>" + ms.keptContracts + " contracts. Each pays $1 if it wins (" + usd(ms.capTotalCents - ms.floorTotalCents) + " in all), $0 if it loses, as they always did.</p>";
+    if (ms) h += "<h3>The order</h3><p>" + saleWords(ms) + "</p>" + (ms.keptContracts > 0 ? "<h3>Still riding</h3><p>" + ms.keptContracts + " contracts. Each pays $1 if it wins (" + usd(ms.capTotalCents - ms.floorTotalCents) + " in all), $0 if it loses, as they always did.</p>" : "<h3>Still riding</h3><p>Nothing. The cash is yours whatever the legs do.</p>");
     const bb = locked ? src.memberBuyBack : null;
     if (bb) h += "<h3>Bought back</h3><p>" + bb.boughtContracts + " at " + cents(bb.avgPriceCents) + " · cost " + usd(bb.costCents) + (bb.orderId ? " · " + esc(VN) + " order <code>" + esc(String(bb.orderId).slice(0, 8)) + "…</code>" : "") + "</p>";
     // a combo settles under the venue's own combo rules, one sentence; a single has the league's sentences for a tie, a postponement, a game called off, a corrected result
-    const rules = p.combo ? "<p>" + esc((src && src.comboNote) || (VN + " settles the riding contracts by its own combo rules: a voided leg drops out and the ticket re-prices. The contracts you locked stay locked.")) + "</p>" : rulesGrid(src, t);
+    const comboRec = p.combo || !!(ms && ms.combo);
+    const rules = comboRec ? "<p>" + esc((src && src.comboNote) || (ms && ms.keptContracts === 0 ? "Nothing rides after this lock: the cash is yours whatever the legs do." : VN + " settles the riding contracts by its own combo rules: a voided leg drops out and the ticket re-prices. The contracts you locked stay locked.")) + "</p>" : rulesGrid(src, t);
     if (rules) h += "<h3>Rules</h3>" + rules;
     h += "<h3>Terms</h3><p>" + termsWords(src) + "</p>";
     return h + '<div class="links"><button type="button" class="lnk" data-how="1">How Lock in works</button><a href="/app/privacy">Privacy</a>' + (CFG.recordUrl ? '<a href="' + esc(CFG.recordUrl) + '" rel="noopener">Public record</a>' : "") + "</div>";
@@ -1077,16 +1100,18 @@ const JS = String.raw`
       panel = st.open ? '<div class="ael-panel ael-on">' + detailsHtml(p, st, true) + "</div>" : "";
     } else if (lock) {
       const ms = lock.memberSale || {};
-      line = lineHtml("on", "Locked in", "<b>" + usd(lock.floorTotalCents) + "</b> or <b>" + usd(lock.capTotalCents) + "</b>", st.open);
+      // a combo locked whole: one figure, nothing riding (the ticket leaves Portfolio at the next read and stays on History)
+      const wholeDone = !!(p.combo && ms.keptContracts === 0);
+      line = lineHtml("on", "Locked in", wholeDone ? "<b>" + usd(lock.floorTotalCents) + "</b> for the whole ticket, win or lose" : "<b>" + usd(lock.floorTotalCents) + "</b> or <b>" + usd(lock.capTotalCents) + "</b>", st.open);
       if (st.open) {
         const meta = [esc(fmtAt(lock.at))];
         if (st.justNow && st.ms) meta.push("filled " + (st.ms < 100 ? "at once" : "in " + (st.ms / 1000).toFixed(1) + "s"));
         // a lock that filled in part says so on the panel; when and how fast it filled is behind Details
         const part = ms.requestedContracts != null && ms.soldContracts < ms.requestedContracts ? '<div class="ael-fine" style="margin-top:8px">' + ms.soldContracts + " of the " + ms.requestedContracts + " asked filled; the rest rides</div>" : "";
         // a combo lock has nothing to buy back from (no offers on a combo market): no Leave early, the legs in its place
-        panel = '<div class="ael-panel ael-on">' + slipRows(nick, { floor: lock.floorTotalCents, cap: lock.capTotalCents, cash: ms.cashNowCents || 0 }, ms.soldContracts + ms.keptContracts, true, p.combo) +
+        panel = '<div class="ael-panel ael-on">' + (wholeDone ? wholeRows({ cash: ms.cashNowCents || 0 }, ms.soldContracts) : slipRows(nick, { floor: lock.floorTotalCents, cap: lock.capTotalCents, cash: ms.cashNowCents || 0 }, ms.soldContracts + ms.keptContracts, true, p.combo)) +
           (st.leave && !p.combo ? leaveHtml(p, st) : "") +
-          (!st.leave || p.combo ? '<div class="ael-acts ael-offer-acts">' + (p.combo ? '<span class="ael-fine">Stays to settlement.</span>' : '<button type="button" class="ael-go ael-quiet" data-act="leave-open">Leave early</button>') + '<span class="ael-links"><button type="button" class="ael-tg" data-tg="details" aria-expanded="' + st.details + '">Details' + TGC + "</button></span></div>" : "") +
+          (!st.leave || p.combo ? '<div class="ael-acts ael-offer-acts">' + (p.combo ? '<span class="ael-fine">' + (wholeDone ? "Yours whatever the legs do." : "Stays to settlement.") + "</span>" : '<button type="button" class="ael-go ael-quiet" data-act="leave-open">Leave early</button>') + '<span class="ael-links"><button type="button" class="ael-tg" data-tg="details" aria-expanded="' + st.details + '">Details' + TGC + "</button></span></div>" : "") +
           (p.combo ? legsHtml(p) : "") +
           part +
           (st.details ? detailsHtml(p, st, true, null, meta.join(" · ")) : "") + "</div>";
@@ -1099,23 +1124,28 @@ const JS = String.raw`
       const w = timing(p);
       line = lineHtml("off", w[0], esc(w[1]), false, w[2]);
     } else if (!st.quote) {
-      line = lineHtml("wait", "Lock in", p.combo ? "Asking " + esc(VN) + "'s makers for a bid…" : "Pricing from " + esc(VN) + "'s book…", false);
+      line = lineHtml("wait", "Lock in", p.combo ? "Asking " + esc(VN) + " for a price…" : "Pricing from " + esc(VN) + "'s book…", false);
+    } else if (p.combo && !st.quote.ok && (st.quote.code === "combo_idle" || st.quote.code === "combo_waiting")) {
+      // a combo with no price standing: the row stays a Lock in row. Tapping it asks the venue's firms; an open one says it is waiting on them
+      const waiting = st.quote.code === "combo_waiting" || !!st.quoting;
+      line = lineHtml("offer", "Lock in", waiting ? "Waiting on a price from " + esc(VN) + "…" : "Tap for " + esc(VN) + "'s price", st.open);
+      if (st.open) panel = '<div class="ael-panel ael-on"><div class="ael-wait">' + (waiting ? "Waiting on a price from " + esc(VN) + ". No firm has answered yet; this row updates when one does." : "Asking " + esc(VN) + " for a price…") + "</div>" + legsHtml(p) + "</div>";
     } else if (!st.quote.ok) {
       const w = refusalWords(st.quote);
       line = lineHtml("off", w[0], esc(w[1]), false, w[0] === "In play" ? "live" : w[0] === "Too close" || w[0] === "Paused" ? "close" : "");
     } else {
       const t = tierOf(st), o = outcomes(t);
-      const takers = p.combo ? "makers" : "bids";
+      const takers = "bids";
       const limited = t.depthLimited ? ' <span class="ael-dim">· ' + VN + "'s " + takers + " take " + t.soldContracts + " of " + wantOf(st, p.contracts, t) + "</span>" : "";
       const live = !!st.quote.live, delay = live ? Number(st.quote.inPlayDelaySec) || 0 : 0;
-      const preview = !!(p.combo && st.quote.rfq && st.quote.rfq.preview);
-      line = lineHtml("offer", "Lock in", "Still get <b>" + usd(o.floor) + "</b> if " + (p.combo ? "a leg misses." : esc(nick) + " lose.") + limited, st.open);
+      const whole = isWhole(p, t), part = !!(p.combo && st.quote.rfq && st.quote.rfq.mode === "part");
+      line = lineHtml("offer", "Lock in", whole ? "<b>" + usd(o.cash) + "</b> for the whole ticket, win or lose." : "Still get <b>" + usd(o.floor) + "</b> if " + (p.combo ? "a leg misses." : esc(nick) + " lose.") + limited, st.open);
       if (st.open) {
         const busy = st.busy === "lock";
-        panel = '<div class="ael-panel ael-on">' + slipRows(nick, o, p.contracts, false, p.combo) +
+        panel = '<div class="ael-panel ael-on">' + (whole ? wholeRows(o, p.contracts) : slipRows(nick, o, p.contracts, false, p.combo)) +
           shapeHtml(st) +
-          (p.combo ? '<div class="ael-fine' + (preview ? " ael-warn" : "") + '" style="margin-top:8px">' + (preview ? "Preview · a stand-in bid, not " + esc(VN) + "'s quote" : "Bid from " + esc(VN) + "'s makers · the rest rides to settlement") + "</div>" : "") +
-          (live ? '<div class="ael-fine ael-live" style="margin-top:8px">' + (p.combo ? "Live price" : "Live price · never less than shown") + "</div>" : "") +
+          (p.combo ? '<div class="ael-fine" style="margin-top:8px">' + esc(VN) + "'s cash out price · " + (whole ? "the whole ticket · never less than shown" : part ? "an estimate until the tap · the rest rides" : "never less than shown · the rest rides") + "</div>" : "") +
+          (live && !p.combo ? '<div class="ael-fine ael-live" style="margin-top:8px">Live price · never less than shown</div>' : "") +
           (t.depthLimited ? '<div class="ael-fine ael-warn" style="margin-top:8px">' + esc(VN) + "'s " + takers + " take " + t.soldContracts + " of " + wantOf(st, p.contracts, t) + " · the rest rides</div>" : "") +
           '<div class="ael-offer-acts"><button type="button" class="ael-go ael-pillgo' + (busy ? " ael-busy" : "") + '" data-act="lock"' + (busy ? " disabled" : "") + ">" + (busy ? BUSYW : SHIELD + "Lock in") + '</button><span class="ael-links"><button type="button" class="ael-tg" data-tg="details" aria-expanded="' + st.details + '">Details' + TGC + "</button></span></div>" +
           (st.err ? '<div class="ael-fine ael-err">' + esc(st.err) + "</div>" : "") +
@@ -1155,7 +1185,7 @@ const JS = String.raw`
   const bindRow = (el, p) => {
     const st = stateOf(posKey(p));
     const line = el.querySelector(".ael-line");
-    if (line && !line.classList.contains("ael-line-wait") && !(line.classList.contains("ael-line-off") && !line.classList.contains("t-parlay"))) line.onclick = () => { st.open = !st.open; if (st.open && p.lock && p.lock.status !== "closed" && !st.rcpt && p.ticker) loadReceipt(p); paintRow(p); };
+    if (line && !line.classList.contains("ael-line-wait") && !(line.classList.contains("ael-line-off") && !line.classList.contains("t-parlay"))) line.onclick = () => { st.open = !st.open; if (st.open && p.lock && p.lock.status !== "closed" && !st.rcpt && p.ticker) loadReceipt(p); paintRow(p); if (st.open && p.combo && !(p.lock && p.lock.status !== "closed") && !(st.quote && st.quote.ok)) void quoteFor(p, true); };
     el.querySelectorAll("[data-tg]").forEach((b) => { b.onclick = (e) => { e.stopPropagation(); const k = b.getAttribute("data-tg"); st[k] = !st[k]; paintRow(p); }; });
     el.querySelectorAll("[data-full]").forEach((b) => { b.onclick = (e) => { e.stopPropagation(); openFull(fullHtml(p, st, b.getAttribute("data-full") === "locked")); }; });
     el.querySelectorAll(".ael-shape-b").forEach((b) => { b.onclick = () => { st.tier = b.getAttribute("data-tier"); rememberTier(st.tier); paintRow(p); }; });
@@ -1180,11 +1210,14 @@ const JS = String.raw`
     p = currentPos(p);
     st.busy = "lock"; st.err = null;
     const delay = st.quote && st.quote.live ? Number(st.quote.inPlayDelaySec) || 0 : 0;
-    const stages = p.combo ? ["Asking " + VN + "'s makers…", "Taking the quote…", "Writing the record…"] : ["Pricing from " + VN + "'s book…", delay ? "In " + VN + "'s " + delay + "s in-play hold…" : "Locking at the price shown…", delay ? "Locking at the price shown…" : "Writing the record…"];
+    const stages = p.combo ? ["Asking " + VN + "…", "Taking " + VN + "'s price…", "Writing the record…"] : ["Pricing from " + VN + "'s book…", delay ? "In " + VN + "'s " + delay + "s in-play hold…" : "Locking at the price shown…", delay ? "Locking at the price shown…" : "Writing the record…"];
     let i = 0; st.busyWords = stages[0]; paintRow(p);
     const tick = setInterval(() => { i = Math.min(i + 1, stages.length - 1); st.busyWords = stages[i]; paintRow(p); }, delay ? Math.max(900, (delay * 1000) / 2) : 900);
     const t0 = Date.now();
-    const r = await api("/api/shadow/lock", "POST", { ticker: p.ticker, contracts: p.contracts, entryCents: p.entryCents, tier: st.tier || undefined, venue: "stx" });
+    // a combo: what this row showed rides with the tap (the firm's amount, the shape's cash) and is the least the lock takes
+    const tq = p.combo && st.quote && st.quote.ok ? tierOf(st) : null, rfq = tq && st.quote.rfq;
+    const shown = rfq ? { rfqId: rfq.id, amount: rfq.amount, cashCents: st.partFloor && st.partFloor.tier === st.tier ? st.partFloor.cashCents : tq.cashNowCents } : undefined;
+    const r = await api("/api/shadow/lock", "POST", { ticker: p.ticker, contracts: p.contracts, entryCents: p.entryCents, tier: st.tier || undefined, venue: "stx", shown });
     clearInterval(tick);
     st.busy = null; st.doneAt = Date.now();
     if (r.ok && r.json && r.json.ok) {
@@ -1195,13 +1228,17 @@ const JS = String.raw`
       const ms = r.json.memberSale || {};
       toast("Locked in · <b>" + signed(ms.cashNowCents || 0) + "</b> to your " + esc(VN) + " balance");
       setTimeout(() => void loadPositions(true), 1500);
+      if (p.combo) { S.history = null; void loadHistory(); }
       setTimeout(async () => { await loadAccount(true); const a = S.account; if (a && a.balance && a.balance.accountCents != null) { st.cashAfter = a.balance.accountCents; creditBalance(ms.cashNowCents || 0); paintRow(p); } }, 1200);
       return;
     }
     const w = refusalWords(r.json || { code: r.ok ? "unavailable" : "venue_unreachable" });
     st.err = w[1];
     if (r.json && r.json.code === "not_filled") st.quoteAt = 0;
+    // a moved price: the figure the venue named for that part stands for the next tap, and the row prices again
+    if (r.json && r.json.code === "price_moved") st.partFloor = r.json.cashCents ? { tier: st.tier, cashCents: r.json.cashCents } : null;
     paintRow(p);
+    if (p.combo) void quoteFor(p, true);
   };
   const leaveQuote = async (p) => {
     const st = stateOf(p.ticker);
@@ -1536,11 +1573,17 @@ const JS = String.raw`
   // ---- the history ----
   const histWords = (r) => {
     const nick = nickOf(r.side);
-    if (r.status === "settled") { const won = r.result === "yes" || r.result === "win"; return ["Settled", nick + (won ? " won · " : " lost · ") + "<b>" + usd(won ? (r.capTotalCents || r.protectedCents || 0) : (r.floorTotalCents || r.protectedCents || 0)) + "</b> all in", won ? "on" : "off"]; }
+    const combo = !!(r.memberSale && r.memberSale.combo);
+    if (r.status === "settled") { const won = r.result === "yes" || r.result === "win"; return ["Settled", (combo ? (won ? "All legs hit · " : "A leg missed · ") : nick + (won ? " won · " : " lost · ")) + "<b>" + usd(won ? (r.capTotalCents || r.protectedCents || 0) : (r.floorTotalCents || r.protectedCents || 0)) + "</b> all in", won ? "on" : "off"]; }
     if (r.status === "closed") { const bb = r.memberBuyBack; return ["Left early", "net <b>" + signed(r.closeNetCents || 0) + "</b>" + (bb ? " · bought back " + bb.boughtContracts + " at " + cents(bb.avgPriceCents) : ""), "off"]; }
     if (r.status === "void") return ["Void", "the game was called off; the lock stands, the riding contracts were settled by " + VN, "off"];
+    if (wholeLock(r)) return ["Locked in", "<b>" + usd(r.floorTotalCents || 0) + "</b> for the whole ticket, win or lose", "on"];
     return ["Locked in", "<b>" + usd(r.floorTotalCents || 0) + "</b> or <b>" + usd(r.capTotalCents || 0) + "</b>", "on"];
   };
+  const wholeLock = (r) => !!(r.memberSale && r.memberSale.combo && r.memberSale.keptContracts === 0);
+  const histHead = (r) => r.memberSale && r.memberSale.combo
+    ? '<div class="pos-h">' + PARLAY_MARK + '<div class="pos-t"><div class="name">' + esc((r.memberSale.combo.legs ? r.memberSale.combo.legs + "-leg " : "") + "Combo") + '</div><div class="evt"><b>' + esc(r.event || "") + "</b>" + (r.eventTimeIso ? " · last leg " + esc(fmtAt(r.eventTimeIso)) : "") + "</div></div></div>"
+    : '<div class="pos-h">' + markHtml(r.side) + '<div class="pos-t"><div class="name">' + esc(r.side) + '<small>to win</small></div><div class="evt"><b>' + esc(opponentWords(r.side, r.event)) + "</b>" + (r.eventTimeIso ? " · " + esc(fmtAt(r.eventTimeIso)) : "") + "</div></div></div>";
   const histKey = (r) => "h:" + r.ticker + ":" + r.at;
   // History is everything this page did for the member, newest first: the past locks and the buys from the Games tab
   const histItems = (past) => past.map((r) => ({ k: histKey(r), at: r.at, r })).concat((S.buys || []).map((b) => ({ k: "b:" + b.ticker + ":" + b.at, at: b.at, b }))).sort((x, y) => (Date.parse(y.at) || 0) - (Date.parse(x.at) || 0));
@@ -1570,7 +1613,7 @@ const JS = String.raw`
     if (S.screen !== "history") return;
     const hlist = document.getElementById("hlist");
     if (!S.history) { setHtml(document.getElementById("hempty"), skeleton(2)); return; }
-    const past = S.history.filter((r) => r.status !== "open");
+    const past = S.history.filter((r) => r.status !== "open" || wholeLock(r));
     if (setHtml(document.getElementById("htally"), tallyHtml(past))) { const t = document.querySelector("#htally .tally"); if (t) t.onclick = () => { S.tallyOpen = !S.tallyOpen; syncHistory(); }; }
     const items = histItems(past);
     setHtml(document.getElementById("hempty"), items.length ? "" : '<div class="empty">' + (CFG.buy ? "No buys or past locks yet.<br>Open locks are on Portfolio." : "No past locks yet.<br>Open ones are on Portfolio.") + "</div>");
@@ -1579,7 +1622,7 @@ const JS = String.raw`
       const r = it.r;
       const st = stateOf(histKey(r));
       const w = histWords(r);
-      const html = '<div class="pos-h">' + markHtml(r.side) + '<div class="pos-t"><div class="name">' + esc(r.side) + '<small>to win</small></div><div class="evt"><b>' + esc(opponentWords(r.side, r.event)) + "</b>" + (r.eventTimeIso ? " · " + esc(fmtAt(r.eventTimeIso)) : "") + "</div></div></div>" +
+      const html = histHead(r) +
         '<div class="ael-row"><div class="ael-box">' + lineHtml(w[2], w[0], w[1], st.open, w[2] === "off" ? "hist" : "") + (st.open ? '<div class="ael-panel ael-on">' + detailsHtml({ contracts: r.contracts }, st, true, r, esc(fmtAt(r.at)) + (r.closedAt ? " · left " + esc(fmtAt(r.closedAt)) : r.settledAt ? " · settled " + esc(fmtAt(r.settledAt)) : "")) + "</div>" : "") + "</div></div>";
       if (setHtml(el, html)) {
         const line = el.querySelector(".ael-line");
@@ -1757,7 +1800,7 @@ const JS = String.raw`
     void loadGames();
     setInterval(() => void loadPositions(false), POLL_POS_MS);
     setInterval(() => void loadAccount(false).then(paintBalance), POLL_ACCT_MS);
-    setInterval(() => { if (S.screen === "portfolio") S.positions.forEach((p) => { const st = stateOf(posKey(p)); if (p.ticker && !(p.lock && p.lock.status !== "closed") && !st.busy && !st.open && !timing(p)) void quoteFor(p, false); }); }, 5000);
+    setInterval(() => { if (S.screen === "portfolio") S.positions.forEach((p) => { const st = stateOf(posKey(p)); if (p.ticker && !(p.lock && p.lock.status !== "closed") && !st.busy && (!st.open || p.combo) && !timing(p)) void quoteFor(p, false); }); }, 5000);
     // an open buy ticket is priced again every few seconds, quietly, so the tap is on a price the member has just seen
     setInterval(() => { if (S.screen !== "games" || !buyCfg()) return; BUYS.forEach((b, ticker) => { if (b.open && !b.busy && !b.done && b.spend && Date.now() - b.quoteAt > 7000) { const s = ((S.games && S.games.games) || []).find((x) => x.ticker === ticker); if (s && !s.held) void buyQuote(s, true); } }); }, 4000);
     // the relative stamps, without repainting anything else

@@ -18,11 +18,10 @@
  * which is the only thing here that sends anything, and it sends for the member, under the
  * member's own consent, inside the member's own account.
  *
- * A combination (parlay) ticket has no resting book. There the bid comes from the venue's
- * request-for-quote (`requestRfqBid`): one quote on the largest tier's size, read as a single
- * level, so the same tier arithmetic and the same record apply; the lock accepts the quote
- * (`acceptRfq`) and the fill posts as an order, read like any sale. Off unless the service turns
- * it on: the venue has not shipped the quote path, and its shape here is assumed.
+ * A combination (parlay) ticket has no resting book. There the price comes from the venue's combo
+ * negotiation (memberCombo.ts): the venue's firms answer a cash out request with an amount for the
+ * size, the lock accepts it, and the venue places the member's order for them. `followOrder` then
+ * reads that order the way it reads one this file placed: wait, cancel what is left, sum the fills.
  *
  * THE NUMBERS ARE INTEGERS. The venue's decimal strings are read digit by digit (exactDecimal.ts),
  * never through a float: a price is micro-dollars per contract (1_000_000 = $1, so the venue's
@@ -41,7 +40,7 @@ import type { ProtectionTier } from "./types";
 import { PROTECTION_TIERS, contractHundredths } from "./types";
 import type { RawOutcomeMarket } from "./venueMarkets";
 import { MICRO_PER_CENT, MICRO_PER_DOLLAR, MILLI_PER_CONTRACT, centsToDollarString, decimalUnits, divBig, divInt, mulDiv, readDecimal, type Rounding } from "./exactDecimal";
-import { LIVE_ORDER_STATUSES, MemberApiError, PENDING_RFQ_STATUSES, QUOTED_RFQ_STATUSES, maxPriceMicroOf, type MemberClient, type PlaceOrderBody, type RawMemberFill, type RawMemberOrder, type RawMemberRfq, type RfqRequestBody } from "./memberApp";
+import { LIVE_ORDER_STATUSES, MemberApiError, maxPriceMicroOf, type MemberClient, type PlaceOrderBody, type RawMemberFill, type RawMemberOrder } from "./memberApp";
 import type { MemberBuyBackRecord, MemberSaleRecord, MemberVenueFill } from "./shadowLedger";
 import type { RuleCells, TailTerm } from "./hedgeRouting";
 
@@ -280,10 +279,6 @@ const orderFilledMilli = (o: RawMemberOrder): number => decimalUnits(o.filled, 3
  * truth: an order can still fill while the cancel is in flight.
  */
 export async function executeLimitOrder(client: MemberClient, body: PlaceOrderBody, opts: ExecuteOptions = {}): Promise<OrderOutcome> {
-  const waitMs = opts.waitMs ?? 3000;
-  const pollMs = opts.pollMs ?? 400;
-  const sleep = opts.sleep ?? defaultSleep;
-  const now = opts.now ?? Date.now;
   const sell = body.action === "sell";
   const wantMilli = decimalUnits(body.quantity, 3, "down");
   const limitMicro = decimalUnits(body.price, 6, sell ? "down" : "up");
@@ -299,6 +294,21 @@ export async function executeLimitOrder(client: MemberClient, body: PlaceOrderBo
     if (!found) throw err;
     order = found;
   }
+  return followOrder(client, order, { sell, wantMilli, limitMicro, priceWords: body.price }, opts);
+}
+
+/**
+ * An order already at the venue (one this file placed, or one the venue placed for the member when
+ * a combo quote was accepted): wait for it (polling), cancel whatever is left of it so nothing of
+ * the member's stays resting, read the fills. `limitMicro` is the price the order cannot have done
+ * worse than; `priceWords` is that price as the receipt says it.
+ */
+export async function followOrder(client: MemberClient, order: RawMemberOrder, p: { sell: boolean; wantMilli: number; limitMicro: number; priceWords: string }, opts: ExecuteOptions = {}): Promise<OrderOutcome> {
+  const waitMs = opts.waitMs ?? 3000;
+  const pollMs = opts.pollMs ?? 400;
+  const sleep = opts.sleep ?? defaultSleep;
+  const now = opts.now ?? Date.now;
+  const { sell, wantMilli, limitMicro } = p;
   const want = wantMilli / MILLI_PER_CONTRACT;
   const started = now();
   let cur = order;
@@ -328,10 +338,10 @@ export async function executeLimitOrder(client: MemberClient, body: PlaceOrderBo
   const status = o.status;
   const note =
     o.filled === 0
-      ? `nothing filled at ${body.price} within ${Math.round(waitMs / 1000)}s; the order was ${cancelled ? "cancelled" : status}`
+      ? `nothing filled at ${p.priceWords} within ${Math.round(waitMs / 1000)}s; the order was ${cancelled ? "cancelled" : status}`
       : o.filledMilli < wantMilli
-        ? `${o.filled} of ${want} filled at ${body.price} or better; the rest ${cancelled ? "cancelled" : status}`
-        : `${o.filled} filled at ${body.price} or better`;
+        ? `${o.filled} of ${want} filled at ${p.priceWords} or better; the rest ${cancelled ? "cancelled" : status}`
+        : `${o.filled} filled at ${p.priceWords} or better`;
   return { ...o, note };
 }
 
@@ -397,78 +407,6 @@ async function outcomeFromFills(client: MemberClient, order: RawMemberOrder, cur
     venueFills,
     figuresFrom,
   };
-}
-
-// ---------------------------------------------------------------------------
-// a combination ticket: the bid from the venue's request for quote
-// ---------------------------------------------------------------------------
-
-/** The venue's quote as the tier arithmetic reads it: one bid level, or none. */
-export interface RfqBid {
-  rfq: RawMemberRfq;
-  /** per contract, micro-dollars, and the size the makers take; the level the tiers walk */
-  level: VenueLevel | null;
-  /** why there is no level: the venue declined, the quote lapsed, or no price came in time */
-  reason: "declined" | "expired" | "unpriced" | null;
-  expiresAtIso: string | null;
-}
-
-/**
- * Ask for a bid on `body.quantity` contracts and wait (polling) for the venue to price it. The
- * quote is read as one bid level at the price and the size the makers will take, so the tiers
- * walk it like a book: a maker taking fewer than asked is a depth-limited tier, as on a thin book.
- */
-export async function requestRfqBid(client: MemberClient, body: RfqRequestBody, maxPriceMicro: number, opts: ExecuteOptions = {}): Promise<RfqBid> {
-  const waitMs = opts.waitMs ?? 3000;
-  const pollMs = opts.pollMs ?? 400;
-  const sleep = opts.sleep ?? defaultSleep;
-  const now = opts.now ?? Date.now;
-  let cur = await client.requestRfq(body);
-  const started = now();
-  const priced = (q: RawMemberRfq) => q.price !== null && q.price !== undefined && readDecimal(q.price) !== null && !PENDING_RFQ_STATUSES.has(q.status);
-  while (!priced(cur) && PENDING_RFQ_STATUSES.has(cur.status) && now() - started < waitMs) {
-    await sleep(pollMs);
-    try {
-      cur = await client.rfq(cur.id);
-    } catch {
-      // a read that fails leaves the last answer; the loop ends on time
-    }
-  }
-  const expiresAtIso = cur.expires_at ? new Date(cur.expires_at).toISOString() : null;
-  const status = (cur.status ?? "").toLowerCase();
-  if (/declin|reject|refus/.test(status)) return { rfq: cur, level: null, reason: "declined", expiresAtIso };
-  if (/expir|lapse/.test(status) || (expiresAtIso && Date.parse(expiresAtIso) <= now())) return { rfq: cur, level: null, reason: "expired", expiresAtIso };
-  if (!priced(cur) || !(QUOTED_RFQ_STATUSES.has(status) || !PENDING_RFQ_STATUSES.has(status))) return { rfq: cur, level: null, reason: "unpriced", expiresAtIso };
-  const level = venueLevelOf(cur.price, cur.quantity ?? body.quantity, maxPriceMicro, "bid");
-  return { rfq: cur, level, reason: level ? null : "unpriced", expiresAtIso };
-}
-
-/** The quote's price as the venue wrote it: what an accept sends back, digit for digit. */
-export const quotedPriceOf = (rfq: RawMemberRfq): string => String(rfq.price ?? "").trim();
-
-/**
- * Accept the quote for `quantity` at its price, sent back exactly as the venue quoted it (a quote
- * finer than a cent is not rounded into a different price). The venue answers with the order the
- * fill posted as; the fills are read for it like any sale (the fill may be smaller than the quote:
- * a partial).
- */
-export async function acceptRfq(client: MemberClient, bid: RfqBid, quantity: number): Promise<OrderOutcome> {
-  if (!bid.level) throw new MemberApiError(0, "rfq_unpriced", "the quote carries no price to accept");
-  const price = quotedPriceOf(bid.rfq);
-  const wantMilli = decimalUnits(quantity, 3, "down");
-  if (wantMilli === null || wantMilli <= 0) throw new MemberApiError(400, "bad_order", "the size to accept is not a plain decimal; nothing was sent");
-  const order = await client.acceptRfq(bid.rfq.id, { quantity: String(quantity), price });
-  let cur = order;
-  if (LIVE_ORDER_STATUSES.has(cur.status) && orderFilledMilli(cur) < wantMilli) {
-    try {
-      cur = await client.order(order.id);
-    } catch {
-      // the fills below are what count
-    }
-  }
-  const o = await outcomeFromFills(client, order, cur, true, bid.level.priceMicro);
-  const note = o.filled === 0 ? `the quote at ${price} was accepted but nothing filled; the order was ${o.status}` : o.filledMilli < wantMilli ? `${o.filled} of ${quantity} filled at ${price} on the quote` : `${o.filled} filled at ${price} on the quote`;
-  return { ...o, note };
 }
 
 // ---------------------------------------------------------------------------

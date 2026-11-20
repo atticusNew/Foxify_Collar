@@ -51,6 +51,8 @@ export type ShadowAlertKind =
   | "lock_pending_unresolved"
   /** a market settled under rule text whose hash differs from the one pinned at open */
   | "rule_changed"
+  /** a member's own order at their venue is in a state the service could not settle: an accept the venue never answered, or a resting order it could not cancel (the member app's combos) */
+  | "member_order_unknown"
   /** the daily check found our ledger and a venue's own fills apart for a day (realizedRecon.ts) */
   | "venue_fills_differ"
   /** a ledger no longer hashes to a daily fingerprint that was published for it (ledgerFingerprintKeeper.ts) */
@@ -64,7 +66,7 @@ export type ShadowAlertKind =
  * keeper once when found and once per full check after, per ledger; deduplicating by kind here
  * would let one ledger's alarm hide another's.
  */
-const NEVER_DEDUPED: ReadonlySet<ShadowAlertKind> = new Set<ShadowAlertKind>(["hedge_stray", "venue_fills_differ", "ledger_fingerprint_mismatch", "ledger_fingerprint_restored"]);
+const NEVER_DEDUPED: ReadonlySet<ShadowAlertKind> = new Set<ShadowAlertKind>(["hedge_stray", "member_order_unknown", "venue_fills_differ", "ledger_fingerprint_mismatch", "ledger_fingerprint_restored"]);
 
 export interface ShadowAlert {
   kind: ShadowAlertKind;

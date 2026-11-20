@@ -15,10 +15,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { MICRO_PER_DOLLAR, centsToDollarString } from "../src/eventCollar/crossVenue/exactDecimal";
-import { MemberApiError, MemberClient, maxPriceMicroOf, type RawMemberFill, type RawMemberOrder, type RawMemberRfq } from "../src/eventCollar/crossVenue/memberApp";
+import { MemberApiError, MemberClient, maxPriceMicroOf, type RawMemberFill, type RawMemberOrder } from "../src/eventCollar/crossVenue/memberApp";
+import { comboCashOutTerms } from "../src/eventCollar/crossVenue/memberCombo";
 import {
   SALE_SHARE_PERCENT,
-  acceptRfq,
   askLevels,
   bidLevels,
   buyBackRecordOf,
@@ -29,7 +29,7 @@ import {
   priceString,
   quoteBuyBack,
   quoteSaleTiers,
-  requestRfqBid,
+  followOrder,
   saleEvCostBps,
   saleRecordOf,
   tierSaleContracts,
@@ -311,10 +311,6 @@ function scriptedClient(script: Script): { client: MemberClient; sent: Array<{ p
         placed = order(body);
         return json(201, { order: placed });
       }
-      if (/^\/api\/v1\/rfqs\/[^/]+\/accept$/.test(u.pathname)) {
-        placed = order(body);
-        return json(201, { order: placed });
-      }
       if (/^\/api\/v1\/orders\/[^/]+$/.test(u.pathname)) return init?.method === "DELETE" ? json(200, { order_id: "ord-1", status: "cancelled" }) : json(200, { order: placed });
       if (u.pathname === "/api/v1/fills") return script.fillsDown ? json(503, { error: "down" }) : json(200, { fills: script.fills });
       return json(404, { error: "not found" });
@@ -470,32 +466,22 @@ test("member sale record: when the fills cannot be read, the order's own size st
   assert.deepEqual([n.filled, n.grossCents, n.avgPriceCents, n.figuresFrom], [0, 0, 0, "fills"]);
 });
 
-test("combo quote: a price finer than a cent is read as it stands and sent back digit for digit on the accept; the record is the fills", async () => {
-  const rfq: RawMemberRfq = { id: "rfq-1", status: "quoted", market_id: "m", action: "sell", quantity: "7", price: "0.1055", expires_at: new Date(Date.now() + 30_000).toISOString(), client_rfq_id: "atticus-rfq-test" };
-  const quoteClient = { requestRfq: async () => rfq, rfq: async () => rfq } as unknown as MemberClient;
-  const bid = await requestRfqBid(quoteClient, { market_id: "m", action: "sell", quantity: "7", client_rfq_id: "atticus-rfq-test" }, ONE, fast);
-  assert.deepEqual([bid.level, bid.reason], [{ priceMicro: 105_500, quantityMilli: 7000 }, null]);
-  const tiers = quoteSaleTiers({ positionContracts: 9, maxPriceMicro: ONE, bids: [bid.level as VenueLevel] });
-  // 3, 5 and 7 contracts at 0.1055: $0.3165, $0.5275, $0.7385
-  assert.deepEqual([tiers.wide?.cashNowCents, tiers.balanced?.cashNowCents, tiers.tight?.cashNowCents, tiers.wide?.limitPriceCents, tiers.wide?.capTotalCents], [31, 52, 73, 10, 631]);
-  const { client, sent } = scriptedClient({ fills: [fill("0.1055", "3")], order: { filled: "3", avg_price: "0.1055" } });
-  const o = await acceptRfq(client, bid, 3);
-  assert.deepEqual(sent, [{ path: "/api/v1/rfqs/rfq-1/accept", body: { quantity: "3", price: "0.1055" } }], "the venue's own price, not a rounded one (two decimals would ask 0.11, more than the quote)");
-  assert.deepEqual([o.filled, o.grossCents, o.avgPriceCents, o.figuresFrom, o.note], [3, 31, 10, "fills", "3 filled at 0.1055 on the quote"]);
-  // a quote the venue wrote as a JSON number, or with spaces, goes back as it reads
-  const { client: c2, sent: s2 } = scriptedClient({ fills: [fill("0.3", "2")], order: { filled: "2" } });
-  await acceptRfq(c2, { ...bid, rfq: { ...rfq, price: 0.3 as unknown as string }, level: { priceMicro: 300_000, quantityMilli: 7000 } }, 2);
-  assert.deepEqual((s2[0].body as Record<string, unknown>).price, "0.3");
-  // the accept's fills unread: the quote's own price is the bound
-  const { client: c3 } = scriptedClient({ fills: [], order: { filled: "3" } });
-  const o3 = await acceptRfq(c3, bid, 3);
-  assert.deepEqual([o3.figuresFrom, o3.grossCents], ["order", 31]);
-  // a quote with no readable price is no bid
-  for (const price of [null, "", "abc", "0", "1.0000", "1.5"]) {
-    const q = { ...rfq, price: price as string | null };
-    const none = await requestRfqBid({ requestRfq: async () => q, rfq: async () => q } as unknown as MemberClient, { market_id: "m", action: "sell", quantity: "7", client_rfq_id: "x" }, ONE, fast);
-    assert.deepEqual([none.level, none.reason], [null, "unpriced"], String(price));
-  }
+test("combo cash out: the firm's amount is priced down to the venue's tick, the cash drops the fraction of a cent, and the order the venue placed is read from its fills like one of ours", async () => {
+  // $0.7385 for 7 contracts is 0.1055 each: the venue's own four places, where two would have asked 0.11, more than the answer
+  const terms = comboCashOutTerms(738_500, 7, ONE);
+  assert.deepEqual(terms, { priceMicro: 105_500, contracts: 7, cashCents: 73 });
+  // an amount that does not divide evenly goes down to the tick, so the order never asks more than the firm offered
+  assert.deepEqual(comboCashOutTerms(740_000, 7, ONE), { priceMicro: 105_700, contracts: 7, cashCents: 73 });
+  // the order the venue placed at the bind, followed to its fills: 7 x 0.1055 = $0.7385, the half cent dropped
+  const { client, sent } = scriptedClient({ fills: [fill("0.1055", "7")], order: { filled: "7", avg_price: "0.1055" } });
+  const placed: RawMemberOrder = { id: "ord-1", status: "filled", action: "sell", market_id: "m", price: "0.1055", quantity: "7", filled: "7", avg_price: "0.1055" };
+  const o = await followOrder(client, placed, { sell: true, wantMilli: 7000, limitMicro: 105_500, priceWords: "0.1055" }, fast);
+  assert.deepEqual(sent, [], "nothing is sent: the order is the venue's own placement");
+  assert.deepEqual([o.filled, o.grossCents, o.avgPriceCents, o.figuresFrom, o.note], [7, 73, 10, "fills", "7 filled at 0.1055 or better"]);
+  // the fills unread: the order's own price is the bound
+  const { client: c3 } = scriptedClient({ fills: [], order: { filled: "7" } });
+  const o3 = await followOrder(c3, { ...placed, avg_price: null }, { sell: true, wantMilli: 7000, limitMicro: 105_500, priceWords: "0.1055" }, fast);
+  assert.deepEqual([o3.figuresFrom, o3.grossCents], ["order", 73]);
 });
 
 // ---------------------------------------------------------------------------

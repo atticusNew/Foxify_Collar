@@ -97,12 +97,14 @@ export interface MemberVenueFill {
 }
 
 export interface MemberComboSale {
-  /** the venue's quote the sale accepted, and the price per contract it quoted, cents (a quote finer than a cent, down) */
+  /** the venue's request the sale was accepted on, and the price per contract the venue placed the order at, cents (a price finer than a cent, down) */
   rfqId: string | null;
   quotedPriceCents: number;
-  /** the quote's price as the venue wrote it, dollars per contract; absent on lines written before it was kept */
+  /** that price as the venue wrote it, dollars per contract; absent on lines written before it was kept */
   quotedPrice?: string;
-  /** when the venue said the quote would lapse, when it said */
+  /** the amount the venue's firm answered with for the whole size, dollars, as the venue wrote it; absent on older lines */
+  amount?: string;
+  /** when the venue said the answer would lapse, when it said */
   expiresAtIso: string | null;
   legs: number;
 }
