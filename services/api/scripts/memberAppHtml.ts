@@ -35,7 +35,10 @@
  *
  * Painting is keyed: the header is drawn once per identity, each row is patched in place only
  * when its own words change, lists are reconciled by key, so a poll never repaints the page or
- * reloads an image, and the scroll position and an open panel stay where they were.
+ * reloads an image, and the scroll position and an open panel stay where they were. A panel
+ * fades in once, when it opens, never when its words change. While an order is out (a lock, a
+ * leave) only the button's words change, and the row holds the figures the tap was made on: a
+ * read or a price that began before the order came back is not drawn over them.
  *
  * One file, no build step, no dependency: the HTML, the CSS in the venue's palette (the same
  * variables as the extension's `.ael-v-stx` skin, so the two surfaces read the same) and the
@@ -587,7 +590,8 @@ h2.grp[hidden] { display: none; }
 .ael-line.ael-flash { animation: ael-flash 0.7s ease-out; }
 @keyframes ael-flash { 0%, 35% { background: var(--ael-accent); } 100% { background: transparent; } }
 .ael-panel { display: none; padding: 2px 14px 12px; border-top: 1px solid var(--ael-divider); color: var(--ael-fg); font-size: 14px; }
-.ael-panel.ael-on { display: block; animation: ael-open 0.18s ease-out; }
+.ael-panel.ael-on { display: block; }
+.ael-panel.ael-in { animation: ael-open 0.18s ease-out; }
 @keyframes ael-open { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
 .ael-ph { margin: 10px 0 6px; }
 .ael-ph b { display: block; font-size: 14px; font-weight: 600; color: var(--ael-fg-strong); }
@@ -912,6 +916,7 @@ const JS = String.raw`
     st.quoting = true;
     const r = await api("/api/shadow/quote?ticker=" + encodeURIComponent(p.ticker) + "&contracts=" + p.contracts + (p.entryCents != null ? "&entry=" + p.entryCents : "") + "&venue=stx");
     st.quoting = false;
+    if (st.busy) return;
     st.quoteAt = Date.now();
     st.quote = r.ok ? (r.json || { ok: false, code: "unavailable" }) : { ok: false, code: "venue_unreachable" };
     if (st.quote.ok && !(st.quote.quote.tiers && st.quote.quote.tiers[st.tier])) st.tier = st.quote.quote.tier;
@@ -1005,7 +1010,7 @@ const JS = String.raw`
     return '<div class="ael-leave"><div class="ael-leave-h"><b>Buy back ' + bb.contracts + " at " + cents(bb.avgPriceCents) + "</b><span>costs " + usd(bb.costCents) + (bb.contracts < bb.wantContracts ? " · only " + bb.contracts + " of " + bb.wantContracts + " offered" : "") + "</span></div>" +
       // no note column in this narrower box: a fixed-width note ("in your balance") ran past the box's edge on a phone
       '<div class="ael-ledger"><div class="ael-lr"><span class="ael-l">Locked for</span><b>' + usd(u.cashNowCents) + '</b></div><div class="ael-lr ael-hero"><span class="ael-l">Net to your ' + esc(VN) + ' balance</span><b>' + signed(net) + '</b></div><div class="ael-lr ael-last"><span class="ael-l">Staying</span><b>' + usd(u.stayFloorCents) + " or " + usd(u.stayCapCents) + "</b></div></div>" +
-      '<div class="ael-leave-acts"><button type="button" class="ael-go" data-act="leave">' + (st.busy === "leave" ? esc(st.busyWords || "Buying back…") : "Buy back " + bb.contracts + " at " + cents(bb.avgPriceCents)) + '</button><button type="button" class="ael-go ael-quiet" data-act="stay">Stay locked in</button></div>' +
+      '<div class="ael-leave-acts"><button type="button" class="ael-go" data-act="leave">' + (st.busy === "leave" ? BUSYW : "Buy back " + bb.contracts + " at " + cents(bb.avgPriceCents)) + '</button><button type="button" class="ael-go ael-quiet" data-act="stay">Stay locked in</button></div>' +
       '<div class="ael-fine">Whole again, without the lock · the net above is the round trip' + (q.lastIso ? " · until " + esc(fmtAt(q.lastIso)) : isLive(p) ? " · live price, never more than shown" : "") + "</div></div>";
   };
 
@@ -1112,7 +1117,7 @@ const JS = String.raw`
           (p.combo ? '<div class="ael-fine' + (preview ? " ael-warn" : "") + '" style="margin-top:8px">' + (preview ? "Preview · a stand-in bid, not " + esc(VN) + "'s quote" : "Bid from " + esc(VN) + "'s makers · the rest rides to settlement") + "</div>" : "") +
           (live ? '<div class="ael-fine ael-live" style="margin-top:8px">' + (p.combo ? "Live price" : "Live price · never less than shown") + "</div>" : "") +
           (t.depthLimited ? '<div class="ael-fine ael-warn" style="margin-top:8px">' + esc(VN) + "'s " + takers + " take " + t.soldContracts + " of " + wantOf(st, p.contracts, t) + " · the rest rides</div>" : "") +
-          '<div class="ael-offer-acts"><button type="button" class="ael-go ael-pillgo' + (busy ? " ael-busy" : "") + '" data-act="lock"' + (busy ? " disabled" : "") + ">" + (busy ? esc(st.busyWords || "Locking at the price shown…") : SHIELD + "Lock in") + '</button><span class="ael-links"><button type="button" class="ael-tg" data-tg="details" aria-expanded="' + st.details + '">Details' + TGC + "</button></span></div>" +
+          '<div class="ael-offer-acts"><button type="button" class="ael-go ael-pillgo' + (busy ? " ael-busy" : "") + '" data-act="lock"' + (busy ? " disabled" : "") + ">" + (busy ? BUSYW : SHIELD + "Lock in") + '</button><span class="ael-links"><button type="button" class="ael-tg" data-tg="details" aria-expanded="' + st.details + '">Details' + TGC + "</button></span></div>" +
           (st.err ? '<div class="ael-fine ael-err">' + esc(st.err) + "</div>" : "") +
           (p.combo ? legsHtml(p) : "") +
           (!S.inPlay && p.startsIso ? '<div class="ael-fine" style="margin-top:8px">Lock in until ' + cutoffClock(p) + "</div>" : "") +
@@ -1122,11 +1127,27 @@ const JS = String.raw`
     return '<div class="ael-box">' + line + panel + "</div>";
   };
   const posKey = (p) => p.ticker || p.id;
+  // the row's position as the page holds it now (a read may have replaced the object a button was bound to)
+  const currentPos = (p) => S.positions.find((x) => posKey(x) === posKey(p)) || p;
   const rowEl = (p) => document.querySelector('.pos[data-k="' + CSS.escape(posKey(p)) + '"] .ael-row');
+  // what a busy button says changes every second or so; its words sit in one span that is filled in place, so the row is not
+  // rebuilt for them (rebuilding it restarted the spinner and, before, the panel's fade: the section flickered while locking)
+  const BUSYW = '<span class="ael-bw"></span>';
+  const putRow = (el, p) => {
+    const had = !!el.querySelector(".ael-panel");
+    if (setHtml(el, rowHtml(p))) {
+      bindRow(el, p);
+      // the fade is for a panel that opens, not for one whose words changed
+      const panel = el.querySelector(".ael-panel");
+      if (panel && !had) panel.classList.add("ael-in");
+    }
+    const bw = el.querySelector(".ael-bw");
+    if (bw) { const w = stateOf(posKey(p)).busyWords || "Working…"; if (bw.textContent !== w) bw.textContent = w; }
+  };
   const paintRow = (p) => {
     const el = rowEl(p);
     if (!el) return;
-    if (setHtml(el, rowHtml(p))) bindRow(el, p);
+    putRow(el, p);
     const head = el.parentElement && el.parentElement.querySelector(".pos-h-wrap");
     if (head) setHtml(head, posHead(p));
     if (S.flash && S.flash === p.ticker) { S.flash = null; const l = el.querySelector(".ael-line"); if (l) l.classList.add("ael-flash"); }
@@ -1156,6 +1177,7 @@ const JS = String.raw`
   const lockIn = async (p) => {
     const st = stateOf(p.ticker);
     if (st.busy) return;
+    p = currentPos(p);
     st.busy = "lock"; st.err = null;
     const delay = st.quote && st.quote.live ? Number(st.quote.inPlayDelaySec) || 0 : 0;
     const stages = p.combo ? ["Asking " + VN + "'s makers…", "Taking the quote…", "Writing the record…"] : ["Pricing from " + VN + "'s book…", delay ? "In " + VN + "'s " + delay + "s in-play hold…" : "Locking at the price shown…", delay ? "Locking at the price shown…" : "Writing the record…"];
@@ -1164,7 +1186,7 @@ const JS = String.raw`
     const t0 = Date.now();
     const r = await api("/api/shadow/lock", "POST", { ticker: p.ticker, contracts: p.contracts, entryCents: p.entryCents, tier: st.tier || undefined, venue: "stx" });
     clearInterval(tick);
-    st.busy = null;
+    st.busy = null; st.doneAt = Date.now();
     if (r.ok && r.json && r.json.ok) {
       st.justNow = true; st.ms = Date.now() - t0; st.rcpt = null; st.details = false; st.cashAfter = null;
       p.lock = { at: r.json.at, status: "open", contracts: r.json.contracts, floorCents: r.json.floorCents, capCents: r.json.capCents, creditCents: 0, route: "member_sale", floorTotalCents: r.json.floorTotalCents, capTotalCents: r.json.capTotalCents, memberSale: r.json.memberSale, compared: r.json.compared, tails: r.json.tails, rules: r.json.rules, comboNote: r.json.comboNote };
@@ -1190,13 +1212,14 @@ const JS = String.raw`
   const leaveNow = async (p) => {
     const st = stateOf(p.ticker);
     if (st.busy) return;
+    p = currentPos(p);
     st.busy = "leave";
     const stages = ["Pricing the buy-back…", "Buying back on " + VN + "…", "Closing the record…"];
     let i = 0; st.busyWords = stages[0]; paintRow(p);
     const tick = setInterval(() => { i = Math.min(i + 1, stages.length - 1); st.busyWords = stages[i]; paintRow(p); }, 900);
     const r = await api("/api/shadow/unwind", "POST", { ticker: p.ticker });
     clearInterval(tick);
-    st.busy = null;
+    st.busy = null; st.doneAt = Date.now();
     if (r.ok && r.json && r.json.ok) {
       const u = r.json.unwind || {}, bb = u.buyBack || {}, back = r.json.memberBuyBack || {};
       st.closedNow = { at: Date.now(), contracts: bb.contracts != null ? bb.contracts : back.boughtContracts || 0, avgPriceCents: bb.avgPriceCents != null ? bb.avgPriceCents : back.avgPriceCents || 0, costCents: bb.costCents != null ? bb.costCents : back.costCents || 0, cashCents: u.cashNowCents || 0, netCents: u.closeNetCents || 0 };
@@ -1252,8 +1275,7 @@ const JS = String.raw`
     if (!el.firstChild) el.innerHTML = '<div class="pos-h-wrap"></div><div class="ael-row"></div>';
     el.classList.toggle("muted", !p.ticker);
     setHtml(el.querySelector(".pos-h-wrap"), posHead(p));
-    const row = el.querySelector(".ael-row");
-    if (setHtml(row, rowHtml(p))) bindRow(row, p);
+    putRow(el.querySelector(".ael-row"), p);
   };
   const BAL = esc(VN) + (CFG.demo ? " demo balance" : " balance");
   const balanceHtml = () => {
@@ -1659,6 +1681,7 @@ const JS = String.raw`
   };
   const loadPositions = async (fresh) => {
     if (!(S.member && S.member.connected)) return;
+    const began = Date.now();
     const r = await api("/api/shadow/positions" + (fresh ? "?fresh=1" : ""));
     if (r.ok && r.json && r.json.member) S.member = r.json.member;
     if (r.ok && r.json && r.json.ok) {
@@ -1666,7 +1689,8 @@ const JS = String.raw`
       S.inPlay = !!r.json.inPlay;
       const rows = (r.json.positions || []).filter((p) => p.venue === "stx");
       const before = new Map(S.positions.map((p) => [posKey(p), p]));
-      S.positions = rows.map((p) => { const key = posKey(p); const prev = before.get(key); const st = stateOf(key); const was = prev && prev.lock && prev.lock.status !== "closed"; const is = p.lock && p.lock.status !== "closed"; if (was && !is && !st.closedNow) { st.quote = null; st.quoteAt = 0; } if (is && st.closedNow) st.closedNow = null; return p; });
+      // a row with an order out, or one whose order came back after this read began, keeps what the page holds: the read cannot know the order's result
+      S.positions = rows.map((p) => { const key = posKey(p); const prev = before.get(key); const st = stateOf(key); if (prev && (st.busy || began <= (st.doneAt || 0))) return prev; const was = prev && prev.lock && prev.lock.status !== "closed"; const is = p.lock && p.lock.status !== "closed"; if (was && !is && !st.closedNow) { st.quote = null; st.quoteAt = 0; } if (is && st.closedNow) st.closedNow = null; return p; });
       S.posAt = Date.now(); S.posErr = null;
     } else if (r.ok && r.json && r.json.error === "venue_read_failed") S.posErr = VN + " could not be read: " + (r.json.message || "");
     else if (!r.ok) S.posErr = "The service could not be reached.";
