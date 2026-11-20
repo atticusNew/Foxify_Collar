@@ -21,7 +21,7 @@ For the founder, as the only operator. It covers the event product only. The fil
 | The record and the lock ledgers | One Render disk on `atticus-event-shadow`, mounted at `/var/data` |
 | Operator token | `EVENT_X_ADMIN_TOKEN`. Each of the two services has its own value. |
 
-Files on that disk: `event-shadow-ledger.jsonl` (the public record), `lock-ledger.jsonl` (locks taken with the shared key), `lock-ledger-<alias>.jsonl` (one per named holder), `hedge-receipts.jsonl` (every hedge order, sent or simulated), `event-shadow-lastleg.jsonl` (parlays), and after #399 `lock-pending.jsonl` (real-money lock attempts).
+Files on that disk: `event-shadow-ledger.jsonl` (the public record), `lock-ledger.jsonl` (locks taken with the shared key), `lock-ledger-<alias>.jsonl` (one per named holder), `hedge-receipts.jsonl` (every hedge order, sent or simulated), `event-shadow-lastleg.jsonl` (parlays), `member-buys.jsonl` (buys a member placed from the hosted page, once the buy ticket is on), and after #399 `lock-pending.jsonl` (real-money lock attempts).
 
 ## 2. Set up a terminal [today]
 
@@ -84,6 +84,14 @@ It must show `false`.
 
 **Step C. Stop the hosted member page. [today]** On `atticus-event-shadow`, remove `MEMBER_APP_HOST`. The page and its routes answer "not found". Check that `.lock.member.configured` in the same health answer is `false`.
 
+**Stop only the buy ticket.** The hosted page can place a member's buy from its Games tab. It is off unless `MEMBER_APP_BUY=1` is set on `atticus-event-shadow`. To stop it and leave Lock in running, remove `MEMBER_APP_BUY`. The Games rows go back to a link to the venue. Check:
+
+```
+curl -s -H "x-admin-token: $EVENT_X_ADMIN_TOKEN" "$S/healthz" | jq '.lock.member.buy'
+```
+
+It must show `"on": false`. `maxOrderUsd` is the most one buy may spend (`MEMBER_APP_BUY_MAX_USD`, default 100). Lower it to narrow instead of stopping.
+
 **Step D. Stop the whole service.** Suspend `atticus-event-shadow` in the Render dashboard. This also takes the public record offline, so use it only if A to C are not enough.
 
 **The other rails, for narrowing instead of stopping. [today]** All on `atticus-event-shadow`:
@@ -121,6 +129,14 @@ Check: `lastScanError` and `lastSettleError` are `null`. `alertsConfigured` is `
 ```
 curl -s -H "x-admin-token: $EVENT_X_ADMIN_TOKEN" "$S/healthz" | jq '.lock.hedgeFirst | {unresolved, strays}'
 ```
+
+**The buys placed from the hosted page.** Orders, members, contracts and dollars, by day and by league, with the newest 500 lines:
+
+```
+curl -s -H "x-admin-token: $EVENT_X_ADMIN_TOKEN" "$S/api/shadow/member/buys" | jq '{on, maxOrderUsd, totals}'
+```
+
+This is the volume the page sends to the venue. It is the number behind any builder or referral fee. The file is `member-buys.jsonl`; the backup in section 8 copies it with the rest.
 
 **Alerts. [today]** The service sends alerts to Telegram (`EVENT_SHADOW_ALERT_BOT_TOKEN` with `EVENT_SHADOW_ALERT_CHAT_ID`) or to a web address (`EVENT_SHADOW_ALERT_WEBHOOK_URL`). If `alertsConfigured` is `false`, nothing will page you: [founder to fill: which one is set]. Each kind of alert is sent at most once in 6 hours. After #399, a stray hedge is the exception: it is sent every time.
 
@@ -474,6 +490,7 @@ All paths are in this repo. "PR branch" means `cursor/event-stx-combo-rfq-defaul
 - Kill switch, send switch, allowlist, caps and their defaults: `services/api/src/eventCollar/crossVenue/liveHedge.ts` (`DEFAULT_LIVE_RAILS`, `liveRailsFromEnv`).
 - A tap with the rails off still writes a paper lock: the branch on `lockMode(...)` in the lock route of `eventShadowWorker.ts` (PR branch), and "What a refused or held hedge does" in `liveHedge.ts`.
 - Lock keys and holder keys: `services/api/src/eventCollar/crossVenue/lockGate.ts`. `LOCK_ROUTES_ON` in `eventShadowWorker.ts`.
+- The buy ticket, off unless `MEMBER_APP_BUY=1`: `memberBuyFromEnv` in `services/api/src/eventCollar/crossVenue/memberBuy.ts`; the routes `/api/shadow/member/buy/quote`, `/api/shadow/member/buy` and the operator's `/api/shadow/member/buys` in `services/api/scripts/eventShadowWorker.ts`. Tested against a scripted venue only (`services/api/tests/eventCollarMemberBuy.test.ts`).
 - Member page off when `MEMBER_APP_HOST` is unset: `memberAppConfigFromEnv` in `services/api/src/eventCollar/crossVenue/memberApp.ts`.
 - Health answers: `publicHealthBody` and `healthBody` in `eventShadowWorker.ts`. Scan and settle timing: `SCAN_MS`, `SETTLE_MS`, same file.
 - 1,811 positions and the scan time: `https://atticus-event-shadow.onrender.com/healthz`, read 10 November 2026 at 22:55 UTC (`lastScanAt` 22:54:59).

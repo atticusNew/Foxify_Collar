@@ -9,8 +9,11 @@
  * Three tabs. Portfolio: the balance the sale lands in, every open position (the protectable ones
  * with the line, the others muted with the reason and, for a combination, its legs, so nothing
  * the venue shows is missing here). Games: what the venue lists that the service protects, by
- * day, with a link to buy on the venue (this page never buys for anyone). History: this member's
- * past locks and their receipts.
+ * day, with a link to buy on the venue. With the buy ticket switched on (MEMBER_APP_BUY, off by
+ * default; memberBuy.ts) a side can be bought here instead: the member names an amount, sees what
+ * the venue's offers give for it, and taps once; it is one limit order in their own account, at
+ * the price shown or better. Switched off, this page never buys for anyone. History: this
+ * member's past locks and their receipts.
  *
  * The page holds no token and no key. Its session is a cookie the service set (HttpOnly), which
  * the service turns into the member's holder alias; every call goes to this origin with that
@@ -35,6 +38,8 @@ export interface MemberAppPageOptions {
   recordUrl: string;
   /** the venue's own web app, linked from the top bar so the member can get back to it */
   venueUrl?: string;
+  /** the buy ticket is switched on (MEMBER_APP_BUY): How it works says a side can be bought here */
+  buy?: boolean;
 }
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch] as string);
@@ -78,7 +83,7 @@ ${CSS}
     <button type="button" class="x" aria-label="Close">×</button>
     <h2 id="how-h">How Lock in works</h2>
     <ol class="steps">
-      <li><div><b>Buy a side on ${esc(o.venueName)}</b><small>A game winner, any size. It shows here with its Lock in line.</small></div></li>
+      <li><div><b>Buy a side on ${esc(o.venueName)}</b><small>${o.buy ? `A game winner, from the Games tab here or on ${esc(o.venueName)} itself. It shows on Portfolio with its Lock in line.` : "A game winner, any size. It shows here with its Lock in line."}</small></div></li>
       <li><div><b>Tap Lock in</b><small>Cash comes out of the position at ${esc(o.venueName)}'s price, in your own account. It lands in your ${esc(o.venueName)} balance when the lock fills.</small></div></li>
       <li><div><b>Keep the floor, win or lose</b><small>Lose, and the cash from the lock is yours. Win, and each contract you keep pays $1 as well. On a single game, Leave early buys it back before it settles. A combo lock stays to settlement.</small></div></li>
     </ol>
@@ -105,6 +110,8 @@ export interface PrivacyPageOptions {
   contact?: string;
   /** set while the page is behind an access code: how many days that cookie is kept */
   accessDays?: number;
+  /** the buy ticket is switched on (MEMBER_APP_BUY): the page also places a buy the member taps, and keeps a record of it */
+  buy?: boolean;
 }
 
 /** THE PRIVACY PAGE: what the page reads, writes, stores and never holds, in plain words, in the same skin. Linked from the foot and named on the venue's app registration. */
@@ -144,17 +151,17 @@ ${CSS}
 <p>With your consent, given on ${V}'s own page: your ${V} user id, account id, handle and avatar; your balance; your open positions; and your orders. Positions and balance are read when you open the page and kept for at most fifteen seconds.</p>
 
 <h2>What it writes</h2>
-<p>Only the orders you tap: <b>one order</b> to lock part of a position you hold, and, if you choose to leave early, <b>one buy</b> of the same contracts. Nothing else is ever placed. Every order is attributed to this app in your ${V} order history.</p>
+<p>Only the orders you tap: ${o.buy ? "<b>one buy</b> of a side you pick on the Games tab, for the amount you name; " : ""}<b>one order</b> to lock part of a position you hold${o.buy ? ";" : ","} and, if you choose to leave early, <b>one buy</b> of the same contracts. Nothing else is ever placed. Every order is attributed to this app in your ${V} order history.</p>
 
 <h2>What it stores</h2>
 <ul>
 <li>The connection token ${V} issues, sealed (AES-GCM) on our server and deleted when you disconnect here or revoke the app on ${V}.</li>
-<li>A record of each lock: the market, the size, the prices, the times.</li>
+<li>A record of each lock${o.buy ? " and of each buy placed from this page" : ""}: the market, the size, the prices, the times.</li>
 </ul>
 <p>It never stores your ${V} login, a payment method or money. <b>Your funds stay in your ${V} account at all times.</b></p>
 
 <h2>The public record</h2>
-<p>Each lock is also written to a <a href="${esc(o.recordUrl)}" rel="noopener">public record</a> in neutral words (the market, the size, the prices) with no account id, handle or name.</p>
+<p>Each lock is also written to a <a href="${esc(o.recordUrl)}" rel="noopener">public record</a> in neutral words (the market, the size, the prices) with no account id, handle or name.${o.buy ? " A buy is not on the public record." : ""}</p>
 
 <h2>Who else sees it</h2>
 <p>No one. No analytics, no advertising, nothing shared or passed on. Pricing a lock reads other venues' public order books; none of your data is sent to them.</p>
@@ -448,6 +455,28 @@ h2.grp[hidden] { display: none; }
 .side .buy svg { width: 12px; height: 12px; }
 .side .have { flex: none; display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; color: var(--ael-accent-text); white-space: nowrap; padding: 6px 10px; border-radius: 999px; border: 1px solid var(--ael-accent-line); text-decoration: none; }
 .side .have svg { width: 12px; height: 12px; }
+.side button.buy { appearance: none; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; font-variant-numeric: tabular-nums; }
+.side button.buy[aria-expanded="true"] { background: var(--ael-accent-wash-3); border-color: var(--ael-accent); }
+.side button.buy small { font-size: 12px; font-weight: 500; color: var(--ael-soft); }
+/* the buy ticket: opens under the side it buys; amounts, what they buy at the venue's offers, one button */
+.ticket { margin: -2px 0 2px; padding: 12px 12px 8px; border: 1px solid var(--ael-accent-line); border-radius: var(--ael-radius); background: var(--ael-bg-deep); }
+.ticket.done { border-color: rgba(79, 212, 138, 0.5); }
+.tk-h { display: flex; align-items: baseline; gap: 4px 10px; flex-wrap: wrap; margin: 0 0 10px; }
+.tk-h b { font-size: 14.5px; font-weight: 600; color: var(--ael-fg-strong); }
+.tk-h span { font-size: 12.5px; color: var(--ael-muted); margin-left: auto; font-variant-numeric: tabular-nums; }
+.ticket.done .tk-h b { display: inline-flex; align-items: center; gap: 6px; }
+.ticket.done .tk-h svg { width: 14px; height: 14px; color: var(--ael-up); }
+.tk-amts { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 4px; }
+.tk-amt { appearance: none; min-height: 38px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--ael-edge); background: transparent; color: var(--ael-soft); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; font-variant-numeric: tabular-nums; }
+.tk-amt:hover { border-color: var(--ael-edge-hover); color: var(--ael-fg-strong); }
+.tk-amt[aria-pressed="true"], .tk-other.on { border-color: var(--ael-accent); background: var(--ael-accent-wash-2); color: var(--ael-fg-strong); }
+.tk-other { display: inline-flex; align-items: center; gap: 3px; min-height: 38px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--ael-edge); color: var(--ael-muted); font-size: 14px; font-weight: 600; }
+.tk-other input { width: 62px; border: 0; outline: 0; background: transparent; color: var(--ael-fg-strong); font: inherit; font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; padding: 0; }
+.tk-other input::placeholder { color: var(--ael-dim); font-weight: 500; font-size: 14px; }
+.ticket .ael-fine b { color: var(--ael-fg-strong); font-weight: 600; }
+.ticket .ael-fine a { color: var(--ael-soft); white-space: nowrap; }
+.ticket .ael-fine a svg { width: 11px; height: 11px; display: inline-block; vertical-align: -1px; margin-left: 3px; }
+.ticket .tk-wait { font-size: 13px; color: var(--ael-muted); padding: 10px 0; }
 .more { display: block; width: 100%; margin: 16px 0 0; height: 42px; border: 1px solid var(--ael-edge); border-radius: var(--ael-radius); background: transparent; color: var(--ael-soft); font-size: 14px; cursor: pointer; }
 .more:hover { border-color: var(--ael-edge-hover); color: var(--ael-fg-strong); }
 
@@ -1248,17 +1277,147 @@ const JS = String.raw`
   const gameKey = (g) => g.event + "|" + g.startIso;
   const gamesScaffold = () => {
     // one line; what the two chips mean sits behind the ? beside the heading
-    main.innerHTML = '<h1>Games<button type="button" class="qm" id="g-help" aria-expanded="false" aria-label="What bid and floor mean">' + INFO + "</button></h1>" + '<p class="sub">Buy a side on ' + esc(VN) + ". It lands here with its Lock in line.</p>" + '<p class="sub help" id="g-help-p" hidden><b>Bid</b> is ' + esc(VN) + "'s best bid right now. <b>Floor</b> is what a Max floor lock keeps per contract on a loss.</p>" + '<div class="gbar" id="gbar"></div><div id="glist"></div><div id="gmore"></div><div class="status" id="g-at"></div>';
+    main.innerHTML = '<h1>Games<button type="button" class="qm" id="g-help" aria-expanded="false" aria-label="What bid and floor mean">' + INFO + "</button></h1>" + '<p class="sub" id="g-sub">Buy a side on ' + esc(VN) + ". It lands here with its Lock in line.</p>" + '<p class="sub help" id="g-help-p" hidden><b>Bid</b> is ' + esc(VN) + "'s best bid right now. <b>Floor</b> is what a Max floor lock keeps per contract on a loss.</p>" + '<div class="gbar" id="gbar"></div><div id="glist"></div><div id="gmore"></div><div class="status" id="g-at"></div>';
     const h = document.getElementById("g-help"), hp = document.getElementById("g-help-p");
     if (h && hp) h.onclick = () => { hp.hidden = !hp.hidden; h.setAttribute("aria-expanded", String(!hp.hidden)); };
   };
   const leagueWord = (l) => String(l || "").toUpperCase();
+
+  // ---- the buy ticket (only when the service says it is on: G.buy.on) ----
+  // One ticket open at a time, under the side it buys. The member names an amount; the service answers with what the venue's
+  // offers give for it; the tap sends back what was shown, and the service sends that order or answers with the new price.
+  const BUYS = new Map();
+  const buyCfg = () => (S.games && S.games.buy && S.games.buy.on ? S.games.buy : null);
+  const buyState = (ticker) => { let b = BUYS.get(ticker); if (!b) { b = { open: false, spend: 0, other: "", quote: null, quoteAt: 0, loading: false, err: null, errCode: null, busy: false, moved: false, done: null, seq: 0 }; BUYS.set(ticker, b); } return b; };
+  const buyWords = (r) => (r && r.ok ? words(r.json, VN + " could not be reached.") : "The service could not be reached.");
+  const dollars = (c) => (c % 100 === 0 ? "$" + (c / 100).toLocaleString("en-US") : usd(c));
+  const buyQuote = async (s, quiet) => {
+    const b = buyState(s.ticker);
+    if (!b.spend || b.busy) return;
+    const seq = ++b.seq;
+    if (!quiet) { b.loading = true; b.err = null; b.errCode = null; syncGames(); }
+    const r = await api("/api/shadow/member/buy/quote?ticker=" + encodeURIComponent(s.ticker) + "&spend=" + b.spend);
+    if (seq !== b.seq || b.busy) return;
+    b.loading = false; b.quoteAt = Date.now();
+    if (r.ok && r.json && r.json.ok) { b.quote = r.json.buy; b.err = null; b.errCode = null; }
+    else { b.quote = null; b.err = buyWords(r); b.errCode = (r.json && (r.json.code || r.json.error)) || null; }
+    syncGames();
+  };
+  const buyOpen = (s) => {
+    const cfg = buyCfg(); if (!cfg) return;
+    const b = buyState(s.ticker);
+    const was = b.open;
+    BUYS.forEach((x) => { if (!x.busy) { x.open = false; x.done = null; } });
+    b.open = !was;
+    if (b.open) { b.moved = false; if (!b.spend) b.spend = cfg.picksCents[0]; void buyQuote(s, false); }
+    syncGames();
+  };
+  const buySetSpend = (s, centsOrNull) => {
+    const b = buyState(s.ticker);
+    b.moved = false;
+    if (centsOrNull == null) { b.spend = 0; b.quote = null; b.err = null; b.errCode = null; b.seq++; b.loading = false; syncGames(); return; }
+    b.spend = centsOrNull; b.quote = null; void buyQuote(s, false);
+  };
+  let otherT = 0;
+  const buyOther = (s, raw) => {
+    const cfg = buyCfg(); if (!cfg) return;
+    const b = buyState(s.ticker);
+    b.other = raw;
+    clearTimeout(otherT);
+    otherT = setTimeout(() => {
+      const t = String(b.other || "").trim().replace(/^\$/, "");
+      if (!t) { buySetSpend(s, null); return; }
+      if (!/^\d{1,5}(\.\d{1,2})?$/.test(t)) { b.spend = 0; b.quote = null; b.seq++; b.loading = false; b.err = "Enter an amount in dollars, like 20 or 12.50."; b.errCode = null; syncGames(); return; }
+      const parts = t.split(".");
+      const c = Number(parts[0]) * 100 + (parts[1] ? Number((parts[1] + "0").slice(0, 2)) : 0);
+      if (c < cfg.minOrderCents || c > cfg.maxOrderCents) { b.spend = 0; b.quote = null; b.seq++; b.loading = false; b.err = "One order here is from " + dollars(cfg.minOrderCents) + " to " + dollars(cfg.maxOrderCents) + "."; b.errCode = null; syncGames(); return; }
+      buySetSpend(s, c);
+    }, 450);
+  };
+  const buyNow = async (s) => {
+    const b = buyState(s.ticker);
+    const q = b.quote;
+    if (b.busy || !q || !b.spend) return;
+    b.busy = true; b.err = null; b.errCode = null; b.moved = false; b.seq++; syncGames();
+    const r = await api("/api/shadow/member/buy", "POST", { ticker: s.ticker, spendCents: b.spend, shown: { venueContracts: q.venueContracts, limitPriceCents: q.limitPriceCents } });
+    b.busy = false;
+    if (r.ok && r.json && r.json.ok) {
+      const d = r.json.buy || {};
+      b.done = Object.assign({ partial: !!r.json.partial }, d); b.quote = null; b.other = ""; b.spend = 0;
+      // the row says Held at once; the list itself is read again a moment later
+      const row = ((S.games && S.games.games) || []).find((x) => x.ticker === s.ticker);
+      if (row) row.held = true;
+      syncGames();
+      toast("Bought <b>" + esc(d.boughtContracts) + "</b> " + esc(nickOf(d.side || s.side)) + " · <b>" + usd(d.costCents || 0) + "</b> from your " + esc(VN) + " balance");
+      setTimeout(() => void loadPositions(true), 1200);
+      setTimeout(() => { void loadAccount(true).then(() => creditBalance(-((d.costCents || 0) + (d.feeCents || 0)))); }, 1200);
+      setTimeout(() => void loadGames(), 1800);
+      return;
+    }
+    if (r.ok && r.json && r.json.code === "price_moved" && r.json.buy) { b.quote = r.json.buy; b.quoteAt = Date.now(); b.moved = true; syncGames(); return; }
+    b.err = buyWords(r); b.errCode = (r.json && (r.json.code || r.json.error)) || null;
+    if (b.errCode === "not_filled") { b.quote = null; void buyQuote(s, true); }
+    syncGames();
+  };
+  const ticketHtml = (s) => {
+    const cfg = buyCfg();
+    const b = BUYS.get(s.ticker);
+    if (!b || !(b.open || b.done)) return "";
+    const v = s.venue || {};
+    const nick = esc(nickOf(s.side));
+    if (b.done) {
+      const d = b.done;
+      return '<div class="ticket done"><div class="tk-h"><b>' + TICK + "Bought " + esc(d.boughtContracts) + " " + nick + " to win</b><span>" + cents(d.avgPriceCents) + " each · " + usd(d.costCents || 0) + " from your " + esc(VN) + " balance" + (d.feeCents ? " · " + esc(VN) + " fee " + usd(d.feeCents) : "") + "</span></div>" +
+        (d.partial ? '<div class="ael-fine">' + esc(VN) + " filled " + esc(d.boughtContracts) + " of " + esc(d.requestedContracts) + " at this price; the rest was cancelled.</div>" : "") +
+        '<div class="ael-fine">Pays <b>' + usd(d.payoutCents || 0) + "</b> if " + nick + " win. It is on Portfolio now, with its Lock in line.</div>" +
+        '<div class="ael-leave-acts"><button type="button" class="ael-go" data-tab="portfolio">Lock it in on Portfolio</button><button type="button" class="ael-go ael-quiet" data-bx="' + esc(s.ticker) + '">Done</button></div></div>';
+    }
+    if (!cfg) return "";
+    const a = S.account && S.account.balance;
+    const avail = b.quote && b.quote.availableCents != null ? b.quote.availableCents : a && a.availableCents != null ? a.availableCents : null;
+    const picks = cfg.picksCents.map((c) => '<button type="button" class="tk-amt" data-amt="' + c + '" aria-pressed="' + (b.spend === c && !b.other) + '"' + (b.busy ? " disabled" : "") + ">" + dollars(c) + "</button>").join("");
+    const other = '<label class="tk-other' + (b.other ? " on" : "") + '"><span>$</span><input type="text" inputmode="decimal" autocomplete="off" maxlength="8" placeholder="Other" aria-label="Another amount, in dollars" data-other="' + esc(s.ticker) + '" value="' + esc(b.other) + '"' + (b.busy ? " disabled" : "") + "></label>";
+    let body = "";
+    const q = b.quote;
+    if (q) {
+      body = (b.moved ? '<div class="ael-fine ael-warn">' + esc(VN) + "'s offers moved; nothing was sent. This is the price now.</div>" : "") +
+        '<div class="ael-lr"><span class="ael-l">You get</span><b>' + esc(q.contracts) + ' contracts <span class="ael-dim">about ' + cents(q.avgCentsPerDollar) + " each</span></b></div>" +
+        '<div class="ael-lr"><span class="ael-l">Cost' + (q.maxCostCents > q.costCents ? ' <span class="ael-dim">never more than ' + usd(q.maxCostCents) + "</span>" : "") + "</span><b>" + usd(q.costCents) + "</b></div>" +
+        '<div class="ael-lr ael-last ael-hero"><span class="ael-l">Pays if ' + nick + " win</span><b>" + usd(q.payoutCents) + "</b></div>" +
+        (q.depthLimited ? '<div class="ael-fine">' + esc(VN) + "'s offers cover " + esc(q.contracts) + " contracts right now; this is all of them.</div>" : "") +
+        (q.lockFloorCents != null ? '<div class="ael-fine">Then Lock in: a Max floor lock at ' + esc(VN) + "'s bids now would keep <b>" + usd(q.lockFloorCents) + "</b> of it if " + nick + " lose.</div>" : "");
+    } else if (b.loading) body = '<div class="tk-wait">Pricing from ' + esc(VN) + "'s offers…</div>";
+    else if (!b.spend && !b.err) body = '<div class="tk-wait">Pick an amount.</div>';
+    const err = b.err ? '<div class="ael-fine ael-err">' + esc(b.err) + (b.errCode === "terms_not_accepted" ? ' <a href="#" data-tab="portfolio">Open Portfolio</a>' : "") + "</div>" : "";
+    const go = '<button type="button" class="ael-go' + (b.busy ? " ael-busy" : "") + '" data-bgo="' + esc(s.ticker) + '"' + (b.busy || !q ? " disabled" : "") + ">" + (b.busy ? "Buying on " + esc(VN) + "…" : q ? "Buy " + esc(q.contracts) + " · " + usd(q.costCents) : "Buy") + "</button>";
+    return '<div class="ticket"><div class="tk-h"><b>Buy ' + nick + " to win</b>" + (avail != null ? "<span>" + usd(avail) + " available on " + esc(VN) + "</span>" : "") + "</div>" +
+      '<div class="tk-amts">' + picks + other + "</div>" + body + err +
+      '<div class="ael-leave-acts">' + go + '<button type="button" class="ael-go ael-quiet" data-bx="' + esc(s.ticker) + '"' + (b.busy ? " disabled" : "") + ">Cancel</button></div>" +
+      '<div class="ael-fine">One limit order in your own ' + esc(VN) + " account, at the price shown or better. " + esc(VN) + "'s own fee, if any, is on top." + (v.url ? ' <a href="' + esc(v.url) + '" target="_blank" rel="noopener">Or buy on ' + esc(VN) + OUT + "</a>" : "") + "</div></div>";
+  };
+  const bindTickets = (gel, g) => {
+    const side = (t) => g.sides.find((x) => x.ticker === t);
+    gel.querySelectorAll("[data-buy]").forEach((el) => { el.onclick = () => { const s = side(el.getAttribute("data-buy")); if (s) buyOpen(s); }; });
+    gel.querySelectorAll("[data-bx]").forEach((el) => { el.onclick = () => { const b = BUYS.get(el.getAttribute("data-bx")); if (b && !b.busy) { b.open = false; b.done = null; b.err = null; b.errCode = null; b.moved = false; syncGames(); } }; });
+    gel.querySelectorAll("[data-bgo]").forEach((el) => { el.onclick = () => { const s = side(el.getAttribute("data-bgo")); if (s) void buyNow(s); }; });
+    gel.querySelectorAll(".ticket").forEach((tk) => {
+      const inp = tk.querySelector("[data-other]");
+      const s = inp ? side(inp.getAttribute("data-other")) : null;
+      if (!s) return;
+      tk.querySelectorAll("[data-amt]").forEach((el) => { el.onclick = () => { const b = buyState(s.ticker); b.other = ""; clearTimeout(otherT); buySetSpend(s, Number(el.getAttribute("data-amt"))); }; });
+      inp.oninput = () => buyOther(s, inp.value);
+    });
+  };
   const syncGames = () => {
     if (S.screen !== "games") return;
     const G = S.games;
     const glist = document.getElementById("glist");
     if (S.gamesErr) { setHtml(glist, '<div class="note err">' + esc(S.gamesErr) + "</div>"); return; }
     if (!G) { setHtml(glist, skeleton(3)); return; }
+    const B = buyCfg();
+    // the amount field keeps its focus and caret across a repaint of its row
+    const focused = document.activeElement && document.activeElement.getAttribute ? document.activeElement.getAttribute("data-other") : null;
+    if (B) setHtml(document.getElementById("g-sub"), "Buy a side here, in your own " + esc(VN) + " account. It lands on Portfolio with its Lock in line.");
     const all = G.games || [];
     const leagues = Array.from(new Set(all.map((g) => g.league))).sort();
     const heldN = all.filter((g) => g.held).length;
@@ -1290,14 +1449,17 @@ const JS = String.raw`
           g.sides.map((s) => {
             const v = s.venue || {};
             const px = v.bestBidCents != null ? '<span class="chip price"><small>bid</small>' + cents(v.bestBidCents) + "</span>" + (v.floorFromCents != null ? '<span class="chip floor">floor ≈ <b>' + cents(v.floorFromCents) + "</b></span>" : "") : v.lastCents != null ? '<span class="chip">last ' + cents(v.lastCents) + "</span>" : '<span class="chip">no bid yet</span>';
-            const act = s.held ? '<a class="have" href="#" data-tab="portfolio">' + TICK + "Held</a>" : v.url ? '<a class="buy" href="' + esc(v.url) + '" target="_blank" rel="noopener">Buy on ' + esc(VN) + OUT + "</a>" : "";
-            return '<div class="side' + (s.held ? " held" : "") + '"><span class="mk">' + markHtml(s.side, "sm") + (s.home === true ? '<i title="home">H</i>' : s.home === false ? '<i title="away">A</i>' : "") + '</span><div class="sn">' + esc(s.side) + "<small>" + (s.opponent ? (s.home === false ? "at " : "vs ") + esc(s.opponent) : "") + '</small></div><div class="px">' + px + "</div>" + act + "</div>";
+            const bs = BUYS.get(s.ticker);
+            // with the ticket on: a button that opens it, carrying the venue's best offer; off, or with nothing to buy at, the link to the venue as before
+            const act = s.held ? '<a class="have" href="#" data-tab="portfolio">' + TICK + "Held</a>" : B && v.trading !== false && v.bestAskCents != null ? '<button type="button" class="buy" data-buy="' + esc(s.ticker) + '" aria-expanded="' + !!(bs && bs.open) + '">Buy <small>' + cents(v.bestAskCents) + "</small></button>" : v.url ? '<a class="buy" href="' + esc(v.url) + '" target="_blank" rel="noopener">Buy on ' + esc(VN) + OUT + "</a>" : "";
+            return '<div class="side' + (s.held ? " held" : "") + '"><span class="mk">' + markHtml(s.side, "sm") + (s.home === true ? '<i title="home">H</i>' : s.home === false ? '<i title="away">A</i>' : "") + '</span><div class="sn">' + esc(s.side) + "<small>" + (s.opponent ? (s.home === false ? "at " : "vs ") + esc(s.opponent) : "") + '</small></div><div class="px">' + px + "</div>" + act + "</div>" + ticketHtml(s);
           }).join("") + "</div>";
-        if (setHtml(gel, html)) gel.querySelectorAll("[data-tab]").forEach((a) => { a.onclick = (e) => { e.preventDefault(); showTab("portfolio"); }; });
+        if (setHtml(gel, html)) { gel.querySelectorAll("[data-tab]").forEach((a) => { a.onclick = (e) => { e.preventDefault(); showTab("portfolio"); }; }); bindTickets(gel, g); }
       });
     });
     if (setHtml(document.getElementById("gmore"), hidden ? '<button type="button" class="more" id="gmore-b">Show ' + hidden + " more " + (hidden === 1 ? "game" : "games") + " on later days</button>" : "")) { const b = document.getElementById("gmore-b"); if (b) b.onclick = () => { S.gAll = true; syncGames(); }; }
     setHtml(document.getElementById("g-at"), G.readAt ? esc(VN) + " updated " + esc(ago(Date.parse(G.readAt))) : "");
+    if (focused) { const again = glist.querySelector('[data-other="' + focused.replace(/"/g, "") + '"]'); if (again && document.activeElement !== again) { again.focus(); try { again.setSelectionRange(again.value.length, again.value.length); } catch (e) {} } }
   };
 
   // ---- the history ----
@@ -1518,6 +1680,8 @@ const JS = String.raw`
     setInterval(() => void loadPositions(false), POLL_POS_MS);
     setInterval(() => void loadAccount(false).then(paintBalance), POLL_ACCT_MS);
     setInterval(() => { if (S.screen === "portfolio") S.positions.forEach((p) => { const st = stateOf(posKey(p)); if (p.ticker && !(p.lock && p.lock.status !== "closed") && !st.busy && !st.open && !timing(p)) void quoteFor(p, false); }); }, 5000);
+    // an open buy ticket is priced again every few seconds, quietly, so the tap is on a price the member has just seen
+    setInterval(() => { if (S.screen !== "games" || !buyCfg()) return; BUYS.forEach((b, ticker) => { if (b.open && !b.busy && !b.done && b.spend && Date.now() - b.quoteAt > 7000) { const s = ((S.games && S.games.games) || []).find((x) => x.ticker === ticker); if (s && !s.held) void buyQuote(s, true); } }); }, 4000);
     // the relative stamps, without repainting anything else
     setInterval(() => { stampBalance(); const b = document.getElementById("pos-at"); if (b && S.posAt) b.textContent = "Positions updated " + ago(S.posAt); const g = document.getElementById("g-at"); if (g && S.games && S.games.readAt) g.textContent = VN + " updated " + ago(Date.parse(S.games.readAt)); }, 10000);
     // back from the venue (a buy, a look at the balance) or from the home screen: read again at once

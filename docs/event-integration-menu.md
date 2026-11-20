@@ -23,6 +23,7 @@ Status: built, working in STX's demo environment, no real money yet.
 - **The user sees:** their positions with floor, cash now and cap, and one tap. Funds stay in their account with you.
 - **Needs:** an app agreement. Five permissions: read profile, balance, positions and orders, and place orders. A published privacy notice. Tokens stored sealed, deleted on disconnect.
 - **You earn:** the order and your fees. **We earn:** nothing today. A builder fee per order: [founder to fill: fee].
+- **Also built, switched off (20 November 2026):** a buy ticket on the same page. The member picks a game winner, names an amount, and one tap places one limit order to buy in their own account, never for more than the amount named. The position then shows with its Lock in line. It needs your agreement before it is switched on. You earn the order and your fees on the buy as well.
 
 ## C. Lock in button on your own page
 
@@ -43,6 +44,7 @@ Not for pasting.
 - Own sale: floor, cap and the 40%, 60%, 80% choices: `SALE_SHARE` in `services/api/src/eventCollar/crossVenue/memberSale.ts`.
 - Level B as built: `services/api/src/eventCollar/crossVenue/memberApp.ts` (`MEMBER_DEFAULT_SCOPES`: `profile.read balance.read portfolio.read orders.read orders.write`); `MEMBER_APP_ORDER_WAIT_MS`, default 3000 milliseconds, in `services/api/scripts/eventShadowWorker.ts`; the privacy notice in `services/api/scripts/memberAppHtml.ts` (sealed tokens, deleted on disconnect).
 - "Demo environment, no real money": `docs/AGENT_HANDOFF.md` sections 4 and 6.
+- The buy ticket: `services/api/src/eventCollar/crossVenue/memberBuy.ts`; off unless `MEMBER_APP_BUY=1`; tested against a scripted venue only (`services/api/tests/eventCollarMemberBuy.test.ts`).
 - Level A not built: no code on the event branch builds a link to a venue's sell ticket. The member page links only to a venue's event page (`services/api/scripts/memberAppHtml.ts`).
 - Level C demonstration: `services/api/scripts/eventProtectEmbedHtml.ts`, whose footer reads "Demonstration only. Simulated positions at live prices; nothing is bought."
 - "We earn nothing today" under own sale: `docs/AGENT_HANDOFF.md` section 9, "STX member sale: nothing today."

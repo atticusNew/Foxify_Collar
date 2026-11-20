@@ -932,6 +932,22 @@ services:
       #   MEMBER_APP_COMPARE_WAIT_MS=4000        optional; the bound on the background comparison priced
       #                                         on the hedge routes beside the member's sale (0 turns it
       #                                         off); priced, nothing sent, written as memberSale.compared
+      #   MEMBER_APP_BUY=1                       optional; OFF unless set to 1. On: the Games tab carries a buy
+      #                                         ticket (memberBuy.ts). The member names an amount, sees the
+      #                                         contracts and the limit price, and one tap places ONE limit
+      #                                         buy in their own venue account, never for more than the
+      #                                         amount named; if the book is worse than the page showed,
+      #                                         nothing is sent and the new figures are shown. Only what the
+      #                                         Games tab lists, before the game, a side not already held.
+      #                                         Each filled buy is one line in member-buys.jsonl beside the
+      #                                         lock ledgers (not on the public record). Before real money:
+      #                                         counsel's answer on a buy placed from our page
+      #                                         (docs/event-counsel-questions.md, question 11) and the
+      #                                         venue's agreement to it. Off: the rows link to the venue.
+      #   MEMBER_APP_BUY_MAX_USD=100             optional; the most one buy may spend, whole dollars 1 to
+      #                                         10000, default 100. Unreadable: the ticket stays off and
+      #                                         /healthz says why (lock.member.buy.notes).
+      #   MEMBER_APP_BUYS_PATH=...               optional; default member-buys.jsonl beside the lock ledger
       #   The competition map is REFERENCE_BOOK_OUTCOME_COMPETITIONS (shared with the reference read).
       # Operator (admin token): GET /api/shadow/member/raw?holder=<alias> is one member's venue account as the
       #   wire gives it (positions unfiltered, the markets for their ids and which were missing, probes of

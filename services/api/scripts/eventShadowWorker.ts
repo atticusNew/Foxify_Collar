@@ -247,6 +247,7 @@ import { appendTermsAcceptance, loadTermsAcceptances, parseAcceptRequest, TERMS_
 import { ComboLegMemory, MemberApiError, MemberSessions, clientOrderIdFor, comboTickerOf, isComboTicker, leagueOfCompetition, marketResultWord, matchMemberMarket, maxPriceMicroOf, memberAppConfigFromEnv, memberHolderPositions, memberKeyOf, winnerClubOf, type MemberBalance, type MemberHolderPosition } from "../src/eventCollar/crossVenue/memberApp";
 import { acceptRfq, askLevels, bidLevels, buyBackRecordOf, centsPerDollarOf, executeLimitOrder, memberTailTerms, ownContracts, priceString, quoteBuyBack, quoteSaleTiers, quotedPriceOf, requestRfqBid, saleEvCostBps, saleRecordOf, tierSaleContracts, venueContractsOf, type ExecuteOptions, type OrderOutcome, type RfqBid, type SaleTierQuote } from "../src/eventCollar/crossVenue/memberSale";
 import { MICRO_PER_CENT, MILLI_PER_CONTRACT, decimalUnits, divInt, mulDiv } from "../src/eventCollar/crossVenue/exactDecimal";
+import { appendMemberBuy, buyRecordOf, buyStillGood, loadMemberBuys, memberBuyFromEnv, memberBuyTotals, memberBuyView, parseBuyShown, parseSpendCents, quoteBuy, usdWords, type BuyQuote, type MemberBuySettings } from "../src/eventCollar/crossVenue/memberBuy";
 import type { MemberSaleComparison, MemberSaleRecord } from "../src/eventCollar/crossVenue/shadowLedger";
 import type { RawOutcomeMarket } from "../src/eventCollar/crossVenue/venueMarkets";
 import { outcomeCompetitionCode } from "../src/eventCollar/crossVenue/venueBooks";
@@ -464,6 +465,7 @@ const OPERATOR_PATHS = new Set([
   "/api/shadow/cash/in-full",
   "/api/shadow/holders",
   "/api/shadow/member/raw",
+  "/api/shadow/member/buys",
   "/holders",
   "/pilot-check",
   "/api/shadow/pilot-check",
@@ -598,7 +600,7 @@ let TERMS: TermsInForce = termsInForceFromEnv(process.env);
 const TERMS_PATH = process.env.EVENT_SHADOW_TERMS_PATH || join(dirname(LOCK_LEDGER_PATH), "terms-acceptances.jsonl");
 let termsRefusals = 0;
 const LOCK_ROUTES_ON = Boolean(LOCK_KEY) || HOLDER_KEYS.holders.length > 0;
-const LOCK_PATHS = new Set(["/api/shadow/terms", "/api/shadow/terms/accept", "/api/shadow/lock", "/api/shadow/quote", "/api/shadow/markets", "/api/shadow/picks", "/api/shadow/positions", "/api/shadow/receipt", "/api/shadow/unwind", "/api/shadow/unwind/quote", "/api/shadow/ext-telemetry", "/api/shadow/member", "/api/shadow/member/connect", "/api/shadow/member/disconnect", "/api/shadow/member/account", "/api/shadow/member/games", "/api/shadow/member/history"]);
+const LOCK_PATHS = new Set(["/api/shadow/terms", "/api/shadow/terms/accept", "/api/shadow/lock", "/api/shadow/quote", "/api/shadow/markets", "/api/shadow/picks", "/api/shadow/positions", "/api/shadow/receipt", "/api/shadow/unwind", "/api/shadow/unwind/quote", "/api/shadow/ext-telemetry", "/api/shadow/member", "/api/shadow/member/connect", "/api/shadow/member/disconnect", "/api/shadow/member/account", "/api/shadow/member/games", "/api/shadow/member/history", "/api/shadow/member/buy", "/api/shadow/member/buy/quote"]);
 /**
  * THE EXTENSION'S SWITCHES, served with the markets list so the service, not the build, decides:
  * EVENT_SHADOW_EXT_MIN_VERSION   the version below which the extension shows "update" and draws nothing
@@ -986,6 +988,15 @@ const MEMBER_APP_HOSTNAME = (process.env.MEMBER_APP_HOSTNAME ?? "").trim().toLow
 const MEMBER_APP_ORIGIN = MEMBER_APP_HOSTNAME ? `https://${MEMBER_APP_HOSTNAME}` : null;
 /** who a member writes to for removal, named on the privacy page; the sentence is left out when unset */
 const MEMBER_APP_CONTACT = (process.env.MEMBER_APP_CONTACT ?? "").trim() || null;
+/**
+ * THE BUY TICKET on the hosted page's Games tab (memberBuy.ts): off unless MEMBER_APP_BUY=1. On,
+ * a member buys one side of a game the page can lock, in their own venue account, as one limit
+ * order at the price shown; MEMBER_APP_BUY_MAX_USD is the most one order may spend (default $100).
+ * Each filled buy is a line in its own file beside the lock ledgers.
+ */
+let memberBuy: MemberBuySettings = memberBuyFromEnv(process.env);
+for (const note of memberBuy.notes) console.warn(`[member app] ${note}`);
+const MEMBER_BUYS_PATH = process.env.MEMBER_APP_BUYS_PATH || join(dirname(LOCK_LEDGER_PATH), "member-buys.jsonl");
 /** The access code on the hosted page: off unless MEMBER_APP_ACCESS_CODES is set. */
 const MEMBER_ACCESS = accessGateFromEnv(process.env.MEMBER_APP_ACCESS_CODES, "MEMBER_APP_ACCESS_CODES");
 const MEMBER_ACCESS_PATH = `${MEMBER_APP_PATH}/access`;
@@ -1247,14 +1258,11 @@ async function memberCompetitionMarkets(member: string, competition: string): Pr
 }
 
 /**
- * THE GAMES A MEMBER COULD PROTECT: every protectable market of ours that the venue lists too,
- * with the venue's own market and event (the page links the member to the event on the venue to
- * buy; this service never buys for anyone), the best bid there now, and what a Max floor lock
- * would keep of it per contract. Grouped by game on the page. Only leagues the venue has a
- * competition code for are read.
+ * Our protectable markets still outside the cutoff (a game a lock can no longer be placed on is
+ * not one to buy for protection), each placed on the venue's own listing where the venue lists it
+ * too. What the Games tab shows and the only markets the buy ticket will buy.
  */
-async function memberGames(member: string, held: Set<string>): Promise<{ games: Array<Record<string, unknown>>; leagues: string[]; readAt: string }> {
-  // games still outside the cutoff: a game a lock can no longer be placed on is not one to buy for protection
+async function memberListedMarkets(member: string) {
   const nowMs = Date.now();
   const rows = (await listGameMarketsFn!()).filter((m) => m.protectable && m.startIso && Date.parse(m.startIso) - protectCutoffMinutes * 60_000 > nowMs);
   const codes = memberSessions!.cfg.competitionCodes;
@@ -1275,6 +1283,19 @@ async function memberGames(member: string, held: Set<string>): Promise<{ games: 
       if (matched.ticker && !byTicker.has(matched.ticker)) byTicker.set(matched.ticker, { market: m, league });
     }
   }
+  return { rows, leagues, byTicker };
+}
+
+/**
+ * THE GAMES A MEMBER COULD PROTECT: every protectable market of ours that the venue lists too,
+ * with the venue's own market and event (the page links the member to the event on the venue to
+ * buy, or, with the buy ticket on, buys it for them at their tap: memberBuyPriced), the best bid
+ * there now, the best offer, and what a Max floor lock
+ * would keep of it per contract. Grouped by game on the page. Only leagues the venue has a
+ * competition code for are read.
+ */
+async function memberGames(member: string, held: Set<string>): Promise<{ games: Array<Record<string, unknown>>; leagues: string[]; readAt: string }> {
+  const { rows, leagues, byTicker } = await memberListedMarkets(member);
   const games = rows
     .map((r) => {
       const hit = byTicker.get(r.ticker);
@@ -1284,6 +1305,9 @@ async function memberGames(member: string, held: Set<string>): Promise<{ games: 
       const bids = bidLevels(m);
       // per $1 of payout; a fraction of a cent is dropped, so the bid shown is never above the bid there. The last trade is a mark: to the nearest.
       const bestBidCents = bids[0] ? centsPerDollarOf(bids[0].priceMicro, maxPriceMicro, "down") : null;
+      // what a buy pays first, per $1 of payout, up: never under the offer there
+      const asks = askLevels(m);
+      const bestAskCents = asks[0] ? centsPerDollarOf(asks[0].priceMicro, maxPriceMicro, "up") : null;
       const lastMicro = decimalUnits(m.last_traded_price ?? m.price, 6, "nearest");
       const lastCents = lastMicro !== null && lastMicro > 0 ? centsPerDollarOf(lastMicro, maxPriceMicro, "nearest") : null;
       const eventId = m.event_id ?? m.grouping_id?.split(":")[0] ?? null;
@@ -1306,6 +1330,7 @@ async function memberGames(member: string, held: Set<string>): Promise<{ games: 
           url: MEMBER_APP_VENUE_URL && eventId ? `${MEMBER_APP_VENUE_URL}/events/${encodeURIComponent(eventId)}` : null,
           trading: m.trading !== false,
           bestBidCents,
+          bestAskCents,
           lastCents,
           // a Max floor lock sells 80% into the bid: what each contract keeps on a loss
           floorFromCents: bestBidCents === null ? null : divInt(bestBidCents * 80, 100, "down"),
@@ -1971,6 +1996,187 @@ async function memberUnwind(res: ServerResponse, holder: string | null, lock: Sh
   });
 }
 
+/** What a member's buy is priced from: the game, the venue's market and its offers as they stand, what the amount named buys of them. */
+interface MemberBuyPriced {
+  member: string;
+  ticker: string;
+  market: RawOutcomeMarket;
+  maxPriceMicro: number;
+  quote: BuyQuote;
+  game: { league: string; side: string; opponent: string | null; event: string; eventTimeIso: string };
+  /** what the member's venue balance has free, cents; null when the venue did not say (a grant without balance.read) */
+  availableCents: number | null;
+  /** what a Max floor lock on the bought contracts would bring in at the venue's bids as they stand, cents; null with no bids */
+  lockFloorCents: number | null;
+}
+
+type MemberBuyPricedResult = { ok: true; priced: MemberBuyPriced } | { ok: false; status: number; body: Record<string, unknown> };
+
+/**
+ * Price a member's buy of one side (memberBuy.ts): refuse before the book is read when the ticket
+ * is off, the account is not connected, the side is not one the Games tab lists (ours and the
+ * venue's, outside the pre-game cutoff) or is already held; then the venue's market read fresh,
+ * refused when the game is on, over or paused; then what the amount named buys of the offers, and
+ * whether the balance covers the most the order can cost. Nothing is sent here.
+ */
+async function memberBuyPriced(member: string, ticker: string, spendCents: number, fresh: boolean): Promise<MemberBuyPricedResult> {
+  const VN = VENUE_NAMES[MEMBER_VENUE];
+  const no = (status: number, code: string, message: string, more: Record<string, unknown> = {}): MemberBuyPricedResult => ({ ok: false, status, body: { ok: false, error: code, code, message, ...more } });
+  if (!memberSessions) return no(404, "member_app_off", "The member app is not configured on this service.");
+  if (!memberBuy.on) return no(404, "member_buy_off", `Buying is not switched on here; buy on ${VN} and it lands in your portfolio.`);
+  if (!memberSessions.state(member).connected) return no(409, "member_not_connected", `Connect your ${VN} account first.`);
+  const { rows, byTicker } = await memberListedMarkets(member);
+  const row = rows.find((r) => r.ticker === ticker);
+  if (!row || !row.startIso) {
+    const any = (await listGameMarketsFn!()).find((r) => r.ticker === ticker);
+    if (any?.protectable && any.startIso) return no(200, "market_too_close_to_start", `This game starts too soon to buy here (the list closes ${protectCutoffMinutes} minutes before the start).`);
+    return no(200, "not_offered", "This side isn't on the Games list.");
+  }
+  const hit = byTicker.get(ticker);
+  if (!hit) return no(200, "not_offered", `${VN} doesn't list this side right now.`);
+  let positions: MemberHolderPosition[];
+  try {
+    positions = await refreshMemberPositions(member, fresh);
+  } catch (err) {
+    return { ok: false, ...memberRefusal(err) };
+  }
+  if (positions.some((p) => p.ticker === ticker)) return no(200, "already_held", "You already hold this side; it is on Portfolio with its Lock in line.");
+  let market: RawOutcomeMarket | undefined;
+  let availableCents: number | null = null;
+  try {
+    market = (await memberSessions.client(member).markets([hit.market.market_id]))[0];
+    availableCents = (await memberAccount(member, fresh)).balance?.availableCents ?? null;
+  } catch (err) {
+    return { ok: false, ...memberRefusal(err) };
+  }
+  if (!market) return no(502, "venue_refused", `${VN} did not describe the market.`);
+  const startMs = Date.parse(row.startIso);
+  const statusWords = `${market.status ?? ""} ${market.event_status ?? ""}`.toLowerCase();
+  if (!Number.isFinite(startMs) || OVER_WORDS.test(statusWords)) return no(200, "market_not_active", `This game is over; ${VN} is settling it.`);
+  if (marketLive(market, startMs, Date.now())) return no(200, "market_not_active", "This game has started; buying here is before the game only.");
+  if (market.trading === false || /suspend/.test(statusWords)) return no(200, "market_suspended", `${VN} has paused this market for the moment; try again in a few seconds.`);
+  const maxPriceMicro = maxPriceMicroOf(market);
+  const q = quoteBuy(askLevels(market), spendCents, maxPriceMicro);
+  if (!q.ok) {
+    if (q.why === "too_small") return no(200, "too_small", `The least that buys one contract of this side right now is ${usdWords(q.leastCents)}.`, { leastCents: q.leastCents });
+    return no(200, "no_offers", `${VN} shows no offers on this side right now; there is nothing to buy at.`);
+  }
+  if (availableCents !== null && q.quote.maxCostCents > availableCents)
+    return no(200, "insufficient_balance", `Your ${VN} balance has ${usdWords(availableCents)} available; this order can cost up to ${usdWords(q.quote.maxCostCents)}.`, { availableCents, maxCostCents: q.quote.maxCostCents });
+  const club = winnerClubOf(market);
+  const tight = quoteSaleTiers({ positionContracts: q.quote.venueContracts, maxPriceMicro, bids: bidLevels(market) }).tight;
+  return {
+    ok: true,
+    priced: {
+      member,
+      ticker,
+      market,
+      maxPriceMicro,
+      quote: q.quote,
+      game: { league: row.league, side: club?.name ?? row.sideName, opponent: club?.opponent ?? null, event: (market.event_title ?? "").trim() || row.title, eventTimeIso: row.startIso },
+      availableCents,
+      lockFloorCents: tight && !tight.depthLimited ? tight.cashNowCents : null,
+    },
+  };
+}
+
+/** The buy as the page shows it before the tap: what the amount buys, the most it can cost, what it pays, and what a lock right after would keep. */
+const memberBuyViewOf = (P: MemberBuyPriced) => ({
+  ticker: P.ticker,
+  venue: MEMBER_VENUE,
+  venueName: VENUE_NAMES[MEMBER_VENUE],
+  league: P.game.league,
+  side: P.game.side,
+  opponent: P.game.opponent,
+  event: P.game.event,
+  eventTimeIso: P.game.eventTimeIso,
+  ...P.quote,
+  availableCents: P.availableCents,
+  lockFloorCents: P.lockFloorCents,
+});
+
+/**
+ * A MEMBER'S BUY: price again at the tap; if the book no longer gives what the member was shown,
+ * send nothing and answer with the new price; otherwise send the order shown, one limit buy, wait
+ * briefly, cancel the rest, read the fills. The line is written from the fills (a partial fill is
+ * a smaller buy; no fill writes nothing). The member's order stands whether or not our line could
+ * be written: the line is our count of what this page originated, not the member's position.
+ */
+async function memberBuyNow(res: ServerResponse, holder: string | null, ticker: string, spendCents: number, shown: { venueContracts: number; limitPriceCents: number }, atIso: string): Promise<void> {
+  const VN = VENUE_NAMES[MEMBER_VENUE];
+  const member = memberKeyOf(holder);
+  const bp = await memberBuyPriced(member, ticker, spendCents, true);
+  if (!bp.ok) {
+    sendJson(res, bp.status, { at: atIso, ticker, ...bp.body });
+    return;
+  }
+  const P = bp.priced;
+  if (!buyStillGood(shown, P.quote)) {
+    sendJson(res, 200, { ok: false, at: atIso, ticker, code: "price_moved", message: `${VN}'s offers moved since the price was shown; nothing was sent. Here is the price now.`, buy: memberBuyViewOf(P) });
+    return;
+  }
+  const maxCostCents = shown.venueContracts * shown.limitPriceCents;
+  if (maxCostCents > spendCents) {
+    sendJson(res, 400, { ok: false, at: atIso, ticker, error: "bad_request", code: "bad_request", message: "The order shown costs more than the amount named; nothing was sent." });
+    return;
+  }
+  const clientOrderId = clientOrderIdFor("buy", ticker);
+  let outcome: OrderOutcome;
+  try {
+    outcome = await executeLimitOrder(
+      memberSessions!.client(member),
+      { action: "buy", market_id: P.market.market_id, order_type: "limit", price: priceString(shown.limitPriceCents), quantity: String(shown.venueContracts), client_order_id: clientOrderId },
+      memberOrderOpts,
+    );
+  } catch (err) {
+    const r = memberRefusal(err);
+    sendJson(res, r.status, { at: atIso, ticker, ...r.body });
+    return;
+  }
+  memberPositionsCache.delete(member);
+  memberBalanceCache.delete(member);
+  if (outcome.filled <= 0) {
+    sendJson(res, 200, { ok: false, at: atIso, ticker, code: "not_filled", message: `${VN}'s offers moved before the order reached them; nothing was bought.`, order: { id: outcome.orderId, status: outcome.status, note: outcome.note } });
+    return;
+  }
+  const at = new Date().toISOString();
+  const record = buyRecordOf(outcome, { at, holder: member, venue: MEMBER_VENUE, ticker, league: P.game.league, side: P.game.side, event: P.game.event, eventTimeIso: P.game.eventTimeIso, marketId: P.market.market_id, maxPriceMicro: P.maxPriceMicro, spendCents, limitPriceCents: shown.limitPriceCents, clientOrderId, requested: shown.venueContracts });
+  let recorded = true;
+  try {
+    appendMemberBuy(MEMBER_BUYS_PATH, record);
+  } catch (err) {
+    recorded = false;
+    void alerter({ kind: "ledger_write_failed", message: `could not append the member buy on ${ticker} for ${member} to ${MEMBER_BUYS_PATH}: ${String(err instanceof Error ? err.message : err)}; the member's order stands (order ${record.orderId ?? "unknown"})` });
+  }
+  sendJson(res, 200, {
+    ok: true,
+    at,
+    ticker,
+    ...(holder ? { holder } : {}),
+    recorded,
+    partial: record.boughtContracts < record.requestedContracts,
+    buy: {
+      venue: MEMBER_VENUE,
+      venueName: VN,
+      league: record.league,
+      side: record.side,
+      event: record.event,
+      eventTimeIso: record.eventTimeIso,
+      spendCents,
+      requestedContracts: record.requestedContracts,
+      boughtContracts: record.boughtContracts,
+      limitPriceCents: record.limitPriceCents,
+      avgPriceCents: record.avgPriceCents,
+      costCents: record.costCents,
+      ...(record.feeCents !== undefined ? { feeCents: record.feeCents } : {}),
+      payoutCents: record.payoutCents,
+      orderId: record.orderId,
+      status: record.status,
+      note: outcome.note,
+    },
+  });
+}
+
 /**
  * The price competition in one line a holder can read: what each venue's book would have paid them
  * for the same protection, and which one the hedge went to. Null when fewer than two were priced.
@@ -2253,6 +2459,7 @@ function pilotReport(): PilotReport {
         { what: "the pending trail", path: PENDING_PATH },
         { what: "the parlay ledger", path: LASTLEG_PATH },
         { what: "the terms acceptances", path: TERMS_PATH },
+        { what: "the members' buys", path: MEMBER_BUYS_PATH },
       ],
       [...new Set([tmpdir(), "/tmp", "/var/tmp"])],
     ),
@@ -2992,6 +3199,61 @@ async function handleLockRoutes(req: IncomingMessage, res: ServerResponse, url: 
       sendJson(res, 404, { ok: false, error: "member_app_off", message: "The member app is not configured on this service.", ...(memberApp.notes.length ? { notes: memberApp.notes } : {}) });
       return;
     }
+    if (url.pathname === "/api/shadow/member/buy" || url.pathname === "/api/shadow/member/buy/quote") {
+      // THE BUY TICKET (memberBuy.ts): GET .../buy/quote?ticker=&spend=<cents> prices it, nothing sent;
+      // POST .../buy {ticker, spendCents, shown} sends the order shown, or answers with the new price.
+      const VN = VENUE_NAMES[MEMBER_VENUE];
+      if (!memberBuy.on) {
+        sendJson(res, 404, { ok: false, error: "member_buy_off", code: "member_buy_off", message: `Buying is not switched on here; buy on ${VN} and it lands in your portfolio.` });
+        return;
+      }
+      const quoteOnly = url.pathname === "/api/shadow/member/buy/quote";
+      if (!quoteOnly && req.method !== "POST") {
+        sendJson(res, 405, { ok: false, error: "method_not_allowed", message: "POST a JSON body {ticker, spendCents, shown}" });
+        return;
+      }
+      const body = (quoteOnly ? {} : ((await readJsonBody(req)) ?? {})) as Record<string, unknown>;
+      const ticker = String((quoteOnly ? url.searchParams.get("ticker") : body.ticker) ?? "").trim();
+      if (!ticker || ticker.length > 80) {
+        sendJson(res, 400, { ok: false, error: "bad_request", code: "bad_request", message: "ticker is required" });
+        return;
+      }
+      if (standing.asked && !standing.accepted) {
+        // the same gate as the lock: refused before anything is priced or sent
+        termsRefusals += 1;
+        sendJson(res, 200, { ok: false, at: atIso, ticker, ...TERMS_NOT_ACCEPTED, message: standing.terms ? "Read and accept the terms on Portfolio to buy here." : termsRefusalMessage(standing.terms), ...(standing.terms ? { terms: standing.terms } : {}) });
+        return;
+      }
+      const spend = parseSpendCents(quoteOnly ? url.searchParams.get("spend") : body.spendCents, memberBuy);
+      if (!spend.ok) {
+        sendJson(res, spend.code === "bad_request" ? 400 : 200, { ok: false, at: atIso, ticker, error: spend.code, code: spend.code, message: spend.message });
+        return;
+      }
+      if (quoteOnly) {
+        const bp = await memberBuyPriced(member, ticker, spend.spendCents, false);
+        if (!bp.ok) sendJson(res, bp.status, { at: atIso, ticker, ...bp.body });
+        else sendJson(res, 200, { ok: true, at: atIso, ...(holder ? { holder } : {}), buy: memberBuyViewOf(bp.priced) });
+        return;
+      }
+      const shown = parseBuyShown(body.shown);
+      if (!shown) {
+        sendJson(res, 400, { ok: false, at: atIso, ticker, error: "bad_request", code: "bad_request", message: "shown is required: the contracts and the limit price the member was shown" });
+        return;
+      }
+      // one buy of a side at a time per member: a second tap while the first is at the venue is not a second order
+      const flight = inFlightKey(holder, `buy:${ticker}`);
+      if (lockInFlight.has(flight)) {
+        sendJson(res, 409, { ok: false, at: atIso, ticker, error: "buy_in_flight", code: "buy_in_flight", message: "This buy is at the venue right now." });
+        return;
+      }
+      lockInFlight.add(flight);
+      try {
+        await memberBuyNow(res, holder, ticker, spend.spendCents, shown, atIso);
+      } finally {
+        lockInFlight.delete(flight);
+      }
+      return;
+    }
     if (url.pathname === "/api/shadow/member/account" || url.pathname === "/api/shadow/member/games") {
       if (!memberSessions.state(member).connected) {
         sendJson(res, 409, { ok: false, error: "member_not_connected", code: "member_not_connected", message: `Connect your ${VENUE_NAMES[MEMBER_VENUE]} account first.`, member: memberView(member) });
@@ -3012,7 +3274,7 @@ async function handleLockRoutes(req: IncomingMessage, res: ServerResponse, url: 
         }
         for (const p of positions) if (p.ticker) held.add(p.ticker);
         const g = await memberGames(member, held);
-        sendJson(res, 200, { ok: true, at: atIso, ...(holder ? { holder } : {}), cutoffMinutes: protectCutoffMinutes, inPlay: memberInPlay, venueUrl: MEMBER_APP_VENUE_URL, ...g });
+        sendJson(res, 200, { ok: true, at: atIso, ...(holder ? { holder } : {}), cutoffMinutes: protectCutoffMinutes, inPlay: memberInPlay, venueUrl: MEMBER_APP_VENUE_URL, buy: memberBuyView(memberBuy), ...g });
       } catch (err) {
         const r = memberRefusal(err);
         sendJson(res, r.status, { at: atIso, ...r.body });
@@ -5074,6 +5336,8 @@ function healthBody(): Record<string, unknown> {
                 ...(memberComboRfq === "auto" ? { path: comboRfqPath.state, checkedAt: comboRfqPath.checkedAtMs ? new Date(comboRfqPath.checkedAtMs).toISOString() : null, ...(comboRfqPath.why ? { why: comboRfqPath.why } : {}) } : {}),
               },
               compareWaitMs: MEMBER_COMPARE_WAIT_MS,
+              // the buy ticket on the Games tab (memberBuy.ts): on or off and the most one order may spend; the totals are the operator's (/api/shadow/member/buys)
+              buy: { on: memberBuy.on, maxOrderUsd: memberBuy.maxOrderCents / 100, ...(memberBuy.notes.length ? { notes: memberBuy.notes } : {}) },
               members: memberSessions.summary(),
               ...(MEMBER_APP_HOSTNAME ? { hostname: MEMBER_APP_HOSTNAME } : {}),
               ...(memberCatalogSample.size ? { catalogue: Object.fromEntries(memberCatalogSample) } : {}),
@@ -5160,6 +5424,7 @@ function keptFilesList(): KeptFilesList {
     { key: "parlay", role: "parlay ledger", path: LASTLEG_PATH },
     { key: "recon", role: "daily check against the venues' fills", path: RECON_PATH },
     { key: "terms", role: "terms acceptances", path: TERMS_PATH },
+    { key: "member-buys", role: "members' buys placed from the hosted page", path: MEMBER_BUYS_PATH },
     { key: "refusals", role: "scan refusal counts", path: REFUSALS_PATH },
   ];
   // listed whether or not the member page is switched on now: a store left on the disk from when it was is still never exported
@@ -5313,7 +5578,7 @@ function route(req: IncomingMessage, res: ServerResponse, url: URL): void {
       return;
     }
     if (url.pathname === `${MEMBER_APP_PATH}/privacy`) {
-      sendHtml(res, 200, memberPrivacyHtml({ venueName: VENUE_NAMES[MEMBER_VENUE], recordUrl: RECORD_URL, appUrl: isMemberAppHost(req) ? "/" : MEMBER_APP_PATH, ...(MEMBER_APP_CONTACT ? { contact: MEMBER_APP_CONTACT } : {}), ...(MEMBER_ACCESS.on ? { accessDays: ACCESS_DAYS } : {}) }));
+      sendHtml(res, 200, memberPrivacyHtml({ venueName: VENUE_NAMES[MEMBER_VENUE], recordUrl: RECORD_URL, appUrl: isMemberAppHost(req) ? "/" : MEMBER_APP_PATH, ...(MEMBER_APP_CONTACT ? { contact: MEMBER_APP_CONTACT } : {}), ...(MEMBER_ACCESS.on ? { accessDays: ACCESS_DAYS } : {}), buy: memberBuy.on }));
       return;
     }
     if (url.pathname === MEMBER_ACCESS_PATH) {
@@ -5352,7 +5617,7 @@ function route(req: IncomingMessage, res: ServerResponse, url: URL): void {
       const headers: Record<string, string> = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex, nofollow" };
       if (memberSessions && !memberCookieValue(req)) headers["set-cookie"] = memberCookieHeader(randomBytes(32).toString("base64url"));
       res.writeHead(200, headers);
-      res.end(memberAppHtml({ venueName: VENUE_NAMES[MEMBER_VENUE], configured: Boolean(memberSessions), recordUrl: RECORD_URL, ...(MEMBER_APP_VENUE_URL ? { venueUrl: MEMBER_APP_VENUE_URL } : {}) }));
+      res.end(memberAppHtml({ venueName: VENUE_NAMES[MEMBER_VENUE], configured: Boolean(memberSessions), recordUrl: RECORD_URL, ...(MEMBER_APP_VENUE_URL ? { venueUrl: MEMBER_APP_VENUE_URL } : {}), buy: memberBuy.on }));
       return;
     }
     if (LOCK_PATHS.has(url.pathname)) {
@@ -5937,6 +6202,22 @@ function route(req: IncomingMessage, res: ServerResponse, url: URL): void {
       res.end(renderCapitalHtml({ model }));
       return;
     }
+    if (url.pathname === "/api/shadow/member/buys") {
+      // THE ORDERS THE HOSTED PAGE ORIGINATED (memberBuy.ts): every filled buy from the Games tab,
+      // summed, by day and by league, and the lines themselves, newest first. Operator only.
+      const records = loadMemberBuys(MEMBER_BUYS_PATH);
+      sendJson(res, 200, {
+        ok: true,
+        at: new Date().toISOString(),
+        on: memberBuy.on,
+        maxOrderUsd: memberBuy.maxOrderCents / 100,
+        ...(memberBuy.notes.length ? { notes: memberBuy.notes } : {}),
+        file: { path: MEMBER_BUYS_PATH, ...ledgerStats(MEMBER_BUYS_PATH) },
+        totals: memberBuyTotals(records),
+        records: records.slice().reverse().slice(0, 500),
+      });
+      return;
+    }
     if (url.pathname === "/api/shadow/member/raw") {
       // THE OPERATOR'S RAW READ of one member's venue account, as the wire gives it: the positions list
       // unfiltered, the markets for their ids, which ids the markets endpoint did not return, a few
@@ -6212,6 +6493,8 @@ export function wireLockEngine(fns: {
   memberOrder?: ExecuteOptions;
   /** whether a member may lock while the game is on, in place of MEMBER_APP_IN_PLAY (on unless set to 0) */
   memberInPlay?: boolean;
+  /** the buy ticket on the hosted page, in place of MEMBER_APP_BUY and MEMBER_APP_BUY_MAX_USD */
+  memberBuy?: MemberBuySettings;
   /** whether a hedged lock may be taken while the game is on, in place of EVENT_X_IN_PLAY (on unless set to 0); the fake engine's own window is the test's */
   inPlay?: boolean;
   /** the exposure caps, in place of the env's */
@@ -6242,6 +6525,7 @@ export function wireLockEngine(fns: {
   }
   if (fns.memberOrder) memberOrderOpts = fns.memberOrder;
   if (fns.memberInPlay !== undefined) memberInPlay = fns.memberInPlay;
+  if (fns.memberBuy) memberBuy = fns.memberBuy;
   if (fns.inPlay !== undefined) lockInPlay = fns.inPlay;
   if (fns.exposureCaps) exposureCaps = fns.exposureCaps;
   if (fns.realOnly) REAL_ONLY = fns.realOnly;

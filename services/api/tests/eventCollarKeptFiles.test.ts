@@ -58,6 +58,7 @@ const ON_DISK: Record<string, string> = {
   "event-shadow-lastleg.jsonl": line({ type: "ticket", id: "t1" }),
   "realized-recon.jsonl": line({ type: "day", day: "2026-11-10" }),
   "terms-acceptances.jsonl": line({ type: "terms_accepted", holder: "ann", version: "2026-11-01" }),
+  "member-buys.jsonl": line({ type: "member_buy", holder: "m-0123456789abcdef", ticker: "KXNBAGAME-X", costCents: 2439, boughtContracts: 51 }),
   "scan-refusals.json": JSON.stringify({ days: {} }),
   "member-combo-legs.json": JSON.stringify({ legs: {} }),
   // never exported
@@ -186,7 +187,7 @@ test("the routes: the list is the operator's; each file on it comes back byte fo
   assert.equal(list.files.find((f) => f.name === "lock-ledger-gone.jsonl")?.role, "lock ledger: holder gone", "a removed holder's ledger is still found");
   assert.deepEqual(
     list.files.filter((f) => f.base).map((f) => f.key).sort(),
-    ["combo-legs", "lock", "parlay", "pending", "receipts", "recon", "record", "refusals", "terms"],
+    ["combo-legs", "lock", "member-buys", "parlay", "pending", "receipts", "recon", "record", "refusals", "terms"],
   );
 
   for (const f of list.files) {
