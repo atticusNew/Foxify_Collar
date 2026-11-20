@@ -408,7 +408,7 @@ test("shadow worker buy routes: off by default; on, a member prices a side from 
     assert.deepEqual([offBuy.status, offBuy.body.code], [404, "member_buy_off"]);
     assert.equal(venue.orders.length, 0, "nothing reached the venue");
     const offHtml = await page.text();
-    assert.ok(offHtml.includes("<small>A game winner, any size. It shows here with its Lock in line.</small>"), "How it works, as it was");
+    assert.ok(offHtml.includes("<small>A game winner, any size. It shows here with its Lock in line.</small>") && offHtml.includes('"buy":false'), "How it works, as it was");
     const offPrivacy = await (await fetch(`${base}/app/privacy`)).text();
     assert.ok(offPrivacy.includes("<p>Only the orders you tap: <b>one order</b> to lock part of a position you hold, and, if you choose to leave early, <b>one buy</b> of the same contracts. Nothing else is ever placed.") && !offPrivacy.includes("Games tab") && offPrivacy.includes("<li>A record of each lock: the market, the size, the prices, the times.</li>"), "privacy, as it was");
     let health = await get("/healthz", { "x-admin-token": "op-secret" });
@@ -429,6 +429,10 @@ test("shadow worker buy routes: off by default; on, a member prices a side from 
     const onHtml = await (await fetch(`${base}/app`, { headers: ck })).text();
     assert.ok(onHtml.includes("<small>A game winner, from the Games tab here or on STX itself. It shows on Portfolio with its Lock in line.</small>"), "How it works");
     assert.ok(onHtml.includes("const buyCfg = () => (S.games && S.games.buy && S.games.buy.on ? S.games.buy : null);") && onHtml.includes('api("/api/shadow/member/buy", "POST", { ticker: s.ticker, spendCents: b.spend, shown: { venueContracts: q.venueContracts, limitPriceCents: q.limitPriceCents } })') && onHtml.includes("One limit order in your own ' + esc(VN) + \" account, at the price shown or better.") && onHtml.includes('<a class="buy" href="\' + esc(v.url) + \'" target="_blank" rel="noopener">Buy on \' + esc(VN) + OUT + "</a>"'), "the ticket, and the link to the venue where there is no ticket");
+    // with the ticket on a Games row is the club and the price to buy at (no bid and floor chips, no line above the list); the ticket is
+    // the amount, what it buys, what it pays and the button; the cost to the cent, the order's own words and the lock line are behind Details
+    assert.ok(onHtml.includes('"buy":true') && onHtml.includes(`main.innerHTML = (CFG.buy ? '<h1 class="pg">Games</h1>' : `) && onHtml.includes('const px = B ? "" : v.bestBidCents != null ?'), "the Games rows");
+    assert.ok(onHtml.includes(`'<div class="tk-more"><button type="button" class="ael-tg" data-btg="' + esc(s.ticker) + '" aria-expanded="' + !!b.details + '">Details' + TGC + "</button></div>"`) && onHtml.includes(`'<div class="ael-dl">Cost</div><div class="ael-dv"><b>' + usd(q.costCents) + "</b>" + (q.maxCostCents > q.costCents ? ", never more than " + usd(q.maxCostCents) : "")`) && onHtml.includes(`'<div class="ael-dl">Lock in</div><div class="ael-dv">A Max floor lock at '`), "the ticket's Details");
     assert.ok(!onHtml.includes("stxapp_") && !onHtml.includes("lock-key-") && !onHtml.includes("op-secret"), "no key of any kind on the page");
     const onPrivacy = await (await fetch(`${base}/app/privacy`)).text();
     assert.ok(onPrivacy.includes("<p>Only the orders you tap: <b>one buy</b> of a side you pick on the Games tab, for the amount you name; <b>one order</b> to lock part of a position you hold; and, if you choose to leave early, <b>one buy</b> of the same contracts. Nothing else is ever placed.") && onPrivacy.includes("<li>A record of each lock and of each buy placed from this page: the market, the size, the prices, the times.</li>") && onPrivacy.includes("A buy is not on the public record."), "privacy says what is placed and kept");
