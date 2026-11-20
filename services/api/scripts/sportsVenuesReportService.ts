@@ -37,10 +37,10 @@
  *       DRAFTKINGS_PAGE_KEY         (optional; the page made for DraftKings at /draftkings)
  *       NOVIG_PAGE_KEY              (optional; the page made for Novig at /novig)
  *       ROBINHOOD_PAGE_KEY          (optional; the page made for Robinhood at /robinhood)
- *       NOVIG_FIRST_KEY, DRAFTKINGS_FIRST_KEY, CRYPTOCOM_FIRST_KEY, ROBINHOOD_FIRST_KEY
- *                                   (optional; the first looks at /first/novig,
- *                                   /first/draftkings, /first/cryptocom and
- *                                   /first/robinhood, and their cards)
+ *       NOVIG_FIRST_KEY, DRAFTKINGS_FIRST_KEY, CRYPTOCOM_FIRST_KEY, ROBINHOOD_FIRST_KEY,
+ *       KALSHI_FIRST_KEY            (optional; the first looks at /first/novig,
+ *                                   /first/draftkings, /first/cryptocom, /first/robinhood
+ *                                   and /first/kalshi, and their cards)
  *       NOVIG_PUBLIC_HOST           (default https://api.novig.com)
  *       POLY_US_REST_BASE / KALSHI_REST_BASE (relays)
  */

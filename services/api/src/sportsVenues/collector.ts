@@ -18,7 +18,7 @@ import { HolderRecord } from "./holder";
 import { buildReport, type ReportData } from "./report";
 import { renderReportHtml } from "./reportHtml";
 import { AUDIENCES, audienceOf, audienceState, keyMatches, type AudienceState } from "./audiences";
-import { cryptocomFirst, dkexFirst, firstCardOf, novigFirst, renderFirstCardHtml, renderFirstLookHtml, rotheraFirst } from "./firstLookHtml";
+import { cryptocomFirst, dkexFirst, firstCardOf, kalshiFirst, novigFirst, renderFirstCardHtml, renderFirstLookHtml, rotheraFirst } from "./firstLookHtml";
 import { lockAtPrice, lockChoices, lockNow, lockPast, pastMoments, type LockChoice, type LockQuote, type PastMoment } from "./lockNow";
 import { caseFrom } from "./brief";
 import { renderBriefHtml } from "./briefHtml";
@@ -27,6 +27,7 @@ import { renderDraftKingsHtml } from "./draftkingsHtml";
 import { renderNovigHtml } from "./novigHtml";
 import { loadNovigRecord, type NovigRecord } from "./novigRecord";
 import { renderRobinhoodHtml } from "./robinhoodHtml";
+import { loadKalshiRecord, type KalshiRecord } from "./kalshiRecord";
 import { loadRotheraRecord, type RotheraRecord } from "./rotheraRecord";
 import { renderCombosHtml } from "./combosHtml";
 import { loadComboRecord } from "./combosRecord";
@@ -69,6 +70,8 @@ export interface SportsCollectorOptions {
   novigRecordPath?: string | null;
   /** test seam: where the record of Rothera's games is read from (null for none); the one shipped with the code when not given */
   rotheraRecordPath?: string | null;
+  /** test seam: where the record of Kalshi's games is read from (null for none); the one shipped with the code when not given */
+  kalshiRecordPath?: string | null;
   /** test seam: where the replay of combos is read from (null for none); the one shipped with the code when not given */
   comboRecordPath?: string | null;
   /**
@@ -141,6 +144,8 @@ export class SportsCollector {
   private readonly novig: NovigRecord | null;
   /** Rothera's finished games, replayed from its public files when the code was built (rotheraRecord.ts); null when the file is not there */
   private readonly rothera: RotheraRecord | null;
+  /** Kalshi's finished games, replayed from its public trade data when the code was built (kalshiRecord.ts); null when the file is not there */
+  private readonly kalshi: KalshiRecord | null;
   /** combos bought on Crypto.com's exchange, replayed from the record kept of them (combosRecord.ts); null when the file is not there */
   private readonly combos: ComboReport | null;
   private readonly log: (line: string) => void;
@@ -184,6 +189,7 @@ export class SportsCollector {
     this.dkex = opts.dkexRecordPath === null ? null : loadDkexRecord(opts.dkexRecordPath);
     this.novig = opts.novigRecordPath === null ? null : loadNovigRecord(opts.novigRecordPath);
     this.rothera = opts.rotheraRecordPath === null ? null : loadRotheraRecord(opts.rotheraRecordPath);
+    this.kalshi = opts.kalshiRecordPath === null ? null : loadKalshiRecord(opts.kalshiRecordPath);
     this.combos = opts.comboRecordPath === null ? null : loadComboRecord(opts.comboRecordPath);
     this.tape = new TapeRecord({
       dir: join(opts.dataDir, "tape"),
@@ -426,6 +432,8 @@ export class SportsCollector {
       novigThrough: this.novig?.lastDay ?? null,
       // and of Rothera's
       rotheraThrough: this.rothera?.lastDay ?? null,
+      // the day of the last game in the shipped record of Kalshi's; null with no record
+      kalshiThrough: this.kalshi?.lastDay ?? null,
       // the last reading of the shipped record of combos; null with no record
       combosThrough: this.combos ? new Date(this.combos.toMs).toISOString() : null,
       standing: { ...this.standing.health(), feed: this.books ? this.books.health() : "off", fine: this.fine ? { ...this.fine.health(), gamesInPlay: new Set([...this.inPlay.values()].map((x) => x.event)).size, keepDays: this.fineKeepDays } : "off" },
@@ -580,7 +588,7 @@ export class SportsCollector {
         return true;
       }
       const source =
-        state.id === "novig-first" ? novigFirst(this.novig) : state.id === "draftkings-first" ? dkexFirst(this.dkex) : state.id === "robinhood-first" ? rotheraFirst(this.rothera) : cryptocomFirst(this.tape.report(), this.feeWords);
+        state.id === "novig-first" ? novigFirst(this.novig) : state.id === "draftkings-first" ? dkexFirst(this.dkex) : state.id === "robinhood-first" ? rotheraFirst(this.rothera) : state.id === "kalshi-first" ? kalshiFirst(this.kalshi) : cryptocomFirst(this.tape.report(), this.feeWords);
       const input = { audience: { name: state.name, short: state.short, base: state.base }, key: state.key, ...source };
       send(200, "text/html", sub === "/card" ? renderFirstCardHtml(firstCardOf(input)) : renderFirstLookHtml(input));
       return true;

@@ -1,7 +1,7 @@
 /**
  * A first look: the page and the card sent to a reader who has not been met yet. One for each
- * exchange there is a replay of: Novig, DKeX and Rothera from the records shipped with the
- * code, Crypto.com's exchange from the tape kept on the service.
+ * exchange there is a replay of: Novig, DKeX, Rothera and Kalshi from the records shipped with
+ * the code, Crypto.com's exchange from the tape kept on the service.
  *
  * It gives results and nothing of how they are produced. The full pages (novigHtml.ts,
  * draftkingsHtml.ts, robinhoodHtml.ts, prospectHtml.ts) name the choices a customer is given and the rules a
@@ -20,6 +20,7 @@ import { SMALL_USD, contracts, esc, league, num, pct, usd } from "./replayHtml";
 import { PAGE_STYLE } from "./prospectHtml";
 import { SPORTS_PAGE_STYLE } from "./reportHtml";
 import { DKEX_FEE_WORDS, dkexLeague, type DkexRecord } from "./dkexRecord";
+import { kalshiFeeWords, type KalshiRecord } from "./kalshiRecord";
 import type { NovigRecord } from "./novigRecord";
 import { ROTHERA_READING } from "./rothera";
 import { ROTHERA_FEE_WORDS, type RotheraRecord } from "./rotheraRecord";
@@ -123,7 +124,7 @@ export function rotheraFirst(rec: RotheraRecord | null): FirstSource {
       notes: rec && x
         ? [
             `<b>Source.</b> Rothera's public daily files of trades and markets, ${num(rec.days)} days of them. Each game's start is from ESPN's public schedule.`,
-            `<b>What is covered.</b> Contracts on a team to win a game in ${esc(rec.leagues.length > 1 ? `${rec.leagues.slice(0, -1).join(", ")} and ${rec.leagues[rec.leagues.length - 1]}` : (rec.leagues[0] ?? ""))}: ${pct(x.winnerContracts, x.contracts, 1)} of the contracts in those files. College football games and every other market are not covered.`,
+            `<b>What is covered.</b> Contracts on a team to win a game in ${esc(listOf(rec.leagues))}: ${pct(x.winnerContracts, x.contracts, 1)} of the contracts in those files. College football games and every other market are not covered.`,
             `<b>Which way a trade went.</b> The files give a trade's time, price and size, not which way it went. It is read from the price. Checked on ${num(ROTHERA_READING.games)} games of a public tape that does say: read this way, the tickets counted came out ${ROTHERA_READING.ticketsUnder}% under the true count, and the share of losing tickets that had been ahead ${ROTHERA_READING.aheadUnder} points under.`,
             `<b>Fees.</b> The customer's fee is counted as ${esc(ROTHERA_FEE_WORDS)}, the most it comes to.`,
           ]
@@ -131,6 +132,35 @@ export function rotheraFirst(rec: RotheraRecord | null): FirstSource {
     },
     report: rec?.report ?? null,
     span: rec ? `${dayOf(rec.firstDay)} to ${dayOf(rec.lastDay)}` : "",
+  };
+}
+
+const listOf = (names: readonly string[]): string => (names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : (names[0] ?? ""));
+
+export function kalshiFirst(rec: KalshiRecord | null): FirstSource {
+  const x = rec?.exchange;
+  const t = rec?.report.all;
+  const out = rec ? rec.listed - (t?.games ?? 0) : 0;
+  return {
+    venue: {
+      exchange: "Kalshi",
+      by: "From Kalshi's public trade data",
+      source: "Kalshi's own public trade data",
+      own: true,
+      league: dkexLeague,
+      notes: rec && x
+        ? [
+            `<b>Source.</b> Kalshi's public market data: every trade of each game's two markets, ${num(x.fills)} trades for ${num(x.contracts)} contracts, and each market's result. Each game's start is from ESPN's public schedule.`,
+            `<b>What is covered.</b> Markets on a team to win a game in ${esc(listOf(rec.leagues))}, preseason games among them: the ${num(rec.listed)} games Kalshi's public list had as finished, which reaches back about two months.${out > 0 ? ` ${num(out)} of them are not counted: a tie, a game played on another day than first scheduled, ${rec.short > 0 ? "one the schedule has no match for, or one whose trades do not add up to the contracts Kalshi gives for it" : "or one the schedule has no match for"}.` : ""} College games, combos and every other market are not covered.`,
+            "<b>Which way a trade went.</b> Kalshi's data says which order took the price, so it is not read from the price. An order that took the price for a team to win is a ticket, and its fills of one instant are one ticket.",
+            "<b>Tickets not counted.</b> A team backed by taking No on the other team's market. Those orders cannot be told from customers leaving a position, so the count of tickets is under the true one.",
+            ...(x.blocks > 0 ? [`<b>Block trades.</b> Left out: ${num(x.blocks)} trades for ${num(x.blockContracts)} contracts.`] : []),
+            `<b>Fees.</b> Kalshi's fee is counted as ${esc(kalshiFeeWords(rec.fees))}, as its series give it.`,
+          ]
+        : [],
+    },
+    report: rec?.report ?? null,
+    span: rec && rec.firstDay && rec.lastDay ? `${dayOf(rec.firstDay)} to ${dayOf(rec.lastDay)}` : "",
   };
 }
 
@@ -240,7 +270,9 @@ export function renderFirstCardHtml(card: FirstCard | null): string {
 const SHARED_STYLE = `${SPORTS_PAGE_STYLE}\n${PAGE_STYLE}`.replaceAll(".limits", ".notes");
 
 const FIRST_STYLE = `.tag{display:inline-block;font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:var(--k);background:#e8f0fb;border-radius:4px;padding:2px 8px;margin:0 0 10px}
-.kpis.now .with b{color:var(--ok)}.contact{font-size:16px}`;
+.kpis.now .with b{color:var(--ok)}.contact{font-size:16px}
+/* an amount of nine figures does not fit a tile at the size of the rest */
+.kpis.now b.long{font-size:23px;line-height:32px}@media print{.kpis.now b.long{font-size:15.5px;line-height:22px}}`;
 
 export function renderFirstLookHtml(input: FirstLookInput): string {
   const v = input.venue;
@@ -286,7 +318,7 @@ export function renderFirstLookHtml(input: FirstLookInput): string {
 <div><small>Retail tickets that finished at $0</small><b>${pct(f.zero, r.n)}</b><small>${num(f.zero)} tickets · ${usd(r.lostStake)} paid</small></div>
 <div><small>Of those, ahead at some point</small><b>${pct(r.lostAheadEver, f.zero)}</b><small>${num(r.lostAheadEver)} tickets · worth more than was paid, fees included</small></div>
 <div class="with"><small>Finish at $0 with Lock in</small><b>${pct(f.zeroWith, r.n)}</b><small>${num(f.zeroWith)} tickets · counted with Lock in on every retail ticket</small></div>
-<div class="with"><small>Kept by customers whose team lost</small><b>${usd(f.kept)}</b><small>instead of $0 · ${perDollar}¢ of each $1 that retail tickets lost</small></div>
+<div class="with"><small>Kept by customers whose team lost</small><b${usd(f.kept).length > 11 ? ' class="long"' : ""}>${usd(f.kept)}</b><small>instead of $0 · ${perDollar}¢ of each $1 that retail tickets lost</small></div>
 <div><small>For every 10 in 100 who use it</small><b>${num(Math.round(f.used / 10))} <i>orders</i></b><small>${contracts(f.traded / 10)} contracts on ${ex}</small></div>
 </div>
 

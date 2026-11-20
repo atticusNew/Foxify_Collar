@@ -175,8 +175,9 @@ Not under the sports page's key. Three addresses, each with its own key:
 - `/draftkings` under `DRAFTKINGS_PAGE_KEY`: the page made for DraftKings. Section 11.
 - `/novig` under `NOVIG_PAGE_KEY`: the page made for Novig. Section 13.
 - `/robinhood` under `ROBINHOOD_PAGE_KEY`: the page made for Robinhood. Section 15.
-- `/first/novig`, `/first/draftkings`, `/first/cryptocom`, `/first/robinhood`, each under its
-  own key: the first looks, the short page and the card to send before a meeting. Section 14.
+- `/first/novig`, `/first/draftkings`, `/first/cryptocom`, `/first/robinhood`, `/first/kalshi`,
+  each under its own key: the first looks, the short page and the card to send before a
+  meeting. Section 14. Kalshi has a first look only (section 16).
 
 Mechanics are in `docs/sports-venues-report.md` under "Lock in on the trade tape" and "Pages
 with a key of their own".
@@ -623,7 +624,7 @@ the builder with the key and commits the two files. There is no button yet.
 
 ## 14. First looks: what to send before a meeting
 
-Four short pages and four cards, one for each exchange we have a replay of.
+Five short pages and five cards, one for each exchange we have a replay of.
 
 | Send | Address | Key |
 | --- | --- | --- |
@@ -631,6 +632,7 @@ Four short pages and four cards, one for each exchange we have a replay of.
 | DraftKings | `/first/draftkings` | `DRAFTKINGS_FIRST_KEY` |
 | Crypto.com's exchange, or a platform on it | `/first/cryptocom` | `CRYPTOCOM_FIRST_KEY` |
 | Robinhood | `/first/robinhood` | `ROBINHOOD_FIRST_KEY` |
+| Kalshi | `/first/kalshi` | `KALSHI_FIRST_KEY` |
 
 Add `/card` to any of them for the card: one image with three numbers. Open it, take a
 screenshot, and put it in the message.
@@ -720,3 +722,66 @@ game's start, its clubs' names and its result come from ESPN's public schedule.
 **Keeping it current.** The record is as of 18 November. To bring it up to date an agent runs
 the builder and commits the two files. It needs no key. There is no daily button for it yet;
 one can be added the way DraftKings' was.
+
+## 16. The first look made for Kalshi
+
+`/first/kalshi?k=<KALSHI_FIRST_KEY>`, and `/first/kalshi/card` for the card. A first look only:
+there is no full page for Kalshi, so nothing on the service names stake back or the loss limit
+to them. Mechanics are in `docs/sports-venues-report.md` under "Kalshi, from its public trade
+data".
+
+**What it is built on.** Every trade on a team to win a game in the NFL, the NBA, the NHL and
+MLB that Kalshi's public market data gives for the games it had settled, 11 September to 18
+November 2026: 1,102 finished games, 25,263,698 retail tickets, $768,818,601 paid. No key and
+no account was used. Each game's start, its clubs' names and a check on its result come from ESPN's public
+schedule.
+
+**The numbers to know (through 18 November 2026).**
+
+- 54% of retail tickets finished at $0.
+- 74% of those were ahead at some point in the game.
+- With Lock in on the same tickets, 1% (1.4% before rounding) finish at $0.
+- Customers whose team lost keep $245,629,989 instead of $0: 63¢ of each $1 retail tickets lost.
+- If 10 in 100 use it: 2,279,580 more orders and 157,942,805 more contracts on Kalshi.
+- The cost: the tickets that used it and won collect $270,771,482 less.
+
+**How Kalshi differs from the other four, in one line each.**
+
+- Kalshi's data says which order took the price. On DraftKings' and Robinhood's files we read
+  that from the price and say how far the reading is off. Here there is nothing to read.
+- So a ticket is an order that took the price for a team to win, and a lock is counted at a
+  price a holder was really paid. Nothing is taken off that price.
+- Kalshi fills one order against many resting ones and reports each fill. Fills of the same
+  microsecond on the same side are one order, so they are one ticket.
+- A team can also be backed by taking No on the other team's market. Those are not counted as
+  tickets, because a customer getting out looks the same. The count of tickets is low for it.
+- The fee is Kalshi's own, read from each series: at most 1.75¢ a contract, half that on MLB.
+- The record is two months long because Kalshi's public list of finished markets is. Older
+  games can be read the same way. Two months like these are about three and a half hours of
+  reading.
+
+**What Kalshi already has, so we do not claim it.** A Cash Out button that opens the order to
+leave a position, a tab to leave part of it, and Auto Sell, a resting order placed after a buy
+at a target at or above the price paid (Kalshi's help center article on Auto Sell, dated 16
+June 2026, and its portfolio article; open the app and check before saying it). Write-ups of
+October 2026 say there is no order on a game market that sells on the way down, only on
+Kalshi's perpetuals. None of what Kalshi has is what we are holding. Do not name what we are
+holding in writing to them.
+
+**What to say if asked.**
+
+- "How do you know these are customers?" We do not, and the page says so. It is every trader.
+  Their own records answer it, which is the second step on the page.
+- "Where did you get this?" From the market data Kalshi gives to anyone, and ESPN's schedule.
+  No account and no key.
+- "We already have Cash Out." Yes. The page says what has been shown in public and that Lock in
+  is more than that one button. The rest is for the call.
+- "With Lock in" counts all of Lock in on every retail ticket. Not every customer would use it.
+  The page says so, and section 4 of it counts 10 in 100.
+
+**Keeping it current.** An agent runs the builder and commits the two files. It needs no key.
+Kalshi allows four reads of trades a second, so a week of new games takes a few minutes and
+the first build took about three and a half hours.
+
+**Before it is public.** Kalshi's terms for reusing its market data have not been read. Sending
+Kalshi its own numbers is one thing. Posting them is another, and the terms come first.
