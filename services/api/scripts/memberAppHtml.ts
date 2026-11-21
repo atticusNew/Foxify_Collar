@@ -1943,6 +1943,8 @@ const JS = String.raw`
       // a row with an order out, or one whose order came back after this read began, keeps what the page holds: the read cannot know the order's result
       S.positions = rows.map((p) => { const key = posKey(p); const prev = before.get(key); const st = stateOf(key); if (prev && (st.busy || began <= (st.doneAt || 0))) return prev; const was = prev && prev.lock && prev.lock.status !== "closed"; const is = p.lock && p.lock.status !== "closed"; if (was && !is && !st.closedNow) { st.quote = null; st.quoteAt = 0; } if (is && st.closedNow) st.closedNow = null; return p; });
       S.posAt = Date.now(); S.posErr = null;
+      // the service is still finding out whether the venue runs combos (its first look since a restart): read again shortly, twice at most
+      if (r.json.comboRfqPending && (S.comboAsks || 0) < 2) { S.comboAsks = (S.comboAsks || 0) + 1; setTimeout(() => void loadPositions(false), 2500); }
     } else if (r.ok && r.json && r.json.error === "venue_read_failed") S.posErr = VN + " could not be read: " + (r.json.message || "");
     else if (!r.ok) S.posErr = "The service could not be reached.";
     if (S.connecting) { S.connecting = false; main.innerHTML = connectingHtml(true); S.screen = "connecting-done"; await new Promise((res) => setTimeout(res, 900)); }

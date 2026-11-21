@@ -3962,7 +3962,8 @@ async function handleLockRoutes(req: IncomingMessage, res: ServerResponse, url: 
           return { ...p, ticker, ...(ticker !== p.ticker ? { combo: true } : {}), bidCents, lastCents, venue: MEMBER_VENUE, lock: lockOf(ticker) };
         }),
       ],
-      ...(comboRfqLive() ? { comboRfq: true } : {}),
+      // auto, and the venue has not been asked yet: the answer is seconds away, so the page reads again shortly and does not leave a live combo marked as riding
+      ...(comboRfqLive() ? { comboRfq: true } : memberComboRfq === "auto" && comboRfqPath.checkedAtMs === 0 && memberRows.some(comboTicketLive) ? { comboRfqPending: true } : {}),
     });
     // auto: a member holding a live combo is when the service finds out whether the venue runs them; the answer shows on a later read
     if (memberRows.some(comboTicketLive)) void probeComboRfq(member);

@@ -963,6 +963,7 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
     assert.ok(html.includes('<div class="gctl none" id="gctl"><div class="gmode" id="gmode" role="group" aria-label="One game or a combo"></div><div class="gbar" id="gbar" role="group" aria-label="League"></div></div>') && html.includes(".gctl { position: sticky; top: calc(56px + 45px + env(safe-area-inset-top)); z-index: 3;") && html.includes(".gctl { top: calc(52px + 53px + env(safe-area-inset-top));") && html.includes(".day-h { position: sticky; top: calc(56px + 45px + var(--gctl, 0px) + env(safe-area-inset-top));") && html.includes('gctl.classList.toggle("none", !comboCfg() && !bar.length); document.documentElement.style.setProperty("--gctl", gctl.offsetHeight + "px");'), "the league choice is in reach from anywhere in the list");
     // a combo's panel says what the ticket cost beside what the lock pays, the row says up or down against that cost, and a demo price is called one
     assert.ok(html.includes(`'<div class="ael-lr ael-hero"><span class="ael-l">Win or lose, yours to keep</span><b>' + usd(o.cash) + '</b></div>'`) && html.includes(`(paid != null ? '<div class="ael-lr ael-last"><span class="ael-l">You paid</span><b>' + usd(paid) + "</b></div>" : "")`) && html.includes("sinceC = t && isWhole(p, t) && p.costCents != null ? outcomes(t).cash - p.costCents : 0;") && html.includes(`(CFG.demo ? '<div class="ael-fine">Demo price · may not match a real market</div>' : "")`) && !html.includes('<span class="lp dim">n/a</span>') && !html.includes("the whole ticket · never less than shown"), "what it cost, what the lock pays, and no price where there is none");
+    assert.ok(html.includes("if (r.json.comboRfqPending && (S.comboAsks || 0) < 2) { S.comboAsks = (S.comboAsks || 0) + 1; setTimeout(() => void loadPositions(false), 2500); }"), "a first read that came before the venue's answer is read again, twice at most");
     assert.ok(html.includes("On a single game, Leave early buys it back before it settles. A combo lock stays to settlement.") && !html.includes("any time before it settles") && html.includes('isLive(p) ? " · live price, never more than shown"'), "leaving stands during the game");
     assert.ok(html.includes('let pickedTier = "wide";') && html.includes("tier: pickedTier,") && !html.includes("ael_tier"), "every row opens on Max upside; nothing remembered across visits");
     assert.ok(html.includes("the rest rides</div>") && html.includes('"Bought back " + c.contracts + " at " + cents(c.avgPriceCents) + " · net <b>" + signed(c.netCents) + "</b>", false)'), "the helper lines are one line each; the left row is its line, folded");
@@ -1239,11 +1240,11 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
     wireCombo("auto");
     assert.deepEqual(await comboHealth(), { mode: "auto", live: false, maxLegs: 5, path: "unknown", checkedAt: null });
     pos = await get<Any>("/api/shadow/positions?fresh=1");
-    assert.deepEqual([comboRow(pos.body).ticker, comboRow(pos.body).reason, comboRow(pos.body).combo, pos.body.comboRfq], [null, "parlay", undefined, undefined], "not known yet: shown, not offered");
+    assert.deepEqual([comboRow(pos.body).ticker, comboRow(pos.body).reason, comboRow(pos.body).combo, pos.body.comboRfq, pos.body.comboRfqPending], [null, "parlay", undefined, undefined, true], "not known yet: shown, not offered, and the page is told the answer is on its way");
     let ch = await untilCombo((h) => h.path === "unavailable");
     assert.deepEqual([ch.live, ch.why, typeof ch.checkedAt], [false, "unmatched topic", "string"]);
     pos = await get<Any>("/api/shadow/positions?fresh=1");
-    assert.deepEqual([comboRow(pos.body).ticker, pos.body.comboRfq], [null, undefined], "the venue has no combos here: the ticket rides to settlement, as before");
+    assert.deepEqual([comboRow(pos.body).ticker, pos.body.comboRfq, pos.body.comboRfqPending], [null, undefined, undefined], "the venue has no combos here: the ticket rides to settlement, as before, and the page is not told to read again");
     q = await comboQuote(COMBO, true);
     assert.deepEqual([q.status, q.body.code], [409, "parlay_unsupported"]);
     venue.combo.joinRefusal = null;
@@ -1255,12 +1256,13 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
     // is offered. Nothing was switched on, and nothing was asked of any firm.
     wireCombo("auto");
     pos = await get<Any>("/api/shadow/positions?fresh=1");
-    assert.deepEqual([comboRow(pos.body).ticker, pos.body.comboRfq], [null, undefined], "the read that asks does not wait for the answer");
+    assert.deepEqual([comboRow(pos.body).ticker, pos.body.comboRfq, pos.body.comboRfqPending], [null, undefined, true], "the read that asks does not wait for the answer; it says one is coming");
     ch = await untilCombo((h) => h.path === "available");
     assert.deepEqual([ch.mode, ch.live, ch.why, ch.desk?.sockets], ["auto", true, undefined, 1]);
     assert.equal(venue.combo.received.length, 0, "the join was the answer: no request reached a firm");
     pos = await get<Any>("/api/shadow/positions?fresh=1");
     assert.deepEqual([comboRow(pos.body).ticker, comboRow(pos.body).combo, comboRow(pos.body).reason, comboRow(pos.body).legs.length, comboRow(pos.body).contracts, pos.body.comboRfq, pos.body.comboPart], [COMBO, true, "parlay", 3, 5, true, undefined], "offered, with no switch touched; still a combo on the page");
+    assert.equal(pos.body.comboRfqPending, undefined, "answered: nothing left to wait for");
     // a read that may not ask opens nothing: the row says to tap
     q = await comboQuote(COMBO, false);
     assert.deepEqual([q.status, q.body.ok, q.body.code, q.body.combo, q.body.message, venue.combo.received.length], [200, false, "combo_idle", true, "Tap for STX's price.", 0]);
@@ -1324,7 +1326,7 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
     wireCombo(false);
     pos = await get<Any>("/api/shadow/positions?fresh=1");
     const comboOff = comboRow(pos.body);
-    assert.deepEqual([comboOff.ticker, comboOff.reason, comboOff.combo, pos.body.comboRfq], [null, "parlay", undefined, undefined], "off: the combo is shown, not offered");
+    assert.deepEqual([comboOff.ticker, comboOff.reason, comboOff.combo, pos.body.comboRfq, pos.body.comboRfqPending], [null, "parlay", undefined, undefined, undefined], "off: the combo is shown, not offered");
     q = await comboQuote(COMBO, true);
     assert.deepEqual([q.status, q.body.code, (await comboHealth()).mode], [409, "parlay_unsupported", "off"]);
     // on (MEMBER_APP_COMBO_RFQ=1): offered without asking the venue first; a venue with no combos is said as "not yet" on the row
