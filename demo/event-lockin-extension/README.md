@@ -480,8 +480,13 @@ games listed, past locks):
   member_sale`, `memberSale.combo` (the request's id, the firm's amount, the order's price, the
   legs), `keptContracts: 0`. A whole lock leaves Portfolio and shows on History ("Locked in
   **$4.20** for the whole ticket, win or lose"); there is nothing left to settle or to leave.
-  STX gives a cash out price **only while every leg is still to play**: a ticket with a leg
-  already decided says so before anything is asked (`combo_leg_decided`, "rides to settlement").
+  A ticket is offered for as long as it is live: no leg missed and at least one still to play.
+  **A leg already won does not stop it.** STX confirmed on Nov 21 2026 that the holder of a combo
+  can still ask for a cash out after a leg has been decided, so the service asks; whether a firm
+  answers is the firm's, and a ticket nobody prices reads "Waiting on a price from STX". (Before
+  that answer the service refused such a ticket itself, as `combo_leg_decided`; that refusal is
+  gone.) A leg STX has closed or paused refuses the request (`leg_not_quotable`), which the row
+  says as `combo_unavailable`, "STX is not pricing this ticket right now. Try again in a moment."
   *A part of a ticket* (`MEMBER_APP_COMBO_PART=1`, **off by default and not for members until STX
   answers**): because the request has no size, the service rests an order of the member's own for
   the part that should ride (one tick under the ceiling, where nobody trades), asks for the cash
@@ -514,7 +519,7 @@ games listed, past locks):
   `/healthz` says where it stands under `lock.member.comboRfq` (mode, live, part, path,
   checkedAt, why, and the desk's counts: sockets, open requests, placed; never a token).
   **Refusals in words:** `combo_quotes_unavailable` (STX is not running combos here),
-  `combo_leg_decided`, `combo_missed`, `combo_settling`, `combo_not_booked` (STX shows nothing of
+  `combo_missed`, `combo_settling`, `combo_not_booked` (STX shows nothing of
   the ticket free yet), `combo_unavailable`, `combo_busy`, `combo_maker_refused` (the firm backed
   out), `quote_lapsed`, `price_moved`, `insufficient_balance`, `combo_legs`, `combo_leg_closed`,
   `not_filled`, and `combo_unknown`: the one case where STX did not say whether an order went in

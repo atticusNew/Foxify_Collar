@@ -914,8 +914,10 @@ services:
       #                                         a member (no firm is asked anything): accepted turns
       #                                         combos on for everyone; "unmatched topic" (the venue
       #                                         has no combos on this exchange) leaves them off and
-      #                                         is asked again half an hour later. The venue prices
-      #                                         a held combo only while every leg is still to play.
+      #                                         is asked again half an hour later. A held combo is
+      #                                         offered while it is live (no leg missed, one still to
+      #                                         play), a leg already won included: the venue takes a
+      #                                         cash out request after a leg is decided.
       #                                         Tested against a stand-in of the published protocol
       #                                         only: run one lock and one build on the venue's
       #                                         paper exchange before pointing members at it.

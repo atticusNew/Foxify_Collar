@@ -120,7 +120,7 @@ ${CSS}
       <h3>Leaving</h3>
       <p>On a single game, Leave early buys it back before it settles. A combo lock stays to settlement.</p>
       <h3>Combos</h3>
-      <p>A combo is locked whole: ${VN}'s firms name a cash out price for the ticket, you see it, and the lock takes it, never for less than shown. ${VN} gives a price only while every leg is still to play; once a leg is decided the ticket rides to settlement.${o.buy ? ` Where ${VN} runs combos you can build one on the Games tab: switch to Combo, pick 2 to 5 games and name a stake. ${VN}'s firms price it, and it pays only if every pick wins.` : ""}</p>
+      <p>A combo is locked whole: ${VN}'s firms name a cash out price for the ticket, you see it, and the lock takes it, never for less than shown. You can ask for as long as the ticket is live, a leg that has already won included; a ticket with a missed leg is over.${o.buy ? ` Where ${VN} runs combos you can build one on the Games tab: switch to Combo, pick 2 to 5 games and name a stake. ${VN}'s firms price it, and it pays only if every pick wins.` : ""}</p>
       <h3>Connecting</h3>
       <p>You sign in on ${VN}'s own page and allow five permissions once: read your profile, balance, portfolio and orders, and place orders. You can revoke them on ${VN} at any time. This page never holds your money, your login or your keys.</p>
       <h3>Your orders</h3>
@@ -833,10 +833,9 @@ const JS = String.raw`
       case "lock_in_flight": return ["One moment", "This position is being locked right now."];
       case "venue_unreachable": return ["Unavailable", VN + " could not be reached."];
       case "combo_quotes_unavailable": return ["Not yet", VN + " isn't running combos here yet."];
-      case "combo_leg_decided": return ["Rides", "A leg is decided; " + VN + " gives no cash out price after that."];
       case "combo_idle": return ["Lock in", "Tap for " + VN + "'s price."];
       case "combo_waiting": return ["Waiting", words(p, "No firm on " + VN + " has priced this ticket yet.")];
-      case "combo_unavailable": return ["Unavailable", VN + " is not pricing this ticket right now."];
+      case "combo_unavailable": return ["Unavailable", words(p, VN + " is not pricing this ticket right now.")];
       case "price_moved": return ["Price moved", p && p.cashCents ? VN + "'s price for that part is " + usd(p.cashCents) + ". Tap again to lock at that." : VN + "'s price moved; nothing was locked. Tap again to lock at the new one."];
       case "combo_not_booked": case "combo_busy": case "combo_maker_refused": case "combo_part_unavailable": case "combo_unknown": case "insufficient_balance": return ["Not locked", words(p, VN + " did not take the order; nothing was locked.")];
       case "combo_missed": return ["Missed", "A leg missed; the ticket has settled its way."];

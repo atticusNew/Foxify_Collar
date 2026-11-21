@@ -24,8 +24,8 @@ export interface ComboStandInHooks {
   holding(marketId: string): number | null;
   /** whether a market can be a leg right now */
   legOpen(marketId: string): boolean;
-  /** whether any leg of the combo is already decided */
-  legDecided(marketId: string): boolean;
+  /** whether the combo has a leg the venue will not price right now (closed or paused). A leg already decided is not one: the venue takes a cash out request after that. */
+  legShut(marketId: string): boolean;
   balanceCents(): number;
   /** a bind: place the member's order on the combo (a new combo's market is made here) and fill it; a string is the venue's refusal of the member's order */
   bind(o: { side: "buy" | "sell"; marketId: string | null; legs: StandInLeg[]; price: string; quantity: number }): { orderId: string; marketId: string } | string;
@@ -199,7 +199,7 @@ export function attachComboStandIn(server: Server, hooks: ComboStandInHooks): Co
           const marketId = String(payload.market_id ?? "");
           const held = hooks.holding(marketId);
           if (held === null) return reply("error", { reason: "unknown_combination" });
-          if (hooks.legDecided(marketId)) return reply("error", { reason: "leg_not_quotable" });
+          if (hooks.legShut(marketId)) return reply("error", { reason: "leg_not_quotable" });
           if (held < 1) return reply("error", { reason: "nothing_to_sell" });
           const n: Negotiation = { id: randomUUID(), side: "sell", marketId, legs: [], stake: null, quantity: Math.floor(held), expiresAtMs: Date.now() + 300_000, best: null, socket: ws, topic, over: false };
           negs.set(n.id, n);

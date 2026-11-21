@@ -1112,9 +1112,10 @@ let memberInPlay = !/^(0|false|no|off)$/i.test(process.env.MEMBER_APP_IN_PLAY ??
  * Combos: a member's combination (parlay) ticket has no book. Its price comes from the venue's
  * combo negotiation, on the venue's socket, as the member (memberCombo.ts): the venue's firms
  * answer a cash out request with an amount for the ticket, the lock accepts it, and the venue
- * places the member's order. So a held combo is locked for cash while every leg is still to play
- * (the venue gives no cash out price once a leg is decided). No leave early on a combo: there is
- * nothing to buy it back from. The same negotiation builds a new combo on the Games tab (the
+ * places the member's order. So a held combo is locked for cash for as long as the ticket is live:
+ * no leg missed and at least one still to play. A leg already won does not stop it (the venue has
+ * said a holder may still ask after a leg is decided; whether a firm answers is the firm's). No
+ * leave early on a combo: there is nothing to buy it back from. The same negotiation builds a new combo on the Games tab (the
  * member picks the legs and a stake, the firms answer what it pays), with the buy ticket on.
  *
  * This is the default wherever the venue runs combos (MEMBER_APP_COMBO_RFQ unset, or =auto): the
@@ -1561,8 +1562,9 @@ function comboRefusal(err: unknown, side: "lock" | "buy"): { status: number; bod
       return { status: 409, body: { ok: false, error: "member_not_connected", code: "member_not_connected", message: `Your ${VN} connection lapsed; connect it again.` } };
     case "leg_not_quotable":
     case "unknown_leg":
+      // on a held ticket this is a leg the venue has closed or paused for the moment, not a leg that has been decided: the venue takes a cash out request after that
       return side === "lock"
-        ? say("combo_leg_decided", `One leg is already decided or closed. ${VN} gives no cash out price after that; this ticket rides to settlement.`)
+        ? say("combo_unavailable", `${VN} is not pricing this ticket right now. Try again in a moment.`)
         : say("combo_leg_closed", `${VN} is not taking one of those picks in a combo right now. Take it out and ask again.`);
     case "nothing_to_sell":
       return say("combo_not_booked", `${VN} shows nothing of this ticket free to lock yet. It may still be booking it; try again in a moment.`);
@@ -1689,8 +1691,6 @@ async function memberComboPriced(member: string, ticker: string, contracts: numb
   const legs = pos.legs ?? [];
   if (legs.some((l) => l.state === "lost")) return { ok: false, status: 200, body: { ok: false, code: "combo_missed", message: "A leg missed; this ticket has settled its way." } };
   if (legs.length > 0 && legs.every((l) => l.state === "won" || l.state === "void")) return { ok: false, status: 200, body: { ok: false, code: "combo_settling", message: `Every leg hit; ${VN} is settling this ticket.` } };
-  // the venue's own rule: once a leg has resolved, the ticket cannot be cashed out
-  if (legs.some((l) => l.state === "won" || l.state === "void")) return { ok: false, status: 200, body: { ok: false, code: "combo_leg_decided", combo: true, message: `One leg is already decided. ${VN} gives no cash out price after that; this ticket rides to settlement.` } };
   const client = memberSessions!.client(member);
   let market: RawOutcomeMarket | undefined;
   try {

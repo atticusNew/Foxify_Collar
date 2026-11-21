@@ -51,7 +51,7 @@ test("combo arithmetic: a buy prices up to the tick and sizes down to a whole co
 interface Rig {
   desk: ComboDesk;
   stand: ReturnType<typeof attachComboStandIn>;
-  hooks: ComboStandInHooks & { holdings: Record<string, number>; decided: Set<string>; closedLegs: Set<string>; balance: number; binds: Array<Record<string, unknown>>; refuseBind: string | null };
+  hooks: ComboStandInHooks & { holdings: Record<string, number>; shut: Set<string>; closedLegs: Set<string>; balance: number; binds: Array<Record<string, unknown>>; refuseBind: string | null };
   sessions: { token: string; valid: Set<string>; forced: number; userId: string | null; connected: boolean; profileReads: number; leftMs: number | null; refuseRotation: boolean };
   close(): void;
 }
@@ -62,7 +62,7 @@ async function rig(opts: ConstructorParameters<typeof ComboDesk>[1] = {}): Promi
   const hooks: Rig["hooks"] = {
     userId: "u1",
     holdings: { "m-combo": 14 },
-    decided: new Set(),
+    shut: new Set(),
     closedLegs: new Set(),
     balance: 100_000,
     binds: [],
@@ -70,7 +70,7 @@ async function rig(opts: ConstructorParameters<typeof ComboDesk>[1] = {}): Promi
     tokenOk: (t) => s.valid.has(t),
     holding: (id) => hooks.holdings[id] ?? null,
     legOpen: (id) => !hooks.closedLegs.has(id),
-    legDecided: (id) => hooks.decided.has(id),
+    legShut: (id) => hooks.shut.has(id),
     balanceCents: () => hooks.balance,
     bind: (o) => {
       if (hooks.refuseBind) return hooks.refuseBind;
@@ -252,10 +252,10 @@ test("combo desk: each way an accept ends: the price moved (still open, the new 
     assert.equal((await refusal(R.desk.accept("m1", r.rfqId, "4.2000"))).code, "market_not_trading");
     assert.equal(R.desk.open(r), true);
     assert.equal((await R.desk.accept("m1", r.rfqId, "4.2000")).orderId, "ord-1");
-    // a leg decided since: the venue refuses the request itself
-    R.hooks.decided.add("m-combo");
+    // a leg the venue has closed or paused since: it refuses the request itself
+    R.hooks.shut.add("m-combo");
     assert.equal((await refusal(R.desk.cashOut("m1", "m-combo"))).code, "leg_not_quotable");
-    R.hooks.decided.clear();
+    R.hooks.shut.clear();
     assert.equal((await refusal(R.desk.cashOut("m1", "m-none"))).code, "unknown_combination");
     R.hooks.holdings["m-combo"] = 0;
     assert.equal((await refusal(R.desk.cashOut("m1", "m-combo"))).code, "nothing_to_sell");

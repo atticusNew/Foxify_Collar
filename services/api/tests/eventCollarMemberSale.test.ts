@@ -88,6 +88,8 @@ interface FakeVenue {
   combo: ComboStandIn;
   /** how much of the order a combo bind places gets filled */
   comboFill: "full" | "none";
+  /** combos the venue will not price right now (a leg it has closed): a cash out request on one is refused */
+  comboShut: Set<string>;
   /** every order the venue has, by id: the ones the member's REST calls placed and the ones a combo bind placed for them */
   book: Map<string, RawMemberOrder & { fills: Array<{ price: string; filled: string }> }>;
 }
@@ -141,6 +143,7 @@ async function fakeVenue(): Promise<FakeVenue> {
     catalogueReads: 0,
     combo: null as unknown as ComboStandIn,
     comboFill: "full",
+    comboShut: new Set(),
     book: orders,
   };
   const json = (res: ServerResponse, status: number, body: unknown) => {
@@ -274,7 +277,8 @@ async function fakeVenue(): Promise<FakeVenue> {
       return Number(pos.position) - resting;
     },
     legOpen: (id) => V.markets[id]?.status === "open" && V.markets[id]?.trading !== false,
-    legDecided: (id) => ((V.markets[id] as { legs?: Array<{ result?: string }> } | undefined)?.legs ?? []).some((l) => Boolean(l.result)),
+    // a leg already decided does not stop a cash out request (the venue's answer of Nov 21 2026); a leg it has paused does
+    legShut: (id) => V.comboShut.has(id),
     balanceCents: () => Math.round(Number(V.balance) * 100),
     bind: (o) => {
       const id = `ord-${++seq}`;
@@ -1290,13 +1294,28 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
     // $0.9495 for 9 is 0.1055 a contract: shown a cent down, never up; the cash is the price on the size with the fraction dropped
     assert.deepEqual([q.body.ok, q.body.rfq.priceCents, q.body.rfq.quantity, q.body.markCents, q.body.quote.tiers.tight.cashNowCents, q.body.live], [true, 10, 9, 11, 94, true], JSON.stringify(q.body));
     venue.combo.answers = true;
-    // a ticket with a leg already decided: the venue gives no cash out price after that, said before anything is asked
+    // A TICKET WITH A LEG ALREADY WON is still live: the venue takes a cash out request after a leg is decided (its answer of
+    // Nov 21 2026), so the row is offered, the firms are asked, and the lock takes their price like any other ticket's
     venue.markets["m-combo-one-in"] = { ...market("m-combo-one-in", "", "", START, [], []), rules: "combo", event_title: "", symbol: "MIA / DET combo", participants: [], legs: [{ market_id: "m-mia", result: "won" }, { market_id: "m-det" }] } as RawOutcomeMarket;
     venue.positions.push({ market_id: "m-combo-one-in", position: "6.00", average_open_premium: "0.30" });
+    const ONE_IN = comboTickerOf("m-combo-one-in");
+    pos = await get<Any>("/api/shadow/positions?fresh=1");
+    const oneIn = pos.body.positions.find((p: Any) => p.event === "MIA / DET combo");
+    assert.deepEqual([oneIn.ticker, oneIn.combo, oneIn.legs.map((l: Any) => l.state)], [ONE_IN, true, ["won", "pending"]], "one leg in, one to play: offered");
     const asked = venue.combo.received.length;
-    q = await get<Any>(`/api/shadow/quote?ticker=${comboTickerOf("m-combo-one-in")}&contracts=6&venue=stx&ask=1&fresh=1`);
-    assert.deepEqual([q.status, q.body.ok, q.body.code, q.body.message, venue.combo.received.length], [200, false, "combo_leg_decided", "One leg is already decided. STX gives no cash out price after that; this ticket rides to settlement.", asked]);
+    q = await get<Any>(`/api/shadow/quote?ticker=${ONE_IN}&contracts=6&venue=stx&ask=1&fresh=1`);
+    assert.deepEqual([q.status, q.body.ok, q.body.combo, q.body.rfq.amount, q.body.rfq.quantity, q.body.quote.tiers.tight.cashNowCents, q.body.live], [200, true, true, "1.8000", 6, 180, false], JSON.stringify(q.body));
+    assert.deepEqual(venue.combo.received.slice(asked), [["cash_out", { market_id: "m-combo-one-in" }]], "the firms were asked");
+    const oneInLock = await post<Any>("/api/shadow/lock", { ticker: ONE_IN, contracts: 6, tier: "tight", venue: "stx", shown: { rfqId: q.body.rfq.id, amount: "1.8000", cashCents: 180 } });
+    assert.deepEqual([oneInLock.status, oneInLock.body.ok, oneInLock.body.whole, oneInLock.body.memberSale.soldContracts, oneInLock.body.memberSale.keptContracts, oneInLock.body.memberSale.cashNowCents, oneInLock.body.memberSale.combo.legs], [200, true, true, 6, 0, 180, 2], JSON.stringify(oneInLock.body));
     venue.positions = venue.positions.filter((p) => p.market_id !== "m-combo-one-in");
+    // a leg the venue has closed is another matter: it refuses the request, and the row says it is not pricing the ticket now
+    venue.markets["m-combo-shut"] = { ...market("m-combo-shut", "", "", START, [], []), rules: "combo", event_title: "", symbol: "MIA / SAC combo", participants: [], legs: [{ market_id: "m-mia" }, { market_id: "m-det" }] } as RawOutcomeMarket;
+    venue.positions.push({ market_id: "m-combo-shut", position: "3.00", average_open_premium: "0.30" });
+    venue.comboShut.add("m-combo-shut");
+    q = await get<Any>(`/api/shadow/quote?ticker=${comboTickerOf("m-combo-shut")}&contracts=3&venue=stx&ask=1&fresh=1`);
+    assert.deepEqual([q.status, q.body.ok, q.body.code, q.body.message], [200, false, "combo_unavailable", "STX is not pricing this ticket right now. Try again in a moment."], JSON.stringify(q.body));
+    venue.positions = venue.positions.filter((p) => p.market_id !== "m-combo-shut");
 
     // Off (MEMBER_APP_COMBO_RFQ=0): a combo row reads as it always has, no ticker, riding to settlement; its synthetic ticker is refused; the venue is never asked.
     wireCombo(false);
@@ -1383,7 +1402,7 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
     // the venue refuses the request itself: a leg has closed since the page read it
     venue.combo.refuseNext = "leg_not_quotable";
     failed = await post<Any>("/api/shadow/lock", { ticker: COMBO2, contracts: 9, venue: "stx" });
-    assert.deepEqual([failed.body.ok, failed.body.code], [false, "combo_leg_decided"], JSON.stringify(failed.body));
+    assert.deepEqual([failed.body.ok, failed.body.code, failed.body.message], [false, "combo_unavailable", "STX is not pricing this ticket right now. Try again in a moment."], JSON.stringify(failed.body));
     // a ticket with a leg already missed, or every leg in, is not offered
     venue.markets["m-combo-missed"] = { ...market("m-combo-missed", "", "", START, [], []), rules: "combo", event_title: "", symbol: "UTA / POR combo", participants: [], legs: [{ market_id: "m-mil-over", result: "lost" }, { market_id: "m-det" }] } as RawOutcomeMarket;
     venue.positions.push({ market_id: "m-combo-missed", position: "4.00", average_open_premium: "0.25" });
