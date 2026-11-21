@@ -10,14 +10,26 @@
  * Run:  npx tsx services/api/scripts/sportsCombosRecord.ts --dir /path/to/record
  *
  * Flags (each also as --flag=value):
- *   --dir <path>        where the record is kept (default /tmp/combos-record)
- *   --tick <seconds>    between readings of the picks' bids and offers (default 60)
- *   --rest <seconds>    between sweeps of the list, the tapes and the settlement feed (default 20)
- *   --hours <n>         stop after this long (default: never)
+ *   --dir <path>          where the record is kept (default /tmp/combos-record)
+ *   --tick <seconds>      between readings of the picks' bids and offers (default 60)
+ *   --rest <seconds>      between sweeps of the list, the tapes and the settlement feed (default 20)
+ *   --hours <n>           stop after this long (default: never)
+ *   --daily               a file a day, a day that is over compressed, a start that reads back the
+ *                         last two days only: the way to keep it for weeks on a small machine
+ *   --budget-mb <n>       with --daily: keep the directory under this by removing the oldest
+ *                         days, never the day it is or the day before (default: nothing removed)
+ *   --max-rss-mb <n>      stop (exit 3) when the process holds more memory than this, so
+ *                         whatever started it can start it again from the files (default: never)
+ *   --concurrency <n>     requests in flight at once (default 12)
+ *
+ * With --daily it also writes keeper.json in the directory after every reading and every
+ * sweep: when it started, the last reading and the last sweep, what it holds and the memory it
+ * uses.
  */
 
-import { ComboRecorder } from "../src/sportsVenues/combosRecord";
+import { ComboKeeper } from "../src/sportsVenues/combosKeeper";
 
+const SWITCHES = new Set(["daily"]);
 function flags(argv: string[]): Map<string, string> {
   const out = new Map<string, string>();
   for (let i = 0; i < argv.length; i += 1) {
@@ -25,49 +37,29 @@ function flags(argv: string[]): Map<string, string> {
     if (!a.startsWith("--")) throw new Error(`not a flag: ${a}`);
     const eq = a.indexOf("=");
     const name = eq < 0 ? a.slice(2) : a.slice(2, eq);
-    if (!["dir", "tick", "rest", "hours"].includes(name)) throw new Error(`unknown flag --${name}`);
-    out.set(name, eq >= 0 ? a.slice(eq + 1) : (argv[(i += 1)] ?? ""));
+    if (!["dir", "tick", "rest", "hours", "daily", "budget-mb", "max-rss-mb", "concurrency"].includes(name)) throw new Error(`unknown flag --${name}`);
+    if (SWITCHES.has(name)) out.set(name, "1");
+    else out.set(name, eq >= 0 ? a.slice(eq + 1) : (argv[(i += 1)] ?? ""));
   }
   return out;
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
 async function main(): Promise<void> {
   const f = flags(process.argv.slice(2));
-  const dir = f.get("dir") || "/tmp/combos-record";
-  const tickMs = Math.max(5, Number(f.get("tick") ?? 60)) * 1000;
-  const restMs = Math.max(0, Number(f.get("rest") ?? 20)) * 1000;
-  const until = f.has("hours") ? Date.now() + Number(f.get("hours")) * 3_600_000 : Infinity;
-  const log = (line: string) => console.log(line);
-  const rec = new ComboRecorder({ dir, log });
-  await rec.load();
-  log(`keeping the record in ${dir}`);
-
-  const sweeps = (async () => {
-    while (Date.now() < until) {
-      try {
-        await rec.sweep();
-      } catch (err) {
-        log(`sweep failed: ${(err as Error).message}`);
-        await sleep(5_000);
-      }
-      await sleep(restMs);
-    }
-  })();
-  const ticks = (async () => {
-    while (Date.now() < until) {
-      const started = Date.now();
-      try {
-        const t = await rec.tick();
-        log(`tick ${new Date(started).toISOString()} picks ${t.picks} changed ${t.changed} failed ${t.failed} in ${Math.round((Date.now() - started) / 100) / 10}s`);
-      } catch (err) {
-        log(`tick failed: ${(err as Error).message}`);
-      }
-      await sleep(Math.max(1_000, tickMs - (Date.now() - started)));
-    }
-  })();
-  await Promise.all([sweeps, ticks]);
+  const keeper = new ComboKeeper(
+    {
+      dir: f.get("dir") || "/tmp/combos-record",
+      tickSec: Math.max(5, Number(f.get("tick") ?? 60)),
+      restSec: Math.max(0, Number(f.get("rest") ?? 20)),
+      concurrency: Math.max(1, Number(f.get("concurrency") ?? 12)),
+      daily: f.has("daily"),
+      budgetMb: Math.max(0, Number(f.get("budget-mb") ?? 0)),
+      maxRssMb: Math.max(0, Number(f.get("max-rss-mb") ?? 0)),
+      hours: Math.max(0, Number(f.get("hours") ?? 0)),
+    },
+    { log: (line) => console.log(line) },
+  );
+  await keeper.run();
 }
 
 main().catch((err) => {
