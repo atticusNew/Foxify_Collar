@@ -909,26 +909,27 @@ services:
       #                                         opened as the member, memberCombo.ts): a member locks
       #                                         a combo they hold for the WHOLE ticket at the firms'
       #                                         cash out answer, and, with MEMBER_APP_BUY on, builds
-      #                                         a combo of 2 to 5 picks on the Games tab. Auto finds
+      #                                         a combo of 2 to 5 picks on the Games tab (the 5 is
+      #                                         MEMBER_APP_COMBO_MAX_LEGS, below). Auto finds
       #                                         out for itself by joining the venue's combo topic as
       #                                         a member (no firm is asked anything): accepted turns
       #                                         combos on for everyone; "unmatched topic" (the venue
       #                                         has no combos on this exchange) leaves them off and
-      #                                         is asked again half an hour later. The venue prices
-      #                                         a held combo only while every leg is still to play.
+      #                                         is asked again half an hour later. A held combo is
+      #                                         offered while it is live (no leg missed, one still to
+      #                                         play), a leg already won included: the venue takes a
+      #                                         cash out request after a leg is decided.
       #                                         Tested against a stand-in of the published protocol
       #                                         only: run one lock and one build on the venue's
       #                                         paper exchange before pointing members at it.
       #                                         Status: the operator's /healthz, lock.member.comboRfq
-      #                                         (mode, live, part, path, checkedAt, why, desk).
+      #                                         (mode, live, path, checkedAt, why, desk).
       #                                         =1 forces it on without asking; =0 forces it off.
       #                                         (=preview is retired and reads as auto.)
-      #   MEMBER_APP_COMBO_PART=0                optional; OFF by default, leave it off. On, a combo
-      #                                         lock offers part of the ticket by resting an order of
-      #                                         the member's own for the part that rides while the
-      #                                         venue prices the rest. Not for members until the
-      #                                         venue says that use of an account is fine, or adds a
-      #                                         size to its cash out request.
+      #   MEMBER_APP_COMBO_MAX_LEGS=5            optional; the most picks a combo built on the Games tab
+      #                                         may have, a whole number from 2 to 20 (5 unless set).
+      #                                         The venue takes 5 today and has said 20 is coming:
+      #                                         raise this when the venue says its limit has moved.
       #   MEMBER_APP_COMPARE_WAIT_MS=4000        optional; the bound on the background comparison priced
       #                                         on the hedge routes beside the member's sale (0 turns it
       #                                         off); priced, nothing sent, written as memberSale.compared

@@ -247,7 +247,7 @@ import { saleSharePercent } from "../src/eventCollar/shareScale";
 import { appendTermsAcceptance, loadTermsAcceptances, parseAcceptRequest, TERMS_NOT_ACCEPTED, termsInForceFromEnv, termsOnRecordFor, termsRefusalMessage, termsStanding, type TermsInForce } from "../src/eventCollar/crossVenue/termsAcceptance";
 import { ComboLegMemory, MemberApiError, MemberSessions, clientOrderIdFor, comboTickerOf, isComboTicker, leagueOfCompetition, marketResultWord, matchMemberMarket, maxPriceMicroOf, memberAppConfigFromEnv, memberDemoFromEnv, memberHolderPositions, memberKeyOf, winnerClubOf, type MemberBalance, type MemberClient, type MemberHolderPosition, type RawMemberOrder } from "../src/eventCollar/crossVenue/memberApp";
 import { askLevels, bidLevels, buyBackRecordOf, centsPerDollarOf, executeLimitOrder, followOrder, memberTailTerms, ownContracts, priceString, quoteBuyBack, quoteSaleTiers, saleEvCostBps, saleRecordOf, venueContractsOf, type ExecuteOptions, type OrderOutcome, type SaleTierQuote } from "../src/eventCollar/crossVenue/memberSale";
-import { COMBO_MAX_LEGS, COMBO_MIN_LEGS, COMBO_REQUEST_LIFE_MS, ComboDesk, ComboError, comboBuyTerms, comboCashOutTerms, comboPriceString, comboTickMicroOf, isMoneyString, isRfqId, type ComboBest, type ComboLegAsk, type ComboPlaced, type ComboRequest } from "../src/eventCollar/crossVenue/memberCombo";
+import { COMBO_LEGS_CEILING, COMBO_MIN_LEGS, COMBO_REQUEST_LIFE_MS, ComboDesk, ComboError, comboBuyTerms, comboMaxLegsOf, comboCashOutTerms, comboPriceString, comboTickMicroOf, isMoneyString, isRfqId, type ComboBest, type ComboLegAsk, type ComboPlaced, type ComboRequest } from "../src/eventCollar/crossVenue/memberCombo";
 import { MICRO_PER_CENT, MICRO_PER_DOLLAR, MILLI_PER_CONTRACT, decimalUnits, divInt, mulDiv } from "../src/eventCollar/crossVenue/exactDecimal";
 import { appendMemberBuy, buyRecordOf, buyStillGood, loadMemberBuys, memberBuyFromEnv, memberBuyTotals, memberBuyView, memberBuysOf, parseBuyShown, parseSpendCents, quoteBuy, usdWords, type BuyQuote, type MemberBuySettings, type MemberComboPick } from "../src/eventCollar/crossVenue/memberBuy";
 import type { MemberComboSale, MemberSaleComparison, MemberSaleRecord } from "../src/eventCollar/crossVenue/shadowLedger";
@@ -1112,9 +1112,10 @@ let memberInPlay = !/^(0|false|no|off)$/i.test(process.env.MEMBER_APP_IN_PLAY ??
  * Combos: a member's combination (parlay) ticket has no book. Its price comes from the venue's
  * combo negotiation, on the venue's socket, as the member (memberCombo.ts): the venue's firms
  * answer a cash out request with an amount for the ticket, the lock accepts it, and the venue
- * places the member's order. So a held combo is locked for cash while every leg is still to play
- * (the venue gives no cash out price once a leg is decided). No leave early on a combo: there is
- * nothing to buy it back from. The same negotiation builds a new combo on the Games tab (the
+ * places the member's order. So a held combo is locked for cash for as long as the ticket is live:
+ * no leg missed and at least one still to play. A leg already won does not stop it (the venue has
+ * said a holder may still ask after a leg is decided; whether a firm answers is the firm's). No
+ * leave early on a combo: there is nothing to buy it back from. The same negotiation builds a new combo on the Games tab (the
  * member picks the legs and a stake, the firms answer what it pays), with the buy ticket on.
  *
  * This is the default wherever the venue runs combos (MEMBER_APP_COMBO_RFQ unset, or =auto): the
@@ -1125,19 +1126,25 @@ let memberInPlay = !/^(0|false|no|off)$/i.test(process.env.MEMBER_APP_IN_PLAY ??
  * again half an hour later; anything else (an outage, a refused token) leaves them off and asks
  * again in five minutes. =1 forces it on without asking; =0 forces it off.
  *
- * THE WHOLE TICKET, unless MEMBER_APP_COMBO_PART=1. The venue's cash out request has no size: it
- * is for everything the member holds, less what their own resting orders already offer. So the
- * lock on a combo is the whole ticket for cash, the one thing the venue documents. PART of a
- * ticket (the three shapes a single has) is built behind MEMBER_APP_COMBO_PART and off: it rests
- * an order of the member's for the part that rides, far above any price, so the venue sizes the
- * request at the part to lock; the resting order is cancelled as soon as the lock is done, either
- * way. The venue has been asked whether it stands behind that use; until it says so the switch
- * stays off.
+ * THE WHOLE TICKET. The venue's cash out request has no size: it is for everything the member
+ * holds, less what their own resting orders already offer. So the lock on a combo is the whole
+ * ticket for cash. The venue has confirmed both halves (Nov 21 2026): cash out is for the full
+ * amount only, and no order may rest on a combo market, where every trade comes through the
+ * negotiation. A lock on part of a ticket was once built behind a switch by resting an order of
+ * the member's for the part to keep; the venue does not allow that, and it has been taken out.
  */
 type ComboRfqMode = "off" | "on" | "auto";
 export const comboRfqModeOf = (v: string | undefined): ComboRfqMode => (/^(1|true|yes|on)$/i.test((v ?? "").trim()) ? "on" : /^(0|false|no|off)$/i.test((v ?? "").trim()) ? "off" : "auto");
 let memberComboRfq: ComboRfqMode = comboRfqModeOf(process.env.MEMBER_APP_COMBO_RFQ);
-let memberComboPart = /^(1|true|yes|on)$/i.test((process.env.MEMBER_APP_COMBO_PART ?? "").trim());
+/**
+ * The most picks a combo built on the Games tab may have (MEMBER_APP_COMBO_MAX_LEGS, a whole number
+ * from 2 to 20; 5 unless set). The venue takes 5 today and has said that is going to 20: the
+ * setting is raised when the venue says its own limit has moved. Set above the venue's limit, the
+ * venue refuses the request and the member is told it is not taking that many yet.
+ */
+let memberComboMaxLegs = comboMaxLegsOf(process.env.MEMBER_APP_COMBO_MAX_LEGS);
+/** "2 to 5", or the one number when the setting is the minimum */
+const comboLegsWords = (): string => (memberComboMaxLegs > COMBO_MIN_LEGS ? `${COMBO_MIN_LEGS} to ${memberComboMaxLegs}` : String(COMBO_MIN_LEGS));
 /** auto: what the venue's combo topic has answered so far, and when it was last asked */
 let comboRfqPath: { state: "unknown" | "available" | "unavailable"; checkedAtMs: number; why: string | null } = { state: "unknown", checkedAtMs: 0, why: null };
 let comboRfqProbing: Promise<void> | null = null;
@@ -1411,10 +1418,10 @@ interface MemberPriced {
   live: boolean;
   inPlayDelaySec: number;
   /**
-   * a combination ticket (MEMBER_APP_COMBO_RFQ): the member's open cash out request at the venue and the best amount standing on it, the legs the
-   * ticket carries, its price grid, and whether the shapes are the whole ticket or parts of it (MEMBER_APP_COMBO_PART)
+   * a combination ticket (MEMBER_APP_COMBO_RFQ): the member's open cash out request at the venue and the best amount standing on it, and the legs the
+   * ticket carries. The lock is the whole ticket, the one shape the venue's cash out has.
    */
-  combo?: { request: ComboRequest; best: ComboBest; legs: number; tickMicro: number; mode: "whole" | "part" };
+  combo?: { request: ComboRequest; best: ComboBest; legs: number };
 }
 
 type MemberPricedResult = { ok: true; priced: MemberPriced } | { ok: false; status: number; body: Record<string, unknown> };
@@ -1561,8 +1568,9 @@ function comboRefusal(err: unknown, side: "lock" | "buy"): { status: number; bod
       return { status: 409, body: { ok: false, error: "member_not_connected", code: "member_not_connected", message: `Your ${VN} connection lapsed; connect it again.` } };
     case "leg_not_quotable":
     case "unknown_leg":
+      // on a held ticket this is a leg the venue has closed or paused for the moment, not a leg that has been decided: the venue takes a cash out request after that
       return side === "lock"
-        ? say("combo_leg_decided", `One leg is already decided or closed. ${VN} gives no cash out price after that; this ticket rides to settlement.`)
+        ? say("combo_unavailable", `${VN} is not pricing this ticket right now. Try again in a moment.`)
         : say("combo_leg_closed", `${VN} is not taking one of those picks in a combo right now. Take it out and ask again.`);
     case "nothing_to_sell":
       return say("combo_not_booked", `${VN} shows nothing of this ticket free to lock yet. It may still be booking it; try again in a moment.`);
@@ -1578,8 +1586,10 @@ function comboRefusal(err: unknown, side: "lock" | "buy"): { status: number; bod
     case "insufficient_assets":
       return say("insufficient_balance", `Your ${VN} balance does not cover that.`);
     case "combo_minimum_two_markets_needed":
+      return say("combo_legs", `A combo takes ${comboLegsWords()} picks.`);
     case "combo_maximum_legs_exceeded":
-      return say("combo_legs", `A combo takes ${COMBO_MIN_LEGS} to ${COMBO_MAX_LEGS} picks.`);
+      // the venue's own limit, which may be under the setting here
+      return say("combo_legs", `${VN} is not taking a combo of that many picks yet. Take one out and ask again.`);
     case "duplicate_legs":
       return say("combo_legs", "The same game is in the combo twice; one pick per game.");
     case "sub_cent_amount":
@@ -1661,15 +1671,18 @@ const withLeftOpen = (message: string, open: { leftOpen?: string }): string => (
  * The order the venue placed for the member when a combo answer was accepted, followed to its
  * fills like one of ours: read it, wait, cancel whatever of it is left so nothing of the member's
  * stays resting, sum the fills. A read that fails leaves the order's id and the fills to speak.
+ * `holdSec` is the venue's in-play hold on the order, which on a combo is set by the legs that are
+ * on (the venue's answer of Nov 21 2026): the order rests that much longer before what is left of
+ * it is cancelled, so it is not taken back while the venue is still holding it.
  */
-async function followComboOrder(client: MemberClient, placed: ComboPlaced, sell: boolean): Promise<OrderOutcome> {
+async function followComboOrder(client: MemberClient, placed: ComboPlaced, sell: boolean, holdSec = 0): Promise<OrderOutcome> {
   let order: RawMemberOrder;
   try {
     order = await client.order(placed.orderId);
   } catch {
     order = { id: placed.orderId, status: "open", action: sell ? "sell" : "buy", market_id: placed.marketId, price: placed.price, quantity: String(placed.contracts) };
   }
-  return followOrder(client, order, { sell, wantMilli: placed.contracts * MILLI_PER_CONTRACT, limitMicro: placed.priceMicro, priceWords: placed.price }, memberOrderOpts);
+  return followOrder(client, order, { sell, wantMilli: placed.contracts * MILLI_PER_CONTRACT, limitMicro: placed.priceMicro, priceWords: placed.price }, memberOrderOptsFor(holdSec > 0, holdSec));
 }
 
 /**
@@ -1689,12 +1702,15 @@ async function memberComboPriced(member: string, ticker: string, contracts: numb
   const legs = pos.legs ?? [];
   if (legs.some((l) => l.state === "lost")) return { ok: false, status: 200, body: { ok: false, code: "combo_missed", message: "A leg missed; this ticket has settled its way." } };
   if (legs.length > 0 && legs.every((l) => l.state === "won" || l.state === "void")) return { ok: false, status: 200, body: { ok: false, code: "combo_settling", message: `Every leg hit; ${VN} is settling this ticket.` } };
-  // the venue's own rule: once a leg has resolved, the ticket cannot be cashed out
-  if (legs.some((l) => l.state === "won" || l.state === "void")) return { ok: false, status: 200, body: { ok: false, code: "combo_leg_decided", combo: true, message: `One leg is already decided. ${VN} gives no cash out price after that; this ticket rides to settlement.` } };
   const client = memberSessions!.client(member);
+  // the ticket, and with it the legs that are on: the venue holds an order on a combo by the in-play rules of its legs
+  const liveLegIds = [...new Set(legs.filter((l) => l.state === "live" && l.marketId).map((l) => l.marketId as string))];
   let market: RawOutcomeMarket | undefined;
+  let liveLegMarkets: RawOutcomeMarket[] = [];
   try {
-    market = (await client.markets([pos.marketId]))[0];
+    const read = await client.markets([pos.marketId, ...liveLegIds]);
+    market = read.find((m) => m.market_id === pos.marketId);
+    liveLegMarkets = read.filter((m) => liveLegIds.includes(m.market_id));
   } catch (err) {
     return { ok: false, ...memberRefusal(err) };
   }
@@ -1707,6 +1723,8 @@ async function memberComboPriced(member: string, ticker: string, contracts: numb
   const live = legs.some((l) => l.state === "live") || LIVE_EVENT_WORDS.test(statusWords);
   if (live && !memberInPlay) return { ok: false, status: 200, body: { ok: false, code: "market_not_active", message: "A leg is in play; the lock is pre-game only." } };
   if (market.trading === false || /suspend/.test(statusWords)) return { ok: false, status: 200, body: { ok: false, code: "market_suspended", message: `${VN} has paused this ticket for the moment; try again in a few seconds.` } };
+  // the longest hold among the legs that are on, and the ticket's own when it states one
+  const inPlayDelaySec = live ? Math.max(inPlayDelaySecOf(market), ...liveLegMarkets.map(inPlayDelaySecOf)) : 0;
   const maxPriceMicro = maxPriceMicroOf(market);
   const tickMicro = comboTickMicroOf(market as { tick_size?: unknown });
   // a combo is priced on everything held: the venue's request has no size of its own
@@ -1759,11 +1777,8 @@ async function memberComboPriced(member: string, ticker: string, contracts: numb
     capTotalCents: terms.cashCents + mulDiv(kept, maxPriceMicro, MICRO_PER_CENT, "down"),
     depthLimited: false,
   };
-  // PART (MEMBER_APP_COMBO_PART): the three shapes at the whole answer's price per contract, an estimate until the tap asks for that part.
-  // Only on a ticket the venue would cash out whole, and only where a shape leaves something riding.
-  const partTiers = memberComboPart && size === held ? quoteSaleTiers({ positionContracts: held, maxPriceMicro, bids: [{ priceMicro: terms.priceMicro, quantityMilli: size * MILLI_PER_CONTRACT }] }) : null;
-  const part = partTiers !== null && PROTECTION_TIERS.some((t) => partTiers[t] && (partTiers[t] as SaleTierQuote).keptContracts > 0);
-  const tiers: Record<ProtectionTier, SaleTierQuote | null> = part ? (partTiers as Record<ProtectionTier, SaleTierQuote | null>) : { wide: null, balanced: null, tight: wholeTier };
+  // the one shape: the venue's cash out is for the full amount
+  const tiers: Record<ProtectionTier, SaleTierQuote | null> = { wide: null, balanced: null, tight: wholeTier };
   // an answer finer than a cent is shown a cent down, never up
   const bidCents = centsPerDollarOf(terms.priceMicro, maxPriceMicro, "down");
   // the mark is the ticket's own last price when the venue shows one, the answer otherwise
@@ -1783,34 +1798,31 @@ async function memberComboPriced(member: string, ticker: string, contracts: numb
       bestBidCents: bidCents,
       bidDepth: size,
       live,
-      inPlayDelaySec: 0,
-      combo: { request, best, legs: legs.length, tickMicro, mode: part ? "part" : "whole" },
+      inPlayDelaySec,
+      combo: { request, best, legs: legs.length },
     },
   };
 }
 
-/** What the page showed the member before the tap, sent back with it: the request, the firm's amount, the cash of the shape they chose. */
+/** What the page showed the member before the tap, sent back with it: the request and the firm's amount. */
 interface ComboShown {
   rfqId: string | null;
   amount: string | null;
-  cashCents: number | null;
 }
 function comboShownOf(v: unknown): ComboShown | null {
   if (!v || typeof v !== "object") return null;
   const o = v as Record<string, unknown>;
-  return { rfqId: isRfqId(o.rfqId) ? o.rfqId : null, amount: isMoneyString(o.amount) ? o.amount : null, cashCents: typeof o.cashCents === "number" && Number.isSafeInteger(o.cashCents) && o.cashCents > 0 ? o.cashCents : null };
+  return { rfqId: isRfqId(o.rfqId) ? o.rfqId : null, amount: isMoneyString(o.amount) ? o.amount : null };
 }
 
 type ComboLockOrder = { ok: true; outcome: OrderOutcome; limitPriceCents: number; requested: number; clientOrderId: string; combo: MemberComboSale } | { ok: false; status: number; body: Record<string, unknown> };
 
 /**
- * A MEMBER'S LOCK ON A COMBO, the order: accept the venue's firms' answer for the shape's size and
- * follow the order the venue places. The amount the member was shown is the floor of the accept:
- * the best answer standing binds when it is at least that, and when it is under, nothing is sent
- * and the page prices again. The whole ticket accepts the request the page read. A part of it
- * (MEMBER_APP_COMBO_PART) first rests an order of the member's for the part that rides, far above
- * any price, so the venue sizes a new request at the part to lock; that resting order is cancelled
- * before this returns, however the lock went.
+ * A MEMBER'S LOCK ON A COMBO, the order: accept the venue's firms' answer on the request the page
+ * read and follow the order the venue places. The amount the member was shown is the floor of the
+ * accept: the best answer standing binds when it is at least that, and when it is under, nothing
+ * is sent and the page prices again. It is for the size the venue fixed on the request, the whole
+ * of what the member can offer: the venue's cash out has no other.
  */
 async function comboLockOrder(member: string, ticker: string, P: MemberPriced, t: SaleTierQuote, shown: ComboShown | null): Promise<ComboLockOrder> {
   const VN = VENUE_NAMES[MEMBER_VENUE];
@@ -1818,72 +1830,26 @@ async function comboLockOrder(member: string, ticker: string, P: MemberPriced, t
   const desk = comboDesk();
   const client = memberSessions!.client(member);
   const what = `${ticker} (${P.game.eventTitle})`;
-  const moved = (cashCents: number | null): ComboLockOrder => ({ ok: false, status: 200, body: { ok: false, code: "price_moved", combo: true, ...(cashCents !== null ? { cashCents } : {}), message: `${VN}'s price moved; nothing was locked. The new price is on the ticket.` } });
-  const meta = (request: ComboRequest, best: ComboBest, placed: ComboPlaced): MemberComboSale => ({
-    rfqId: request.rfqId,
-    quotedPriceCents: divInt(placed.priceMicro, MICRO_PER_CENT, "down"),
-    quotedPrice: placed.price,
-    amount: best.amount,
-    expiresAtIso: new Date(best.expiresAtMs).toISOString(),
-    legs: C.legs,
-  });
-  const whole = t.soldContracts >= (C.request.contracts ?? 0);
-  if (whole) {
-    // the floor is the amount the member saw; a page that sent none takes the answer this tap just read
-    const floor = shown?.amount ?? C.best.amount;
-    const floorMicro = decimalUnits(floor, 6, "up");
-    if (floorMicro === null || C.best.amountMicro < floorMicro) return moved(t.cashNowCents);
-    let placed: ComboPlaced;
-    try {
-      placed = await desk.accept(member, C.request.rfqId, floor);
-    } catch (err) {
-      return { ok: false, ...comboAcceptRefusal(err, "lock", what) };
-    }
-    const outcome = await followComboOrder(client, placed, true);
-    return { ok: true, outcome, limitPriceCents: divInt(placed.priceMicro, MICRO_PER_CENT, "down"), requested: placed.contracts, clientOrderId: C.request.rfqId, combo: meta(C.request, desk.get(member, C.request.rfqId)?.best ?? C.best, placed) };
-  }
-  // PART. The whole-size request goes first: the venue sizes the next one by what is free.
-  const partSize = t.soldContracts;
-  const keep = (C.request.contracts ?? 0) - partSize;
-  await desk.cancel(member, C.request.rfqId);
-  let hold: RawMemberOrder;
+  // the floor is the amount the member saw; a page that sent none takes the answer this tap just read
+  const floor = shown?.amount ?? C.best.amount;
+  const floorMicro = decimalUnits(floor, 6, "up");
+  if (floorMicro === null || C.best.amountMicro < floorMicro) return { ok: false, status: 200, body: { ok: false, code: "price_moved", combo: true, cashCents: t.cashNowCents, message: `${VN}'s price moved; nothing was locked. The new price is on the ticket.` } };
+  let placed: ComboPlaced;
   try {
-    // an order of the member's own for the part that rides, one tick under the ceiling: nobody pays that for a combo, and it is cancelled below
-    hold = await client.placeOrder({ action: "sell", market_id: P.pos.marketId, order_type: "limit", price: comboPriceString(P.maxPriceMicro - C.tickMicro), quantity: String(keep), client_order_id: clientOrderIdFor("hold", ticker) });
+    placed = await desk.accept(member, C.request.rfqId, floor);
   } catch (err) {
-    return { ok: false, ...memberRefusal(err) };
+    return { ok: false, ...comboAcceptRefusal(err, "lock", what) };
   }
-  let request: ComboRequest | null = null;
-  try {
-    try {
-      request = await desk.cashOut(member, P.pos.marketId);
-    } catch (err) {
-      return { ok: false, ...comboRefusal(err, "lock") };
-    }
-    if (request.contracts !== partSize) return { ok: false, status: 200, body: { ok: false, code: "combo_part_unavailable", combo: true, message: `${VN} would not price that part of the ticket on its own; nothing was locked.` } };
-    const best = await desk.waitBest(member, request.rfqId, comboWaits.tapMs);
-    if (!best) return { ok: false, status: 200, body: { ok: false, code: "combo_waiting", combo: true, message: `No firm on ${VN} priced that part of the ticket in time; nothing was locked. Try again.` } };
-    const terms = comboCashOutTerms(best.amountMicro, partSize, P.maxPriceMicro, C.tickMicro);
-    // the part was shown as an estimate from the whole ticket's price: the firm's own answer for it has to be at least that
-    const floorCash = shown?.cashCents ?? t.cashNowCents;
-    if (!terms || terms.cashCents < floorCash) return moved(terms ? terms.cashCents : null);
-    let placed: ComboPlaced;
-    try {
-      placed = await desk.accept(member, request.rfqId, best.amount);
-    } catch (err) {
-      return { ok: false, ...comboAcceptRefusal(err, "lock", what) };
-    }
-    const outcome = await followComboOrder(client, placed, true);
-    return { ok: true, outcome, limitPriceCents: divInt(placed.priceMicro, MICRO_PER_CENT, "down"), requested: placed.contracts, clientOrderId: request.rfqId, combo: meta(request, best, placed) };
-  } finally {
-    if (request && desk.open(request)) await desk.cancel(member, request.rfqId);
-    try {
-      await client.cancelOrder(hold.id);
-    } catch (err) {
-      // an order already gone answers 404; anything else leaves an order of the member's resting that they did not ask for
-      if (!(err instanceof MemberApiError && err.status === 404)) void alerter({ kind: "member_order_unknown", message: `${what}: the member's resting order ${hold.id} (the part of a combo held back during a part lock) could not be cancelled: ${err instanceof MemberApiError ? err.code : "error"}. Cancel it at the venue.` });
-    }
-  }
+  const outcome = await followComboOrder(client, placed, true, P.live ? P.inPlayDelaySec : 0);
+  const best = desk.get(member, C.request.rfqId)?.best ?? C.best;
+  return {
+    ok: true,
+    outcome,
+    limitPriceCents: divInt(placed.priceMicro, MICRO_PER_CENT, "down"),
+    requested: placed.contracts,
+    clientOrderId: C.request.rfqId,
+    combo: { rfqId: C.request.rfqId, quotedPriceCents: divInt(placed.priceMicro, MICRO_PER_CENT, "down"), quotedPrice: placed.price, amount: best.amount, expiresAtIso: new Date(best.expiresAtMs).toISOString(), legs: C.legs },
+  };
 }
 
 /** per-contract figure for the tables from a whole-position total, to the nearest cent: the totals on the sale are the money and are what settlement pays */
@@ -2040,8 +2006,8 @@ async function memberLock(res: ServerResponse, holder: string | null, ticker: st
   }
   const P = priced.priced;
   const want = tier ?? (P.tiers[searchConfig().defaultTier] ? searchConfig().defaultTier : (PROTECTION_TIERS.find((t) => P.tiers[t]) as ProtectionTier));
-  // a combo's whole-ticket lock has the one shape, whatever the page named
-  const t = P.tiers[want] ?? (P.combo?.mode === "whole" ? P.tiers.tight : null);
+  // a combo's lock has the one shape, whatever the page named
+  const t = P.tiers[want] ?? (P.combo ? P.tiers.tight : null);
   if (!t) {
     sendJson(res, 200, { ok: false, at: atIso, ticker, code: "no_bids", message: `${VENUE_NAMES[MEMBER_VENUE]}'s bids cannot fund that shape right now; pick another.` });
     return;
@@ -2086,7 +2052,9 @@ async function memberLock(res: ServerResponse, holder: string | null, ticker: st
     const why = P.combo
       ? stillOpen.leftOpen
         ? `${VENUE_NAMES[MEMBER_VENUE]} placed the order but nothing filled; nothing was locked.`
-        : `${VENUE_NAMES[MEMBER_VENUE]} placed the order but nothing filled, and what was left of it was cancelled; nothing was locked.`
+        : P.live && P.inPlayDelaySec > 0
+          ? `${VENUE_NAMES[MEMBER_VENUE]} held the order for its ${P.inPlayDelaySec}s in-play delay and nothing filled; what was left of it was cancelled and nothing was locked.`
+          : `${VENUE_NAMES[MEMBER_VENUE]} placed the order but nothing filled, and what was left of it was cancelled; nothing was locked.`
       : P.live && P.inPlayDelaySec > 0
         ? `${VENUE_NAMES[MEMBER_VENUE]} held the order for its ${P.inPlayDelaySec}s in-play delay and the bid moved away before it could match; nothing was locked.`
         : `${VENUE_NAMES[MEMBER_VENUE]}'s bid moved before the order reached it; nothing was locked.`;
@@ -2502,7 +2470,7 @@ async function memberBuyNow(res: ServerResponse, holder: string | null, ticker: 
 // ---------------------------------------------------------------------------
 
 /** the picks behind each open request this service asked for, so a later read or tap names them without asking the venue again */
-const comboBuilds = new Map<string, { member: string; picks: MemberComboPick[]; atMs: number }>();
+const comboBuilds = new Map<string, { member: string; picks: MemberComboPick[]; atMs: number; holds: Array<{ startMs: number; delaySec: number }> }>();
 const tidyComboBuilds = (): void => {
   const cut = Date.now() - COMBO_REQUEST_LIFE_MS - 60_000;
   for (const [id, b] of comboBuilds) if (b.atMs < cut) comboBuilds.delete(id);
@@ -2534,7 +2502,7 @@ type ComboBuildResult = { ok: true; body: Record<string, unknown> } | { ok: fals
 async function comboBuildAsk(member: string, tickers: string[], stakeCents: number): Promise<ComboBuildResult> {
   const VN = VENUE_NAMES[MEMBER_VENUE];
   const no = (status: number, code: string, message: string, more: Record<string, unknown> = {}): ComboBuildResult => ({ ok: false, status, body: { ok: false, error: code, code, combo: true, message, ...more } });
-  if (tickers.length < COMBO_MIN_LEGS || tickers.length > COMBO_MAX_LEGS || new Set(tickers).size !== tickers.length) return no(200, "combo_legs", `A combo takes ${COMBO_MIN_LEGS} to ${COMBO_MAX_LEGS} picks, each a different game.`);
+  if (tickers.length < COMBO_MIN_LEGS || tickers.length > memberComboMaxLegs || new Set(tickers).size !== tickers.length) return no(200, "combo_legs", `A combo takes ${comboLegsWords()} picks, each a different game.`);
   let listed: Awaited<ReturnType<typeof memberListedMarkets>>;
   let availableCents: number | null = null;
   try {
@@ -2545,6 +2513,8 @@ async function comboBuildAsk(member: string, tickers: string[], stakeCents: numb
   }
   const picks: MemberComboPick[] = [];
   const legs: ComboLegAsk[] = [];
+  // each pick's start and the venue's in-play hold on it, should a game have started by the tap
+  const holds: Array<{ startMs: number; delaySec: number }> = [];
   const games = new Set<string>();
   for (const ticker of tickers) {
     const row = listed.rows.find((x) => x.ticker === ticker);
@@ -2557,6 +2527,7 @@ async function comboBuildAsk(member: string, tickers: string[], stakeCents: numb
     const club = winnerClubOf(hit.market);
     picks.push({ ticker, league: row.league, side: club?.name ?? row.sideName, event: (hit.market.event_title ?? "").trim() || row.title, eventTimeIso: row.startIso });
     legs.push({ marketId: hit.market.market_id, outcome: "won" });
+    holds.push({ startMs: Date.parse(row.startIso), delaySec: inPlayDelaySecOf(hit.market) });
   }
   if (availableCents !== null && stakeCents > availableCents) return no(200, "insufficient_balance", `Your ${VN} balance has ${usdWords(availableCents)} available; this combo costs up to ${usdWords(stakeCents)}.`, { availableCents });
   const desk = comboDesk();
@@ -2572,18 +2543,18 @@ async function comboBuildAsk(member: string, tickers: string[], stakeCents: numb
     return { ok: false, ...comboRefusal(err, "buy") };
   }
   tidyComboBuilds();
-  comboBuilds.set(request.rfqId, { member, picks, atMs: Date.now() });
+  comboBuilds.set(request.rfqId, { member, picks, atMs: Date.now(), holds });
   await desk.waitBest(member, request.rfqId, comboWaits.buyMs);
   return { ok: true, body: { combo: comboBuildView(request, picks, availableCents) } };
 }
 
 /** A request this member opened here, still open at the venue; null when it lapsed, was taken or was never theirs. */
-function comboBuildOpen(member: string, rfqId: string): { request: ComboRequest; picks: MemberComboPick[] } | null {
+function comboBuildOpen(member: string, rfqId: string): { request: ComboRequest; picks: MemberComboPick[]; holds: Array<{ startMs: number; delaySec: number }> } | null {
   const b = comboBuilds.get(rfqId);
   if (!b || b.member !== member) return null;
   const request = comboDesk().get(member, rfqId);
   if (!request || request.side !== "buy" || !comboDesk().open(request)) return null;
-  return { request, picks: b.picks };
+  return { request, picks: b.picks, holds: b.holds };
 }
 
 /**
@@ -2599,7 +2570,7 @@ async function comboBuildBuy(res: ServerResponse, holder: string | null, rfqId: 
   const lapsed = () => sendJson(res, 200, { ok: false, at: atIso, code: "quote_lapsed", combo: true, message: `${VN}'s price lapsed; nothing was bought. Ask again.` });
   const open = comboBuildOpen(member, rfqId);
   if (!open) return lapsed();
-  const { request, picks } = open;
+  const { request, picks, holds } = open;
   const stakeCents = request.stakeCents ?? 0;
   const view = () => comboBuildView(request, picks, null);
   const best = desk.liveBest(request);
@@ -2624,7 +2595,8 @@ async function comboBuildBuy(res: ServerResponse, holder: string | null, rfqId: 
   }
   comboBuilds.delete(rfqId);
   const client = memberSessions!.client(member);
-  const outcome = await followComboOrder(client, placed, false);
+  // the Games list closes before a game starts, so a pick is not in play at the tap; if one ever is, the order rests for the venue's hold on it
+  const outcome = await followComboOrder(client, placed, false, Math.max(0, ...holds.filter((h) => h.startMs <= Date.now()).map((h) => h.delaySec)));
   memberPositionsCache.delete(member);
   memberBalanceCache.delete(member);
   const stillOpen = memberOrderLeftOpen(what, member, outcome);
@@ -3767,7 +3739,7 @@ async function handleLockRoutes(req: IncomingMessage, res: ServerResponse, url: 
       }
       if (act === "quote") {
         const legs = Array.isArray(body.legs) ? body.legs : null;
-        if (!legs || legs.length > 12 || legs.some((t) => typeof t !== "string" || !t.trim() || t.length > 80)) {
+        if (!legs || legs.length > COMBO_LEGS_CEILING || legs.some((t) => typeof t !== "string" || !t.trim() || t.length > 80)) {
           sendJson(res, 400, { ok: false, at: atIso, error: "bad_request", code: "bad_request", message: "legs is required: the tickers picked" });
           return;
         }
@@ -3877,7 +3849,7 @@ async function handleLockRoutes(req: IncomingMessage, res: ServerResponse, url: 
         // auto: with the buy ticket on, a look at the games is when the venue is asked whether it runs combos. The list waits
         // a moment for that answer (the join is one round trip, asked once per recheck window), so the first look carries it.
         if (memberBuy.on) await Promise.race([probeComboRfq(member), new Promise<void>((r) => setTimeout(r, COMBO_PROBE_WAIT_MS).unref())]);
-        sendJson(res, 200, { ok: true, at: atIso, ...(holder ? { holder } : {}), cutoffMinutes: protectCutoffMinutes, inPlay: memberInPlay, venueUrl: MEMBER_APP_VENUE_URL, buy: memberBuyView(memberBuy), ...(comboBuildOn() ? { combo: { on: true, minLegs: COMBO_MIN_LEGS, maxLegs: COMBO_MAX_LEGS } } : {}), ...g });
+        sendJson(res, 200, { ok: true, at: atIso, ...(holder ? { holder } : {}), cutoffMinutes: protectCutoffMinutes, inPlay: memberInPlay, venueUrl: MEMBER_APP_VENUE_URL, buy: memberBuyView(memberBuy), ...(comboBuildOn() ? { combo: { on: true, minLegs: COMBO_MIN_LEGS, maxLegs: memberComboMaxLegs } } : {}), ...g });
       } catch (err) {
         const r = memberRefusal(err);
         sendJson(res, r.status, { at: atIso, ...r.body });
@@ -3990,7 +3962,7 @@ async function handleLockRoutes(req: IncomingMessage, res: ServerResponse, url: 
           return { ...p, ticker, ...(ticker !== p.ticker ? { combo: true } : {}), bidCents, lastCents, venue: MEMBER_VENUE, lock: lockOf(ticker) };
         }),
       ],
-      ...(comboRfqLive() ? { comboRfq: true, comboPart: memberComboPart } : {}),
+      ...(comboRfqLive() ? { comboRfq: true } : {}),
     });
     // auto: a member holding a live combo is when the service finds out whether the venue runs them; the answer shows on a later read
     if (memberRows.some(comboTicketLive)) void probeComboRfq(member);
@@ -4049,9 +4021,9 @@ async function handleLockRoutes(req: IncomingMessage, res: ServerResponse, url: 
         route: "member_sale",
         live: P.live,
         ...(P.live ? { inPlayDelaySec: P.inPlayDelaySec } : {}),
-        // a combination: the venue's firms' answer the shapes were read from (the amount is sent back with the tap as its floor), how long it stands, and whether the lock is the whole ticket or a part
+        // a combination: the venue's firms' answer the lock was read from (the amount is sent back with the tap as its floor) and how long it stands
         ...(P.combo
-          ? { combo: true, rfq: { id: P.combo.request.rfqId, amount: P.combo.best.amount, quantity: P.bidDepth, priceCents: P.bestBidCents, expiresAtIso: new Date(P.combo.best.expiresAtMs).toISOString(), untilIso: new Date(P.combo.request.expiresAtMs).toISOString(), legs: P.combo.legs, mode: P.combo.mode } }
+          ? { combo: true, rfq: { id: P.combo.request.rfqId, amount: P.combo.best.amount, quantity: P.bidDepth, priceCents: P.bestBidCents, expiresAtIso: new Date(P.combo.best.expiresAtMs).toISOString(), untilIso: new Date(P.combo.request.expiresAtMs).toISOString(), legs: P.combo.legs } }
           : {}),
         quote: { ok: true, contracts: P.contracts, markCents: P.game.markCents, entryCents: P.entryCents, ...head, tier: dflt, tiers, quotedAt: atIso },
         evCostBps: head.evCostBps,
@@ -5993,11 +5965,11 @@ function healthBody(): Record<string, unknown> {
               inPlay: memberInPlay,
               // the page calls itself a demo: paper money on the venue's demo (MEMBER_APP_DEMO, else read from the venue's host)
               demo: memberDemo,
-              // combos through the venue's negotiation (memberCombo.ts): the mode, in auto what its combo topic has answered, whether a part of a ticket may be locked, and the desk's counts (never a member's)
+              // combos through the venue's negotiation (memberCombo.ts): the mode, in auto what its combo topic has answered, and the desk's counts (never a member's)
               comboRfq: {
                 mode: memberComboRfq,
                 live: comboRfqLive(),
-                part: memberComboPart,
+                maxLegs: memberComboMaxLegs,
                 ...(memberComboRfq === "auto" ? { path: comboRfqPath.state, checkedAt: comboRfqPath.checkedAtMs ? new Date(comboRfqPath.checkedAtMs).toISOString() : null, ...(comboRfqPath.why ? { why: comboRfqPath.why } : {}) } : {}),
                 ...(comboDeskInst ? { desk: comboDeskInst.stats() } : {}),
               },
@@ -6284,7 +6256,7 @@ function route(req: IncomingMessage, res: ServerResponse, url: URL): void {
       const headers: Record<string, string> = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex, nofollow" };
       if (memberSessions && !memberCookieValue(req)) headers["set-cookie"] = memberCookieHeader(randomBytes(32).toString("base64url"));
       res.writeHead(200, headers);
-      res.end(memberAppHtml({ venueName: VENUE_NAMES[MEMBER_VENUE], configured: Boolean(memberSessions), recordUrl: RECORD_URL, ...(MEMBER_APP_VENUE_URL ? { venueUrl: MEMBER_APP_VENUE_URL } : {}), buy: memberBuy.on, demo: memberDemo }));
+      res.end(memberAppHtml({ venueName: VENUE_NAMES[MEMBER_VENUE], configured: Boolean(memberSessions), recordUrl: RECORD_URL, ...(MEMBER_APP_VENUE_URL ? { venueUrl: MEMBER_APP_VENUE_URL } : {}), buy: memberBuy.on, demo: memberDemo, comboMaxLegs: memberComboMaxLegs }));
       return;
     }
     if (LOCK_PATHS.has(url.pathname)) {
@@ -7199,10 +7171,10 @@ export function wireLockEngine(fns: {
   terms?: TermsInForce;
   /** whether combos go through the venue's negotiation, in place of MEMBER_APP_COMBO_RFQ: "auto" (the env's default) finds out from the venue, true forces it on, false off. Setting it forgets what auto had learned. */
   memberComboRfq?: boolean | "auto";
-  /** whether a part of a combo may be locked, in place of MEMBER_APP_COMBO_PART (off unless set) */
-  memberComboPart?: boolean;
   /** how long a combo read waits on the venue's firms (a quote, the tap, a new combo's first answer), in place of the service's own */
   memberComboWaits?: Partial<typeof comboWaits>;
+  /** the most picks a combo may have, in place of MEMBER_APP_COMBO_MAX_LEGS */
+  memberComboMaxLegs?: number;
   /** the long/short-dialect venue's client behind the operator's key check, in place of the env's; null is "not read" */
   polyUs?: PolyUsClient | null;
   /** that venue's live stream behind the same check, with `polyUs` */
@@ -7236,8 +7208,8 @@ export function wireLockEngine(fns: {
     comboRfqPath = { state: "unknown", checkedAtMs: 0, why: null };
     memberPositionsCache.clear();
   }
-  if (fns.memberComboPart !== undefined) memberComboPart = fns.memberComboPart;
   if (fns.memberComboWaits) comboWaits = { ...comboWaits, ...fns.memberComboWaits };
+  if (fns.memberComboMaxLegs !== undefined) memberComboMaxLegs = comboMaxLegsOf(String(fns.memberComboMaxLegs));
   if (fns.settledMarkets) {
     settledMarketsFn = fns.settledMarkets;
     settledCache.clear();

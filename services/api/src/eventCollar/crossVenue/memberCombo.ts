@@ -21,8 +21,12 @@
  * frames `[join_ref, ref, topic, event, payload]`, the member's topic `rfq:{user_id}`. The socket
  * is opened with the member's OAuth access token in the handshake header and the app's
  * User-Agent, so every command is the member's own, under the consent they gave (orders.write).
- * A request belongs to the socket that opened it: when the socket closes (the venue closes it
- * when the token rotates, about hourly) its requests end, and the next ask opens a new one.
+ * A request belongs to the socket that opened it: when the socket closes its requests end, and
+ * the next ask opens a new one. The venue has said what closes a socket opened this way: the
+ * access token expiring (they last an hour) and the token being rotated (the old one stops at
+ * once). Being idle does not. So a request is only opened on a token with longer left than the
+ * request can live (COMBO_TOKEN_MIN_LEFT_MS): with less, the token is rotated and the socket
+ * opened again first, and no request is cut short by its own token.
  *
  * `ComboDesk` holds one socket per member, opened on first use and closed when idle, and the
  * state of each request as the venue's pushes move it: the best amount standing (`best_quote`),
@@ -50,7 +54,21 @@ export const COMBO_DEFAULT_TICK_MICRO = 100;
 /** a request lives five minutes at the venue */
 export const COMBO_REQUEST_LIFE_MS = 5 * 60_000;
 export const COMBO_MIN_LEGS = 2;
+/** the most picks the venue takes in one combo today; it has said this is going to 20, so the service reads its own figure from a setting (comboMaxLegsOf) */
 export const COMBO_MAX_LEGS = 5;
+export const COMBO_LEGS_CEILING = 20;
+/** The most picks a combo may have here: the setting when it is a whole number from the minimum to the ceiling, else today's 5. */
+export const comboMaxLegsOf = (raw: string | undefined): number => {
+  const n = Number((raw ?? "").trim());
+  return (raw ?? "").trim() !== "" && Number.isInteger(n) && n >= COMBO_MIN_LEGS && n <= COMBO_LEGS_CEILING ? n : COMBO_MAX_LEGS;
+};
+/**
+ * The least an access token must have left before a request is opened on its socket. A request
+ * lives five minutes, and the member's REST calls rotate the token once it is inside its last 90
+ * seconds (memberApp.ts), which closes the socket too: five minutes, those 90 seconds, and half a
+ * minute to spare.
+ */
+export const COMBO_TOKEN_MIN_LEFT_MS = COMBO_REQUEST_LIFE_MS + 2 * 60_000;
 
 /** The venue's socket for a REST host: the same host, ws for http, wss for https. */
 export const comboSocketUrl = (host: string): string => `${host.replace(/^http/i, "ws").replace(/\/+$/, "")}/socket/websocket?vsn=2.0.0`;
@@ -376,6 +394,10 @@ interface MemberDesk {
   requests: Map<string, ComboRequest>;
   /** whoever is waiting for a request to change */
   waiters: Map<string, Set<() => void>>;
+  /** accepts on their way to the venue: a bind is never cut off by a token rotation of ours */
+  binding: Set<Promise<unknown>>;
+  /** the one token rotation in flight for this member */
+  rotating: Promise<void> | null;
 }
 
 const microsToMs = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.floor(v / 1000) : null);
@@ -390,7 +412,7 @@ export class ComboDesk {
   private readonly now: () => number;
   private sweep: NodeJS.Timeout | null = null;
   /** counters for the operator: nothing of a member's */
-  private readonly counts = { socketsOpened: 0, requests: 0, placed: 0, lastErrorCode: null as string | null, lastErrorAtMs: 0 };
+  private readonly counts = { socketsOpened: 0, requests: 0, placed: 0, tokenRotations: 0, lastErrorCode: null as string | null, lastErrorAtMs: 0 };
 
   constructor(
     private readonly sessions: MemberSessions,
@@ -403,7 +425,7 @@ export class ComboDesk {
   private deskOf(member: string): MemberDesk {
     let d = this.desks.get(member);
     if (!d) {
-      d = { channel: null, opening: null, requests: new Map(), waiters: new Map() };
+      d = { channel: null, opening: null, requests: new Map(), waiters: new Map(), binding: new Set(), rotating: null };
       this.desks.set(member, d);
     }
     if (!this.sweep) {
@@ -516,6 +538,35 @@ export class ComboDesk {
     return d.opening;
   }
 
+  /**
+   * Before a request is opened: a token with less left than a request can live is rotated first
+   * and the socket opened again on the new one, so the request is not ended by its own token
+   * (the venue closes the socket when the token lapses or is rotated, and every request on it).
+   * One rotation at a time per member. An accept on its way is left to finish first. Whatever was
+   * still open on the old socket ends with it; the page asks again. A rotation that fails leaves
+   * the token as it was: the request is opened on what is left of it.
+   */
+  private fresh(member: string): Promise<void> {
+    const d = this.deskOf(member);
+    if (d.rotating) return d.rotating;
+    const left = this.sessions.accessTokenLeftMs(member);
+    if (left === null || left >= COMBO_TOKEN_MIN_LEFT_MS) return Promise.resolve();
+    d.rotating = (async () => {
+      await Promise.allSettled([...d.binding, ...(d.opening ? [d.opening] : [])]);
+      try {
+        await this.sessions.accessToken(member, true);
+      } catch (err) {
+        this.note(err);
+        return;
+      }
+      this.counts.tokenRotations += 1;
+      d.channel?.shut("the token was rotated");
+    })().finally(() => {
+      d.rotating = null;
+    });
+    return d.rotating;
+  }
+
   /** Whether the venue takes combo requests from this member at all: the join itself answers, and nothing is asked of any firm. */
   async reach(member: string): Promise<void> {
     await this.channel(member);
@@ -529,6 +580,7 @@ export class ComboDesk {
 
   /** Ask the venue's firms what a new combo of these legs pays on this stake. */
   async requestQuote(member: string, legs: ComboLegAsk[], stakeCents: number): Promise<ComboRequest> {
+    await this.fresh(member);
     const ch = await this.channel(member);
     let reply: Record<string, unknown>;
     try {
@@ -544,6 +596,7 @@ export class ComboDesk {
 
   /** Ask the venue's firms what they pay for the member's holding of a combo. The venue sets the size and says it. */
   async cashOut(member: string, marketId: string): Promise<ComboRequest> {
+    await this.fresh(member);
     const ch = await this.channel(member);
     let reply: Record<string, unknown>;
     try {
@@ -645,6 +698,16 @@ export class ComboDesk {
    */
   async accept(member: string, rfqId: string, amount: string): Promise<ComboPlaced> {
     const d = this.deskOf(member);
+    const run = this.bind(d, member, rfqId, amount);
+    d.binding.add(run);
+    try {
+      return await run;
+    } finally {
+      d.binding.delete(run);
+    }
+  }
+
+  private async bind(d: MemberDesk, member: string, rfqId: string, amount: string): Promise<ComboPlaced> {
     const r = d.requests.get(rfqId);
     if (!r) throw new ComboError("not_found", "no such request");
     if (r.placed) return r.placed;
@@ -734,13 +797,13 @@ export class ComboDesk {
   }
 
   /** The operator's view: counts only. */
-  stats(): { sockets: number; openRequests: number; socketsOpened: number; requests: number; placed: number; lastError: string | null; lastErrorAt: string | null } {
+  stats(): { sockets: number; openRequests: number; socketsOpened: number; requests: number; placed: number; tokenRotations: number; lastError: string | null; lastErrorAt: string | null } {
     let sockets = 0;
     let open = 0;
     for (const d of this.desks.values()) {
       if (d.channel?.alive) sockets += 1;
       for (const r of d.requests.values()) if (this.open(r)) open += 1;
     }
-    return { sockets, openRequests: open, socketsOpened: this.counts.socketsOpened, requests: this.counts.requests, placed: this.counts.placed, lastError: this.counts.lastErrorCode, lastErrorAt: this.counts.lastErrorAtMs ? new Date(this.counts.lastErrorAtMs).toISOString() : null };
+    return { sockets, openRequests: open, socketsOpened: this.counts.socketsOpened, requests: this.counts.requests, placed: this.counts.placed, tokenRotations: this.counts.tokenRotations, lastError: this.counts.lastErrorCode, lastErrorAt: this.counts.lastErrorAtMs ? new Date(this.counts.lastErrorAtMs).toISOString() : null };
   }
 }

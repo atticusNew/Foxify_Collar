@@ -24,8 +24,8 @@ export interface ComboStandInHooks {
   holding(marketId: string): number | null;
   /** whether a market can be a leg right now */
   legOpen(marketId: string): boolean;
-  /** whether any leg of the combo is already decided */
-  legDecided(marketId: string): boolean;
+  /** whether the combo has a leg the venue will not price right now (closed or paused). A leg already decided is not one: the venue takes a cash out request after that. */
+  legShut(marketId: string): boolean;
   balanceCents(): number;
   /** a bind: place the member's order on the combo (a new combo's market is made here) and fill it; a string is the venue's refusal of the member's order */
   bind(o: { side: "buy" | "sell"; marketId: string | null; legs: StandInLeg[]; price: string; quantity: number }): { orderId: string; marketId: string } | string;
@@ -48,6 +48,8 @@ interface Negotiation {
 export interface ComboStandIn {
   /** null: the topic joins; a word: the join is refused with it ("unmatched topic" is a venue with no combos) */
   joinRefusal: string | null;
+  /** the most legs the venue takes in one combo (5 today; it has said 20 is coming) */
+  maxLegs: number;
   /** whether the firm answers a request at all */
   answers: boolean;
   /** how long after a request the first best is pushed */
@@ -86,6 +88,7 @@ export function attachComboStandIn(server: Server, hooks: ComboStandInHooks): Co
   const wss = new WebSocketServer({ noServer: true });
   const S: ComboStandIn = {
     joinRefusal: null,
+    maxLegs: 5,
     answers: true,
     answerAfterMs: 15,
     quoteLifeMs: 30_000,
@@ -181,7 +184,7 @@ export function attachComboStandIn(server: Server, hooks: ComboStandInHooks): Co
         if (event === "request_quote") {
           const legs = Array.isArray(payload.legs) ? (payload.legs as StandInLeg[]) : [];
           if (legs.length < 2) return reply("error", { reason: "combo_minimum_two_markets_needed" });
-          if (legs.length > 5) return reply("error", { reason: "combo_maximum_legs_exceeded" });
+          if (legs.length > S.maxLegs) return reply("error", { reason: "combo_maximum_legs_exceeded" });
           if (legs.some((l) => l.outcome !== "won" && l.outcome !== "lost")) return reply("error", { reason: "unknown_outcome" });
           if (new Set(legs.map((l) => l.market_id)).size !== legs.length) return reply("error", { reason: "duplicate_legs" });
           if (legs.some((l) => !hooks.legOpen(l.market_id))) return reply("error", { reason: "leg_not_quotable" });
@@ -199,7 +202,7 @@ export function attachComboStandIn(server: Server, hooks: ComboStandInHooks): Co
           const marketId = String(payload.market_id ?? "");
           const held = hooks.holding(marketId);
           if (held === null) return reply("error", { reason: "unknown_combination" });
-          if (hooks.legDecided(marketId)) return reply("error", { reason: "leg_not_quotable" });
+          if (hooks.legShut(marketId)) return reply("error", { reason: "leg_not_quotable" });
           if (held < 1) return reply("error", { reason: "nothing_to_sell" });
           const n: Negotiation = { id: randomUUID(), side: "sell", marketId, legs: [], stake: null, quantity: Math.floor(held), expiresAtMs: Date.now() + 300_000, best: null, socket: ws, topic, over: false };
           negs.set(n.id, n);

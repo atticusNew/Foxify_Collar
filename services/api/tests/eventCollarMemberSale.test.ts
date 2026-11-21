@@ -88,6 +88,8 @@ interface FakeVenue {
   combo: ComboStandIn;
   /** how much of the order a combo bind places gets filled */
   comboFill: "full" | "none";
+  /** combos the venue will not price right now (a leg it has closed): a cash out request on one is refused */
+  comboShut: Set<string>;
   /** every order the venue has, by id: the ones the member's REST calls placed and the ones a combo bind placed for them */
   book: Map<string, RawMemberOrder & { fills: Array<{ price: string; filled: string }> }>;
 }
@@ -141,6 +143,7 @@ async function fakeVenue(): Promise<FakeVenue> {
     catalogueReads: 0,
     combo: null as unknown as ComboStandIn,
     comboFill: "full",
+    comboShut: new Set(),
     book: orders,
   };
   const json = (res: ServerResponse, status: number, body: unknown) => {
@@ -274,7 +277,8 @@ async function fakeVenue(): Promise<FakeVenue> {
       return Number(pos.position) - resting;
     },
     legOpen: (id) => V.markets[id]?.status === "open" && V.markets[id]?.trading !== false,
-    legDecided: (id) => ((V.markets[id] as { legs?: Array<{ result?: string }> } | undefined)?.legs ?? []).some((l) => Boolean(l.result)),
+    // a leg already decided does not stop a cash out request (the venue's answer of Nov 21 2026); a leg it has paused does
+    legShut: (id) => V.comboShut.has(id),
     balanceCents: () => Math.round(Number(V.balance) * 100),
     bind: (o) => {
       const id = `ord-${++seq}`;
@@ -900,10 +904,15 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
     // the bearer is rotated when it runs short, through the refresh, once
     const grant = sessions.store.get("shared")!;
     sessions.store.set("shared", { ...grant, expiresAtMs: Date.now() + 10_000 });
+    // how long the token has left is readable on its own (the combo socket checks it before a request); never the token
+    const left = sessions.accessTokenLeftMs("shared");
+    assert.ok(left !== null && left > 5_000 && left <= 10_000, `about ten seconds left, read ${left}`);
+    assert.equal(sessions.accessTokenLeftMs("nobody"), null);
     pos = await get<Any>("/api/shadow/positions?fresh=1");
     assert.equal(pos.body.ok, true);
     assert.equal(venue.refreshes, 1);
     assert.notEqual(sessions.store.get("shared")!.accessToken, grant.accessToken);
+    assert.ok((sessions.accessTokenLeftMs("shared") ?? 0) > 3_000_000, "the rotated token has its hour");
 
     // disconnect: revoked at the venue, dropped here; the routes answer not connected again
     const dc = await post<Any>("/api/shadow/member/disconnect", {});
@@ -1201,8 +1210,8 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
     assert.equal(COMBO, "STXCOMBO-M-COMBO");
     const comboEngine = { listGameMarkets: async () => markets, quoteOne: async (inputs: OneQuoteInputs): Promise<OneQuoteResult> => ({ ok: true, result: candidate(inputs.ticker, inputs.contracts, inputs.entryCents ?? 60) }) };
     // short waits on the venue's firms, so a request nobody answers is read as such inside the test
-    const wireCombo = (on: boolean | "auto", part = false) => worker.wireLockEngine({ ...comboEngine, memberInPlay: true, memberComboRfq: on, memberComboPart: part, memberComboWaits: { quoteMs: 250, tapMs: 400 } });
-    const comboHealth = async () => (await get<Any>("/healthz", { "x-admin-token": "op-secret" })).body.lock.member.comboRfq as { mode: string; live: boolean; part: boolean; path?: string; checkedAt?: string | null; why?: string; desk?: Any };
+    const wireCombo = (on: boolean | "auto") => worker.wireLockEngine({ ...comboEngine, memberInPlay: true, memberComboRfq: on, memberComboWaits: { quoteMs: 250, tapMs: 400 } });
+    const comboHealth = async () => (await get<Any>("/healthz", { "x-admin-token": "op-secret" })).body.lock.member.comboRfq as { mode: string; live: boolean; maxLegs: number; path?: string; checkedAt?: string | null; why?: string; desk?: Any };
     const untilCombo = async (ok: (h: Awaited<ReturnType<typeof comboHealth>>) => boolean) => {
       let h = await comboHealth();
       for (let i = 0; i < 200 && !ok(h); i += 1) {
@@ -1220,12 +1229,11 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
     assert.deepEqual([undefined, "", "auto", "AUTO", "1", "on", "0", "off", "false", "preview", "nonsense"].map((v) => worker.comboRfqModeOf(v)), ["auto", "auto", "auto", "auto", "on", "on", "off", "off", "off", "auto", "auto"]);
     const workerSrc = readFileSync(new URL("../scripts/eventShadowWorker.ts", import.meta.url), "utf8");
     assert.ok(/let memberComboRfq: ComboRfqMode = comboRfqModeOf\(process\.env\.MEMBER_APP_COMBO_RFQ\)/.test(workerSrc), "the mode is the env's, auto when unset");
-    assert.ok(/let memberComboPart = \/\^\(1\|true\|yes\|on\)\$\/i\.test\(\(process\.env\.MEMBER_APP_COMBO_PART \?\? ""\)\.trim\(\)\)/.test(workerSrc), "a part of a ticket is locked only where the env says so; off when unset");
     // Auto, and the exchange has no combos (the venue refuses the topic as unmatched): the first read of a member's live
     // combo joins once, in the background; the rows read as they always have, and it is not asked again inside the half hour
     venue.combo.joinRefusal = "unmatched topic";
     wireCombo("auto");
-    assert.deepEqual(await comboHealth(), { mode: "auto", live: false, part: false, path: "unknown", checkedAt: null });
+    assert.deepEqual(await comboHealth(), { mode: "auto", live: false, maxLegs: 5, path: "unknown", checkedAt: null });
     pos = await get<Any>("/api/shadow/positions?fresh=1");
     assert.deepEqual([comboRow(pos.body).ticker, comboRow(pos.body).reason, comboRow(pos.body).combo, pos.body.comboRfq], [null, "parlay", undefined, undefined], "not known yet: shown, not offered");
     let ch = await untilCombo((h) => h.path === "unavailable");
@@ -1245,10 +1253,10 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
     pos = await get<Any>("/api/shadow/positions?fresh=1");
     assert.deepEqual([comboRow(pos.body).ticker, pos.body.comboRfq], [null, undefined], "the read that asks does not wait for the answer");
     ch = await untilCombo((h) => h.path === "available");
-    assert.deepEqual([ch.mode, ch.live, ch.part, ch.why, ch.desk?.sockets], ["auto", true, false, undefined, 1]);
+    assert.deepEqual([ch.mode, ch.live, ch.why, ch.desk?.sockets], ["auto", true, undefined, 1]);
     assert.equal(venue.combo.received.length, 0, "the join was the answer: no request reached a firm");
     pos = await get<Any>("/api/shadow/positions?fresh=1");
-    assert.deepEqual([comboRow(pos.body).ticker, comboRow(pos.body).combo, comboRow(pos.body).reason, comboRow(pos.body).legs.length, comboRow(pos.body).contracts, pos.body.comboRfq, pos.body.comboPart], [COMBO, true, "parlay", 3, 5, true, false], "offered, with no switch touched; still a combo on the page");
+    assert.deepEqual([comboRow(pos.body).ticker, comboRow(pos.body).combo, comboRow(pos.body).reason, comboRow(pos.body).legs.length, comboRow(pos.body).contracts, pos.body.comboRfq, pos.body.comboPart], [COMBO, true, "parlay", 3, 5, true, undefined], "offered, with no switch touched; still a combo on the page");
     // a read that may not ask opens nothing: the row says to tap
     q = await comboQuote(COMBO, false);
     assert.deepEqual([q.status, q.body.ok, q.body.code, q.body.combo, q.body.message, venue.combo.received.length], [200, false, "combo_idle", true, "Tap for STX's price.", 0]);
@@ -1258,7 +1266,7 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
     q = await comboQuote(COMBO, true);
     assert.equal(q.status, 200, JSON.stringify(q.body));
     assert.deepEqual(venue.combo.received, [["cash_out", { market_id: "m-combo" }]], "the request names the ticket and nothing else");
-    assert.deepEqual([q.body.ok, q.body.combo, q.body.route, q.body.rfq.amount, q.body.rfq.quantity, q.body.rfq.priceCents, q.body.rfq.legs, q.body.rfq.mode, typeof q.body.rfq.expiresAtIso, typeof q.body.rfq.untilIso], [true, true, "member_sale", "1.5000", 5, 30, 3, "whole", "string", "string"]);
+    assert.deepEqual([q.body.ok, q.body.combo, q.body.route, q.body.rfq.amount, q.body.rfq.quantity, q.body.rfq.priceCents, q.body.rfq.legs, typeof q.body.rfq.expiresAtIso, typeof q.body.rfq.untilIso], [true, true, "member_sale", "1.5000", 5, 30, 3, "string", "string"]);
     const firstRfq = q.body.rfq.id as string;
     let T = q.body.quote.tiers;
     assert.deepEqual(Object.keys(T), ["tight"], "the whole ticket is the one shape");
@@ -1285,13 +1293,28 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
     // $0.9495 for 9 is 0.1055 a contract: shown a cent down, never up; the cash is the price on the size with the fraction dropped
     assert.deepEqual([q.body.ok, q.body.rfq.priceCents, q.body.rfq.quantity, q.body.markCents, q.body.quote.tiers.tight.cashNowCents, q.body.live], [true, 10, 9, 11, 94, true], JSON.stringify(q.body));
     venue.combo.answers = true;
-    // a ticket with a leg already decided: the venue gives no cash out price after that, said before anything is asked
+    // A TICKET WITH A LEG ALREADY WON is still live: the venue takes a cash out request after a leg is decided (its answer of
+    // Nov 21 2026), so the row is offered, the firms are asked, and the lock takes their price like any other ticket's
     venue.markets["m-combo-one-in"] = { ...market("m-combo-one-in", "", "", START, [], []), rules: "combo", event_title: "", symbol: "MIA / DET combo", participants: [], legs: [{ market_id: "m-mia", result: "won" }, { market_id: "m-det" }] } as RawOutcomeMarket;
     venue.positions.push({ market_id: "m-combo-one-in", position: "6.00", average_open_premium: "0.30" });
+    const ONE_IN = comboTickerOf("m-combo-one-in");
+    pos = await get<Any>("/api/shadow/positions?fresh=1");
+    const oneIn = pos.body.positions.find((p: Any) => p.event === "MIA / DET combo");
+    assert.deepEqual([oneIn.ticker, oneIn.combo, oneIn.legs.map((l: Any) => l.state)], [ONE_IN, true, ["won", "pending"]], "one leg in, one to play: offered");
     const asked = venue.combo.received.length;
-    q = await get<Any>(`/api/shadow/quote?ticker=${comboTickerOf("m-combo-one-in")}&contracts=6&venue=stx&ask=1&fresh=1`);
-    assert.deepEqual([q.status, q.body.ok, q.body.code, q.body.message, venue.combo.received.length], [200, false, "combo_leg_decided", "One leg is already decided. STX gives no cash out price after that; this ticket rides to settlement.", asked]);
+    q = await get<Any>(`/api/shadow/quote?ticker=${ONE_IN}&contracts=6&venue=stx&ask=1&fresh=1`);
+    assert.deepEqual([q.status, q.body.ok, q.body.combo, q.body.rfq.amount, q.body.rfq.quantity, q.body.quote.tiers.tight.cashNowCents, q.body.live], [200, true, true, "1.8000", 6, 180, false], JSON.stringify(q.body));
+    assert.deepEqual(venue.combo.received.slice(asked), [["cash_out", { market_id: "m-combo-one-in" }]], "the firms were asked");
+    const oneInLock = await post<Any>("/api/shadow/lock", { ticker: ONE_IN, contracts: 6, tier: "tight", venue: "stx", shown: { rfqId: q.body.rfq.id, amount: "1.8000", cashCents: 180 } });
+    assert.deepEqual([oneInLock.status, oneInLock.body.ok, oneInLock.body.whole, oneInLock.body.memberSale.soldContracts, oneInLock.body.memberSale.keptContracts, oneInLock.body.memberSale.cashNowCents, oneInLock.body.memberSale.combo.legs], [200, true, true, 6, 0, 180, 2], JSON.stringify(oneInLock.body));
     venue.positions = venue.positions.filter((p) => p.market_id !== "m-combo-one-in");
+    // a leg the venue has closed is another matter: it refuses the request, and the row says it is not pricing the ticket now
+    venue.markets["m-combo-shut"] = { ...market("m-combo-shut", "", "", START, [], []), rules: "combo", event_title: "", symbol: "MIA / SAC combo", participants: [], legs: [{ market_id: "m-mia" }, { market_id: "m-det" }] } as RawOutcomeMarket;
+    venue.positions.push({ market_id: "m-combo-shut", position: "3.00", average_open_premium: "0.30" });
+    venue.comboShut.add("m-combo-shut");
+    q = await get<Any>(`/api/shadow/quote?ticker=${comboTickerOf("m-combo-shut")}&contracts=3&venue=stx&ask=1&fresh=1`);
+    assert.deepEqual([q.status, q.body.ok, q.body.code, q.body.message], [200, false, "combo_unavailable", "STX is not pricing this ticket right now. Try again in a moment."], JSON.stringify(q.body));
+    venue.positions = venue.positions.filter((p) => p.market_id !== "m-combo-shut");
 
     // Off (MEMBER_APP_COMBO_RFQ=0): a combo row reads as it always has, no ticker, riding to settlement; its synthetic ticker is refused; the venue is never asked.
     wireCombo(false);
@@ -1378,7 +1401,7 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
     // the venue refuses the request itself: a leg has closed since the page read it
     venue.combo.refuseNext = "leg_not_quotable";
     failed = await post<Any>("/api/shadow/lock", { ticker: COMBO2, contracts: 9, venue: "stx" });
-    assert.deepEqual([failed.body.ok, failed.body.code], [false, "combo_leg_decided"], JSON.stringify(failed.body));
+    assert.deepEqual([failed.body.ok, failed.body.code, failed.body.message], [false, "combo_unavailable", "STX is not pricing this ticket right now. Try again in a moment."], JSON.stringify(failed.body));
     // a ticket with a leg already missed, or every leg in, is not offered
     venue.markets["m-combo-missed"] = { ...market("m-combo-missed", "", "", START, [], []), rules: "combo", event_title: "", symbol: "UTA / POR combo", participants: [], legs: [{ market_id: "m-mil-over", result: "lost" }, { market_id: "m-det" }] } as RawOutcomeMarket;
     venue.positions.push({ market_id: "m-combo-missed", position: "4.00", average_open_premium: "0.25" });
@@ -1386,6 +1409,24 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
     const missed = pos.body.positions.find((p: Any) => p.event === "UTA / POR combo");
     assert.deepEqual([missed.ticker, missed.combo, missed.legs.map((l: Any) => l.state)], [null, undefined, ["lost", "pending"]], "a missed leg: shown as it always was, nothing to lock");
     assert.equal(pos.body.positions.some((p: Any) => p.event === "BOS / MIA / DET combo"), false, "the ticket locked whole is no longer a position");
+    // IN PLAY, THE VENUE'S HOLD. An order on a combo is held by the in-play rules of its legs (the venue's answer of Nov 21
+    // 2026): the quote names the longest hold among the legs that are on, and the order the venue places is left to rest
+    // that long past the usual wait before what is left of it is cancelled. Here nothing fills: it is not taken back early.
+    venue.markets["m-hold"] = { ...market("m-hold", "Chicago Bulls", "Toronto Raptors", START_LIVE, [["0.50", "100"]], [["0.52", "100"]]), event_status: "in_progress", in_play_delay_sec: 0.4 };
+    venue.markets["m-combo-hold"] = { ...market("m-combo-hold", "", "", START_LIVE, [], []), rules: "combo", event_title: "", symbol: "CHI / DET combo", participants: [], legs: [{ market_id: "m-hold" }, { market_id: "m-det" }] } as RawOutcomeMarket;
+    venue.positions.push({ market_id: "m-combo-hold", position: "4.00", average_open_premium: "0.20" });
+    const HOLD = comboTickerOf("m-combo-hold");
+    q = await get<Any>(`/api/shadow/quote?ticker=${HOLD}&contracts=4&venue=stx&ask=1&fresh=1`);
+    assert.deepEqual([q.body.ok, q.body.live, q.body.inPlayDelaySec], [true, true, 0.4], JSON.stringify(q.body));
+    venue.comboFill = "none";
+    const heldAt = Date.now();
+    const heldLock = await post<Any>("/api/shadow/lock", { ticker: HOLD, contracts: 4, venue: "stx" });
+    const heldMs = Date.now() - heldAt;
+    assert.deepEqual([heldLock.body.ok, heldLock.body.code, heldLock.body.message], [false, "not_filled", "STX held the order for its 0.4s in-play delay and nothing filled; what was left of it was cancelled and nothing was locked."], JSON.stringify(heldLock.body));
+    assert.ok(heldMs >= 400, `the order rested through the venue's hold before it was cancelled (${heldMs} ms)`);
+    assert.equal(venue.book.get(heldLock.body.order.id)?.status, "cancelled");
+    venue.comboFill = "full";
+    venue.positions = venue.positions.filter((p) => p.market_id !== "m-combo-hold");
     // settlement: the record settles after the last leg on the venue's own word for the ticket, the pinned text checked.
     // A ticket whose legs are on (in play) settles as soon as the venue says; here the venue says the ticket won.
     venue.markets["m-combo-live"] = { ...market("m-combo-live", "", "", START_LIVE, [], []), rules: "combo", event_title: "", symbol: "MIL / ORL combo", participants: [], description: "A combination settling into its ceiling only if every leg lands: Bucks Won, Magic Won.", legs: [{ market_id: "m-mil" }, { market_id: "m-mil-paused" }] } as RawOutcomeMarket;
@@ -1394,7 +1435,7 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
     venue.combo.cashOutPerContract = "0.45";
     const ll = await post<Any>("/api/shadow/lock", { ticker: COMBO3, contracts: 10, venue: "stx" });
     assert.equal(ll.status, 200, JSON.stringify(ll.body));
-    assert.deepEqual([ll.body.ok, ll.body.live, ll.body.memberSale.soldContracts, ll.body.memberSale.cashNowCents, ll.body.eventTimeIso], [true, true, 10, 450, START_LIVE], "legs in play: priced and locked, the record dated to the last leg's start");
+    assert.deepEqual([ll.body.ok, ll.body.live, ll.body.inPlayDelaySec, ll.body.memberSale.soldContracts, ll.body.memberSale.cashNowCents, ll.body.eventTimeIso], [true, true, 5, 10, 450, START_LIVE], "legs in play: priced and locked, the legs' hold named, the record dated to the last leg's start");
     await worker.settleTick();
     let ledgerNow = loadShadowPositions(ledger);
     assert.equal(ledgerNow.find((p) => p.ticker === COMBO3)?.status, "open", "no word from the venue yet: the record waits");
@@ -1406,48 +1447,20 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
     assert.deepEqual([settledCombo.status, settledCombo.result, settledCombo.ruleCheck?.unchanged], ["settled", "yes", true], "settled on the venue's word, the ticket's text unchanged since the pin");
     assert.equal(ledgerNow.find((p) => p.ticker === COMBO)?.status, "open", "the other combo's last leg is hours out: untouched");
 
-    // A PART OF A TICKET (MEMBER_APP_COMBO_PART=1; off unless set). The venue's request has no size, so the service rests an
-    // order of the member's for the part that rides, one tick under the ceiling, and the venue sizes the request at the
-    // rest; that resting order is cancelled as soon as the lock is done, whichever way it went.
-    venue.markets["m-combo-part"] = { ...market("m-combo-part", "", "", START, [], []), rules: "combo", event_title: "", symbol: "BOS / DET combo", participants: [], legs: [{ market_id: "m-bos" }, { market_id: "m-det" }] } as RawOutcomeMarket;
-    venue.positions.push({ market_id: "m-combo-part", position: "10.00", average_open_premium: "0.20" });
-    const COMBO4 = comboTickerOf("m-combo-part");
+    // THE WHOLE TICKET IS THE ONLY SHAPE. The venue has said its cash out is for the full amount and that no order may rest
+    // on a combo market (Nov 21 2026), so there is no lock on part of a ticket and no setting for one: whatever shape the
+    // page names, the quote is the one shape, and this service never sends an order of its own to a combo market.
+    venue.markets["m-combo-kept"] = { ...market("m-combo-kept", "", "", START, [], []), rules: "combo", event_title: "", symbol: "BOS / DET combo", participants: [], legs: [{ market_id: "m-bos" }, { market_id: "m-det" }] } as RawOutcomeMarket;
+    venue.positions.push({ market_id: "m-combo-kept", position: "10.00", average_open_premium: "0.20" });
     venue.combo.cashOutPerContract = "0.30";
-    // with the switch off the same ticket is the whole ticket and nothing else
-    q = await get<Any>(`/api/shadow/quote?ticker=${COMBO4}&contracts=10&venue=stx&ask=1&fresh=1`);
-    assert.deepEqual([q.body.ok, q.body.rfq.mode, Object.keys(q.body.quote.tiers), q.body.quote.tiers.tight.soldContracts], [true, "whole", ["tight"], 10]);
-    wireCombo(true, true);
-    assert.equal((await comboHealth()).part, true);
-    q = await get<Any>(`/api/shadow/quote?ticker=${COMBO4}&contracts=10&venue=stx&ask=1&fresh=1`);
-    assert.equal(q.status, 200, JSON.stringify(q.body));
-    T = q.body.quote.tiers;
-    assert.deepEqual(
-      [q.body.rfq.mode, q.body.rfq.amount, T.wide.soldContracts, T.wide.cashNowCents, T.wide.capTotalCents, T.balanced.soldContracts, T.balanced.keptContracts, T.balanced.cashNowCents, T.balanced.capTotalCents, T.tight.soldContracts, T.tight.cashNowCents],
-      ["part", "3.0000", 4, 120, 720, 6, 4, 180, 580, 8, 240],
-      "the three shapes at the whole answer's price per contract: an estimate until the tap",
-    );
-    assert.match(q.body.comboNote, /^STX settles the 6 riding contracts by its own combo rules/);
-    // the firm prices the part lower than the estimate: nothing locks, the part's own figure is told, the resting order is gone
-    venue.combo.cashOutPerContract = "0.25";
-    const restBefore = venue.orders.length;
-    const partMoved = await post<Any>("/api/shadow/lock", { ticker: COMBO4, contracts: 10, tier: "balanced", venue: "stx", shown: { rfqId: q.body.rfq.id, amount: q.body.rfq.amount, cashCents: 180 } });
-    assert.deepEqual([partMoved.status, partMoved.body.ok, partMoved.body.code, partMoved.body.cashCents], [200, false, "price_moved", 150], JSON.stringify(partMoved.body));
-    const hold = venue.orders.at(-1) as Any;
-    assert.deepEqual([venue.orders.length - restBefore, hold.action, hold.market_id, hold.price, hold.quantity, /^atticus-hold-/.test(hold.client_order_id)], [1, "sell", "m-combo-part", "0.9999", "4", true], "the part that rides was held back by an order one tick under the ceiling");
-    const holdsOpen = () => [...venue.book.values()].filter((o) => o.market_id === "m-combo-part" && o.status === "open").length;
-    assert.deepEqual([holdsOpen(), venue.combo.openCount(), venue.positions.find((p) => p.market_id === "m-combo-part")!.position], [0, 0, "10.00"], "the resting order is cancelled and no request is left open: the ticket is as it was");
-    // the member taps again at the figure they were told: 6 of the 10 at 0.2500, the other 4 ride
-    const partLock = await post<Any>("/api/shadow/lock", { ticker: COMBO4, contracts: 10, tier: "balanced", venue: "stx", shown: { rfqId: q.body.rfq.id, amount: q.body.rfq.amount, cashCents: 150 } });
-    assert.equal(partLock.status, 200, JSON.stringify(partLock.body));
-    assert.deepEqual(
-      [partLock.body.ok, partLock.body.combo, partLock.body.whole, partLock.body.tier, partLock.body.memberSale.soldContracts, partLock.body.memberSale.keptContracts, partLock.body.memberSale.cashNowCents, partLock.body.capTotalCents, partLock.body.memberSale.combo.quotedPrice, partLock.body.memberSale.combo.amount],
-      [true, true, false, "balanced", 6, 4, 150, 550, "0.2500", "1.5000"],
-    );
-    assert.deepEqual([holdsOpen(), venue.positions.find((p) => p.market_id === "m-combo-part")!.position], [0, "4.00"], "the resting order is cancelled after the lock too; four contracts ride");
-    assert.match(partLock.body.comboNote, /^STX settles the 4 riding contracts by its own combo rules/);
-    pos = await get<Any>("/api/shadow/positions?fresh=1");
-    const partRow = pos.body.positions.find((p: Any) => p.ticker === COMBO4);
-    assert.deepEqual([partRow.contracts, partRow.lock.status, partRow.lock.route, pos.body.comboPart], [4, "open", "member_sale", true], "the positions read shows the smaller ticket with its lock");
+    q = await get<Any>(`/api/shadow/quote?ticker=${comboTickerOf("m-combo-kept")}&contracts=10&venue=stx&ask=1&fresh=1`);
+    assert.deepEqual([q.body.ok, q.body.rfq.mode, Object.keys(q.body.quote.tiers), q.body.quote.tiers.tight.soldContracts, q.body.quote.tiers.tight.keptContracts], [true, undefined, ["tight"], 10, 0]);
+    assert.ok(!/MEMBER_APP_COMBO_PART|memberComboPart/.test(workerSrc), "no switch for a part of a ticket is left in the service");
+    assert.deepEqual(venue.orders.filter((o) => String(o.market_id).startsWith("m-combo")), [], "every order on a combo was the venue's own placement at a bind: none was sent by this service");
+    // the venue closes the socket: the request left open on that ticket ends with it
+    venue.combo.dropSockets();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(venue.combo.openCount(), 0);
     // off again: the locked combo still reads as locked on the page (the record stands), the unlocked ones as they always have
     wireCombo(false);
     pos = await get<Any>("/api/shadow/positions?fresh=1");
@@ -1455,7 +1468,7 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
     // nothing of the member's grant rode anywhere but the handshake
     const healthText = JSON.stringify((await get<Any>("/healthz", { "x-admin-token": "op-secret" })).body);
     assert.ok(venue.combo.tokens.length > 0 && venue.combo.tokens.every((t) => !healthText.includes(t)), "the operator's view carries no token");
-    worker.wireLockEngine({ ...comboEngine, memberInPlay: false, memberComboRfq: false, memberComboPart: false });
+    worker.wireLockEngine({ ...comboEngine, memberInPlay: false, memberComboRfq: false });
 
     // FINER THAN A CENT. The venue's grid has four decimals. A book priced between cents is read digit by digit:
     // the cash shown and written is the exact total with the fraction of a cent dropped, a buy-back's cost the
@@ -1572,6 +1585,25 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
         const r = await post<Any>("/api/shadow/member/combo/quote", { legs, stakeCents });
         assert.deepEqual([r.status, r.body.ok, r.body.code, r.body.message], [status, false, code, message], JSON.stringify(legs));
       }
+      // HOW MANY PICKS is a setting (MEMBER_APP_COMBO_MAX_LEGS; 5 unless set, never over 20): the venue takes 5 today and has
+      // said 20 is coming. Under the setting the Games list and the refusal name it; nothing is asked of the venue.
+      worker.wireLockEngine({ ...comboEngine, memberComboMaxLegs: 2 });
+      gl = await get<Any>("/api/shadow/member/games");
+      assert.deepEqual(gl.body.combo, { on: true, minLegs: 2, maxLegs: 2 });
+      let many = await post<Any>("/api/shadow/member/combo/quote", { legs: [SAC, TICKER2, TICKER3], stakeCents: 500 });
+      assert.deepEqual([many.status, many.body.code, many.body.message, frames("request_quote").length], [200, "combo_legs", "A combo takes 2 picks, each a different game.", asked0]);
+      // set above what the venue takes: the venue refuses the request, and the member is told in its terms, not ours
+      worker.wireLockEngine({ ...comboEngine, memberComboMaxLegs: 20 });
+      assert.equal((await get<Any>("/healthz", { "x-admin-token": "op-secret" })).body.lock.member.comboRfq.maxLegs, 20);
+      venue.combo.maxLegs = 2;
+      many = await post<Any>("/api/shadow/member/combo/quote", { legs: [SAC, TICKER2, TICKER3], stakeCents: 500 });
+      assert.deepEqual([many.status, many.body.ok, many.body.code, many.body.message], [200, false, "combo_legs", "STX is not taking a combo of that many picks yet. Take one out and ask again."], JSON.stringify(many.body));
+      assert.equal(venue.book.size, placed0, "nothing placed");
+      venue.combo.maxLegs = 5;
+      venue.combo.received.length = 0;
+      // a setting that is not a whole number from 2 to 20 is today's 5
+      worker.wireLockEngine({ ...comboEngine, memberComboMaxLegs: 40 });
+      assert.deepEqual((await get<Any>("/api/shadow/member/games")).body.combo, { on: true, minLegs: 2, maxLegs: 5 });
       venue.balance = "3.00";
       await get<Any>("/api/shadow/member/account?fresh=1");
       cq = await post<Any>("/api/shadow/member/combo/quote", { legs: [SAC, TICKER2], stakeCents: 500 });

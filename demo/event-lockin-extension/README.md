@@ -480,19 +480,29 @@ games listed, past locks):
   member_sale`, `memberSale.combo` (the request's id, the firm's amount, the order's price, the
   legs), `keptContracts: 0`. A whole lock leaves Portfolio and shows on History ("Locked in
   **$4.20** for the whole ticket, win or lose"); there is nothing left to settle or to leave.
-  STX gives a cash out price **only while every leg is still to play**: a ticket with a leg
-  already decided says so before anything is asked (`combo_leg_decided`, "rides to settlement").
-  *A part of a ticket* (`MEMBER_APP_COMBO_PART=1`, **off by default and not for members until STX
-  answers**): because the request has no size, the service rests an order of the member's own for
-  the part that should ride (one tick under the ceiling, where nobody trades), asks for the cash
-  out of what is left, requires STX's size to be exactly that part and the firm's answer to be at
-  least what was shown, accepts, then cancels the resting order whatever happened (an alert to
-  the operator if that cancel fails). It is tested against the stand-in only; whether STX wants a
-  member's account used that way, or will add a size to the request, is one of the questions put
-  to STX on Nov 20 2026.
+  A ticket is offered for as long as it is live: no leg missed and at least one still to play.
+  **A leg already won does not stop it.** STX confirmed on Nov 21 2026 that the holder of a combo
+  can still ask for a cash out after a leg has been decided, so the service asks; whether a firm
+  answers is the firm's, and a ticket nobody prices reads "Waiting on a price from STX". (Before
+  that answer the service refused such a ticket itself, as `combo_leg_decided`; that refusal is
+  gone.) A leg STX has closed or paused refuses the request (`leg_not_quotable`), which the row
+  says as `combo_unavailable`, "STX is not pricing this ticket right now. Try again in a moment."
+  *In play.* STX holds an order on a combo by the in-play rules of its legs (its answer of Nov 21
+  2026). With a leg on, the quote carries `inPlayDelaySec`, the longest `in_play_delay_sec` among
+  the legs that are on (and the ticket's own if it states one), and the order STX places at the
+  bind is left to rest that long past the usual wait before what is left of it is cancelled, the
+  same as a single in play. Before, a combo order was followed on the pre-game wait alone and
+  could have been cancelled while STX was still holding it.
+  *No lock on part of a ticket.* STX confirmed on Nov 21 2026 that `cash_out` is for the full
+  amount only and that no order can rest on a combo market (every trade there comes through the
+  negotiation). The part lock that was built behind `MEMBER_APP_COMBO_PART` worked by resting an
+  order of the member's own for the part to keep; STX does not allow that, so the switch and the
+  code behind it are removed. A combo lock is the whole ticket, and the service never sends an
+  order of its own to a combo market. If STX adds a size to `cash_out`, a part lock is a new
+  piece of work on that field.
   *Building a combo on the Games tab* (with `MEMBER_APP_BUY=1` and combos live). A **Single |
   Combo** switch shows above the list. In Combo each side's button is a pick (one per game; the
-  other side of a game replaces it), and a slip at the foot holds the picks (2 to 5), the stake
+  other side of a game replaces it), and a slip at the foot holds the picks (2 to `MEMBER_APP_COMBO_MAX_LEGS`, 5 unless set), the stake
   and what STX's firms answer: "Pays if all 3 win **$16.00** · Costs up to $5.00". `POST
   /api/shadow/member/combo/quote {legs: [tickers], stakeCents}` asks (`request_quote`, each leg
   `outcome: "won"`; the request before it is let go, so one build is open per member), `GET
@@ -505,16 +515,33 @@ games listed, past locks):
   order's price and the picks); the ticket is then on Portfolio with its own Lock in line, and
   the buy is on History under the picks' names. The same terms gate, order bounds and
   one-at-a-time guard as the single buy ticket.
+  *How many picks, and which.* STX takes 5 legs today and said on Nov 21 2026 that the limit is
+  moving to 20. `MEMBER_APP_COMBO_MAX_LEGS` (a whole number from 2 to 20, 5 unless set) is the
+  most this page lets a member pick; raise it when STX says its limit has moved. Set above STX's
+  own limit, STX refuses the request and the slip says "STX is not taking a combo of that many
+  picks yet." STX also said any market can be a leg; this page still offers game winners only
+  (one pick per game), which is what the Games list carries.
+  **The token and the socket.** STX said on Nov 21 2026 what closes a combo socket opened on a
+  member's OAuth token: the access token expiring (one hour) and the token being refreshed (the
+  old one stops at once). Being idle does not. When the socket closes, every request open on it
+  is cancelled. So before a request is opened (`request_quote` or `cash_out`) the service reads
+  how long the member's token has left: under seven minutes (a request's five, the 90 seconds
+  before expiry at which a REST call refreshes the token, and a margin), it refreshes the token
+  and opens the socket again first, then opens the request on the new one. One refresh per
+  member at a time; an accept on its way is finished first; a refresh that fails opens the
+  request on what is left of the token. Anything still open on the old socket ends with it and
+  the page asks again. The count is `tokenRotations` on the desk's health counts.
   **The switch.** `MEMBER_APP_COMBO_RFQ` unset or `=auto` finds out from STX: the first time a
   member holds a live combo, or opens Games with the buy ticket on, the service joins the combo
   topic as that member. A join that is accepted turns combos on for everyone; `unmatched topic`
   (STX's word for an exchange with no combos) leaves them off and is asked again in half an hour;
   anything else is asked again in five minutes. No firm is asked anything by the join. `=1` forces
   on, `=0` forces off. The old `preview` mode is retired (it reads as auto). The operator's
-  `/healthz` says where it stands under `lock.member.comboRfq` (mode, live, part, path,
-  checkedAt, why, and the desk's counts: sockets, open requests, placed; never a token).
+  `/healthz` says where it stands under `lock.member.comboRfq` (mode, live, path,
+  checkedAt, why, and the desk's counts: sockets, open requests, placed, token rotations; never
+  a token).
   **Refusals in words:** `combo_quotes_unavailable` (STX is not running combos here),
-  `combo_leg_decided`, `combo_missed`, `combo_settling`, `combo_not_booked` (STX shows nothing of
+  `combo_missed`, `combo_settling`, `combo_not_booked` (STX shows nothing of
   the ticket free yet), `combo_unavailable`, `combo_busy`, `combo_maker_refused` (the firm backed
   out), `quote_lapsed`, `price_moved`, `insufficient_balance`, `combo_legs`, `combo_leg_closed`,
   `not_filled`, and `combo_unknown`: the one case where STX did not say whether an order went in

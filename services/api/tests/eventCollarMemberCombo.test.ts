@@ -3,14 +3,14 @@
  * own published examples, and the desk against a stand-in socket that speaks the venue's wire
  * (eventCollarComboStandIn.ts): the handshake on the member's token, the join, a buy request and
  * a cash out, the best amount as it is pushed, the accept and each way it can end, a request that
- * ends when its socket closes.
+ * ends when its socket closes, and a token with too little left rotated before a request is opened.
  */
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import { attachComboStandIn, type ComboStandInHooks } from "./eventCollarComboStandIn";
-import { ComboDesk, ComboError, comboBuyTerms, comboCashOutTerms, comboPriceString, comboSocketUrl, comboTickMicroOf, isMoneyString, isRfqId } from "../src/eventCollar/crossVenue/memberCombo";
+import { COMBO_TOKEN_MIN_LEFT_MS, ComboDesk, ComboError, comboMaxLegsOf, comboBuyTerms, comboCashOutTerms, comboPriceString, comboSocketUrl, comboTickMicroOf, isMoneyString, isRfqId } from "../src/eventCollar/crossVenue/memberCombo";
 import type { MemberSessions } from "../src/eventCollar/crossVenue/memberApp";
 
 test("combo arithmetic: a buy prices up to the tick and sizes down to a whole contract, a cash out prices down to the tick; the venue's own examples; whole integers throughout", () => {
@@ -51,18 +51,18 @@ test("combo arithmetic: a buy prices up to the tick and sizes down to a whole co
 interface Rig {
   desk: ComboDesk;
   stand: ReturnType<typeof attachComboStandIn>;
-  hooks: ComboStandInHooks & { holdings: Record<string, number>; decided: Set<string>; closedLegs: Set<string>; balance: number; binds: Array<Record<string, unknown>>; refuseBind: string | null };
-  sessions: { token: string; valid: Set<string>; forced: number; userId: string | null; connected: boolean; profileReads: number };
+  hooks: ComboStandInHooks & { holdings: Record<string, number>; shut: Set<string>; closedLegs: Set<string>; balance: number; binds: Array<Record<string, unknown>>; refuseBind: string | null };
+  sessions: { token: string; valid: Set<string>; forced: number; userId: string | null; connected: boolean; profileReads: number; leftMs: number | null; refuseRotation: boolean };
   close(): void;
 }
 
 async function rig(opts: ConstructorParameters<typeof ComboDesk>[1] = {}): Promise<Rig> {
   const server = createServer((_req, res) => res.writeHead(404).end());
-  const s = { token: "tok-1", valid: new Set(["tok-1"]), forced: 0, userId: "u1" as string | null, connected: true, profileReads: 0 };
+  const s = { token: "tok-1", valid: new Set(["tok-1"]), forced: 0, userId: "u1" as string | null, connected: true, profileReads: 0, leftMs: 3_600_000 as number | null, refuseRotation: false };
   const hooks: Rig["hooks"] = {
     userId: "u1",
     holdings: { "m-combo": 14 },
-    decided: new Set(),
+    shut: new Set(),
     closedLegs: new Set(),
     balance: 100_000,
     binds: [],
@@ -70,7 +70,7 @@ async function rig(opts: ConstructorParameters<typeof ComboDesk>[1] = {}): Promi
     tokenOk: (t) => s.valid.has(t),
     holding: (id) => hooks.holdings[id] ?? null,
     legOpen: (id) => !hooks.closedLegs.has(id),
-    legDecided: (id) => hooks.decided.has(id),
+    legShut: (id) => hooks.shut.has(id),
     balanceCents: () => hooks.balance,
     bind: (o) => {
       if (hooks.refuseBind) return hooks.refuseBind;
@@ -90,12 +90,17 @@ async function rig(opts: ConstructorParameters<typeof ComboDesk>[1] = {}): Promi
     },
     accessToken: async (_m: string, force = false) => {
       if (force) {
+        if (s.refuseRotation) throw new Error("the venue refused the rotation");
         s.forced += 1;
+        // a rotation retires the token before it, as the venue does, and the new one has its hour
+        s.valid.delete(s.token);
         s.token = `tok-${s.forced + 1}`;
         s.valid.add(s.token);
+        s.leftMs = 3_600_000;
       }
       return s.token;
     },
+    accessTokenLeftMs: () => s.leftMs,
   } as unknown as MemberSessions;
   const desk = new ComboDesk(sessions, { replyMs: 400, acceptMs: 600, connectMs: 1000, ...opts });
   return {
@@ -247,10 +252,10 @@ test("combo desk: each way an accept ends: the price moved (still open, the new 
     assert.equal((await refusal(R.desk.accept("m1", r.rfqId, "4.2000"))).code, "market_not_trading");
     assert.equal(R.desk.open(r), true);
     assert.equal((await R.desk.accept("m1", r.rfqId, "4.2000")).orderId, "ord-1");
-    // a leg decided since: the venue refuses the request itself
-    R.hooks.decided.add("m-combo");
+    // a leg the venue has closed or paused since: it refuses the request itself
+    R.hooks.shut.add("m-combo");
     assert.equal((await refusal(R.desk.cashOut("m1", "m-combo"))).code, "leg_not_quotable");
-    R.hooks.decided.clear();
+    R.hooks.shut.clear();
     assert.equal((await refusal(R.desk.cashOut("m1", "m-none"))).code, "unknown_combination");
     R.hooks.holdings["m-combo"] = 0;
     assert.equal((await refusal(R.desk.cashOut("m1", "m-combo"))).code, "nothing_to_sell");
@@ -326,4 +331,70 @@ test("combo desk: a refused handshake is tried once on a rotated token; a venue 
   } finally {
     P.close();
   }
+});
+
+test("combo desk: a request is never opened on a token that could run out under it: with less left than a request lives the token is rotated and the socket opened again first; plenty left rotates nothing; an accept on its way is finished first", async () => {
+  const R = await rig();
+  try {
+    // an hour left: the request opens on the socket as it is
+    const first = await R.desk.cashOut("m1", "m-combo");
+    await R.desk.waitBest("m1", first.rfqId, 1000);
+    assert.deepEqual([R.sessions.forced, R.stand.handshakes, R.stand.tokens, R.desk.stats().tokenRotations], [0, 1, ["tok-1"], 0]);
+    // just over the line: still nothing
+    R.sessions.leftMs = COMBO_TOKEN_MIN_LEFT_MS;
+    await R.desk.cancel("m1", first.rfqId);
+    const second = await R.desk.cashOut("m1", "m-combo");
+    assert.deepEqual([R.sessions.forced, R.stand.handshakes], [0, 1]);
+    // six minutes left, under the line: one rotation, a new socket on the new token, and the request is opened on that
+    R.sessions.leftMs = 6 * 60_000;
+    const [third, buy] = await Promise.all([R.desk.cashOut("m1", "m-combo"), R.desk.requestQuote("m1", LEGS, 500)]);
+    assert.deepEqual([R.sessions.forced, R.stand.handshakes, R.stand.tokens, R.desk.stats().tokenRotations], [1, 2, ["tok-1", "tok-2"], 1], "two asks at once, one rotation");
+    // what was open on the old socket ended with it; what was opened after is live
+    assert.deepEqual([second.ended, R.desk.open(second)], ["cancelled", false]);
+    assert.deepEqual([R.desk.open(third), R.desk.open(buy)], [true, true]);
+    assert.equal((await R.desk.waitBest("m1", third.rfqId, 1000))?.amount, "4.2000");
+    // the new token has its hour: the next ask rotates nothing
+    await R.desk.cancel("m1", third.rfqId);
+    await R.desk.cashOut("m1", "m-combo");
+    assert.deepEqual([R.sessions.forced, R.stand.handshakes], [1, 2]);
+    const st = R.desk.stats();
+    assert.ok(!JSON.stringify(st).includes("tok-"), "the operator's counts carry no token");
+  } finally {
+    R.close();
+  }
+  // an accept is on its way when the next ask finds the token short: the bind is finished on its own socket, then the rotation
+  const A = await rig({ acceptMs: 2000 });
+  try {
+    const r = await A.desk.cashOut("m1", "m-combo");
+    await A.desk.waitBest("m1", r.rfqId, 1000);
+    A.sessions.leftMs = 60_000;
+    const accepting = A.desk.accept("m1", r.rfqId, "4.2000");
+    const next = A.desk.requestQuote("m1", LEGS, 500);
+    const placed = await accepting;
+    assert.equal(placed.orderId, "ord-1");
+    const opened = await next;
+    assert.deepEqual([r.ended, A.desk.open(opened), A.sessions.forced, A.stand.tokens], ["placed", true, 1, ["tok-1", "tok-2"]]);
+  } finally {
+    A.close();
+  }
+  // a rotation the venue refuses: said to the operator's counts, and the request is opened on what is left of the token
+  const F = await rig();
+  try {
+    F.sessions.leftMs = 6 * 60_000;
+    F.sessions.refuseRotation = true;
+    const r = await F.desk.cashOut("m1", "m-combo");
+    assert.deepEqual([F.desk.open(r), F.sessions.forced, F.stand.handshakes, F.desk.stats().tokenRotations], [true, 0, 1, 0]);
+    assert.ok(F.desk.stats().lastError, "the failed rotation is on the counts");
+    // a member who is not connected has no token to time
+    F.sessions.leftMs = null;
+    F.sessions.refuseRotation = false;
+    await F.desk.cashOut("m1", "m-combo");
+    assert.equal(F.sessions.forced, 0);
+  } finally {
+    F.close();
+  }
+});
+
+test("combo legs: the most picks is a setting, today's 5 unless it is a whole number from 2 to 20", () => {
+  assert.deepEqual([undefined, "", " ", "5", "20", "8", "2", "1", "21", "7.5", "abc", "-3"].map(comboMaxLegsOf), [5, 5, 5, 5, 20, 8, 2, 5, 5, 5, 5, 5]);
 });
