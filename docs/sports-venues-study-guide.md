@@ -175,8 +175,9 @@ Not under the sports page's key. Three addresses, each with its own key:
 - `/draftkings` under `DRAFTKINGS_PAGE_KEY`: the page made for DraftKings. Section 11.
 - `/novig` under `NOVIG_PAGE_KEY`: the page made for Novig. Section 13.
 - `/robinhood` under `ROBINHOOD_PAGE_KEY`: the page made for Robinhood. Section 15.
+- `/underdog` under `UNDERDOG_PAGE_KEY`: the page made for Underdog. Section 17.
 - `/first/novig`, `/first/draftkings`, `/first/cryptocom`, `/first/robinhood`, `/first/kalshi`,
-  each under its own key: the first looks, the short page and the card to send before a
+  `/first/underdog`, each under its own key: the first looks, the short page and the card to send before a
   meeting. Section 14. Kalshi has a first look only (section 16).
 
 Mechanics are in `docs/sports-venues-report.md` under "Lock in on the trade tape" and "Pages
@@ -633,6 +634,7 @@ Five short pages and five cards, one for each exchange we have a replay of.
 | Crypto.com's exchange, or a platform on it | `/first/cryptocom` | `CRYPTOCOM_FIRST_KEY` |
 | Robinhood | `/first/robinhood` | `ROBINHOOD_FIRST_KEY` |
 | Kalshi | `/first/kalshi` | `KALSHI_FIRST_KEY` |
+| Underdog | `/first/underdog` | `UNDERDOG_FIRST_KEY` |
 
 Add `/card` to any of them for the card: one image with three numbers. Open it, take a
 screenshot, and put it in the message.
@@ -648,7 +650,7 @@ rest is for the call.
 **Which link for which moment.**
 
 - First message to someone not yet met: the card in the message, the first look as the link.
-- On the call, or after it: the full page (`/novig`, `/draftkings`, `/robinhood`, `/prospect`), on our screen.
+- On the call, or after it: the full page (`/novig`, `/draftkings`, `/robinhood`, `/underdog`, `/prospect`), on our screen.
 - Never send the full page's link cold. It names what we are holding.
 
 **The keys.** A first look's key opens that first look and its card, and nothing else. Changing
@@ -785,3 +787,66 @@ the first build took about three and a half hours.
 
 **Before it is public.** Kalshi's terms for reusing its market data have not been read. Sending
 Kalshi its own numbers is one thing. Posting them is another, and the terms come first.
+
+## 17. The page and the first look made for Underdog
+
+`/underdog?k=<UNDERDOG_PAGE_KEY>` is the full page. `/first/underdog?k=<UNDERDOG_FIRST_KEY>` is
+the first look, with `/first/underdog/card` for the card. Both are on UDX, the exchange
+Underdog runs. Mechanics are in `docs/sports-venues-report.md` under "UDX, from its public
+daily files".
+
+**What it is built on.** Every trade on a team to win a game in the NFL, college football,
+MLB, the NBA, the NHL and the WNBA in the files UDX publishes each day, 17 July to 20 November
+2026: 2,907 finished games, 2,865,071 retail tickets, $82.0 million paid. No key and no account
+was used. Each game's start, its clubs' names and its result come from ESPN's public schedule.
+
+**The numbers to know (through 20 November 2026).**
+
+- 51% of retail tickets finished at $0.
+- 53% of those were ahead at some point in the game.
+- 54% of all retail tickets could have taken their whole stake back in play.
+- 450,037 of those then lost. They paid $12.3 million and got $0. With the lock, $12.3 million back.
+- If 10 in 100 lock: 154,234 more orders and 7.7 million more contracts on UDX.
+- On the first look, with all of Lock in on every retail ticket: 2% finish at $0, and customers
+  whose team lost keep $21.7 million, 54¢ of each $1 lost.
+
+**The next version (section 6 of the page).**
+
+- 63% of retail tickets fell to half of what was paid at some point in play. 76% of those
+  finished at $0. A loss limit there leaves them 43¢ on each dollar paid.
+- Retail tickets that finish at $0: 51% today, 35% with stake back, 2% with stake back and the
+  loss limit together.
+- The cost: 440,426 tickets the limit closed went on to win.
+- The chance to take the stake back closed again within five minutes 57% of the time.
+- 11% of retail tickets were bought where stake back can never happen.
+
+**How UDX differs, in one line each.**
+
+- Combos are most of the exchange: 61% of its trades and 40% of the money. The files give a
+  combo a number and nothing of the games in it, so the page counts them and does not replay
+  them. Game winners in the six leagues are 25% of the money. This is the first thing they
+  will ask about. The answer is that their own records say what each combo is made of, and the
+  same count can be made on those.
+- The files give no result. The winner of every game is ESPN's. The page says so.
+- The files do not say which way a trade went. We read it from the price and count every lock
+  three cents under a price that traded, the same as on Robinhood's page, and the same check
+  on 31 games applies.
+- College football is counted here. On Rothera it could not be matched to a schedule; on UDX
+  the team codes could be.
+- The fee is counted as UDX's own: 7% of the price times one minus the price, at most 1.75¢ a
+  contract. We read that from published reviews of UDX's fee schedule, not from the schedule
+  itself. If they correct it, the record is rebuilt with their figure.
+- A trade can be for part of a contract, so a told ticket can read "176.18 contracts".
+
+**What to say if asked.**
+
+- "How do you know these are our customers?" We do not, and the page says so. The files hold
+  every participant's trades. Their records answer it, which is the ask in section 8.
+- "Most of our volume is combos." Yes, and the page says how much. The public files hide what
+  a combo is made of. Lock in on a combo has been measured on Crypto.com's combos (section
+  12); it needs their records to be measured on theirs.
+- "Where did you get this?" From the files UDX publishes for anyone, and ESPN's schedule.
+- The same hold-back as Prospect's page applies: results, not how a lock is made.
+
+**Keeping it current.** The record is as of 20 November. To bring it up to date an agent runs
+the builder and commits the two files. It needs no key. There is no daily button for it yet.

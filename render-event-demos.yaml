@@ -123,7 +123,9 @@
 #                                   on Novig's at /novig, under NOVIG_PAGE_KEY,
 #                                   and on Rothera's (the exchange Robinhood
 #                                   owns) at /robinhood, under
-#                                   ROBINHOOD_PAGE_KEY.
+#                                   ROBINHOOD_PAGE_KEY, and on UDX's (the
+#                                   exchange Underdog runs) at /underdog, under
+#                                   UNDERDOG_PAGE_KEY.
 #                                   A first look of each (a short page and a
 #                                   card, naming none of what those pages hold
 #                                   back) is under /first, each with a key of
@@ -343,9 +345,15 @@ services:
       # it may equal none of them.
       # - key: ROBINHOOD_PAGE_KEY
       #   sync: false
+      # The page made for Underdog at /underdog (Lock in replayed on the trades in the public
+      # daily files of UDX, the exchange Underdog runs: results only, one address). It reads a
+      # record that ships with the code and calls no host. Same rules as the keys above, and it
+      # may equal none of them.
+      # - key: UNDERDOG_PAGE_KEY
+      #   sync: false
       # The first looks: the short page and the card to send to a reader not yet met, at
-      # /first/novig, /first/draftkings, /first/cryptocom, /first/robinhood and /first/kalshi
-      # (the card at .../card). Kalshi has a first look only: no full page. They give
+      # /first/novig, /first/draftkings, /first/cryptocom, /first/robinhood, /first/kalshi and
+      # /first/underdog (the card at .../card). Kalshi has a first look only: no full page. They give
       # results and name none of the choices and rules the full pages do. Each key opens its
       # own first look and nothing else, so a reader given one cannot reach the full page.
       # Same rules as the keys above: 16 characters or more, and equal to no other key here.
@@ -358,6 +366,8 @@ services:
       # - key: ROBINHOOD_FIRST_KEY
       #   sync: false
       # - key: KALSHI_FIRST_KEY
+      #   sync: false
+      # - key: UNDERDOG_FIRST_KEY
       #   sync: false
       # The standing engine's partners (docs/sports-venues-report.md, "The standing engine"): a
       # JSON list, [{"id":"acme","key":"<24+ chars>","signalUrl":"https://...","secret":"<24+
