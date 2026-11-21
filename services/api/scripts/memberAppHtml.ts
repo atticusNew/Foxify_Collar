@@ -1434,7 +1434,7 @@ const JS = String.raw`
         '<div class="ael-lr ael-last"><span class="ael-l">Costs <span class="ael-dim">' + esc(q.contracts) + " " + opp + " at about " + cents(q.avgCentsPerDollar) + "</span></span><b>" + usd(q.costCents) + "</b></div></div>" +
         (q.canEndLevel ? '<div class="ael-fine">If the game ends level, neither pays.</div>' : "") +
         (q.full ? '<div class="ael-fine">That is as much as the ticket pays; more would be a bet on ' + opp + ".</div>" : q.depthLimited ? '<div class="ael-fine">' + esc(VN) + "'s offers have " + esc(q.contracts) + " contracts right now; this is all of them.</div>" : "") +
-        '<div class="ael-fine' + (q.live ? " ael-live" : "") + '">Your own order on ' + esc(VN) + (q.live ? " · live price" : "") + " · never costs more than " + usd(q.maxCostCents) + "</div>";
+        '<div class="ael-fine' + (q.live ? " ael-live" : "") + '">Your own order on ' + esc(VN) + (q.live ? " · live price" : "") + " · at most " + usd(q.maxCostCents) + " · " + esc(VN) + "'s fee, if any, on top</div>";
     } else if (c.loading) body = '<div class="tk-wait">Pricing from ' + esc(VN) + "'s offers…</div>";
     else if (!c.spend && !c.err) body = '<div class="tk-wait">' + (held ? "Add more: pick an amount." : "Pick an amount.") + "</div>";
     const err = c.err ? '<div class="ael-fine ael-err">' + esc(c.err) + "</div>" : "";
