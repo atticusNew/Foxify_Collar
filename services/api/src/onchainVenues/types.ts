@@ -108,14 +108,24 @@ export interface FeedHealth {
   eventsOverCap: number;
   /** of those, games on two or more of the venues: they take their places first, so this is above zero only when they alone exceed the cap */
   comparableOverCap: number;
-  /** `source`: whose list was read, the partner's or, when the partner refuses it to this key, the venue's own public one */
+  /**
+   * `source`: whose list was read. The partner's alone, the venue's own public one alone (the
+   * partner refuses its list to the key), or both: the venue's list for every market it carries
+   * and the partner's for the rest.
+   */
   limitless: {
     state: "listed" | "refused" | "failed" | "not_read";
     markets: number;
     sports: number;
     matched: number;
     detail?: string;
-    source?: "partner" | "venue";
+    source?: "partner" | "venue" | "both";
+    /** the partner's list is asked with a key of its own, not the feed's key */
+    ownKey?: true;
+    /** when both lists were read: what the partner's list carries that the venue's does not, and how many outcomes were tied from it */
+    partnerOnly?: { markets: number; sports: number; matched: number };
+    /** a few of those sports markets, each with its outcomes as the partner names them, the ones not tied first. For checking the pairing. */
+    partnerOnlySample?: string[];
     /** sports markets whose game starts inside this page's window, by the start the list names; absent when the list names none */
     startsInWindow?: number;
     /** of those, tied to an outcome of a game here */

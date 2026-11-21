@@ -1,6 +1,8 @@
 /**
- * Limitless's own public list of game markets, for when the partner refuses its copy of the
- * list to the key this page holds. Public market data: no key, no account.
+ * Limitless's own public list of game markets. Read in place of the partner's copy of the list
+ * when the partner refuses that to the key this page holds, and beside it when the partner
+ * answers (this list names each match's start; the partner's does not). Public market data: no
+ * key, no account.
  *
  * Only the grouped game markets are read (football: one group a game, one market for each team
  * and one for the draw, each a Yes and a No token). A child's Yes token is "this pick wins", so
@@ -14,8 +16,8 @@
  * answers { data: [group], totalMarketsCount }, 25 a page at most, an empty page past the end.
  * A child carries the match's start (metadata.startMatchTimestampInUTC, in seconds) and its own
  * close (expirationTimestamp, in milliseconds), which is a day after the start on nearly all.
- * Not verified: that the partner's stream takes a child's own slug as the market id. If it does
- * not, every Limitless book comes back as an error and the page says so.
+ * The partner's stream takes a child's own slug as the market id (27 books asked and 27 read on
+ * 13 November 2026), so a slug here and a slug on the partner's list name the same market.
  */
 
 import type { LimitlessGameMarket } from "./feed";

@@ -13,8 +13,10 @@
  * it is worth now, what the lock pays, the difference): no book, no level, and no venue named
  * but the one the position is held on. The event site passes /onchain through to it.
  *
- * Nothing here trades. It takes the partner's DATA key only (discovery and the stream). The
- * trading key must never be set on this service.
+ * Nothing here trades: no order code is loaded. The feed key is the partner's DATA key (discovery
+ * and the stream). The event lane's trading key must never be set on this service. The one trade
+ * key it may hold is a key made for the partner's Limitless list alone, in a pod with no money
+ * and no venue account (ONCHAIN_LIMITLESS_*; the rules are at the top of render-onchain.yaml).
  *
  * ISOLATION: imports only src/onchainVenues/**, which in turn reads the partner's client and the
  * fee arithmetic and nothing else. It shares no key with the regulated services: the BTC curve
@@ -39,9 +41,13 @@
  *       ONCHAIN_VENUES_PACE_MS        (default 400) the wait between two catalog requests; the
  *                                     partner's request budget is shared with the other services
  *       AGGREGATOR_API_HOST / AGGREGATOR_STREAM_URL   (the partner's defaults)
+ *       ONCHAIN_LIMITLESS_KEY_ID, ONCHAIN_LIMITLESS_PRIVATE_KEY_HEX   optional: a second key, asked
+ *                                     only for the partner's Limitless list, which the partner gives
+ *                                     to a trade key and not to the data key (unset: the feed key
+ *                                     asks, and Limitless's own public list serves when it is refused)
  *       LIMITLESS_PUBLIC_HOST         (default https://api.limitless.exchange) Limitless's own public
- *                                     list of game markets, read only when the partner refuses its
- *                                     copy of that list to the key
+ *                                     list of game markets: read in place of the partner's copy when
+ *                                     that is refused, and beside it when it answers
  */
 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
