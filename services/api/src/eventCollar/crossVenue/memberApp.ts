@@ -760,6 +760,12 @@ export class MemberSessions {
     return this.bearer(member, force);
   }
 
+  /** How long the member's access token still has, in ms (under zero once it has lapsed); null when they are not connected. The time only, never the token. */
+  accessTokenLeftMs(member: string): number | null {
+    const g = this.store.get(member);
+    return g ? g.expiresAtMs - this.now() : null;
+  }
+
   client(member: string): MemberClient {
     return new MemberClient({
       host: this.cfg.host,

@@ -900,10 +900,15 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
     // the bearer is rotated when it runs short, through the refresh, once
     const grant = sessions.store.get("shared")!;
     sessions.store.set("shared", { ...grant, expiresAtMs: Date.now() + 10_000 });
+    // how long the token has left is readable on its own (the combo socket checks it before a request); never the token
+    const left = sessions.accessTokenLeftMs("shared");
+    assert.ok(left !== null && left > 5_000 && left <= 10_000, `about ten seconds left, read ${left}`);
+    assert.equal(sessions.accessTokenLeftMs("nobody"), null);
     pos = await get<Any>("/api/shadow/positions?fresh=1");
     assert.equal(pos.body.ok, true);
     assert.equal(venue.refreshes, 1);
     assert.notEqual(sessions.store.get("shared")!.accessToken, grant.accessToken);
+    assert.ok((sessions.accessTokenLeftMs("shared") ?? 0) > 3_000_000, "the rotated token has its hour");
 
     // disconnect: revoked at the venue, dropped here; the routes answer not connected again
     const dc = await post<Any>("/api/shadow/member/disconnect", {});
