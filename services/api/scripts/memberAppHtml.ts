@@ -629,6 +629,7 @@ h2.grp[hidden] { display: none; }
 .ael-lr .ael-l .ael-dim { color: var(--ael-muted); font-size: 12px; }
 .ael-lr b { font-size: 15px; font-weight: 600; color: var(--ael-fg-strong); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ael-lr b .ael-dim { font-weight: 400; font-size: 12px; color: var(--ael-muted); }
+.ael-ledger.ael-two .ael-lr b { text-align: right; }
 .ael-lr s { width: 88px; font-size: 12px; color: var(--ael-muted); text-align: right; text-decoration: none; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ael-hero b { color: var(--ael-accent-text); }
 .ael-go { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; height: 44px; padding: 0 16px; margin: 8px 0 10px; border: 0; border-radius: var(--ael-radius); background: var(--ael-accent); color: var(--ael-accent-ink); font: inherit; font-size: 15px; font-weight: 600; cursor: pointer; white-space: nowrap; }
@@ -972,9 +973,11 @@ const JS = String.raw`
       "</div>";
   };
   // a combo locked whole has one figure, win or lose; beside it, what riding the ticket pays
-  const wholeRows = (o, n) => '<div class="ael-ledger">' +
-    '<div class="ael-lr ael-hero"><span class="ael-l">Win or lose</span><b>' + usd(o.cash) + '</b><s>yours to keep</s></div>' +
-    '<div class="ael-lr ael-last"><span class="ael-l">Without the lock</span><b>$0 or ' + usd(hundredths(n)) + '</b><s></s></div>' +
+  // under them, what the ticket cost, so the three figures a holder weighs are in one place
+  const wholeRows = (o, n, paid) => '<div class="ael-ledger ael-two">' +
+    '<div class="ael-lr ael-hero"><span class="ael-l">Win or lose, yours to keep</span><b>' + usd(o.cash) + '</b></div>' +
+    '<div class="ael-lr' + (paid != null ? "" : " ael-last") + '"><span class="ael-l">Without the lock</span><b>$0 or ' + usd(hundredths(n)) + '</b></div>' +
+    (paid != null ? '<div class="ael-lr ael-last"><span class="ael-l">You paid</span><b>' + usd(paid) + "</b></div>" : "") +
     "</div>";
   const isWhole = (p, t) => !!(p.combo && t && t.keptContracts === 0);
   const shapeHtml = (st) => {
@@ -1084,7 +1087,7 @@ const JS = String.raw`
     return '<div class="legs-h">' + legs.length + " legs</div><div class=\"legs\">" + legs.map((l) => {
       const done = l.state === "won" || l.state === "lost" || l.state === "void";
       const sub = (l.event ? esc(opponentWords(l.side, l.event)) : "") + (done ? (l.event ? " · " : "") + "Final" : l.startsIso ? (l.event ? " · " : "") + esc(fmtAt(l.startsIso)) : "");
-      const right = l.state === "pending" ? (l.priceCents != null ? '<span class="lp">' + cents(l.priceCents) + "</span>" : '<span class="lp dim">n/a</span>')
+      const right = l.state === "pending" ? (l.priceCents != null ? '<span class="lp">' + cents(l.priceCents) + "</span>" : "")
         : '<span class="ls ' + esc(l.state) + '">' + word[l.state] + (l.state === "live" && l.priceCents != null ? ' <span class="lp">' + cents(l.priceCents) + "</span>" : "") + "</span>";
       return '<div class="leg"><span class="ld ' + esc(l.state) + '"></span><span class="ln">' + esc(l.side) + (sub ? "<small>" + sub + "</small>" : "") + "</span>" + right + "</div>";
     }).join("") + "</div>";
@@ -1130,7 +1133,7 @@ const JS = String.raw`
         // a lock that filled in part says so on the panel; when and how fast it filled is behind Details
         const part = ms.requestedContracts != null && ms.soldContracts < ms.requestedContracts ? '<div class="ael-fine" style="margin-top:8px">' + ms.soldContracts + " of the " + ms.requestedContracts + " asked filled; the rest rides</div>" : "";
         // a combo lock has nothing to buy back from (no offers on a combo market): no Leave early, the legs in its place
-        panel = '<div class="ael-panel ael-on">' + (wholeDone ? wholeRows({ cash: ms.cashNowCents || 0 }, ms.soldContracts) : slipRows(nick, { floor: lock.floorTotalCents, cap: lock.capTotalCents, cash: ms.cashNowCents || 0 }, ms.soldContracts + ms.keptContracts, true, p.combo)) +
+        panel = '<div class="ael-panel ael-on">' + (wholeDone ? wholeRows({ cash: ms.cashNowCents || 0 }, ms.soldContracts, null) : slipRows(nick, { floor: lock.floorTotalCents, cap: lock.capTotalCents, cash: ms.cashNowCents || 0 }, ms.soldContracts + ms.keptContracts, true, p.combo)) +
           (st.leave && !p.combo ? leaveHtml(p, st) : "") +
           (!st.leave || p.combo ? '<div class="ael-acts ael-offer-acts">' + (p.combo ? '<span class="ael-fine">' + (wholeDone ? "Yours whatever the legs do." : "Stays to settlement.") + "</span>" : '<button type="button" class="ael-go ael-quiet" data-act="leave-open">Leave early</button>') + '<span class="ael-links"><button type="button" class="ael-tg" data-tg="details" aria-expanded="' + st.details + '">Details' + TGC + "</button></span></div>" : "") +
           (p.combo ? legsHtml(p) : "") +
@@ -1163,9 +1166,9 @@ const JS = String.raw`
       line = lineHtml("offer", "Lock in", whole ? "<b>" + usd(o.cash) + "</b> for the whole ticket, win or lose." : "Still get <b>" + usd(o.floor) + "</b> if " + (p.combo ? "a leg misses." : esc(nick) + " lose.") + limited, st.open);
       if (st.open) {
         const busy = st.busy === "lock";
-        panel = '<div class="ael-panel ael-on">' + (whole ? wholeRows(o, p.contracts) : slipRows(nick, o, p.contracts, false, p.combo)) +
+        panel = '<div class="ael-panel ael-on">' + (whole ? wholeRows(o, p.contracts, p.costCents) : slipRows(nick, o, p.contracts, false, p.combo)) +
           shapeHtml(st) +
-          (p.combo ? '<div class="ael-fine" style="margin-top:8px">' + esc(VN) + "'s cash out price · " + (whole ? "the whole ticket · never less than shown" : "never less than shown · the rest rides") + "</div>" : "") +
+          (p.combo ? '<div class="ael-fine" style="margin-top:8px">' + esc(VN) + "'s cash out price · never less than shown" + (whole ? "" : " · the rest rides") + "</div>" + (CFG.demo ? '<div class="ael-fine">Demo price · may not match a real market</div>' : "") : "") +
           (live && !p.combo ? '<div class="ael-fine ael-live" style="margin-top:8px">Live price · never less than shown</div>' : "") +
           (t.depthLimited ? '<div class="ael-fine ael-warn" style="margin-top:8px">' + esc(VN) + "'s " + takers + " take " + t.soldContracts + " of " + wantOf(st, p.contracts, t) + " · the rest rides</div>" : "") +
           '<div class="ael-offer-acts"><button type="button" class="ael-go ael-pillgo' + (busy ? " ael-busy" : "") + '" data-act="lock"' + (busy ? " disabled" : "") + ">" + (busy ? BUSYW : SHIELD + "Lock in") + '</button><span class="ael-links"><button type="button" class="ael-tg" data-tg="details" aria-expanded="' + st.details + '">Details' + TGC + "</button></span></div>" +
@@ -1303,7 +1306,10 @@ const JS = String.raw`
     const live = isLive(p);
     const evt = parlay ? (legs.length ? esc(legs.map((l) => nickOf(l.side)).join(" · ")) : esc(p.event || "")) : "<b>" + esc(opponentWords(p.side, p.event)) + "</b>" + (live ? ' <span class="nb">· <span class="live-tag"><i></i>Live</span></span>' : p.startsIso ? ' <span class="nb">· ' + esc(fmtAt(p.startsIso)) + "</span>" : "");
     const w = p.ticker && !(p.lock && p.lock.status !== "closed") ? worthOf(p) : null;
-    const since = w && w.since ? '<span class="since ' + (w.since > 0 ? "up" : "dn") + '">' + sinceWords(w.since) + "</span>" : "";
+    // a combo has no book: what it has done since it was bought is the firms' price for it, once the row has one, against what it cost
+    let sinceC = w ? w.since : 0;
+    if (p.combo) { const st = stateOf(posKey(p)); const t = !(p.lock && p.lock.status !== "closed") && st.quote && st.quote.ok ? tierOf(st) : null; sinceC = t && isWhole(p, t) && p.costCents != null ? outcomes(t).cash - p.costCents : 0; }
+    const since = sinceC ? '<span class="since ' + (sinceC > 0 ? "up" : "dn") + '">' + sinceWords(sinceC) + "</span>" : "";
     return '<div class="pos-h">' + (parlay ? PARLAY_MARK : markHtml(p.side)) + '<div class="pos-t"><div class="name">' + name + '</div><div class="evt">' + evt + '</div></div><div class="pays"><small>pays</small>' + usd(p.payoutCents) + since + "</div></div>";
   };
   // the figures behind the row, as the first Details rows: the position in one line (contracts, what was sold, the average, a parlay's
