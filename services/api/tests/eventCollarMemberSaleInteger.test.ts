@@ -292,11 +292,16 @@ interface Script {
   order: Partial<RawMemberOrder>;
   /** the fills read fails */
   fillsDown?: boolean;
+  /** the status the venue answers each cancel with, in order (200 when not said) */
+  cancels?: number[];
+  /** the order as the venue reads it after the nth cancel; "down" is a read that fails */
+  afterCancel?: Array<Partial<RawMemberOrder> | "down" | null>;
 }
 
 /** A member client over a scripted venue: one order, its fills. Records what was sent. */
-function scriptedClient(script: Script): { client: MemberClient; sent: Array<{ path: string; body: unknown }> } {
+function scriptedClient(script: Script): { client: MemberClient; sent: Array<{ path: string; body: unknown }>; cancels: () => number } {
   const sent: Array<{ path: string; body: unknown }> = [];
+  let cancels = 0;
   const order = (body: Record<string, unknown> | null): RawMemberOrder => ({ id: "ord-1", status: "filled", quantity: String(body?.quantity ?? ""), price: String(body?.price ?? ""), ...script.order });
   let placed: RawMemberOrder | null = null;
   const client = new MemberClient({
@@ -311,12 +316,20 @@ function scriptedClient(script: Script): { client: MemberClient; sent: Array<{ p
         placed = order(body);
         return json(201, { order: placed });
       }
-      if (/^\/api\/v1\/orders\/[^/]+$/.test(u.pathname)) return init?.method === "DELETE" ? json(200, { order_id: "ord-1", status: "cancelled" }) : json(200, { order: placed });
+      if (/^\/api\/v1\/orders\/[^/]+$/.test(u.pathname)) {
+        if (init?.method === "DELETE") {
+          const status = script.cancels?.[cancels] ?? 200;
+          cancels += 1;
+          return status === 200 ? json(200, { order_id: "ord-1", status: "cancelled" }) : json(status, { error: "cannot cancel" });
+        }
+        const after = cancels > 0 ? script.afterCancel?.[cancels - 1] : null;
+        return after === "down" ? json(503, { error: "down" }) : json(200, { order: { ...placed, ...after } });
+      }
       if (u.pathname === "/api/v1/fills") return script.fillsDown ? json(503, { error: "down" }) : json(200, { fills: script.fills });
       return json(404, { error: "not found" });
     }) as typeof fetch,
   });
-  return { client, sent };
+  return { client, sent, cancels: () => cancels };
 }
 
 const fast = { waitMs: 20, pollMs: 1, sleep: async () => undefined };
@@ -464,6 +477,29 @@ test("member sale record: when the fills cannot be read, the order's own size st
   const { client: none } = scriptedClient({ fills: [], order: { status: "cancelled", filled: "0" } });
   const n = await executeLimitOrder(none, sellBody("0.53", 30), fast);
   assert.deepEqual([n.filled, n.grossCents, n.avgPriceCents, n.figuresFrom], [0, 0, 0, "fills"]);
+});
+
+test("a cancel the venue refuses: tried once more; while the venue's own read still shows the order open, the note and the outcome say what was left may still be open, and never that it was cancelled", async () => {
+  const run = async (script: Script) => {
+    const c = scriptedClient(script);
+    const o = await executeLimitOrder(c.client, sellBody("0.53", 30), fast);
+    return [o.filled, o.status, o.cancelRefused, o.note, c.cancels()];
+  };
+  const open12 = { status: "open", filled: "12" };
+  // 12 of 30 filled, both cancels refused, the order still open at the venue
+  assert.deepEqual(await run({ fills: [fill("0.5350", "12")], order: open12, cancels: [409, 409] }), [12, "open", "http_409", "12 of 30 filled at 0.53 or better; the rest could not be cancelled (http_409) and may still be open at the venue", 2]);
+  // nothing filled, both cancels refused
+  assert.deepEqual(await run({ fills: [], order: { status: "open", filled: "0" }, cancels: [503, 503] }), [0, "open", "http_503", "nothing filled at 0.53 within 0s; the order could not be cancelled (http_503) and may still be open at the venue", 2]);
+  // refused, and the read after it fails too: nothing says the order ended, so it is not called cancelled
+  assert.deepEqual(await run({ fills: [fill("0.5350", "12")], order: open12, cancels: [409, 409], afterCancel: ["down", "down"] }), [12, "open", "http_409", "12 of 30 filled at 0.53 or better; the rest could not be cancelled (http_409) and may still be open at the venue", 2]);
+  // refused once, taken the second time: cancelled, as before
+  assert.deepEqual(await run({ fills: [fill("0.5350", "12")], order: open12, cancels: [503, 200], afterCancel: [null, { status: "partially_cancelled" }] }), [12, "partially_cancelled", undefined, "12 of 30 filled at 0.53 or better; the rest cancelled", 2]);
+  // refused because the order filled whole while the cancel was on its way: the fills say so, one cancel, nothing left open
+  assert.deepEqual(await run({ fills: [fill("0.53", "30")], order: open12, cancels: [409], afterCancel: [{ status: "filled", filled: "30" }] }), [30, "filled", undefined, "30 filled at 0.53 or better", 1]);
+  // refused because the venue had already ended the order itself: its own status is the word, one cancel
+  assert.deepEqual(await run({ fills: [], order: { status: "open", filled: "0" }, cancels: [409], afterCancel: [{ status: "expired" }] }), [0, "expired", undefined, "nothing filled at 0.53 within 0s; the order was expired", 1]);
+  // a cancel the venue takes at once is one call and reads as it always did
+  assert.deepEqual(await run({ fills: [fill("0.5350", "12")], order: open12, afterCancel: [{ status: "partially_cancelled" }] }), [12, "partially_cancelled", undefined, "12 of 30 filled at 0.53 or better; the rest cancelled", 1]);
 });
 
 test("combo cash out: the firm's amount is priced down to the venue's tick, the cash drops the fraction of a cent, and the order the venue placed is read from its fills like one of ours", async () => {
