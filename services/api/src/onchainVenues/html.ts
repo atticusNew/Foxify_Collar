@@ -196,6 +196,8 @@ function feedHtml(f: FeedHealth, hasFeed: boolean): string {
               ? `read from the partner's list${f.limitless.ownKey ? " (with the Limitless key)" : ""} and Limitless's own public list together: `
               : ""
         }${f.limitless.markets} open markets listed, ${f.limitless.sports} of them sports, ${f.limitless.matched} tied to an outcome of a game here${
+          f.limitless.sided ? `. Of the venue's own list, ${f.limitless.sided.markets} are single winner markets whose two sides it names (label 0 is its Yes token), ${f.limitless.sided.matched} outcomes tied from them` : ""
+        }${
           f.limitless.partnerOnly ? `. Only on the partner's list: ${f.limitless.partnerOnly.sports} sports markets, ${f.limitless.partnerOnly.matched} outcomes tied from them` : ""
         }${f.limitless.detail ? ` (${esc(f.limitless.detail)})` : ""}`
       : f.limitless.state === "refused"

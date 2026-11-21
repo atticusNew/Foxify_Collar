@@ -15,8 +15,8 @@ import { DEMO_LOCK_STAGES, DEMO_STAGE_MS, renderOnchainDemoHtml } from "../src/o
 import { restingUsd, shareBook, sxOutcomeBook, walk } from "../src/onchainVenues/books";
 import { allInAskCents, allInBidCents } from "../src/onchainVenues/fees";
 import { notAFullSet } from "../src/onchainVenues/fullSet";
-import { OnchainFeed, drawListedApart, eventShape, isLimitlessSports, joinWinner, pairOutcomes, limitlessGame, parseLimitlessTitle, sameTeam, teamsOf, winnerMarket, type FeedSource } from "../src/onchainVenues/feed";
-import { groupToMarkets, readLimitlessPublicGames } from "../src/onchainVenues/limitlessPublic";
+import { OnchainFeed, alikeTeam, drawListedApart, eventShape, isLimitlessSports, joinWinner, pairOutcomes, limitlessGame, parseLimitlessTitle, sameTeam, teamsOf, winnerMarket, type FeedSource } from "../src/onchainVenues/feed";
+import { groupToMarkets, readLimitlessPublicGames, readLimitlessPublicSingles, singleToMarket } from "../src/onchainVenues/limitlessPublic";
 import { renderOnchainHtml } from "../src/onchainVenues/html";
 import { OnchainVenuesService, PAGE_KEY_MIN, keyMatches, onchainSourceFromEnv } from "../src/onchainVenues/service";
 import type { GameRow, Snapshot, Venue } from "../src/onchainVenues/types";
@@ -132,6 +132,16 @@ test("onchain Limitless: the title shapes its own list showed, and nothing else"
   assert.ok(!sameTeam("Manchester United", "Manchester City"));
   assert.ok(!sameTeam("FC", "AFC"), "nothing but filler words is no team");
   assert.ok(!sameTeam("T1", "T1 Academy"), "a two-letter word alone ties nothing");
+  assert.ok(sameTeam("Bodø/Glimt", "Bodo Glimt"), "a letter that does not come apart into a letter and a mark");
+
+  // a word written longer on one list than the other: not the same words, and alike
+  assert.ok(!sameTeam("Stade Brestois 29", "Stade Brest 29"));
+  assert.ok(alikeTeam("Stade Brestois 29", "Stade Brest 29"));
+  assert.ok(alikeTeam("RC Strasbourg Alsace", "Strasbourg"));
+  assert.ok(!alikeTeam("Manchester United", "Manchester City"));
+  assert.ok(!alikeTeam("Real Madrid", "Real Sociedad"));
+  assert.ok(!alikeTeam("Lens", "Lensois"), "the shorter word has fewer than five letters");
+  assert.ok(!alikeTeam("Brest Brest", "Stade Brest 29"), "each word finds a word of its own");
 
   assert.ok(isLimitlessSports({ marketSlug: "a", title: "x", categories: ["Sports"], outcomes: [] }));
   assert.ok(isLimitlessSports({ marketSlug: "a", title: "x", categories: ["Football Matches"], outcomes: [] }));
@@ -559,11 +569,14 @@ test("onchain Limitless: the venue's own public list, when the partner refuses i
   const asked: string[] = [];
   const fetchImpl = (async (url: string) => {
     asked.push(String(url));
-    const page = Number(new URL(String(url)).searchParams.get("page"));
+    const q = new URL(String(url)).searchParams;
+    // the single markets are asked for after the groups: none listed here
+    if (q.get("tradeType") !== "group") return new Response(JSON.stringify({ data: [], totalMarketsCount: 0 }), { status: 200 });
+    const page = Number(q.get("page"));
     return new Response(JSON.stringify({ data: page <= 2 ? Array.from({ length: page === 1 ? 25 : 3 }, () => group) : [], totalMarketsCount: 28 }), { status: 200 });
   }) as unknown as typeof fetch;
   assert.equal((await readLimitlessPublicGames({ fetchImpl, pauseMs: 0 })).length, 28 * 3);
-  assert.deepEqual(asked.map((u) => new URL(u).search), ["?tradeType=group&automationType=sports&page=1&limit=25", "?tradeType=group&automationType=sports&page=2&limit=25"]);
+  assert.deepEqual(asked.map((u) => new URL(u).search), ["?tradeType=group&automationType=sports&page=1&limit=25", "?tradeType=group&automationType=sports&page=2&limit=25", "?tradeType=clob&automationType=manual&page=1&limit=25"]);
   await assert.rejects(readLimitlessPublicGames({ fetchImpl: (async () => new Response("no", { status: 503 })) as unknown as typeof fetch, pauseMs: 0 }), /Limitless public list 503/);
 
   // in the feed: the partner refuses, the venue's list is read, and a close 24 hours after the start is the same game (Belgium vs Italy starts 8 hours out)
@@ -616,6 +629,136 @@ test("onchain Limitless: a market that could be either of two games is tied to n
   assert.ok(s.games.every((g) => g.outcomes.every((o) => o.quotes.every((q) => q.venue !== "limitless"))));
   assert.deepEqual(s.unmatchedLimitless, ["MLB, Royals vs Tigers"]);
   assert.equal(s.feed.limitless.matched, 0);
+});
+
+// the shape a single winner market had on Limitless's public list on 21 November 2026
+const single = (over: Record<string, unknown> = {}, meta: Record<string, unknown> = {}): Record<string, unknown> => ({
+  title: "Royals vs. Tigers",
+  slug: "royals-vs-tigers-1795255201696",
+  marketType: "single",
+  automationType: "manual",
+  categories: ["Sports"],
+  tokens: { yes: "LR", no: "LT" },
+  expirationTimestamp: NOW + 30 * 3_600_000,
+  expired: false,
+  metadata: { homeTeam: "Royals", awayTeam: "Tigers", outcomeLabels: { "0": "Royals", "1": "Tigers" }, mlbMoneyline: true, externalProvider: "polymarket", startMatchTimestampInUTC: (NOW + 6 * 3_600_000) / 1000, ...meta },
+  ...over,
+});
+
+test("onchain Limitless: a single winner market is read only when the venue names which side each token is", () => {
+  assert.deepEqual(singleToMarket(single()), {
+    marketSlug: "royals-vs-tigers-1795255201696",
+    title: "Royals vs. Tigers",
+    categories: ["Sports", "Sports"],
+    expiresAt: at(30),
+    startsAt: at(6),
+    sides: ["Royals", "Tigers"],
+    // label 0 is the Yes token, label 1 the No token
+    outcomes: [{ name: "Royals", tokenId: "LR" }, { name: "Tigers", tokenId: "LT" }],
+  });
+  // the labels the other way round: Yes is still label 0
+  assert.deepEqual(singleToMarket(single({}, { outcomeLabels: { "0": "Tigers", "1": "Royals" } }))?.outcomes, [{ name: "Tigers", tokenId: "LR" }, { name: "Royals", tokenId: "LT" }]);
+  assert.ok(singleToMarket(single({}, { mlbMoneyline: undefined, binaryMarketType: "moneyline" })), "a winner market said the other way");
+
+  assert.equal(singleToMarket(single({}, { outcomeLabels: undefined })), null, "no labels (esports, tennis and cricket on that day): which side Yes is, is not guessed");
+  assert.equal(singleToMarket(single({}, { outcomeLabels: { "0": "Royals" } })), null);
+  assert.equal(singleToMarket(single({}, { outcomeLabels: { "0": "Royals", "1": "Tigers", "2": "Draw" } })), null, "three ways to end is not this shape");
+  assert.equal(singleToMarket(single({}, { outcomeLabels: { "0": "Royals", "1": "Royals" } })), null);
+  assert.equal(singleToMarket(single({}, { mlbMoneyline: undefined })), null, "not said to be a winner market");
+  assert.equal(singleToMarket(single({}, { mlbMoneyline: undefined, binaryMarketType: "spreads" })), null, "a spread carries team names too");
+  assert.equal(singleToMarket(single({}, { outcomeLabels: { "0": "Over", "1": "Under" } })), null, "labels that are not its two sides");
+  assert.equal(singleToMarket(single({}, { homeTeam: undefined })), null);
+  assert.equal(singleToMarket(single({}, { startMatchTimestampInUTC: undefined })), null, "no start named");
+  assert.equal(singleToMarket(single({ expired: true })), null);
+  assert.equal(singleToMarket(single({ tokens: { yes: "LR" } })), null);
+  assert.equal(singleToMarket(single({ marketType: "group" })), null);
+  assert.equal(singleToMarket(single({ metadata: null })), null);
+});
+
+test("onchain Limitless: the single markets are read after the groups, and tied by the sides the venue names, whatever the title says", async () => {
+  const group = { title: "UEFA NL, Belgium vs Italy", categories: ["Football Matches"], markets: [{ title: "Belgium", slug: "bel", tokens: { yes: "LB", no: "LBn" }, expirationTimestamp: NOW + 32 * 3_600_000, metadata: { startMatchTimestampInUTC: (NOW + 8 * 3_600_000) / 1000 } }] };
+  const singles = [
+    // a title this page's own reading of titles would leave alone
+    single({ title: "MLB Night: Royals vs. Tigers (Main Card)" }),
+    single({ title: "Cloud9 vs Maryville University", slug: "c9" }, { homeTeam: "Cloud9", awayTeam: "Maryville University", outcomeLabels: undefined, mlbMoneyline: undefined }),
+    single({ title: "Spread: Royals (-1.5)", slug: "sp" }, { mlbMoneyline: undefined, binaryMarketType: "spreads" }),
+  ];
+  const asked: string[] = [];
+  let singlesDown = false;
+  const fetchImpl = (async (url: string) => {
+    asked.push(new URL(String(url)).search);
+    const q = new URL(String(url)).searchParams;
+    if (q.get("tradeType") === "group") return new Response(JSON.stringify({ data: [group], totalMarketsCount: 1 }), { status: 200 });
+    if (singlesDown) return new Response("no", { status: 502 });
+    return new Response(JSON.stringify({ data: singles, totalMarketsCount: 3 }), { status: 200 });
+  }) as unknown as typeof fetch;
+
+  assert.deepEqual((await readLimitlessPublicSingles({ fetchImpl, pauseMs: 0 })).map((m) => m.marketSlug), ["royals-vs-tigers-1795255201696"], "of the three, the one winner market with its sides named");
+  asked.length = 0;
+  const said: string[] = [];
+  const markets = await readLimitlessPublicGames({ fetchImpl, pauseMs: 0, onPartial: (n) => said.push(n) });
+  assert.deepEqual(asked, ["?tradeType=group&automationType=sports&page=1&limit=25", "?tradeType=clob&automationType=manual&page=1&limit=25"]);
+  assert.deepEqual(markets.map((m) => m.marketSlug), ["bel", "royals-vs-tigers-1795255201696"]);
+  assert.deepEqual(said, []);
+
+  // in the feed, with the partner's list refused: the game's two outcomes are tied, Yes to label 0
+  const { source } = standIn({ listLimitlessMarkets: async () => Promise.reject(new AggregatorApiError(403, "FORBIDDEN", "not permitted")), listLimitlessPublic: async () => markets });
+  const feed = feedOf(source);
+  await feed.discover(NOW);
+  const s = await feed.snapshot(NOW);
+  assert.deepEqual(s.feed.limitless, { state: "listed", source: "venue", markets: 2, sports: 2, matched: 3, startsInWindow: 2, matchedInWindow: 2, sided: { markets: 1, matched: 2 } });
+  const kc = s.games.find((g) => g.name === "Royals @ Tigers")!;
+  assert.deepEqual(kc.outcomes.map((o) => [o.name, o.quotes.find((q) => q.venue === "limitless")?.id]), [["Royals", "royals-vs-tigers-1795255201696 LR"], ["Tigers", "royals-vs-tigers-1795255201696 LT"]]);
+  assert.deepEqual(s.unmatchedLimitless, []);
+  assert.match(renderOnchainHtml({ board: buildBoard(s), coverage: s.coverage, unmatchedLimitless: s.unmatchedLimitless, feed: s.feed, hasFeed: true, intervalSec: 60, horizonHours: 48 }), /Of the venue's own list, 1 are single winner markets whose two sides it names \(label 0 is its Yes token\), 2 outcomes tied from them/);
+  const service = new OnchainVenuesService({ feed, key: KEY, log: () => {} });
+  await service.cycle(NOW);
+  assert.deepEqual((service.health().limitless as { sided?: unknown }).sided, { markets: 1, matched: 2 }, "the open check carries the two counts");
+
+  // the same market on the partner's list, titled alike with outcomes Yes and No: the venue's reading of it is the one used
+  const both = feedOf(
+    standIn({
+      listLimitlessMarkets: async () => ({ markets: [{ marketSlug: "royals-vs-tigers-1795255201696", title: "Royals vs. Tigers", categories: ["Sports"], expiresAt: at(30), outcomes: [{ name: "Yes", tokenId: "LR" }, { name: "No", tokenId: "LT" }] }], nextPageToken: null }),
+      listLimitlessPublic: async () => markets,
+      limitlessKey: true,
+    }).source,
+  );
+  await both.discover(NOW);
+  const b = await both.snapshot(NOW);
+  assert.deepEqual([b.feed.limitless.source, b.feed.limitless.matched, b.feed.limitless.sided, b.feed.limitless.partnerOnly], ["both", 3, { markets: 1, matched: 2 }, { markets: 0, sports: 0, matched: 0 }]);
+
+  // the single markets do not answer: the groups are kept, and the page is told
+  singlesDown = true;
+  const partial = await readLimitlessPublicGames({ fetchImpl, pauseMs: 0, onPartial: (n) => said.push(n) });
+  assert.deepEqual(partial.map((m) => m.marketSlug), ["bel"]);
+  assert.match(said.join(" "), /Limitless's single game markets were not read \(Limitless public list 502\): its games listed that way are left off until the next catalog read/);
+  const told = feedOf(standIn({ listLimitlessMarkets: async () => Promise.reject(new AggregatorApiError(403, "FORBIDDEN", "not permitted")), listLimitlessPublic: (say) => readLimitlessPublicGames({ fetchImpl, pauseMs: 0, ...(say ? { onPartial: say } : {}) }) }).source);
+  await told.discover(NOW);
+  const t = await told.snapshot(NOW);
+  assert.match(t.feed.notes.join(" "), /Limitless's single game markets were not read/);
+  assert.equal(t.feed.limitless.matched, 1, "the football market is tied as before");
+});
+
+test("onchain Limitless: a team written longer on one list than the other is tied when it leaves one game and one outcome", async () => {
+  // Limitless's spelling against the catalog's, as read on 21 November 2026
+  const brest = (pick: string, token: string) => ({ marketSlug: `sb-${token}`, title: `Ligue 1, Strasbourg vs Stade Brestois 29: ${pick}`, categories: ["Football Matches", "Sports"], expiresAt: at(32), startsAt: at(8), outcomes: [{ name: "Yes", tokenId: token }, { name: "No", tokenId: `${token}n` }] });
+  const own = [brest("Strasbourg", "S"), brest("Draw", "D"), brest("Stade Brestois 29", "B")];
+  const game: SportEvent = { id: "e7", name: "Stade Brest 29 @ Strasbourg Alsace", competitionId: "unl", startTime: at(8), status: "SCHEDULED" };
+  const market: Market = { id: "m7", title: "Match result", type: "MONEYLINE", outcomes: [{ name: "Draw", side: "DRAW", listings: [pm("XD")] }, { name: "RC Strasbourg Alsace", side: "HOME", listings: [pm("XS")] }, { name: "Stade Brest 29", side: "AWAY", listings: [pm("XB")] }] };
+  const refuse = async (): Promise<never> => Promise.reject(new AggregatorApiError(403, "FORBIDDEN", "not permitted"));
+  const run = async (events: SportEvent[]): Promise<Snapshot> => {
+    const feed = feedOf(standIn({ listEvents: async (id) => (id === "unl" ? events : []), listEventMarkets: async (id) => (id === "e2" ? MARKETS.e2 : [market]), listLimitlessMarkets: refuse, listLimitlessPublic: async () => own }).source);
+    await feed.discover(NOW);
+    return feed.snapshot(NOW);
+  };
+  const s = await run([game]);
+  assert.equal(s.feed.limitless.matched, 3);
+  assert.deepEqual(s.games[0].outcomes.map((o) => [o.name, o.quotes.find((q) => q.venue === "limitless")?.id]), [["Draw", "sb-D D"], ["RC Strasbourg Alsace", "sb-S S"], ["Stade Brest 29", "sb-B B"]]);
+
+  // two games at that hour it could be by the longer spelling: neither
+  const two = await run([game, { ...game, id: "e8", name: "Stade Brestoise 29 @ Strasbourg Alsace" }]);
+  assert.equal(two.feed.limitless.matched, 0);
+  assert.equal(two.unmatchedLimitless.length, 3);
 });
 
 test("onchain Limitless: when the partner's list answers, the venue's own list is read beside it: what was tied before stays tied, and only the rest comes from the partner", async () => {
@@ -723,7 +866,7 @@ test("onchain service: a second key, when set, signs the partner's Limitless lis
   assert.equal(by("list-key").at(-1), "GET partner.test/v1/whoami", "and who it is, when the feed asks after a refusal");
   assert.ok(asked.every((a) => a.method === "GET"));
   assert.deepEqual(by("feed-key"), ["GET partner.test/v1/time", "GET partner.test/v1/whoami", "GET partner.test/v1/sports"]);
-  assert.deepEqual(by(null), ["GET venue.test/markets/active"], "the venue's own list carries no key");
+  assert.deepEqual(by(null), ["GET venue.test/markets/active", "GET venue.test/markets/active"], "the venue's own list, its groups and then its single markets, carries no key");
 
   // unset: the list is asked with the feed key, as before
   asked.length = 0;

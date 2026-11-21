@@ -288,7 +288,7 @@ export function onchainSourceFromEnv(env: NodeJS.ProcessEnv = process.env, fetch
       listEvents: (id) => client.listEvents(id),
       listEventMarkets: (id) => client.listEventMarkets(id),
       listLimitlessMarkets,
-      listLimitlessPublic: () => readLimitlessPublicGames({ fetchImpl, ...(env.LIMITLESS_PUBLIC_HOST ? { host: env.LIMITLESS_PUBLIC_HOST } : {}) }),
+      listLimitlessPublic: (say) => readLimitlessPublicGames({ fetchImpl, ...(env.LIMITLESS_PUBLIC_HOST ? { host: env.LIMITLESS_PUBLIC_HOST } : {}), ...(say ? { onPartial: say } : {}) }),
       limitlessKey: limitlessKey !== "not set",
       ...(limitlessWhoami ? { limitlessWhoami } : {}),
     },
