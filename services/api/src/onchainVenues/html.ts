@@ -189,7 +189,15 @@ function feedHtml(f: FeedHealth, hasFeed: boolean): string {
   if (!hasFeed) return `<p class="note w">The feed key is not set on this service (AGGREGATOR_KEY_ID and AGGREGATOR_PRIVATE_KEY_HEX), so nothing is read.</p>`;
   const lim =
     f.limitless.state === "listed"
-      ? `${f.limitless.source === "venue" ? "read from Limitless's own public list of game markets, because the partner's list is refused to this key: " : ""}${f.limitless.markets} open markets listed, ${f.limitless.sports} of them sports, ${f.limitless.matched} tied to an outcome of a game here${f.limitless.detail ? ` (${esc(f.limitless.detail)})` : ""}`
+      ? `${
+          f.limitless.source === "venue"
+            ? `read from Limitless's own public list of game markets, because the partner's list is refused to ${f.limitless.ownKey ? "the Limitless key" : "this key"}: `
+            : f.limitless.source === "both"
+              ? `read from the partner's list${f.limitless.ownKey ? " (with the Limitless key)" : ""} and Limitless's own public list together: `
+              : ""
+        }${f.limitless.markets} open markets listed, ${f.limitless.sports} of them sports, ${f.limitless.matched} tied to an outcome of a game here${
+          f.limitless.partnerOnly ? `. Only on the partner's list: ${f.limitless.partnerOnly.sports} sports markets, ${f.limitless.partnerOnly.matched} outcomes tied from them` : ""
+        }${f.limitless.detail ? ` (${esc(f.limitless.detail)})` : ""}`
       : f.limitless.state === "refused"
         ? `<span class="bad">the key is not allowed to read its list</span>`
         : f.limitless.state === "failed"

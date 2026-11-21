@@ -55,8 +55,10 @@ export interface FeedSource {
   listEvents(competitionId: string): Promise<SportEvent[]>;
   listEventMarkets(eventId: string): Promise<Market[]>;
   listLimitlessMarkets(pageToken?: string): Promise<{ markets: LimitlessMarket[]; nextPageToken: string | null }>;
-  /** the venue's own public list of game markets, in the same shape; asked only when the partner's list is refused or fails */
+  /** the venue's own public list of game markets, in the same shape: read in place of the partner's list when that is refused or fails, and beside it when it answers */
   listLimitlessPublic?(): Promise<LimitlessGameMarket[]>;
+  /** true when the partner's Limitless list is asked with a key of its own, not the feed's key */
+  limitlessKey?: boolean;
 }
 export type BookReader = (markets: MarketStream[]) => Promise<StreamResult[]>;
 
@@ -615,19 +617,27 @@ export class OnchainFeed {
   private async addLimitless(found: FoundGame[], health: FeedHealth, notes: string[], inHorizon: { event: SportEvent; competition: Competition }[] = [], nowMs = Date.now()): Promise<string[]> {
     const mapped = found.some((g) => g.outcomes.some((o) => o.listings.some((l) => l.venue === "limitless")));
     const all: LimitlessGameMarket[] = [];
-    let source: "partner" | "venue" = "partner";
+    let source: "partner" | "venue" | "both" = "partner";
+    const ownKey = this.source.limitlessKey ? ({ ownKey: true } as const) : {};
+    const key = this.source.limitlessKey ? "the Limitless key" : "the key";
     try {
+      // the partner's walk can repeat a market: one of each slug
+      const seen = new Set<string>();
       let pageToken: string | undefined;
       for (let page = 0; page < 40; page += 1) {
         await this.sleep(this.paceMs);
         const r = await this.source.listLimitlessMarkets(pageToken);
-        all.push(...r.markets);
+        for (const m of r.markets) {
+          if (seen.has(m.marketSlug)) continue;
+          seen.add(m.marketSlug);
+          all.push(m);
+        }
         if (!r.nextPageToken) break;
         pageToken = r.nextPageToken;
       }
     } catch (err) {
       const refused = err instanceof AggregatorApiError && err.status === 403;
-      const why = refused ? "the key is not allowed to read the partner's Limitless list (403)" : `the partner's Limitless list did not answer: ${words160(err)}`;
+      const why = refused ? `${key} is not allowed to read the partner's Limitless list (403)` : `the partner's Limitless list did not answer: ${words160(err)}`;
       all.length = 0;
       try {
         if (!this.source.listLimitlessPublic) throw new Error("no other list to read");
@@ -636,9 +646,28 @@ export class OnchainFeed {
         source = "venue";
         notes.push(`${why}; its game markets were read from Limitless's own public list instead`);
       } catch (inner) {
-        health.limitless = { state: refused ? "refused" : "failed", markets: 0, sports: 0, matched: 0, detail: words160(err) };
+        health.limitless = { state: refused ? "refused" : "failed", markets: 0, sports: 0, matched: 0, detail: words160(err), ...ownKey };
         notes.push(`${why}, and Limitless's own public list was not read either (${words160(inner)}): ask the partner to allow List Markets for the key`);
         return [];
+      }
+    }
+    // The venue's own list beside the partner's. It names each match's start, which the partner's
+    // does not, and its titles are the shape this page has tied since 13 November 2026. So a market
+    // on both lists is read from the venue's, and what was tied before the partner's list answered
+    // is tied the same way after; the partner's list adds only the markets the venue's leaves out.
+    let partnerOnly: Set<string> | null = null;
+    if (source === "partner" && this.source.listLimitlessPublic) {
+      try {
+        await this.sleep(this.paceMs);
+        const own = await this.source.listLimitlessPublic();
+        const ownSlugs = new Set(own.map((m) => m.marketSlug));
+        const rest = all.filter((m) => !ownSlugs.has(m.marketSlug));
+        partnerOnly = new Set(rest.map((m) => m.marketSlug));
+        all.length = 0;
+        all.push(...own, ...rest);
+        source = "both";
+      } catch (inner) {
+        notes.push(`Limitless's own public list was not read (${words160(inner)}), so the partner's list was used alone; it names no match start`);
       }
     }
     // soonest first where the list names a start, so what is left over is shown from the nearest game on
@@ -650,6 +679,8 @@ export class OnchainFeed {
     const unmatched: string[] = [];
     const near: NonNullable<FeedHealth["limitless"]["unmatchedSample"]> = [];
     let matched = 0;
+    let matchedPartnerOnly = 0;
+    const tiedPartnerOnly = new Set<string>();
     const gameOf = (teams: [string, string], m: LimitlessGameMarket): FoundGame | undefined => {
       const starts = Date.parse(m.startsAt ?? "");
       const closes = Date.parse(m.expiresAt ?? "");
@@ -671,6 +702,10 @@ export class OnchainFeed {
       if (outcome.listings.some((l) => l.venue === "limitless")) return;
       outcome.listings.push({ venue: "limitless", id: `${m.marketSlug} ${tail(tokenId)}`, executable: null, matchedBy: "names", stream: { venue: "LIMITLESS", kind: "CLOB", marketId: m.marketSlug, outcomeId: tokenId } });
       matched += 1;
+      if (partnerOnly?.has(m.marketSlug)) {
+        matchedPartnerOnly += 1;
+        tiedPartnerOnly.add(m.marketSlug);
+      }
     };
     // Limitless lists a game with a draw as three markets, one a pick. When the game here has
     // no draw, its two team markets are not this game's two outcomes (each is "this team wins
@@ -733,16 +768,22 @@ export class OnchainFeed {
         });
       }
     }
+    const sportsPartnerOnly = partnerOnly ? sportsMarkets.filter((m) => partnerOnly.has(m.marketSlug)) : [];
+    const shown = (m: LimitlessGameMarket): string => `${m.title} [${m.outcomes.map((o) => o.name).join(" / ")}]`.slice(0, 120);
+    const sample = [...sportsPartnerOnly.filter((m) => !tiedPartnerOnly.has(m.marketSlug)), ...sportsPartnerOnly.filter((m) => tiedPartnerOnly.has(m.marketSlug))].slice(0, 12).map(shown);
     health.limitless = {
       state: "listed",
       source,
+      ...ownKey,
       markets: all.length,
       sports: sportsMarkets.length,
       matched,
-      // counted only when the list names starts at all (the venue's own list does, the partner's does not)
+      // counted only when a list names starts at all (the venue's own list does, the partner's does not)
       ...(sportsMarkets.some((m) => Number.isFinite(startOf(m))) ? { startsInWindow, matchedInWindow } : {}),
+      ...(partnerOnly ? { partnerOnly: { markets: partnerOnly.size, sports: sportsPartnerOnly.length, matched: matchedPartnerOnly } } : {}),
       ...(mapped ? { detail: "the partner's mapping carries Limitless listings; those are used first" } : {}),
       ...(near.length ? { unmatchedSample: near } : {}),
+      ...(sample.length ? { partnerOnlySample: sample } : {}),
     };
     return unmatched.sort();
   }

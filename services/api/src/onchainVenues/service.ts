@@ -16,7 +16,7 @@ import { AggregatorClient, aggregatorConfigFromEnv, readSnapshots, signerFromSec
 import { buildBoard, type Board } from "./board";
 import { buildDemo, type DemoMemo } from "./demo";
 import { renderOnchainDemoHtml } from "./demoHtml";
-import { OnchainFeed } from "./feed";
+import { OnchainFeed, type BookReader, type FeedSource } from "./feed";
 import { renderOnchainHtml, type PageData } from "./html";
 import { readLimitlessPublicGames } from "./limitlessPublic";
 import type { FeedHealth, Snapshot } from "./types";
@@ -52,6 +52,8 @@ export interface ServiceOptions {
   horizonHours?: number;
   /** false turns the open demo off; it is on unless said otherwise */
   demo?: boolean;
+  /** whether the Limitless list has a key of its own on this service, for the open check: a state, never the key */
+  limitlessKey?: LimitlessKeyState;
   log?: (line: string) => void;
 }
 
@@ -63,6 +65,7 @@ export class OnchainVenuesService {
   private readonly discoverEveryMs: number;
   private readonly horizonHours: number;
   private readonly demoOn: boolean;
+  private readonly limitlessKey: LimitlessKeyState;
   private readonly log: (line: string) => void;
   private last: { snapshot: Snapshot; board: Board } | null = null;
   /** the demo's figures as JSON, made once for each read */
@@ -84,6 +87,7 @@ export class OnchainVenuesService {
     this.discoverEveryMs = Math.max(60_000, opts.discoverEveryMs ?? 10 * 60_000);
     this.horizonHours = opts.horizonHours ?? 48;
     this.demoOn = opts.demo ?? true;
+    this.limitlessKey = opts.limitlessKey ?? "not set";
     this.log = opts.log ?? ((line) => console.log(line));
   }
 
@@ -136,6 +140,7 @@ export class OnchainVenuesService {
       page: this.keyOff ? `off: ${this.keyOff}` : "on",
       demo: this.demoOn ? "on" : "off",
       feedKey: this.feed ? "set" : "not set",
+      limitlessKey: this.limitlessKey,
       cycles: this.cycles,
       lastReadAt: this.last?.snapshot.at ?? null,
       lastError: this.lastError,
@@ -211,8 +216,8 @@ export class OnchainVenuesService {
   }
 }
 
-const withoutSample = (l: FeedHealth["limitless"]): Omit<FeedHealth["limitless"], "unmatchedSample"> => {
-  const { unmatchedSample: _names, ...counts } = l;
+const withoutSample = (l: FeedHealth["limitless"]): Omit<FeedHealth["limitless"], "unmatchedSample" | "partnerOnlySample"> => {
+  const { unmatchedSample: _names, partnerOnlySample: _titles, ...counts } = l;
   return counts;
 };
 
@@ -224,25 +229,79 @@ const positive = (v: string | undefined, fallback: number): number => {
 /** a catalog request that hangs would hold discovery for good */
 const REQUEST_TIMEOUT_MS = 20_000;
 
-export function onchainServiceFromEnv(env: NodeJS.ProcessEnv = process.env): OnchainVenuesService {
+/** "set": both halves are there and make a key. "unusable": they are there and do not, or only one is. Never the key itself. */
+export type LimitlessKeyState = "set" | "unusable" | "not set";
+
+/**
+ * Where the feed reads from, by this service's settings; null when the feed key is not set.
+ *
+ * The feed key (AGGREGATOR_KEY_ID, AGGREGATOR_PRIVATE_KEY_HEX) is the partner's DATA key: the
+ * catalog and the book stream. The partner gives its Limitless list only to a trade key, so that
+ * one list can be asked with a second key, ONCHAIN_LIMITLESS_KEY_ID and
+ * ONCHAIN_LIMITLESS_PRIVATE_KEY_HEX. That key signs two requests and no others: the partner's
+ * clock, once, and GET /v1/limitless/markets. No order code is loaded here, so this service
+ * places no order with it; but a trade key can place orders for whoever holds it, so it is to be
+ * the key of a pod with no money in it and no venue account tied to it, made for this alone, and
+ * never the event lane's TRADE key. Unset, or unusable, the list is asked with the feed key as
+ * before, and the feed falls back to Limitless's own public list when that is refused.
+ */
+export function onchainSourceFromEnv(env: NodeJS.ProcessEnv = process.env, fetchImpl: typeof fetch = fetch): { source: FeedSource; readBooks: BookReader; limitlessKey: LimitlessKeyState } | null {
   const cfg = aggregatorConfigFromEnv(env);
+  if (!cfg) return null;
+  const timed: typeof fetch = (input, init) => fetchImpl(input, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  const signer = signerFromSecret(cfg.keyId, cfg.secret);
+  const client = new AggregatorClient({ host: cfg.host, signer, fetchImpl: timed });
+  let listLimitlessMarkets: FeedSource["listLimitlessMarkets"] = (pageToken) => client.listLimitlessMarkets(pageToken);
+  let limitlessKey: LimitlessKeyState = "not set";
+  const keyId = env.ONCHAIN_LIMITLESS_KEY_ID?.trim();
+  const secret = env.ONCHAIN_LIMITLESS_PRIVATE_KEY_HEX?.trim();
+  if (keyId || secret) {
+    try {
+      if (!keyId || !secret) throw new Error("only one of ONCHAIN_LIMITLESS_KEY_ID and ONCHAIN_LIMITLESS_PRIVATE_KEY_HEX is set");
+      const list = new AggregatorClient({ host: cfg.host, signer: signerFromSecret(keyId, secret), fetchImpl: timed });
+      let clockRead = false;
+      listLimitlessMarkets = async (pageToken) => {
+        if (!clockRead) {
+          clockRead = true;
+          // signed with the partner's clock, as the feed key's requests are; ours serves if it does not answer
+          await list.time().catch(() => undefined);
+        }
+        return list.listLimitlessMarkets(pageToken);
+      };
+      limitlessKey = "set";
+    } catch (err) {
+      // said on the page each time the list is due; the feed then reads the venue's own public list
+      const why = `the Limitless key on this service is unusable (${String((err as Error).message).slice(0, 100)})`;
+      listLimitlessMarkets = () => Promise.reject(new Error(why));
+      limitlessKey = "unusable";
+    }
+  }
+  return {
+    source: {
+      whoami: () => client.whoami(),
+      time: () => client.time(),
+      listSports: () => client.listSports(),
+      listCompetitions: () => client.listCompetitions(),
+      listEvents: (id) => client.listEvents(id),
+      listEventMarkets: (id) => client.listEventMarkets(id),
+      listLimitlessMarkets,
+      listLimitlessPublic: () => readLimitlessPublicGames({ fetchImpl, ...(env.LIMITLESS_PUBLIC_HOST ? { host: env.LIMITLESS_PUBLIC_HOST } : {}) }),
+      limitlessKey: limitlessKey !== "not set",
+    },
+    // the books are read with the feed key only
+    readBooks: (markets) => readSnapshots(signer, markets, { streamUrl: cfg.streamUrl, timeoutMs: 12_000 }),
+    limitlessKey,
+  };
+}
+
+export function onchainServiceFromEnv(env: NodeJS.ProcessEnv = process.env): OnchainVenuesService {
+  const from = onchainSourceFromEnv(env);
   const horizonHours = positive(env.ONCHAIN_VENUES_HORIZON_HOURS, 48);
   let feed: OnchainFeed | null = null;
-  if (cfg) {
-    const signer = signerFromSecret(cfg.keyId, cfg.secret);
-    const client = new AggregatorClient({ host: cfg.host, signer, fetchImpl: (input, init) => fetch(input, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }) });
+  if (from) {
     feed = new OnchainFeed({
-      source: {
-        whoami: () => client.whoami(),
-        time: () => client.time(),
-        listSports: () => client.listSports(),
-        listCompetitions: () => client.listCompetitions(),
-        listEvents: (id) => client.listEvents(id),
-        listEventMarkets: (id) => client.listEventMarkets(id),
-        listLimitlessMarkets: (pageToken) => client.listLimitlessMarkets(pageToken),
-        listLimitlessPublic: () => readLimitlessPublicGames(env.LIMITLESS_PUBLIC_HOST ? { host: env.LIMITLESS_PUBLIC_HOST } : {}),
-      },
-      readBooks: (markets) => readSnapshots(signer, markets, { streamUrl: cfg.streamUrl, timeoutMs: 12_000 }),
+      source: from.source,
+      readBooks: from.readBooks,
       horizonMs: horizonHours * 3_600_000,
       maxEvents: positive(env.ONCHAIN_VENUES_MAX_GAMES, 240),
       maxReadsPerPass: positive(env.ONCHAIN_VENUES_READS_PER_PASS, 150),
@@ -256,5 +315,6 @@ export function onchainServiceFromEnv(env: NodeJS.ProcessEnv = process.env): Onc
     discoverEveryMs: positive(env.ONCHAIN_VENUES_DISCOVER_MIN, 10) * 60_000,
     horizonHours,
     demo: !/^(off|0|false|no)$/i.test((env.ONCHAIN_DEMO ?? "").trim()),
+    limitlessKey: from?.limitlessKey ?? "not set",
   });
 }

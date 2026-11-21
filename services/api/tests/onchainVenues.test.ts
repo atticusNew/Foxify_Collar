@@ -18,7 +18,7 @@ import { notAFullSet } from "../src/onchainVenues/fullSet";
 import { OnchainFeed, drawListedApart, eventShape, isLimitlessSports, joinWinner, pairOutcomes, limitlessGame, parseLimitlessTitle, sameTeam, teamsOf, winnerMarket, type FeedSource } from "../src/onchainVenues/feed";
 import { groupToMarkets, readLimitlessPublicGames } from "../src/onchainVenues/limitlessPublic";
 import { renderOnchainHtml } from "../src/onchainVenues/html";
-import { OnchainVenuesService, PAGE_KEY_MIN, keyMatches } from "../src/onchainVenues/service";
+import { OnchainVenuesService, PAGE_KEY_MIN, keyMatches, onchainSourceFromEnv } from "../src/onchainVenues/service";
 import type { GameRow, Snapshot, Venue } from "../src/onchainVenues/types";
 
 const near = (a: number | null | undefined, b: number, eps = 1e-9): void => assert.ok(typeof a === "number" && Math.abs(a - b) < eps, `${a} is not ${b}`);
@@ -616,6 +616,114 @@ test("onchain Limitless: a market that could be either of two games is tied to n
   assert.ok(s.games.every((g) => g.outcomes.every((o) => o.quotes.every((q) => q.venue !== "limitless"))));
   assert.deepEqual(s.unmatchedLimitless, ["MLB, Royals vs Tigers"]);
   assert.equal(s.feed.limitless.matched, 0);
+});
+
+test("onchain Limitless: when the partner's list answers, the venue's own list is read beside it: what was tied before stays tied, and only the rest comes from the partner", async () => {
+  // the venue's list: the game's three children, each naming the start
+  const picks = [["bel", "Belgium", "LB"], ["draw", "Draw", "LD"], ["ita", "Italy", "LI"]];
+  const own = picks.map(([k, pick, token]) => ({ marketSlug: `bel-ita-${k}`, title: `UEFA NL, Belgium vs Italy: ${pick}`, categories: ["Football Matches", "Sports"], expiresAt: at(32), startsAt: at(8), outcomes: [{ name: "Yes", tokenId: token }, { name: "No", tokenId: `${token}n` }] }));
+  // the partner's copies of those three under titles this page could not read, and said twice; its other three as they come
+  const bare = LIMITLESS.slice(0, 3).map((m) => ({ ...m, title: m.title.split(": ")[1] }));
+  const partner: FeedSource["listLimitlessMarkets"] = async (token) => (token ? { markets: [...bare, ...LIMITLESS.slice(3)], nextPageToken: null } : { markets: bare, nextPageToken: "p2" });
+  const { source } = standIn({ listLimitlessMarkets: partner, listLimitlessPublic: async () => own, limitlessKey: true });
+  const feed = feedOf(source);
+  await feed.discover(NOW);
+  const s = await feed.snapshot(NOW);
+  assert.deepEqual(s.feed.limitless, {
+    state: "listed",
+    source: "both",
+    ownKey: true,
+    markets: 6,
+    sports: 5,
+    matched: 5,
+    startsInWindow: 3,
+    matchedInWindow: 3,
+    // the later Belgium game, the Royals game and the crypto market; the Royals game's two outcomes are tied
+    partnerOnly: { markets: 3, sports: 2, matched: 2 },
+    partnerOnlySample: ["UEFA NL, Belgium vs Italy: Italy [Yes / No]", "MLB, Royals vs Tigers [Royals / Tigers]"],
+  });
+  const bel = s.games.find((g) => g.name === "Belgium vs Italy")!;
+  assert.deepEqual(bel.outcomes.map((o) => o.quotes.filter((q) => q.venue === "limitless").length), [1, 1, 1], "the three children are tied from the venue's list, whatever the partner calls them");
+  assert.equal(s.games.find((g) => g.name === "Royals @ Tigers")!.outcomes.filter((o) => o.quotes.some((q) => q.venue === "limitless")).length, 2, "and the single market only the partner lists is tied too");
+  assert.deepEqual(s.unmatchedLimitless, ["UEFA NL, Belgium vs Italy: Italy"]);
+  assert.deepEqual(s.feed.notes, []);
+  const page = renderOnchainHtml({ board: buildBoard(s), coverage: s.coverage, unmatchedLimitless: s.unmatchedLimitless, feed: s.feed, hasFeed: true, intervalSec: 60, horizonHours: 48 });
+  assert.match(page, /read from the partner's list \(with the Limitless key\) and Limitless's own public list together: 6 open markets listed, 5 of them sports, 5 tied to an outcome of a game here\. Only on the partner's list: 2 sports markets, 2 outcomes tied from them/);
+
+  // the open check: counts and no title; the titles are behind the page's key
+  const service = new OnchainVenuesService({ feed, key: KEY, limitlessKey: "set", log: () => {} });
+  await service.cycle(NOW);
+  const open = service.health() as { limitlessKey: string; limitless: Record<string, unknown> };
+  assert.equal(open.limitlessKey, "set");
+  assert.deepEqual(open.limitless.partnerOnly, { markets: 3, sports: 2, matched: 2 });
+  assert.ok(!("partnerOnlySample" in open.limitless) && !/Royals|Belgium/.test(JSON.stringify(open)));
+  assert.equal((service.diagnostics().limitless as { partnerOnlySample: string[] }).partnerOnlySample.length, 2);
+  assert.equal(new OnchainVenuesService({ feed: null, key: KEY, log: () => {} }).health().limitlessKey, "not set");
+
+  // the venue's list does not answer: the partner's is used alone, as its titles and closes allow, and that is said
+  const alone = feedOf(standIn({ listLimitlessPublic: async () => Promise.reject(new Error("Limitless public list 503")) }).source);
+  await alone.discover(NOW);
+  const a = await alone.snapshot(NOW);
+  assert.deepEqual(a.feed.limitless, { state: "listed", source: "partner", markets: 6, sports: 5, matched: 5 });
+  assert.match(a.feed.notes.join(" "), /Limitless's own public list was not read \(Limitless public list 503\), so the partner's list was used alone/);
+
+  // a key of its own that the partner still refuses: said as that key, and the venue's list serves as before
+  const refused = feedOf(standIn({ listLimitlessMarkets: async () => Promise.reject(new AggregatorApiError(403, "FORBIDDEN", "not permitted")), listLimitlessPublic: async () => own, limitlessKey: true }).source);
+  await refused.discover(NOW);
+  const r = await refused.snapshot(NOW);
+  assert.deepEqual(r.feed.limitless, { state: "listed", source: "venue", ownKey: true, markets: 3, sports: 3, matched: 3, startsInWindow: 3, matchedInWindow: 3 });
+  assert.match(r.feed.notes.join(" "), /the Limitless key is not allowed to read the partner's Limitless list \(403\); its game markets were read from Limitless's own public list instead/);
+  assert.match(renderOnchainHtml({ board: buildBoard(r), coverage: r.coverage, unmatchedLimitless: r.unmatchedLimitless, feed: r.feed, hasFeed: true, intervalSec: 60, horizonHours: 48 }), /because the partner's list is refused to the Limitless key/);
+});
+
+test("onchain service: a second key, when set, signs the partner's Limitless list and nothing else; the feed key signs the rest", async () => {
+  const FEED_SEED = "11".repeat(32);
+  const LIST_SEED = "22".repeat(32);
+  const base = { AGGREGATOR_KEY_ID: "feed-key", AGGREGATOR_PRIVATE_KEY_HEX: FEED_SEED, AGGREGATOR_API_HOST: "https://partner.test", LIMITLESS_PUBLIC_HOST: "https://venue.test" };
+  const asked: { method: string; host: string; path: string; key: string | null }[] = [];
+  const fetchImpl = (async (url: string, init?: RequestInit) => {
+    const u = new URL(String(url));
+    const headers = (init?.headers ?? {}) as Record<string, string>;
+    asked.push({ method: init?.method ?? "GET", host: u.host, path: u.pathname, key: headers["PX-Key-Id"] ?? null });
+    const body = u.pathname === "/v1/time" ? { time: Math.floor(Date.now() / 1000) } : u.pathname === "/v1/limitless/markets" ? { markets: [], nextPageToken: null } : u.pathname === "/v1/sports" ? { sports: [] } : u.host === "venue.test" ? { data: [] } : { keyId: "k", credentialId: "c", podId: null, scope: "organization", capabilities: ["data"] };
+    return new Response(JSON.stringify(body), { status: 200 });
+  }) as unknown as typeof fetch;
+  const by = (key: string | null): string[] => asked.filter((a) => a.key === key).map((a) => `${a.method} ${a.host}${a.path}`);
+
+  const two = onchainSourceFromEnv({ ...base, ONCHAIN_LIMITLESS_KEY_ID: "list-key", ONCHAIN_LIMITLESS_PRIVATE_KEY_HEX: LIST_SEED }, fetchImpl)!;
+  assert.equal(two.limitlessKey, "set");
+  assert.equal(two.source.limitlessKey, true);
+  await two.source.time();
+  await two.source.whoami();
+  await two.source.listSports();
+  await two.source.listLimitlessMarkets();
+  await two.source.listLimitlessMarkets("p2");
+  await two.source.listLimitlessPublic!();
+  assert.deepEqual(by("list-key"), ["GET partner.test/v1/time", "GET partner.test/v1/limitless/markets", "GET partner.test/v1/limitless/markets"], "the partner's clock once, then the list: nothing else");
+  assert.deepEqual(by("feed-key"), ["GET partner.test/v1/time", "GET partner.test/v1/whoami", "GET partner.test/v1/sports"]);
+  assert.deepEqual(by(null), ["GET venue.test/markets/active"], "the venue's own list carries no key");
+
+  // unset: the list is asked with the feed key, as before
+  asked.length = 0;
+  const one = onchainSourceFromEnv(base, fetchImpl)!;
+  assert.equal(one.limitlessKey, "not set");
+  assert.equal(one.source.limitlessKey, false);
+  await one.source.listLimitlessMarkets();
+  assert.deepEqual(by("feed-key"), ["GET partner.test/v1/limitless/markets"]);
+
+  // half of it, or a value that is not a key: no request is made with it, the reason is said without the value, and the feed's fallback takes over
+  asked.length = 0;
+  const half = onchainSourceFromEnv({ ...base, ONCHAIN_LIMITLESS_KEY_ID: "list-key" }, fetchImpl)!;
+  assert.equal(half.limitlessKey, "unusable");
+  await assert.rejects(half.source.listLimitlessMarkets(), /the Limitless key on this service is unusable \(only one of ONCHAIN_LIMITLESS_KEY_ID and ONCHAIN_LIMITLESS_PRIVATE_KEY_HEX is set\)/);
+  const bad = onchainSourceFromEnv({ ...base, ONCHAIN_LIMITLESS_KEY_ID: "list-key", ONCHAIN_LIMITLESS_PRIVATE_KEY_HEX: "not-a-key-value" }, fetchImpl)!;
+  assert.equal(bad.limitlessKey, "unusable");
+  const said = await bad.source.listLimitlessMarkets().then(() => "", (err: Error) => err.message);
+  assert.match(said, /unusable \(aggregator key: expected a 64-hex Ed25519 seed or a PKCS8 PEM\)/);
+  assert.ok(!said.includes("not-a-key-value"));
+  assert.deepEqual(asked, []);
+
+  assert.equal(onchainSourceFromEnv({ ONCHAIN_LIMITLESS_KEY_ID: "list-key", ONCHAIN_LIMITLESS_PRIVATE_KEY_HEX: LIST_SEED }, fetchImpl), null, "no feed key: nothing is read, with or without the second key");
 });
 
 test("onchain feed: a key that may not read the Limitless list is said in words and the other two venues are still read", async () => {
