@@ -34,6 +34,7 @@ import { loadUnderdogRecord, type UnderdogRecord } from "./underdogRecord";
 import { renderCombosHtml } from "./combosHtml";
 import { loadComboRecord } from "./combosRecord";
 import type { ComboReport } from "./combosReplay";
+import { loadKalshiComboRecord, type KalshiComboRecord } from "./kalshiCombosRecord";
 import { DKEX_RUN_LEAGUES, dkexLeague, dkexRunSide, dkexRunsListed, loadDkexRecord, type DkexRecord } from "./dkexRecord";
 import { et, renderLockHtml, renderReplayHtml } from "./replayHtml";
 import { TapeRecord } from "./tape";
@@ -78,6 +79,8 @@ export interface SportsCollectorOptions {
   underdogRecordPath?: string | null;
   /** test seam: where the replay of combos is read from (null for none); the one shipped with the code when not given */
   comboRecordPath?: string | null;
+  /** test seam: the same for the replay of a day of Kalshi's combos */
+  kalshiComboRecordPath?: string | null;
   /**
    * The standing engine (standingEngine.ts): its partners, how often the books of the contracts
    * it watches are read, and whether the bids of games in play are kept (bookWatch.ts).
@@ -154,6 +157,8 @@ export class SportsCollector {
   private readonly underdog: UnderdogRecord | null;
   /** combos bought on Crypto.com's exchange, replayed from the record kept of them (combosRecord.ts); null when the file is not there */
   private readonly combos: ComboReport | null;
+  /** a day of combos bought on Kalshi, replayed from its public history (kalshiCombosRecord.ts); null when the file is not there */
+  private readonly kalshiCombos: KalshiComboRecord | null;
   private readonly log: (line: string) => void;
   private readonly readGames: (now: Date, health: Snapshot["health"]) => Promise<Game[]>;
   private readonly cryptocomFee: CryptocomFee;
@@ -198,6 +203,7 @@ export class SportsCollector {
     this.kalshi = opts.kalshiRecordPath === null ? null : loadKalshiRecord(opts.kalshiRecordPath);
     this.underdog = opts.underdogRecordPath === null ? null : loadUnderdogRecord(opts.underdogRecordPath);
     this.combos = opts.comboRecordPath === null ? null : loadComboRecord(opts.comboRecordPath);
+    this.kalshiCombos = opts.kalshiComboRecordPath === null ? null : loadKalshiComboRecord(opts.kalshiComboRecordPath);
     this.tape = new TapeRecord({
       dir: join(opts.dataDir, "tape"),
       fee: { theta: this.cryptocomFee.theta, flat: this.cryptocomFee.flatCents },
@@ -570,7 +576,11 @@ export class SportsCollector {
       if (sub === "/") send(200, "text/html", renderReplayHtml(this.tape.report(), this.tape.recording(), { feeWords: this.feeWords, nav: nav("replay") }));
       else if (sub === "/lock") send(200, "text/html", renderLockHtml({ ...this.lockView(url), refreshSec: this.intervalSec, links: [{ label: "Sports", href: `${state.base}${q}` }], nav: nav("lock") }));
       else if (sub === "/api") send(200, "application/json", JSON.stringify({ fee: this.feeTerms, report: this.tape.report(), recording: this.tape.recording() }));
-      else if (sub === "/combos") send(200, "text/html", renderCombosHtml(this.combos, { nav: nav("combos") }));
+      else if (sub === "/combos" || sub === "/combos/kalshi") {
+        const onKalshi = sub === "/combos/kalshi";
+        const views = `<nav style="font-size:13px;margin:0 0 10px;color:#6b7280">${link(!onKalshi, "Crypto.com's exchange", `${state.base}/combos${q}`)} · ${link(onKalshi, "Kalshi", `${state.base}/combos/kalshi${q}`)}</nav>`;
+        send(200, "text/html", onKalshi ? renderCombosHtml(this.kalshiCombos, { nav: nav("combos"), views, kalshi: this.kalshiCombos }) : renderCombosHtml(this.combos, { nav: nav("combos"), views }));
+      }
       else if (sub === "/brief")
         send(
           200,
