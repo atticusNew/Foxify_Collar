@@ -238,8 +238,9 @@ export type LimitlessKeyState = "set" | "unusable" | "not set";
  * The feed key (AGGREGATOR_KEY_ID, AGGREGATOR_PRIVATE_KEY_HEX) is the partner's DATA key: the
  * catalog and the book stream. The partner gives its Limitless list only to a trade key, so that
  * one list can be asked with a second key, ONCHAIN_LIMITLESS_KEY_ID and
- * ONCHAIN_LIMITLESS_PRIVATE_KEY_HEX. That key signs two requests and no others: the partner's
- * clock, once, and GET /v1/limitless/markets. No order code is loaded here, so this service
+ * ONCHAIN_LIMITLESS_PRIVATE_KEY_HEX. That key signs three reads and nothing else: the partner's
+ * clock, once; GET /v1/limitless/markets; and, only when that list is refused to it, GET
+ * /v1/whoami, so the page can say what kind of key the partner takes it for. No order code is loaded here, so this service
  * places no order with it; but a trade key can place orders for whoever holds it, so it is to be
  * the key of a pod with no money in it and no venue account tied to it, made for this alone, and
  * never the event lane's TRADE key. Unset, or unusable, the list is asked with the feed key as
@@ -253,6 +254,7 @@ export function onchainSourceFromEnv(env: NodeJS.ProcessEnv = process.env, fetch
   const client = new AggregatorClient({ host: cfg.host, signer, fetchImpl: timed });
   let listLimitlessMarkets: FeedSource["listLimitlessMarkets"] = (pageToken) => client.listLimitlessMarkets(pageToken);
   let limitlessKey: LimitlessKeyState = "not set";
+  let limitlessWhoami: FeedSource["limitlessWhoami"];
   const keyId = env.ONCHAIN_LIMITLESS_KEY_ID?.trim();
   const secret = env.ONCHAIN_LIMITLESS_PRIVATE_KEY_HEX?.trim();
   if (keyId || secret) {
@@ -268,6 +270,7 @@ export function onchainSourceFromEnv(env: NodeJS.ProcessEnv = process.env, fetch
         }
         return list.listLimitlessMarkets(pageToken);
       };
+      limitlessWhoami = () => list.whoami();
       limitlessKey = "set";
     } catch (err) {
       // said on the page each time the list is due; the feed then reads the venue's own public list
@@ -287,6 +290,7 @@ export function onchainSourceFromEnv(env: NodeJS.ProcessEnv = process.env, fetch
       listLimitlessMarkets,
       listLimitlessPublic: () => readLimitlessPublicGames({ fetchImpl, ...(env.LIMITLESS_PUBLIC_HOST ? { host: env.LIMITLESS_PUBLIC_HOST } : {}) }),
       limitlessKey: limitlessKey !== "not set",
+      ...(limitlessWhoami ? { limitlessWhoami } : {}),
     },
     // the books are read with the feed key only
     readBooks: (markets) => readSnapshots(signer, markets, { streamUrl: cfg.streamUrl, timeoutMs: 12_000 }),

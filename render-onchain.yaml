@@ -22,8 +22,10 @@
 # 2026): ONCHAIN_LIMITLESS_KEY_ID and ONCHAIN_LIMITLESS_PRIVATE_KEY_HEX. The
 # partner gives its Limitless market list only to a trade key (its answer on
 # the 403, 21 November), so that one list may be asked with a trade key made
-# for this alone. The service signs two requests with it, the partner's clock
-# and GET /v1/limitless/markets, and nothing else. But the partner lets whoever
+# for this alone. The service signs three reads with it and nothing else: the
+# partner's clock, GET /v1/limitless/markets and, only when that list is
+# refused, GET /v1/whoami (so /healthz can say, under catalog.notes, what kind
+# of key the partner takes it for). But the partner lets whoever
 # holds a trade key place orders with what is in its pod, so:
 #   - make it in a pod of its own with no money in it and no venue account
 #     tied to it, never in the event pod;
