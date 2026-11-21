@@ -936,7 +936,7 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
     // the row's figures (contracts, sold, average, a parlay's multiplier) and the lock window are the first Details rows, not chips at
     // the top of the open panel pushing the offer down; the header is club, game, pays; a combo's legs sit under the button
     assert.ok(html.includes("const positionRows = (p) =>") && html.includes("let rows = positionRows(p);") && html.includes('<div class="ael-dl">Position</div>') && html.includes('"<h3>When</h3><p>" + windowWords(p) + ".</p>"') && !html.includes('<div class="ael-dl">Window</div>') && !html.includes("chipsHtml") && !html.includes('class="chip until"'), "the figures are Details rows");
-    assert.ok(html.includes(`'<div class="ael-panel ael-on">' + (whole ? wholeRows(o, p.contracts) : slipRows(nick, o, p.contracts, false, p.combo))`) && html.includes(`(st.err ? '<div class="ael-fine ael-err">' + esc(st.err) + "</div>" : "") +\n          (p.combo ? legsHtml(p) : "") +`), "the offer first, a combo's legs under the button");
+    assert.ok(html.includes(`'<div class="ael-panel ael-on">' + (whole ? wholeRows(o, p.contracts, p.costCents) : slipRows(nick, o, p.contracts, false, p.combo))`) && html.includes(`(st.err ? '<div class="ael-fine ael-err">' + esc(st.err) + "</div>" : "") +\n          (p.combo ? legsHtml(p) : "") +`), "the offer first, a combo's legs under the button");
     // NO FLICKER WHILE AN ORDER IS OUT. The panel fades in when it opens and at no other time: the fade is a class the script adds only
     // to a panel that was not there before, so a row whose words changed is redrawn without it.
     assert.ok(html.includes(".ael-panel.ael-on { display: block; }\n.ael-panel.ael-in { animation: ael-open 0.18s ease-out; }") && !html.includes(".ael-panel.ael-on { display: block; animation"), "the fade is not on every panel that is drawn");
@@ -948,7 +948,7 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
     assert.ok(html.includes("st.quoting = false;\n    if (st.busy) return;") && html.includes("if (prev && (st.busy || began <= (st.doneAt || 0))) return prev;") && html.includes("st.busy = null; st.doneAt = Date.now();") && html.includes("p = currentPos(p);"), "nothing is drawn over an order that is out");
     // the one figure a holder acts on, under what the ticket pays: up or down since they bought, from the venue's bid on every contract; the
     // sums behind it in the Position row; History opens with what the locks have done against riding every ticket out
-    assert.ok(html.includes("const worthOf = (p) =>") && html.includes(`'<span class="since ' + (w.since > 0 ? "up" : "dn") + '">' + sinceWords(w.since)`) && html.includes(`'<div class="ael-dl">Worth</div><div class="ael-dv"><b>' + usd(w.worth) + "</b> at " + esc(VN) + "'s " + cents(w.px) + (w.bid ? " bid" : " last trade")`), "up or down since bought, on the row and in Details");
+    assert.ok(html.includes("const worthOf = (p) =>") && html.includes(`'<span class="since ' + (sinceC > 0 ? "up" : "dn") + '">' + sinceWords(sinceC)`) && html.includes(`'<div class="ael-dl">Worth</div><div class="ael-dv"><b>' + usd(w.worth) + "</b> at " + esc(VN) + "'s " + cents(w.px) + (w.bid ? " bid" : " last trade")`), "up or down since bought, on the row and in Details");
     assert.ok(html.includes("const tallyHtml = (past) =>") && html.includes('<span class="tl">Lock in, so far</span><span class="fig"><span class="vs">vs riding it out</span><b>') && html.includes(".tally .vs { display: none; }") && html.includes(".tally .tl { color: var(--ael-soft); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }") && html.includes(".tally { padding: 9px 12px; gap: 8px 10px; flex-wrap: nowrap; align-items: center; margin-bottom: 14px; }") && html.includes('"</b>, not $0");') && html.includes('if (setHtml(document.getElementById("htally"), tallyHtml(past)))'), "History's tally");
     assert.ok(html.includes(`(!S.inPlay && p.startsIso ? '<div class="ael-fine" style="margin-top:8px">Lock in until ' + cutoffClock(p) + "</div>" : "")`), "a hard deadline is the one window worth a line under the button");
     // the order: both groups live first then soonest, a combo by its next open leg (a leg final last night does not make it live or started)
@@ -958,7 +958,12 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
     // the word budget: one line under a parlay's legs with the why under Details; Games is a heading, one line and a ? for bid and floor; the group header is two words
     assert.ok(html.includes("Rides to settlement on ' + esc(VN) + '.</span>") && html.includes('<div class="ael-dl">Why</div>') && !html.includes("Last-leg protection through this service is a separate step"), "a parlay's panel is one line, the why behind Details");
     assert.ok(html.includes("It lands here with its Lock in line.</p>") && html.includes('id="g-help" aria-expanded="false" aria-label="What bid and floor mean">\' + INFO + "</button>') && html.includes('id="g-help-p" hidden><b>Bid</b> is') && html.includes(">Cannot be locked in</h2>"), "Games is one line with an i");
-    assert.ok(html.includes('const bar = leagues.length > 1 ? [["all", "All"]].concat(leagues.map((l) => [l, leagueWord(l)])) : [];') && !html.includes('"held", "Portfolio"') && html.includes("data-tab=\"portfolio\">' + TICK + \"Held</a>\"") && html.includes(".side .buy, .side .have { order: 3; flex: none; margin-left: auto; }") && html.includes(".gbar { flex-wrap: nowrap; overflow-x: auto;"), "short pills; the tile's action on the first row, the filter bar one row");
+    assert.ok(html.includes('const bar = leagues.length > 1 ? [["all", "All"]].concat(leagues.map((l) => [l, leagueWord(l)])) : [];') && !html.includes('"held", "Portfolio"') && html.includes("data-tab=\"portfolio\">' + TICK + \"Held</a>\"") && html.includes(".side .buy, .side .have { order: 3; flex: none; margin-left: auto; }") && html.includes(".gctl .gbar { flex: 1; min-width: 0; margin: 0; flex-wrap: nowrap; overflow-x: auto;"), "short pills; the tile's action on the first row, the filter bar one row");
+    // Single | Combo and the leagues are one bar that stays under the tabs while the list scrolls, and the day headings stick under it
+    assert.ok(html.includes('<div class="gctl none" id="gctl"><div class="gmode" id="gmode" role="group" aria-label="One game or a combo"></div><div class="gbar" id="gbar" role="group" aria-label="League"></div></div>') && html.includes(".gctl { position: sticky; top: calc(56px + 45px + env(safe-area-inset-top)); z-index: 3;") && html.includes(".gctl { top: calc(52px + 53px + env(safe-area-inset-top));") && html.includes(".day-h { position: sticky; top: calc(56px + 45px + var(--gctl, 0px) + env(safe-area-inset-top));") && html.includes('gctl.classList.toggle("none", !comboCfg() && !bar.length); document.documentElement.style.setProperty("--gctl", gctl.offsetHeight + "px");'), "the league choice is in reach from anywhere in the list");
+    // a combo's panel says what the ticket cost beside what the lock pays, the row says up or down against that cost, and a demo price is called one
+    assert.ok(html.includes(`'<div class="ael-lr ael-hero"><span class="ael-l">Win or lose, yours to keep</span><b>' + usd(o.cash) + '</b></div>'`) && html.includes(`(paid != null ? '<div class="ael-lr ael-last"><span class="ael-l">You paid</span><b>' + usd(paid) + "</b></div>" : "")`) && html.includes("sinceC = t && isWhole(p, t) && p.costCents != null ? outcomes(t).cash - p.costCents : 0;") && html.includes(`(CFG.demo ? '<div class="ael-fine">Demo price · may not match a real market</div>' : "")`) && !html.includes('<span class="lp dim">n/a</span>') && !html.includes("the whole ticket · never less than shown"), "what it cost, what the lock pays, and no price where there is none");
+    assert.ok(html.includes("if (r.json.comboRfqPending && (S.comboAsks || 0) < 2) { S.comboAsks = (S.comboAsks || 0) + 1; setTimeout(() => void loadPositions(false), 2500); }"), "a first read that came before the venue's answer is read again, twice at most");
     assert.ok(html.includes("On a single game, Leave early buys it back before it settles. A combo lock stays to settlement.") && !html.includes("any time before it settles") && html.includes('isLive(p) ? " · live price, never more than shown"'), "leaving stands during the game");
     assert.ok(html.includes('let pickedTier = "wide";') && html.includes("tier: pickedTier,") && !html.includes("ael_tier"), "every row opens on Max upside; nothing remembered across visits");
     assert.ok(html.includes("the rest rides</div>") && html.includes('"Bought back " + c.contracts + " at " + cents(c.avgPriceCents) + " · net <b>" + signed(c.netCents) + "</b>", false)'), "the helper lines are one line each; the left row is its line, folded");
@@ -1235,11 +1240,11 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
     wireCombo("auto");
     assert.deepEqual(await comboHealth(), { mode: "auto", live: false, maxLegs: 5, path: "unknown", checkedAt: null });
     pos = await get<Any>("/api/shadow/positions?fresh=1");
-    assert.deepEqual([comboRow(pos.body).ticker, comboRow(pos.body).reason, comboRow(pos.body).combo, pos.body.comboRfq], [null, "parlay", undefined, undefined], "not known yet: shown, not offered");
+    assert.deepEqual([comboRow(pos.body).ticker, comboRow(pos.body).reason, comboRow(pos.body).combo, pos.body.comboRfq, pos.body.comboRfqPending], [null, "parlay", undefined, undefined, true], "not known yet: shown, not offered, and the page is told the answer is on its way");
     let ch = await untilCombo((h) => h.path === "unavailable");
     assert.deepEqual([ch.live, ch.why, typeof ch.checkedAt], [false, "unmatched topic", "string"]);
     pos = await get<Any>("/api/shadow/positions?fresh=1");
-    assert.deepEqual([comboRow(pos.body).ticker, pos.body.comboRfq], [null, undefined], "the venue has no combos here: the ticket rides to settlement, as before");
+    assert.deepEqual([comboRow(pos.body).ticker, pos.body.comboRfq, pos.body.comboRfqPending], [null, undefined, undefined], "the venue has no combos here: the ticket rides to settlement, as before, and the page is not told to read again");
     q = await comboQuote(COMBO, true);
     assert.deepEqual([q.status, q.body.code], [409, "parlay_unsupported"]);
     venue.combo.joinRefusal = null;
@@ -1251,12 +1256,13 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
     // is offered. Nothing was switched on, and nothing was asked of any firm.
     wireCombo("auto");
     pos = await get<Any>("/api/shadow/positions?fresh=1");
-    assert.deepEqual([comboRow(pos.body).ticker, pos.body.comboRfq], [null, undefined], "the read that asks does not wait for the answer");
+    assert.deepEqual([comboRow(pos.body).ticker, pos.body.comboRfq, pos.body.comboRfqPending], [null, undefined, true], "the read that asks does not wait for the answer; it says one is coming");
     ch = await untilCombo((h) => h.path === "available");
     assert.deepEqual([ch.mode, ch.live, ch.why, ch.desk?.sockets], ["auto", true, undefined, 1]);
     assert.equal(venue.combo.received.length, 0, "the join was the answer: no request reached a firm");
     pos = await get<Any>("/api/shadow/positions?fresh=1");
     assert.deepEqual([comboRow(pos.body).ticker, comboRow(pos.body).combo, comboRow(pos.body).reason, comboRow(pos.body).legs.length, comboRow(pos.body).contracts, pos.body.comboRfq, pos.body.comboPart], [COMBO, true, "parlay", 3, 5, true, undefined], "offered, with no switch touched; still a combo on the page");
+    assert.equal(pos.body.comboRfqPending, undefined, "answered: nothing left to wait for");
     // a read that may not ask opens nothing: the row says to tap
     q = await comboQuote(COMBO, false);
     assert.deepEqual([q.status, q.body.ok, q.body.code, q.body.combo, q.body.message, venue.combo.received.length], [200, false, "combo_idle", true, "Tap for STX's price.", 0]);
@@ -1320,7 +1326,7 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
     wireCombo(false);
     pos = await get<Any>("/api/shadow/positions?fresh=1");
     const comboOff = comboRow(pos.body);
-    assert.deepEqual([comboOff.ticker, comboOff.reason, comboOff.combo, pos.body.comboRfq], [null, "parlay", undefined, undefined], "off: the combo is shown, not offered");
+    assert.deepEqual([comboOff.ticker, comboOff.reason, comboOff.combo, pos.body.comboRfq, pos.body.comboRfqPending], [null, "parlay", undefined, undefined, undefined], "off: the combo is shown, not offered");
     q = await comboQuote(COMBO, true);
     assert.deepEqual([q.status, q.body.code, (await comboHealth()).mode], [409, "parlay_unsupported", "off"]);
     // on (MEMBER_APP_COMBO_RFQ=1): offered without asking the venue first; a venue with no combos is said as "not yet" on the row
