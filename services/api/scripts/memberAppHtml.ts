@@ -57,6 +57,8 @@ export interface MemberAppPageOptions {
   buy?: boolean;
   /** the venue behind the page is its demo (paper money): the page says so */
   demo?: boolean;
+  /** the most picks a combo built here may have (MEMBER_APP_COMBO_MAX_LEGS); 5 when not given */
+  comboMaxLegs?: number;
 }
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch] as string);
@@ -120,7 +122,7 @@ ${CSS}
       <h3>Leaving</h3>
       <p>On a single game, Leave early buys it back before it settles. A combo lock stays to settlement.</p>
       <h3>Combos</h3>
-      <p>A combo is locked whole: ${VN}'s firms name a cash out price for the ticket, you see it, and the lock takes it, never for less than shown. You can ask for as long as the ticket is live, a leg that has already won included; a ticket with a missed leg is over.${o.buy ? ` Where ${VN} runs combos you can build one on the Games tab: switch to Combo, pick 2 to 5 games and name a stake. ${VN}'s firms price it, and it pays only if every pick wins.` : ""}</p>
+      <p>A combo is locked whole: ${VN}'s firms name a cash out price for the ticket, you see it, and the lock takes it, never for less than shown. You can ask for as long as the ticket is live, a leg that has already won included; a ticket with a missed leg is over.${o.buy ? ` Where ${VN} runs combos you can build one on the Games tab: switch to Combo, pick 2 to ${Number.isInteger(o.comboMaxLegs) ? o.comboMaxLegs : 5} games and name a stake. ${VN}'s firms price it, and it pays only if every pick wins.` : ""}</p>
       <h3>Connecting</h3>
       <p>You sign in on ${VN}'s own page and allow five permissions once: read your profile, balance, portfolio and orders, and place orders. You can revoke them on ${VN} at any time. This page never holds your money, your login or your keys.</p>
       <h3>Your orders</h3>

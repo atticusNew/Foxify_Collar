@@ -502,7 +502,7 @@ games listed, past locks):
   piece of work on that field.
   *Building a combo on the Games tab* (with `MEMBER_APP_BUY=1` and combos live). A **Single |
   Combo** switch shows above the list. In Combo each side's button is a pick (one per game; the
-  other side of a game replaces it), and a slip at the foot holds the picks (2 to 5), the stake
+  other side of a game replaces it), and a slip at the foot holds the picks (2 to `MEMBER_APP_COMBO_MAX_LEGS`, 5 unless set), the stake
   and what STX's firms answer: "Pays if all 3 win **$16.00** · Costs up to $5.00". `POST
   /api/shadow/member/combo/quote {legs: [tickers], stakeCents}` asks (`request_quote`, each leg
   `outcome: "won"`; the request before it is let go, so one build is open per member), `GET
@@ -515,6 +515,12 @@ games listed, past locks):
   order's price and the picks); the ticket is then on Portfolio with its own Lock in line, and
   the buy is on History under the picks' names. The same terms gate, order bounds and
   one-at-a-time guard as the single buy ticket.
+  *How many picks, and which.* STX takes 5 legs today and said on Nov 21 2026 that the limit is
+  moving to 20. `MEMBER_APP_COMBO_MAX_LEGS` (a whole number from 2 to 20, 5 unless set) is the
+  most this page lets a member pick; raise it when STX says its limit has moved. Set above STX's
+  own limit, STX refuses the request and the slip says "STX is not taking a combo of that many
+  picks yet." STX also said any market can be a leg; this page still offers game winners only
+  (one pick per game), which is what the Games list carries.
   **The switch.** `MEMBER_APP_COMBO_RFQ` unset or `=auto` finds out from STX: the first time a
   member holds a live combo, or opens Games with the buy ticket on, the service joins the combo
   topic as that member. A join that is accepted turns combos on for everyone; `unmatched topic`

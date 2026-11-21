@@ -247,7 +247,7 @@ import { saleSharePercent } from "../src/eventCollar/shareScale";
 import { appendTermsAcceptance, loadTermsAcceptances, parseAcceptRequest, TERMS_NOT_ACCEPTED, termsInForceFromEnv, termsOnRecordFor, termsRefusalMessage, termsStanding, type TermsInForce } from "../src/eventCollar/crossVenue/termsAcceptance";
 import { ComboLegMemory, MemberApiError, MemberSessions, clientOrderIdFor, comboTickerOf, isComboTicker, leagueOfCompetition, marketResultWord, matchMemberMarket, maxPriceMicroOf, memberAppConfigFromEnv, memberDemoFromEnv, memberHolderPositions, memberKeyOf, winnerClubOf, type MemberBalance, type MemberClient, type MemberHolderPosition, type RawMemberOrder } from "../src/eventCollar/crossVenue/memberApp";
 import { askLevels, bidLevels, buyBackRecordOf, centsPerDollarOf, executeLimitOrder, followOrder, memberTailTerms, ownContracts, priceString, quoteBuyBack, quoteSaleTiers, saleEvCostBps, saleRecordOf, venueContractsOf, type ExecuteOptions, type OrderOutcome, type SaleTierQuote } from "../src/eventCollar/crossVenue/memberSale";
-import { COMBO_MAX_LEGS, COMBO_MIN_LEGS, COMBO_REQUEST_LIFE_MS, ComboDesk, ComboError, comboBuyTerms, comboCashOutTerms, comboPriceString, comboTickMicroOf, isMoneyString, isRfqId, type ComboBest, type ComboLegAsk, type ComboPlaced, type ComboRequest } from "../src/eventCollar/crossVenue/memberCombo";
+import { COMBO_LEGS_CEILING, COMBO_MIN_LEGS, COMBO_REQUEST_LIFE_MS, ComboDesk, ComboError, comboBuyTerms, comboMaxLegsOf, comboCashOutTerms, comboPriceString, comboTickMicroOf, isMoneyString, isRfqId, type ComboBest, type ComboLegAsk, type ComboPlaced, type ComboRequest } from "../src/eventCollar/crossVenue/memberCombo";
 import { MICRO_PER_CENT, MICRO_PER_DOLLAR, MILLI_PER_CONTRACT, decimalUnits, divInt, mulDiv } from "../src/eventCollar/crossVenue/exactDecimal";
 import { appendMemberBuy, buyRecordOf, buyStillGood, loadMemberBuys, memberBuyFromEnv, memberBuyTotals, memberBuyView, memberBuysOf, parseBuyShown, parseSpendCents, quoteBuy, usdWords, type BuyQuote, type MemberBuySettings, type MemberComboPick } from "../src/eventCollar/crossVenue/memberBuy";
 import type { MemberComboSale, MemberSaleComparison, MemberSaleRecord } from "../src/eventCollar/crossVenue/shadowLedger";
@@ -1136,6 +1136,15 @@ let memberInPlay = !/^(0|false|no|off)$/i.test(process.env.MEMBER_APP_IN_PLAY ??
 type ComboRfqMode = "off" | "on" | "auto";
 export const comboRfqModeOf = (v: string | undefined): ComboRfqMode => (/^(1|true|yes|on)$/i.test((v ?? "").trim()) ? "on" : /^(0|false|no|off)$/i.test((v ?? "").trim()) ? "off" : "auto");
 let memberComboRfq: ComboRfqMode = comboRfqModeOf(process.env.MEMBER_APP_COMBO_RFQ);
+/**
+ * The most picks a combo built on the Games tab may have (MEMBER_APP_COMBO_MAX_LEGS, a whole number
+ * from 2 to 20; 5 unless set). The venue takes 5 today and has said that is going to 20: the
+ * setting is raised when the venue says its own limit has moved. Set above the venue's limit, the
+ * venue refuses the request and the member is told it is not taking that many yet.
+ */
+let memberComboMaxLegs = comboMaxLegsOf(process.env.MEMBER_APP_COMBO_MAX_LEGS);
+/** "2 to 5", or the one number when the setting is the minimum */
+const comboLegsWords = (): string => (memberComboMaxLegs > COMBO_MIN_LEGS ? `${COMBO_MIN_LEGS} to ${memberComboMaxLegs}` : String(COMBO_MIN_LEGS));
 /** auto: what the venue's combo topic has answered so far, and when it was last asked */
 let comboRfqPath: { state: "unknown" | "available" | "unavailable"; checkedAtMs: number; why: string | null } = { state: "unknown", checkedAtMs: 0, why: null };
 let comboRfqProbing: Promise<void> | null = null;
@@ -1577,8 +1586,10 @@ function comboRefusal(err: unknown, side: "lock" | "buy"): { status: number; bod
     case "insufficient_assets":
       return say("insufficient_balance", `Your ${VN} balance does not cover that.`);
     case "combo_minimum_two_markets_needed":
+      return say("combo_legs", `A combo takes ${comboLegsWords()} picks.`);
     case "combo_maximum_legs_exceeded":
-      return say("combo_legs", `A combo takes ${COMBO_MIN_LEGS} to ${COMBO_MAX_LEGS} picks.`);
+      // the venue's own limit, which may be under the setting here
+      return say("combo_legs", `${VN} is not taking a combo of that many picks yet. Take one out and ask again.`);
     case "duplicate_legs":
       return say("combo_legs", "The same game is in the combo twice; one pick per game.");
     case "sub_cent_amount":
@@ -2491,7 +2502,7 @@ type ComboBuildResult = { ok: true; body: Record<string, unknown> } | { ok: fals
 async function comboBuildAsk(member: string, tickers: string[], stakeCents: number): Promise<ComboBuildResult> {
   const VN = VENUE_NAMES[MEMBER_VENUE];
   const no = (status: number, code: string, message: string, more: Record<string, unknown> = {}): ComboBuildResult => ({ ok: false, status, body: { ok: false, error: code, code, combo: true, message, ...more } });
-  if (tickers.length < COMBO_MIN_LEGS || tickers.length > COMBO_MAX_LEGS || new Set(tickers).size !== tickers.length) return no(200, "combo_legs", `A combo takes ${COMBO_MIN_LEGS} to ${COMBO_MAX_LEGS} picks, each a different game.`);
+  if (tickers.length < COMBO_MIN_LEGS || tickers.length > memberComboMaxLegs || new Set(tickers).size !== tickers.length) return no(200, "combo_legs", `A combo takes ${comboLegsWords()} picks, each a different game.`);
   let listed: Awaited<ReturnType<typeof memberListedMarkets>>;
   let availableCents: number | null = null;
   try {
@@ -3728,7 +3739,7 @@ async function handleLockRoutes(req: IncomingMessage, res: ServerResponse, url: 
       }
       if (act === "quote") {
         const legs = Array.isArray(body.legs) ? body.legs : null;
-        if (!legs || legs.length > 12 || legs.some((t) => typeof t !== "string" || !t.trim() || t.length > 80)) {
+        if (!legs || legs.length > COMBO_LEGS_CEILING || legs.some((t) => typeof t !== "string" || !t.trim() || t.length > 80)) {
           sendJson(res, 400, { ok: false, at: atIso, error: "bad_request", code: "bad_request", message: "legs is required: the tickers picked" });
           return;
         }
@@ -3838,7 +3849,7 @@ async function handleLockRoutes(req: IncomingMessage, res: ServerResponse, url: 
         // auto: with the buy ticket on, a look at the games is when the venue is asked whether it runs combos. The list waits
         // a moment for that answer (the join is one round trip, asked once per recheck window), so the first look carries it.
         if (memberBuy.on) await Promise.race([probeComboRfq(member), new Promise<void>((r) => setTimeout(r, COMBO_PROBE_WAIT_MS).unref())]);
-        sendJson(res, 200, { ok: true, at: atIso, ...(holder ? { holder } : {}), cutoffMinutes: protectCutoffMinutes, inPlay: memberInPlay, venueUrl: MEMBER_APP_VENUE_URL, buy: memberBuyView(memberBuy), ...(comboBuildOn() ? { combo: { on: true, minLegs: COMBO_MIN_LEGS, maxLegs: COMBO_MAX_LEGS } } : {}), ...g });
+        sendJson(res, 200, { ok: true, at: atIso, ...(holder ? { holder } : {}), cutoffMinutes: protectCutoffMinutes, inPlay: memberInPlay, venueUrl: MEMBER_APP_VENUE_URL, buy: memberBuyView(memberBuy), ...(comboBuildOn() ? { combo: { on: true, minLegs: COMBO_MIN_LEGS, maxLegs: memberComboMaxLegs } } : {}), ...g });
       } catch (err) {
         const r = memberRefusal(err);
         sendJson(res, r.status, { at: atIso, ...r.body });
@@ -5958,6 +5969,7 @@ function healthBody(): Record<string, unknown> {
               comboRfq: {
                 mode: memberComboRfq,
                 live: comboRfqLive(),
+                maxLegs: memberComboMaxLegs,
                 ...(memberComboRfq === "auto" ? { path: comboRfqPath.state, checkedAt: comboRfqPath.checkedAtMs ? new Date(comboRfqPath.checkedAtMs).toISOString() : null, ...(comboRfqPath.why ? { why: comboRfqPath.why } : {}) } : {}),
                 ...(comboDeskInst ? { desk: comboDeskInst.stats() } : {}),
               },
@@ -6244,7 +6256,7 @@ function route(req: IncomingMessage, res: ServerResponse, url: URL): void {
       const headers: Record<string, string> = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex, nofollow" };
       if (memberSessions && !memberCookieValue(req)) headers["set-cookie"] = memberCookieHeader(randomBytes(32).toString("base64url"));
       res.writeHead(200, headers);
-      res.end(memberAppHtml({ venueName: VENUE_NAMES[MEMBER_VENUE], configured: Boolean(memberSessions), recordUrl: RECORD_URL, ...(MEMBER_APP_VENUE_URL ? { venueUrl: MEMBER_APP_VENUE_URL } : {}), buy: memberBuy.on, demo: memberDemo }));
+      res.end(memberAppHtml({ venueName: VENUE_NAMES[MEMBER_VENUE], configured: Boolean(memberSessions), recordUrl: RECORD_URL, ...(MEMBER_APP_VENUE_URL ? { venueUrl: MEMBER_APP_VENUE_URL } : {}), buy: memberBuy.on, demo: memberDemo, comboMaxLegs: memberComboMaxLegs }));
       return;
     }
     if (LOCK_PATHS.has(url.pathname)) {
@@ -7161,6 +7173,8 @@ export function wireLockEngine(fns: {
   memberComboRfq?: boolean | "auto";
   /** how long a combo read waits on the venue's firms (a quote, the tap, a new combo's first answer), in place of the service's own */
   memberComboWaits?: Partial<typeof comboWaits>;
+  /** the most picks a combo may have, in place of MEMBER_APP_COMBO_MAX_LEGS */
+  memberComboMaxLegs?: number;
   /** the long/short-dialect venue's client behind the operator's key check, in place of the env's; null is "not read" */
   polyUs?: PolyUsClient | null;
   /** that venue's live stream behind the same check, with `polyUs` */
@@ -7195,6 +7209,7 @@ export function wireLockEngine(fns: {
     memberPositionsCache.clear();
   }
   if (fns.memberComboWaits) comboWaits = { ...comboWaits, ...fns.memberComboWaits };
+  if (fns.memberComboMaxLegs !== undefined) memberComboMaxLegs = comboMaxLegsOf(String(fns.memberComboMaxLegs));
   if (fns.settledMarkets) {
     settledMarketsFn = fns.settledMarkets;
     settledCache.clear();

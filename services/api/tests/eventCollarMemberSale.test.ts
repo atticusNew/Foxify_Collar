@@ -1211,7 +1211,7 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
     const comboEngine = { listGameMarkets: async () => markets, quoteOne: async (inputs: OneQuoteInputs): Promise<OneQuoteResult> => ({ ok: true, result: candidate(inputs.ticker, inputs.contracts, inputs.entryCents ?? 60) }) };
     // short waits on the venue's firms, so a request nobody answers is read as such inside the test
     const wireCombo = (on: boolean | "auto") => worker.wireLockEngine({ ...comboEngine, memberInPlay: true, memberComboRfq: on, memberComboWaits: { quoteMs: 250, tapMs: 400 } });
-    const comboHealth = async () => (await get<Any>("/healthz", { "x-admin-token": "op-secret" })).body.lock.member.comboRfq as { mode: string; live: boolean; path?: string; checkedAt?: string | null; why?: string; desk?: Any };
+    const comboHealth = async () => (await get<Any>("/healthz", { "x-admin-token": "op-secret" })).body.lock.member.comboRfq as { mode: string; live: boolean; maxLegs: number; path?: string; checkedAt?: string | null; why?: string; desk?: Any };
     const untilCombo = async (ok: (h: Awaited<ReturnType<typeof comboHealth>>) => boolean) => {
       let h = await comboHealth();
       for (let i = 0; i < 200 && !ok(h); i += 1) {
@@ -1233,7 +1233,7 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
     // combo joins once, in the background; the rows read as they always have, and it is not asked again inside the half hour
     venue.combo.joinRefusal = "unmatched topic";
     wireCombo("auto");
-    assert.deepEqual(await comboHealth(), { mode: "auto", live: false, path: "unknown", checkedAt: null });
+    assert.deepEqual(await comboHealth(), { mode: "auto", live: false, maxLegs: 5, path: "unknown", checkedAt: null });
     pos = await get<Any>("/api/shadow/positions?fresh=1");
     assert.deepEqual([comboRow(pos.body).ticker, comboRow(pos.body).reason, comboRow(pos.body).combo, pos.body.comboRfq], [null, "parlay", undefined, undefined], "not known yet: shown, not offered");
     let ch = await untilCombo((h) => h.path === "unavailable");
@@ -1585,6 +1585,25 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
         const r = await post<Any>("/api/shadow/member/combo/quote", { legs, stakeCents });
         assert.deepEqual([r.status, r.body.ok, r.body.code, r.body.message], [status, false, code, message], JSON.stringify(legs));
       }
+      // HOW MANY PICKS is a setting (MEMBER_APP_COMBO_MAX_LEGS; 5 unless set, never over 20): the venue takes 5 today and has
+      // said 20 is coming. Under the setting the Games list and the refusal name it; nothing is asked of the venue.
+      worker.wireLockEngine({ ...comboEngine, memberComboMaxLegs: 2 });
+      gl = await get<Any>("/api/shadow/member/games");
+      assert.deepEqual(gl.body.combo, { on: true, minLegs: 2, maxLegs: 2 });
+      let many = await post<Any>("/api/shadow/member/combo/quote", { legs: [SAC, TICKER2, TICKER3], stakeCents: 500 });
+      assert.deepEqual([many.status, many.body.code, many.body.message, frames("request_quote").length], [200, "combo_legs", "A combo takes 2 picks, each a different game.", asked0]);
+      // set above what the venue takes: the venue refuses the request, and the member is told in its terms, not ours
+      worker.wireLockEngine({ ...comboEngine, memberComboMaxLegs: 20 });
+      assert.equal((await get<Any>("/healthz", { "x-admin-token": "op-secret" })).body.lock.member.comboRfq.maxLegs, 20);
+      venue.combo.maxLegs = 2;
+      many = await post<Any>("/api/shadow/member/combo/quote", { legs: [SAC, TICKER2, TICKER3], stakeCents: 500 });
+      assert.deepEqual([many.status, many.body.ok, many.body.code, many.body.message], [200, false, "combo_legs", "STX is not taking a combo of that many picks yet. Take one out and ask again."], JSON.stringify(many.body));
+      assert.equal(venue.book.size, placed0, "nothing placed");
+      venue.combo.maxLegs = 5;
+      venue.combo.received.length = 0;
+      // a setting that is not a whole number from 2 to 20 is today's 5
+      worker.wireLockEngine({ ...comboEngine, memberComboMaxLegs: 40 });
+      assert.deepEqual((await get<Any>("/api/shadow/member/games")).body.combo, { on: true, minLegs: 2, maxLegs: 5 });
       venue.balance = "3.00";
       await get<Any>("/api/shadow/member/account?fresh=1");
       cq = await post<Any>("/api/shadow/member/combo/quote", { legs: [SAC, TICKER2], stakeCents: 500 });
