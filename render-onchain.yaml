@@ -12,10 +12,26 @@
 # lane is the aggregation partner's client
 # (services/api/src/eventCollar/crossVenue/aggregatorMarkets.ts).
 #
-# READ ONLY. It reads the partner's catalog and book stream. It cannot place an
-# order: it loads no order code, and it takes the partner's DATA key, which the
-# partner does not let call order paths. Never set the TRADE key
-# (AGGREGATOR_TRADE_*) on this service.
+# READ ONLY. It reads the partner's catalog and book stream. It places no
+# order: it loads no order code, and its feed key is the partner's DATA key,
+# which the partner does not let call order paths. Never set the event lane's
+# TRADE key (AGGREGATOR_TRADE_*, the key of the pod that holds the Kalshi and
+# ProphetX cash) on this service, under any name.
+#
+# THE ONE TRADE KEY THIS SERVICE MAY HOLD (the founder's decision, 21 November
+# 2026): ONCHAIN_LIMITLESS_KEY_ID and ONCHAIN_LIMITLESS_PRIVATE_KEY_HEX. The
+# partner gives its Limitless market list only to a trade key (its answer on
+# the 403, 21 November), so that one list may be asked with a trade key made
+# for this alone. The service signs two requests with it, the partner's clock
+# and GET /v1/limitless/markets, and nothing else. But the partner lets whoever
+# holds a trade key place orders with what is in its pod, so:
+#   - make it in a pod of its own with no money in it and no venue account
+#     tied to it, never in the event pod;
+#   - revoke it on the partner's trading platform before any money goes into
+#     that pod, and make a new one for the service that will trade.
+# Unset, the page works as before: Limitless's game markets come from its own
+# public list. /healthz says "limitlessKey": set, unusable or not set (never
+# the key), and under "limitless" what the partner's list added.
 #
 # NO DISK. The page shows the last read and keeps no history.
 #
@@ -70,6 +86,14 @@ services:
       - key: AGGREGATOR_KEY_ID
         sync: false
       - key: AGGREGATOR_PRIVATE_KEY_HEX
+        sync: false
+      # Optional, set by hand: a trade key for the partner's Limitless list only.
+      # Read the rules at the top of this file before setting it. A blueprint sync
+      # does not add these to a service that already exists: add both on the
+      # service's Environment tab.
+      - key: ONCHAIN_LIMITLESS_KEY_ID
+        sync: false
+      - key: ONCHAIN_LIMITLESS_PRIVATE_KEY_HEX
         sync: false
       # The page's key. Render makes it. 16 characters or more, or the page is off.
       - key: ONCHAIN_VENUES_KEY
