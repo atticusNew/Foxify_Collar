@@ -1643,6 +1643,21 @@ function comboAcceptRefusal(err: unknown, side: "lock" | "buy", what: string): {
 }
 
 /**
+ * A member's order whose cancel the venue refused, on an order its own read still shows open: what
+ * was left of it may still be open in the member's account. The operator is told (this alert is
+ * never held back), and the answer carries the words for the member. Empty when the order ended.
+ */
+function memberOrderLeftOpen(what: string, member: string, outcome: OrderOutcome): { leftOpen?: string } {
+  if (!outcome.cancelRefused) return {};
+  const VN = VENUE_NAMES[MEMBER_VENUE];
+  void alerter({ kind: "member_order_unknown", message: `${what}: ${VN} refused the cancel of what was left of ${member}'s order ${outcome.orderId ?? "unknown"} (${outcome.cancelRefused}); it may still be open at the venue. Cancel it there.` });
+  return { leftOpen: `${VN} did not confirm that the unfilled part of the order was cancelled. It may still be open in your ${VN} account: check your open orders there.` };
+}
+
+/** A member's answer with the left-open words after it, when there are any. */
+const withLeftOpen = (message: string, open: { leftOpen?: string }): string => (open.leftOpen ? `${message} ${open.leftOpen}` : message);
+
+/**
  * The order the venue placed for the member when a combo answer was accepted, followed to its
  * fills like one of ours: read it, wait, cancel whatever of it is left so nothing of the member's
  * stays resting, sum the fills. A read that fails leaves the order's id and the fills to speak.
@@ -2065,14 +2080,17 @@ async function memberLock(res: ServerResponse, holder: string | null, ticker: st
   }
   // the position changed at the venue; the next read is fresh
   memberPositionsCache.delete(member);
+  const stillOpen = memberOrderLeftOpen(`lock ${ticker}`, member, outcome);
   if (outcome.filled <= 0) {
     void cmp.catch(() => undefined);
     const why = P.combo
-      ? `${VENUE_NAMES[MEMBER_VENUE]} placed the order but nothing filled, and what was left of it was cancelled; nothing was locked.`
+      ? stillOpen.leftOpen
+        ? `${VENUE_NAMES[MEMBER_VENUE]} placed the order but nothing filled; nothing was locked.`
+        : `${VENUE_NAMES[MEMBER_VENUE]} placed the order but nothing filled, and what was left of it was cancelled; nothing was locked.`
       : P.live && P.inPlayDelaySec > 0
         ? `${VENUE_NAMES[MEMBER_VENUE]} held the order for its ${P.inPlayDelaySec}s in-play delay and the bid moved away before it could match; nothing was locked.`
         : `${VENUE_NAMES[MEMBER_VENUE]}'s bid moved before the order reached it; nothing was locked.`;
-    sendJson(res, 200, { ok: false, at: atIso, ticker, code: "not_filled", live: P.live, message: why, order: { id: outcome.orderId, status: outcome.status, note: outcome.note } });
+    sendJson(res, 200, { ok: false, at: atIso, ticker, code: "not_filled", live: P.live, message: withLeftOpen(why, stillOpen), ...stillOpen, order: { id: outcome.orderId, status: outcome.status, note: outcome.note } });
     return;
   }
   const sale = saleRecordOf(outcome, { marketId: P.pos.marketId, positionContracts: P.venueContracts, maxPriceMicro: P.maxPriceMicro, limitPriceCents, clientOrderId, requested });
@@ -2133,6 +2151,7 @@ async function memberLock(res: ServerResponse, holder: string | null, ticker: st
     route: "member_sale",
     memberSale: memberSaleViewOf({ ...sale, ...(combo ? { combo } : {}) }),
     partial: sale.soldContracts < sale.requestedContracts,
+    ...stillOpen,
     live: P.live,
     ...(P.live ? { inPlayDelaySec: P.inPlayDelaySec } : {}),
     ...(combo ? { combo: true, whole: sale.keptContracts <= 0 } : {}),
@@ -2239,8 +2258,9 @@ async function memberUnwind(res: ServerResponse, holder: string | null, lock: Sh
     return;
   }
   memberPositionsCache.delete(bp.member);
+  const stillOpen = memberOrderLeftOpen(`leave ${lock.ticker}`, bp.member, outcome);
   if (outcome.filled <= 0) {
-    sendJson(res, 200, { ok: false, at: atIso, ticker: lock.ticker, code: "not_filled", message: `${VENUE_NAMES[MEMBER_VENUE]}'s offers moved before the order reached them; nothing was bought back and the lock stands.`, order: { id: outcome.orderId, status: outcome.status, note: outcome.note } });
+    sendJson(res, 200, { ok: false, at: atIso, ticker: lock.ticker, code: "not_filled", message: withLeftOpen(`${VENUE_NAMES[MEMBER_VENUE]}'s offers moved before the order reached them; nothing was bought back and the lock stands.`, stillOpen), ...stillOpen, order: { id: outcome.orderId, status: outcome.status, note: outcome.note } });
     return;
   }
   const back = buyBackRecordOf(outcome, { maxPriceMicro: bp.maxPriceMicro, limitPriceCents: bp.bb.limitPriceCents, clientOrderId, requested: bp.bb.contracts });
@@ -2282,6 +2302,7 @@ async function memberUnwind(res: ServerResponse, holder: string | null, lock: Sh
     unwind: memberUnwindViewOf(lock, bp.sale, { wantContracts: bp.bb.wantContracts, contracts: outcome.filled, limitPriceCents: bp.bb.limitPriceCents, avgPriceCents: back.avgPriceCents, costCents: back.costCents, depthLimited: back.boughtContracts < back.requestedContracts }, bp.maxPriceMicro, bp.midCents),
     memberBuyBack: back,
     partial: back.boughtContracts < back.requestedContracts,
+    ...stillOpen,
     hedge: { sent: false, note: "no hedge on a direct lock; the contracts were bought back in your own account" },
     cash: [],
   });
@@ -2426,8 +2447,9 @@ async function memberBuyNow(res: ServerResponse, holder: string | null, ticker: 
   }
   memberPositionsCache.delete(member);
   memberBalanceCache.delete(member);
+  const stillOpen = memberOrderLeftOpen(`buy ${ticker}`, member, outcome);
   if (outcome.filled <= 0) {
-    sendJson(res, 200, { ok: false, at: atIso, ticker, code: "not_filled", message: `${VN}'s offers moved before the order reached them; nothing was bought.`, order: { id: outcome.orderId, status: outcome.status, note: outcome.note } });
+    sendJson(res, 200, { ok: false, at: atIso, ticker, code: "not_filled", message: withLeftOpen(`${VN}'s offers moved before the order reached them; nothing was bought.`, stillOpen), ...stillOpen, order: { id: outcome.orderId, status: outcome.status, note: outcome.note } });
     return;
   }
   const at = new Date().toISOString();
@@ -2446,6 +2468,7 @@ async function memberBuyNow(res: ServerResponse, holder: string | null, ticker: 
     ...(holder ? { holder } : {}),
     recorded,
     partial: record.boughtContracts < record.requestedContracts,
+    ...stillOpen,
     buy: {
       venue: MEMBER_VENUE,
       venueName: VN,
@@ -2604,8 +2627,9 @@ async function comboBuildBuy(res: ServerResponse, holder: string | null, rfqId: 
   const outcome = await followComboOrder(client, placed, false);
   memberPositionsCache.delete(member);
   memberBalanceCache.delete(member);
+  const stillOpen = memberOrderLeftOpen(what, member, outcome);
   if (outcome.filled <= 0) {
-    sendJson(res, 200, { ok: false, at: atIso, code: "not_filled", combo: true, message: `${VN} placed the order but nothing filled, and what was left of it was cancelled; nothing was bought.`, order: { id: outcome.orderId, status: outcome.status, note: outcome.note } });
+    sendJson(res, 200, { ok: false, at: atIso, code: "not_filled", combo: true, message: withLeftOpen(stillOpen.leftOpen ? `${VN} placed the order but nothing filled; nothing was bought.` : `${VN} placed the order but nothing filled, and what was left of it was cancelled; nothing was bought.`, stillOpen), ...stillOpen, order: { id: outcome.orderId, status: outcome.status, note: outcome.note } });
     return;
   }
   // what one contract of the new combo pays, from the venue's own description of it; $1 when it cannot be read
@@ -2651,6 +2675,7 @@ async function comboBuildBuy(res: ServerResponse, holder: string | null, rfqId: 
     recorded,
     combo: true,
     partial: record.boughtContracts < record.requestedContracts,
+    ...stillOpen,
     buy: {
       venue: MEMBER_VENUE,
       venueName: VN,

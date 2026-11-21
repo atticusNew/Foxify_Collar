@@ -808,6 +808,8 @@ const JS = String.raw`
     try {
       const r = await fetch(path, { method: method || "GET", credentials: "same-origin", cache: "no-store", headers: Object.assign({ accept: "application/json", "x-member-app": "1" }, body !== undefined ? { "content-type": "application/json" } : {}), body: body !== undefined ? JSON.stringify(body) : undefined });
       let json = null; try { json = await r.json(); } catch (e) { json = null; }
+      // an order whose cancel the venue did not confirm: the words stay on Portfolio until dismissed
+      if (json && typeof json.leftOpen === "string" && json.leftOpen) { S.leftOpen = json.leftOpen; paintNotes(); }
       return { ok: true, status: r.status, json };
     } catch (e) { return { ok: false, status: 0, json: null, error: String(e) }; }
   };
@@ -826,7 +828,7 @@ const JS = String.raw`
       case "market_not_active": return S.inPlay ? ["Final", words(p, "This game is over.")] : ["In play", "The game has started; the lock is pre-game only."];
       case "market_suspended": return ["Paused", words(p, VN + " has paused this market for the moment; try again in a few seconds.")];
       case "not_offered": return ["Not listed", "This game isn't listed for Lock in."];
-      case "not_filled": return ["Not locked", VN + " filled none of it; nothing changed. Try again."];
+      case "not_filled": return p.leftOpen ? ["Check " + VN, VN + " filled none of it. " + p.leftOpen] : ["Not locked", VN + " filled none of it; nothing changed. Try again."];
       case "already_on_record": return ["Locked in", "This market is already locked."];
       case "lock_in_flight": return ["One moment", "This position is being locked right now."];
       case "venue_unreachable": return ["Unavailable", VN + " could not be reached."];
@@ -858,7 +860,7 @@ const JS = String.raw`
     }
   };
 
-  const S = { tab: "portfolio", screen: "", member: null, account: null, acctAt: 0, positions: [], posAt: 0, posErr: null, cutoff: 45, inPlay: false, games: null, gamesErr: null, gLeague: "all", gAll: false, history: null, st: new Map(), flash: null, flashOk: null, flashOkUntil: 0, flashErr: null, pulse: 0, delta: null, connecting: false, terms: null, termsBusy: false, termsErr: null };
+  const S = { tab: "portfolio", screen: "", member: null, account: null, acctAt: 0, positions: [], posAt: 0, posErr: null, cutoff: 45, inPlay: false, games: null, gamesErr: null, gLeague: "all", gAll: false, history: null, st: new Map(), flash: null, flashOk: null, flashOkUntil: 0, flashErr: null, pulse: 0, delta: null, connecting: false, terms: null, termsBusy: false, termsErr: null, leftOpen: null };
   const main = document.getElementById("main");
   const tabs = document.getElementById("tabs");
   const toastEl = document.getElementById("toast");
@@ -1359,6 +1361,19 @@ const JS = String.raw`
     main.innerHTML = '<h1 class="pg">Portfolio</h1>' + '<div id="bal"></div><div id="notes"></div><div id="grp-live" class="rows"></div><h2 class="grp" id="grp-rest-h" hidden>Cannot be locked in</h2><div id="grp-rest" class="rows"></div><div id="empty"></div><div class="status" id="pos-at"></div>';
     paintBalance();
   };
+  const paintNotes = () => {
+    const el = document.getElementById("notes");
+    if (S.screen !== "portfolio" || !el) return;
+    let notes = "";
+    if (S.flashOk && Date.now() < S.flashOkUntil) notes += '<div class="note ok">' + esc(S.flashOk) + "</div>";
+    if (S.posErr) notes += '<div class="note err">' + esc(S.posErr) + "</div>";
+    if (S.leftOpen) notes += '<div class="note err"><p>' + esc(S.leftOpen) + '</p><button type="button" class="x" id="left-open-x" aria-label="Dismiss">×</button></div>';
+    notes += termsHtml();
+    if (setHtml(el, notes)) {
+      const ta = document.getElementById("terms-go"); if (ta) ta.onclick = () => void acceptTerms();
+      const lx = document.getElementById("left-open-x"); if (lx) lx.onclick = () => { S.leftOpen = null; paintNotes(); };
+    }
+  };
   const syncPortfolio = () => {
     if (S.screen !== "portfolio") return;
     paintBalance();
@@ -1368,11 +1383,7 @@ const JS = String.raw`
     const live = list.filter((p) => p.ticker && p.lock && p.lock.status !== "closed").sort(byStart);
     const offer = list.filter((p) => p.ticker && !(p.lock && p.lock.status !== "closed") && !timing(p)).sort(byStart);
     const rest = list.filter((p) => !p.ticker || (!(p.lock && p.lock.status !== "closed") && timing(p)));
-    let notes = "";
-    if (S.flashOk && Date.now() < S.flashOkUntil) notes += '<div class="note ok">' + esc(S.flashOk) + "</div>";
-    if (S.posErr) notes += '<div class="note err">' + esc(S.posErr) + "</div>";
-    notes += termsHtml();
-    if (setHtml(document.getElementById("notes"), notes)) { const ta = document.getElementById("terms-go"); if (ta) ta.onclick = () => void acceptTerms(); }
+    paintNotes();
     syncList(document.getElementById("grp-live"), live.concat(offer), posKey, "pos", patchPos);
     document.getElementById("grp-rest-h").hidden = !rest.length;
     syncList(document.getElementById("grp-rest"), rest, posKey, "pos", patchPos);
@@ -1456,7 +1467,7 @@ const JS = String.raw`
     b.busy = false;
     if (r.ok && r.json && r.json.ok) {
       const d = r.json.buy || {};
-      b.done = Object.assign({ partial: !!r.json.partial }, d); b.quote = null; b.other = ""; b.spend = 0;
+      b.done = Object.assign({ partial: !!r.json.partial, leftOpen: r.json.leftOpen || null }, d); b.quote = null; b.other = ""; b.spend = 0;
       // the row says Held at once; the list itself is read again a moment later
       const row = ((S.games && S.games.games) || []).find((x) => x.ticker === s.ticker);
       if (row) row.held = true;
@@ -1470,7 +1481,8 @@ const JS = String.raw`
     }
     if (r.ok && r.json && r.json.code === "price_moved" && r.json.buy) { b.quote = r.json.buy; b.quoteAt = Date.now(); b.moved = true; syncGames(); return; }
     b.err = buyWords(r); b.errCode = (r.json && (r.json.code || r.json.error)) || null;
-    if (b.errCode === "not_filled") { b.quote = null; void buyQuote(s, true); }
+    // the ticket prices again by itself, unless the order may still be open at the venue: then the words stay
+    if (b.errCode === "not_filled") { b.quote = null; if (!(r.json && r.json.leftOpen)) void buyQuote(s, true); }
     syncGames();
   };
   const ticketHtml = (s) => {
@@ -1482,7 +1494,7 @@ const JS = String.raw`
     if (b.done) {
       const d = b.done;
       return '<div class="ticket done"><div class="tk-h"><b>' + TICK + "Bought " + esc(d.boughtContracts) + " " + nick + " to win</b><span>" + cents(d.avgPriceCents) + " each · " + usd(d.costCents || 0) + (d.feeCents ? " · " + esc(VN) + " fee " + usd(d.feeCents) : "") + "</span></div>" +
-        (d.partial ? '<div class="ael-fine">' + esc(VN) + " filled " + esc(d.boughtContracts) + " of " + esc(d.requestedContracts) + " at this price; the rest was cancelled.</div>" : "") +
+        (d.partial ? '<div class="ael-fine">' + esc(VN) + " filled " + esc(d.boughtContracts) + " of " + esc(d.requestedContracts) + " at this price" + (d.leftOpen ? ". " + esc(d.leftOpen) : "; the rest was cancelled.") + "</div>" : "") +
         '<div class="ael-fine">Pays <b>' + usd(d.payoutCents || 0) + "</b> if " + nick + " win.</div>" +
         '<div class="ael-leave-acts"><button type="button" class="ael-go" data-tab="portfolio">Lock it in on Portfolio</button><button type="button" class="ael-go ael-quiet" data-bx="' + esc(s.ticker) + '">Done</button></div></div>';
     }
@@ -1617,7 +1629,7 @@ const JS = String.raw`
     CB.busy = false;
     if (r.ok && r.json && r.json.ok) {
       const d = r.json.buy || {};
-      CB.done = Object.assign({ partial: !!r.json.partial, legs: CB.picks.length }, d); CB.q = null; CB.picks = []; CB.other = "";
+      CB.done = Object.assign({ partial: !!r.json.partial, leftOpen: r.json.leftOpen || null, legs: CB.picks.length }, d); CB.q = null; CB.picks = []; CB.other = "";
       syncGames();
       setTimeout(() => void loadPositions(true), 1200);
       setTimeout(() => { void loadAccount(true).then(() => creditBalance(-((d.costCents || 0) + (d.feeCents || 0)))); }, 1200);
@@ -1639,7 +1651,7 @@ const JS = String.raw`
       const d = CB.done;
       return '<div class="ticket done"><div class="tk-h"><b>' + TICK + "Bought a " + esc(d.legs) + "-leg combo</b><span>" + usd(d.costCents || 0) + (d.feeCents ? " · " + esc(VN) + " fee " + usd(d.feeCents) : "") + "</span></div>" +
         '<div class="ael-fine">' + esc((d.picks || []).map(nickOf).join(" + ")) + "</div>" +
-        (d.partial ? '<div class="ael-fine">' + esc(VN) + " filled " + esc(d.boughtContracts) + " of " + esc(d.requestedContracts) + " at this price; the rest was cancelled.</div>" : "") +
+        (d.partial ? '<div class="ael-fine">' + esc(VN) + " filled " + esc(d.boughtContracts) + " of " + esc(d.requestedContracts) + " at this price" + (d.leftOpen ? ". " + esc(d.leftOpen) : "; the rest was cancelled.") + "</div>" : "") +
         '<div class="ael-fine">Pays <b>' + usd(d.payoutCents || 0) + "</b> if all " + esc(d.legs) + " win.</div>" +
         '<div class="ael-leave-acts"><button type="button" class="ael-go" data-tab="portfolio">See it on Portfolio</button><button type="button" class="ael-go ael-quiet" data-cx="1">Done</button></div></div>';
     }

@@ -240,11 +240,14 @@ const GSW = "KXNBAGAME-26OCT14GSWSAC-GSW";
 const BOS = "KXNBAGAME-26OCT14LALBOS-BOS";
 const DEN = "KXNBAGAME-26OCT14PHXDEN-DEN";
 const MIA = "KXNBAGAME-26OCT14NYKMIA-MIA";
+const DET = "KXNBAGAME-26OCT14CHIDET-DET";
 
 interface FakeVenue {
   base: string;
   close(): void;
   fillMode: "full" | "partial" | "none";
+  /** the venue refuses every cancel and leaves the order open */
+  cancelRefused: boolean;
   /** every order the venue received, as sent */
   orders: Array<Record<string, unknown>>;
   issueCode(authorizeUrlStr: string): { code: string; state: string };
@@ -283,7 +286,7 @@ async function fakeVenue(): Promise<FakeVenue> {
   const access = new Set<string>();
   const orders = new Map<string, Record<string, unknown> & { fills: Array<{ price: string; filled: string }> }>();
   let seq = 0;
-  const V: FakeVenue = { base: "", close: () => undefined, fillMode: "full", orders: [], issueCode: (u) => { const url = new URL(u); const code = `code-${++seq}`; codes.set(code, url.searchParams.get("code_challenge") ?? ""); return { code, state: url.searchParams.get("state") ?? "" }; }, positions: [], markets: {}, balance: "250.00", orderDelayMs: 0 };
+  const V: FakeVenue = { base: "", close: () => undefined, fillMode: "full", cancelRefused: false, orders: [], issueCode: (u) => { const url = new URL(u); const code = `code-${++seq}`; codes.set(code, url.searchParams.get("code_challenge") ?? ""); return { code, state: url.searchParams.get("state") ?? "" }; }, positions: [], markets: {}, balance: "250.00", orderDelayMs: 0 };
   const json = (res: ServerResponse, status: number, body: unknown) => {
     res.writeHead(status, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
@@ -352,6 +355,7 @@ async function fakeVenue(): Promise<FakeVenue> {
       if (one) {
         const o = orders.get(decodeURIComponent(one[1]));
         if (!o) return json(res, 404, { error: "not found" });
+        if (req.method === "DELETE" && V.cancelRefused) return json(res, 409, { error: "order cannot be cancelled" });
         if (req.method === "DELETE") o.status = Number(o.filled) > 0 ? "partially_cancelled" : "cancelled";
         const { fills: _f, ...pub } = o;
         return json(res, 200, req.method === "DELETE" ? { order_id: o.id, status: o.status } : { order: pub });
@@ -392,6 +396,8 @@ test("shadow worker buy routes: off by default; on, a member prices a side from 
   venue.markets["m-bos"] = market("m-bos", "Boston Celtics", "Los Angeles Lakers", true, START, [["0.54", "25"]], [["0.56", "100"]]);
   venue.markets["m-den"] = market("m-den", "Denver Nuggets", "Phoenix Suns", true, START_SOON, [["0.70", "100"]], [["0.72", "100"]]);
   venue.markets["m-mia"] = market("m-mia", "Miami Heat", "New York Knicks", true, START, [["0.61", "100"]], []);
+  // bought only at the end, where the venue refuses a cancel
+  venue.markets["m-det"] = market("m-det", "Detroit Pistons", "Chicago Bulls", true, START, [["0.48", "100"]], [["0.50", "100"]]);
   venue.positions = [{ market_id: "m-bos", position: "50.00", average_open_premium: "-0.42" }];
   const { config } = memberAppConfigFromEnv(
     { MEMBER_APP_HOST: venue.base, MEMBER_APP_CLIENT_ID: "cid", MEMBER_APP_CLIENT_SECRET: "sec", MEMBER_APP_TOKEN_KEY: KEY_HEX, MEMBER_APP_TOKENS_PATH: join(dir, "member-tokens.json"), REFERENCE_BOOK_OUTCOME_COMPETITIONS: "nba=NBA" },
@@ -399,7 +405,7 @@ test("shadow worker buy routes: off by default; on, a member prices a side from 
   );
   assert.ok(config);
   const row = (ticker: string, sideName: string, startIso: string): GameMarketRow => ({ ticker, league: "nba", sideName, title: "Winner?", dateIso: startIso.slice(0, 10), closeTimeIso: startIso, markCents: 50, startIso, protectable: true, protectableUntilIso: startIso });
-  const markets: GameMarketRow[] = [row(SAC, "Sacramento Kings", START), row(GSW, "Golden State Warriors", START), row(BOS, "Boston Celtics", START), row(DEN, "Denver Nuggets", START_SOON), row(MIA, "Miami Heat", START)];
+  const markets: GameMarketRow[] = [row(SAC, "Sacramento Kings", START), row(GSW, "Golden State Warriors", START), row(BOS, "Boston Celtics", START), row(DEN, "Denver Nuggets", START_SOON), row(MIA, "Miami Heat", START), row(DET, "Detroit Pistons", START)];
   const engine = { listGameMarkets: async () => markets, quoteOne: async (): Promise<OneQuoteResult> => ({ ok: false, status: 404, body: { ok: false } }) as unknown as OneQuoteResult };
   worker.wireLockEngine({ ...engine, venueClient: null, memberSessions: new MemberSessions(config), memberOrder: { waitMs: 60, pollMs: 5 }, memberInPlay: false, memberComboRfq: false });
   await new Promise<void>((r) => worker.server.listen(0, "127.0.0.1", () => r()));
@@ -451,7 +457,7 @@ test("shadow worker buy routes: off by default; on, a member prices a side from 
     // each side carries the venue's best offer (what a buy pays first) beside its best bid; the game inside the cutoff is not listed
     assert.deepEqual(
       games.body.games.map((g: Any) => [g.ticker, g.held, g.venue.bestBidCents, g.venue.bestAskCents]).sort(),
-      [[BOS, true, 54, 56], [GSW, false, 51, 53], [MIA, false, 61, null], [SAC, false, 45, 47]].sort(),
+      [[BOS, true, 54, 56], [DET, false, 48, 50], [GSW, false, 51, 53], [MIA, false, 61, null], [SAC, false, 45, 47]].sort(),
     );
     // the page's words now say a side can be bought here, and the page carries the ticket
     const onHtml = await (await fetch(`${base}/app`, { headers: ck })).text();
@@ -632,6 +638,38 @@ test("shadow worker buy routes: off by default; on, a member prices a side from 
       [200, true, 1, 0, 3, 2439 + 901 + miaCost, 0, 3, 2439 + 901 + miaCost, 0],
     );
     assert.deepEqual(usage.body.members.filter((m: Any) => m.buys > 0).map((m: Any) => [m.member, m.buys, m.locks, m.activeDays]), [[alias, 3, 0, 1]]);
+
+    // A CANCEL THE VENUE REFUSES: the answer never says the rest was cancelled; it says the order may still be open, and the operator is told
+    const LEFT_OPEN = "STX did not confirm that the unfilled part of the order was cancelled. It may still be open in your STX account: check your open orders there.";
+    const alerts: string[] = [];
+    const realError = console.error;
+    console.error = (...a: unknown[]) => { alerts.push(a.map(String).join(" ")); };
+    try {
+      venue.cancelRefused = true;
+      venue.fillMode = "none";
+      const dq = (await get(`/api/shadow/member/buy/quote?ticker=${DET}&spend=2000`)).body.buy;
+      assert.deepEqual([dq.venueContracts, dq.limitPriceCents], [40, 50]);
+      const shownDet = { venueContracts: dq.venueContracts, limitPriceCents: dq.limitPriceCents };
+      const miss = await post("/api/shadow/member/buy", { ticker: DET, spendCents: 2000, shown: shownDet });
+      assert.deepEqual([miss.status, miss.body.ok, miss.body.code, miss.body.leftOpen, miss.body.message, miss.body.order.status], [200, false, "not_filled", LEFT_OPEN, `STX's offers moved before the order reached them; nothing was bought. ${LEFT_OPEN}`, "open"]);
+      assert.match(miss.body.order.note, /; the order could not be cancelled \(http_409\) and may still be open at the venue$/);
+      venue.fillMode = "partial";
+      const some = await post("/api/shadow/member/buy", { ticker: DET, spendCents: 2000, shown: shownDet });
+      assert.deepEqual([some.body.ok, some.body.partial, some.body.leftOpen, some.body.buy.requestedContracts, some.body.buy.boughtContracts], [true, true, LEFT_OPEN, 40, 20]);
+      assert.equal(some.body.buy.note, "20 of 40 filled at 0.50 or better; the rest could not be cancelled (http_409) and may still be open at the venue");
+      // a cancel the venue takes carries no such words
+      venue.cancelRefused = false;
+      assert.equal(part.body.leftOpen, undefined);
+      assert.equal(none.body.leftOpen, undefined);
+    } finally {
+      console.error = realError;
+      venue.cancelRefused = false;
+      venue.fillMode = "full";
+    }
+    const told = alerts.filter((l) => l.includes("member_order_unknown"));
+    assert.equal(told.length, 2, alerts.join("\n"));
+    for (const l of told) assert.match(l, new RegExp(`^\\[event-shadow\\] member_order_unknown: buy ${DET}: STX refused the cancel of what was left of ${alias}'s order ord-\\d+ \\(http_409\\); it may still be open at the venue\\. Cancel it there\\.$`));
+    assert.ok(!alerts.join("\n").includes("stxapp_"), "no token in an alert");
   } finally {
     await new Promise<void>((r) => worker.server.close(() => r()));
     venue.close();
