@@ -38,11 +38,15 @@
  * size, the prices, the venue's own fills. It is not on the public record (a buy is not a lock).
  * It is what the service can show the venue: the orders this page originated. The member sees
  * their own lines on the page's History tab (memberBuysOf): what was bought and what it cost.
+ *
+ * A buy of the other club in the last open game of a combination the member holds is the same
+ * order and the same line, with the ticket it covers on it (memberCover.ts).
  */
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { MICRO_PER_CENT, MILLI_PER_CONTRACT, decimalUnits, divInt, mulDiv } from "./exactDecimal";
+import type { MemberCoverOf } from "./memberCover";
 import { ownContracts, walkLevels, type OrderOutcome, type VenueLevel } from "./memberSale";
 import type { MemberFiguresFrom, MemberVenueFill } from "./shadowLedger";
 import { contractHundredths } from "./types";
@@ -213,6 +217,8 @@ export interface MemberBuyRecord {
   venueFills?: MemberVenueFill[];
   /** a combination built here through the venue's combo negotiation: the request, the firm's answer taken, the order's own price, and the picks */
   combo?: MemberComboBuy;
+  /** a buy of the other club in the last open game of a combination the member holds (memberCover.ts): the ticket it covers */
+  cover?: MemberCoverOf;
 }
 
 /** One pick of a combination built on this page. */
@@ -235,7 +241,7 @@ export interface MemberComboBuy {
 
 export function buyRecordOf(
   o: OrderOutcome,
-  p: { at: string; holder: string; venue: string; ticker: string; league: string; side: string; event: string; eventTimeIso: string; marketId: string; maxPriceMicro: number; spendCents: number; limitPriceCents: number; clientOrderId: string; requested: number; combo?: MemberComboBuy },
+  p: { at: string; holder: string; venue: string; ticker: string; league: string; side: string; event: string; eventTimeIso: string; marketId: string; maxPriceMicro: number; spendCents: number; limitPriceCents: number; clientOrderId: string; requested: number; combo?: MemberComboBuy; cover?: MemberCoverOf },
 ): MemberBuyRecord {
   return {
     type: "member_buy",
@@ -263,6 +269,7 @@ export function buyRecordOf(
     figuresFrom: o.figuresFrom,
     ...(o.venueFills.length > 0 ? { venueFills: o.venueFills } : {}),
     ...(p.combo ? { combo: p.combo } : {}),
+    ...(p.cover ? { cover: p.cover } : {}),
   };
 }
 
@@ -301,13 +308,15 @@ export interface MemberBuyLine {
   payoutCents: number;
   /** a combination: the sides picked, in the order picked */
   picks?: string[];
+  /** a cover of a combination's last leg: the ticket, by its picks */
+  coverFor?: string;
 }
 
 /** One member's own buys, newest first. Only the lines written under that member's alias; no order id, no fills. */
 export function memberBuysOf(records: readonly MemberBuyRecord[], holder: string): MemberBuyLine[] {
   return records
     .filter((r) => r.holder === holder)
-    .map((r) => ({ at: r.at, ticker: r.ticker, league: r.league, side: r.side, event: r.event, eventTimeIso: r.eventTimeIso, contracts: r.boughtContracts, avgPriceCents: r.avgPriceCents, costCents: r.costCents, ...(r.feeCents !== undefined ? { feeCents: r.feeCents } : {}), payoutCents: r.payoutCents, ...(r.combo ? { picks: r.combo.picks.map((x) => x.side) } : {}) }))
+    .map((r) => ({ at: r.at, ticker: r.ticker, league: r.league, side: r.side, event: r.event, eventTimeIso: r.eventTimeIso, contracts: r.boughtContracts, avgPriceCents: r.avgPriceCents, costCents: r.costCents, ...(r.feeCents !== undefined ? { feeCents: r.feeCents } : {}), payoutCents: r.payoutCents, ...(r.combo ? { picks: r.combo.picks.map((x) => x.side) } : {}), ...(r.cover ? { coverFor: r.cover.combo } : {}) }))
     .sort((a, b) => b.at.localeCompare(a.at));
 }
 

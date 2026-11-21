@@ -59,6 +59,8 @@ export interface MemberAppPageOptions {
   demo?: boolean;
   /** the most picks a combo built here may have (MEMBER_APP_COMBO_MAX_LEGS); 5 when not given */
   comboMaxLegs?: number;
+  /** a combo's last pick can be kept open here (MEMBER_APP_LAST_LEG, with the buy ticket on): How it works says how */
+  lastLeg?: boolean;
 }
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch] as string);
@@ -122,7 +124,7 @@ ${CSS}
       <h3>Leaving</h3>
       <p>On a single game, Leave early buys it back before it settles. A combo lock stays to settlement.</p>
       <h3>Combos</h3>
-      <p>A combo is locked whole: ${VN}'s firms name a cash out price for the ticket, you see it, and the lock takes it, never for less than shown. You can ask for as long as the ticket is live, a leg that has already won included; a ticket with a missed leg is over.${o.buy ? ` Where ${VN} runs combos you can build one on the Games tab: switch to Combo, pick 2 to ${Number.isInteger(o.comboMaxLegs) ? o.comboMaxLegs : 5} games and name a stake. ${VN}'s firms price it, and it pays only if every pick wins.` : ""}</p>
+      <p>A combo is locked whole: ${VN}'s firms name a cash out price for the ticket, you see it, and the lock takes it, never for less than shown. You can ask for as long as the ticket is live, a leg that has already won included; a ticket with a missed leg is over.${o.buy ? ` Where ${VN} runs combos you can build one on the Games tab: switch to Combo, pick 2 to ${Number.isInteger(o.comboMaxLegs) ? o.comboMaxLegs : 5} games and name a stake. ${VN}'s firms price it, and it pays only if every pick wins.` : ""}${o.lastLeg ? ` With one pick left and every other pick in, you can also keep the ticket open: buy the other team in the last game, here, for an amount you name. If your last pick loses, those contracts pay you; if it wins, the ticket pays as before. A game that ends level pays neither.` : ""}</p>
       <h3>Connecting</h3>
       <p>You sign in on ${VN}'s own page and allow five permissions once: read your profile, balance, portfolio and orders, and place orders. You can revoke them on ${VN} at any time. This page never holds your money, your login or your keys.</p>
       <h3>Your orders</h3>
@@ -163,6 +165,8 @@ export interface PrivacyPageOptions {
   accessDays?: number;
   /** the buy ticket is switched on (MEMBER_APP_BUY): the page also places a buy the member taps, and keeps a record of it */
   buy?: boolean;
+  /** a combo's last pick can be kept open (MEMBER_APP_LAST_LEG): that buy is named among the orders the page places */
+  lastLeg?: boolean;
 }
 
 /** THE PRIVACY PAGE: what the page reads, writes, stores and never holds, in plain words, in the same skin. Linked from the foot and named on the venue's app registration. */
@@ -202,7 +206,7 @@ ${CSS}
 <p>With your consent, given on ${V}'s own page: your ${V} user id, account id, handle and avatar; your balance; your open positions; and your orders. Positions and balance are read when you open the page and kept for at most fifteen seconds.</p>
 
 <h2>What it writes</h2>
-<p>Only the orders you tap: ${o.buy ? "<b>one buy</b> of a side you pick on the Games tab, or of a combo you build there, for the amount you name; " : ""}<b>one order</b> to lock a position you hold, or part of it${o.buy ? ";" : ","} and, if you choose to leave early, <b>one buy</b> of the same contracts. On a combo, ${V} places the order in your account when you take its firms' price. Nothing else is ever placed. Every order is attributed to this app in your ${V} order history.</p>
+<p>Only the orders you tap: ${o.buy ? "<b>one buy</b> of a side you pick on the Games tab, or of a combo you build there, for the amount you name; " : ""}${o.lastLeg ? "<b>one buy</b> of the other team in a combo's last game, when you ask for it; " : ""}<b>one order</b> to lock a position you hold, or part of it${o.buy ? ";" : ","} and, if you choose to leave early, <b>one buy</b> of the same contracts. On a combo, ${V} places the order in your account when you take its firms' price. Nothing else is ever placed. Every order is attributed to this app in your ${V} order history.</p>
 
 <h2>What it stores</h2>
 <ul>
@@ -553,7 +557,15 @@ h2.grp[hidden] { display: none; }
 .ticket .ael-fine b { color: var(--ael-fg-strong); font-weight: 600; }
 .ticket .ael-fine a { color: var(--ael-soft); white-space: nowrap; }
 .ticket .ael-fine a svg { width: 11px; height: 11px; display: inline-block; vertical-align: -1px; margin-left: 3px; }
-.ticket .tk-wait { font-size: 13px; color: var(--ael-muted); padding: 10px 0; }
+.ticket .tk-wait, .cv .tk-wait { font-size: 13px; color: var(--ael-muted); padding: 10px 0; }
+.cv { margin: 14px 0 0; padding: 12px 0 0; border-top: 1px solid var(--ael-divider); }
+.cv .tk-h { margin-bottom: 8px; }
+.cv .tk-amts { margin: 10px 0 4px; }
+.cv .ael-fine b { color: var(--ael-fg-strong); font-weight: 600; }
+.cv .cv-done { display: flex; align-items: center; gap: 6px; color: var(--ael-fg-strong); }
+.cv .cv-done svg { width: 14px; height: 14px; color: var(--ael-up); flex: none; }
+.cv .ael-go, .cv .ael-go.ael-quiet { margin-top: 10px; }
+.cv .ael-go.ael-quiet { display: flex; width: 100%; height: 44px; border-color: var(--ael-accent-line); font-size: 15px; }
 .ticket .tk-more { display: flex; justify-content: flex-end; margin: -4px 0 0; }
 .ticket .ael-details { margin-top: 0; }
 .ticket .ael-dv a { color: var(--ael-soft); white-space: nowrap; }
@@ -869,7 +881,7 @@ const JS = String.raw`
     }
   };
 
-  const S = { tab: "portfolio", screen: "", member: null, account: null, acctAt: 0, positions: [], posAt: 0, posErr: null, cutoff: 45, inPlay: false, games: null, gamesErr: null, gLeague: "all", gAll: false, history: null, st: new Map(), flash: null, flashOk: null, flashOkUntil: 0, flashErr: null, pulse: 0, delta: null, connecting: false, terms: null, termsBusy: false, termsErr: null, leftOpen: null };
+  const S = { tab: "portfolio", screen: "", member: null, account: null, acctAt: 0, positions: [], posAt: 0, posErr: null, cutoff: 45, inPlay: false, games: null, gamesErr: null, gLeague: "all", gAll: false, history: null, st: new Map(), flash: null, flashOk: null, flashOkUntil: 0, flashErr: null, pulse: 0, delta: null, connecting: false, terms: null, termsBusy: false, termsErr: null, leftOpen: null, cover: null };
   const main = document.getElementById("main");
   const tabs = document.getElementById("tabs");
   const toastEl = document.getElementById("toast");
@@ -1113,7 +1125,7 @@ const JS = String.raw`
         else if (hit) fact = "<b>" + hit + " of " + n + " hit</b>" + (nextIso ? " · next " + esc(fmtAt(nextIso)) : "");
         else fact = "<b>" + n + " legs</b>" + (nextIso ? " · first tips " + esc(fmtAt(nextIso)) : "");
         // one line under the legs; the why lives behind Details, like every other row
-        const why = st.details ? '<div class="ael-details"><div class="ael-drows">' + positionRows(p) + '<div class="ael-dl">Why</div><div class="ael-dv">' + esc(VN) + "'s combo market has no resting prices, so a combo cannot be locked in part the way a single pick can.</div>" + '<div class="ael-dl">Last pick</div><div class="ael-dv">Locking in the last open pick on its own is a separate step; it is not on this page yet.</div></div></div>' : "";
+        const why = st.details ? '<div class="ael-details"><div class="ael-drows">' + positionRows(p) + '<div class="ael-dl">Why</div><div class="ael-dv">' + esc(VN) + "'s combo market has no resting prices, so a combo cannot be locked in part the way a single pick can.</div>" + '<div class="ael-dl">Last pick</div><div class="ael-dv">' + (S.cover ? "Once one pick is left and every other pick is in, you can keep the ticket open here and buy the other team in the last game." : "Locking in the last open pick on its own is a separate step; it is not on this page yet.") + "</div></div></div>" : "";
         return '<div class="ael-box">' + lineHtml("off", esc(w[0]), fact, st.open, "parlay") + (st.open && n ? '<div class="ael-panel ael-on">' + legsHtml(p) + '<div class="ael-offer-acts ael-tight"><span class="ael-fine">Rides to settlement on ' + esc(VN) + '.</span><span class="ael-links"><button type="button" class="ael-tg" data-tg="details" aria-expanded="' + st.details + '">Details' + TGC + "</button></span></div>" + why + "</div>" : "") + "</div>";
       }
       return '<div class="ael-box">' + lineHtml("off", esc(w[0]), esc(w[1]), false, w[2]) + "</div>";
@@ -1140,6 +1152,12 @@ const JS = String.raw`
           part +
           (st.details ? detailsHtml(p, st, true, null, meta.join(" · ")) : "") + "</div>";
       }
+    } else if (p.combo && (coverOn(p) || p.cover) && !(st.quote && st.quote.ok)) {
+      // one pick left and no cash out price standing (or none offered here): the row is still open for business, on the last game
+      const code = st.quote && st.quote.code;
+      const waiting = code === "combo_waiting" || code === "combo_idle" || !st.quote;
+      line = lineHtml("offer", "Last leg", coverFact(p) || "Keep the ticket, add a floor", st.open);
+      if (st.open) panel = '<div class="ael-panel ael-on">' + coverHtml(p, st, true) + (waiting && comboAsked(st) ? '<div class="ael-fine" style="margin-top:10px">No cash out price from ' + esc(VN) + " yet; this row updates when there is one.</div>" : "") + legsHtml(p) + "</div>";
     } else if (st.closedNow && !(st.quote && st.quote.ok)) {
       // the row closes on the leave; this line holds the receipt until the fresh offer takes its place
       const c = st.closedNow;
@@ -1163,7 +1181,7 @@ const JS = String.raw`
       const limited = t.depthLimited ? ' <span class="ael-dim">· ' + VN + "'s " + takers + " take " + t.soldContracts + " of " + wantOf(st, p.contracts, t) + "</span>" : "";
       const live = !!st.quote.live, delay = live ? Number(st.quote.inPlayDelaySec) || 0 : 0;
       const whole = isWhole(p, t);
-      line = lineHtml("offer", "Lock in", whole ? "<b>" + usd(o.cash) + "</b> for the whole ticket, win or lose." : "Still get <b>" + usd(o.floor) + "</b> if " + (p.combo ? "a leg misses." : esc(nick) + " lose.") + limited, st.open);
+      line = p.combo && p.cover ? lineHtml("offer", "Last leg", coverFact(p), st.open) : lineHtml("offer", "Lock in", whole && coverOn(p) ? "Cash out <b>" + usd(o.cash) + "</b> or keep it open" : whole ? "<b>" + usd(o.cash) + "</b> for the whole ticket, win or lose." : "Still get <b>" + usd(o.floor) + "</b> if " + (p.combo ? "a leg misses." : esc(nick) + " lose.") + limited, st.open);
       if (st.open) {
         const busy = st.busy === "lock";
         panel = '<div class="ael-panel ael-on">' + (whole ? wholeRows(o, p.contracts, p.costCents) : slipRows(nick, o, p.contracts, false, p.combo)) +
@@ -1173,7 +1191,7 @@ const JS = String.raw`
           (t.depthLimited ? '<div class="ael-fine ael-warn" style="margin-top:8px">' + esc(VN) + "'s " + takers + " take " + t.soldContracts + " of " + wantOf(st, p.contracts, t) + " · the rest rides</div>" : "") +
           '<div class="ael-offer-acts"><button type="button" class="ael-go ael-pillgo' + (busy ? " ael-busy" : "") + '" data-act="lock"' + (busy ? " disabled" : "") + ">" + (busy ? BUSYW : SHIELD + "Lock in") + '</button><span class="ael-links"><button type="button" class="ael-tg" data-tg="details" aria-expanded="' + st.details + '">Details' + TGC + "</button></span></div>" +
           (st.err ? '<div class="ael-fine ael-err">' + esc(st.err) + "</div>" : "") +
-          (p.combo ? legsHtml(p) : "") +
+          (p.combo ? coverHtml(p, st, false) + legsHtml(p) : "") +
           (!S.inPlay && p.startsIso ? '<div class="ael-fine" style="margin-top:8px">Lock in until ' + cutoffClock(p) + "</div>" : "") +
           (st.details ? detailsHtml(p, st, false) : "") + "</div>";
       }
@@ -1189,8 +1207,11 @@ const JS = String.raw`
   const BUSYW = '<span class="ael-bw"></span>';
   const putRow = (el, p) => {
     const had = !!el.querySelector(".ael-panel");
+    // an amount being typed keeps the caret when the row's words change under it
+    const typing = document.activeElement && el.contains(document.activeElement) && document.activeElement.hasAttribute("data-cother");
     if (setHtml(el, rowHtml(p))) {
       bindRow(el, p);
+      if (typing) { const again = el.querySelector("[data-cother]"); if (again) { again.focus(); try { again.setSelectionRange(again.value.length, again.value.length); } catch (e) {} } }
       // the fade is for a panel that opens, not for one whose words changed
       const panel = el.querySelector(".ael-panel");
       if (panel && !had) panel.classList.add("ael-in");
@@ -1209,7 +1230,10 @@ const JS = String.raw`
   const bindRow = (el, p) => {
     const st = stateOf(posKey(p));
     const line = el.querySelector(".ael-line");
-    if (line && !line.classList.contains("ael-line-wait") && !(line.classList.contains("ael-line-off") && !line.classList.contains("t-parlay"))) line.onclick = () => { st.open = !st.open; if (st.open && p.lock && p.lock.status !== "closed" && !st.rcpt && p.ticker) loadReceipt(p); paintRow(p); if (st.open && p.combo && !(p.lock && p.lock.status !== "closed") && !(st.quote && st.quote.ok)) void quoteFor(p, true); };
+    if (line && !line.classList.contains("ael-line-wait") && !(line.classList.contains("ael-line-off") && !line.classList.contains("t-parlay"))) line.onclick = () => { st.open = !st.open; if (st.open && p.lock && p.lock.status !== "closed" && !st.rcpt && p.ticker) loadReceipt(p); paintRow(p); if (st.open && p.combo && !(p.lock && p.lock.status !== "closed") && !(st.quote && st.quote.ok)) void quoteFor(p, true); if (st.open) coverStart(p); };
+    el.querySelectorAll("[data-camt]").forEach((b) => { b.onclick = () => { cvOf(st).other = ""; clearTimeout(cvT); coverSetSpend(p, Number(b.getAttribute("data-camt"))); }; });
+    const cother = el.querySelector("[data-cother]"); if (cother) cother.oninput = () => coverOther(p, cother.value);
+    const cgo = el.querySelector("[data-cgo]"); if (cgo) cgo.onclick = () => void coverNow(p);
     el.querySelectorAll("[data-tg]").forEach((b) => { b.onclick = (e) => { e.stopPropagation(); const k = b.getAttribute("data-tg"); st[k] = !st[k]; paintRow(p); }; });
     el.querySelectorAll("[data-full]").forEach((b) => { b.onclick = (e) => { e.stopPropagation(); openFull(fullHtml(p, st, b.getAttribute("data-full") === "locked")); }; });
     el.querySelectorAll(".ael-shape-b").forEach((b) => { b.onclick = () => { st.tier = b.getAttribute("data-tier"); rememberTier(st.tier); paintRow(p); }; });
@@ -1294,6 +1318,129 @@ const JS = String.raw`
     }
     st.leaveQ = r.json || { ok: false, code: r.ok ? "unavailable" : "venue_unreachable" };
     paintRow(p);
+  };
+
+  // ---- a combo's last pick, with the ticket left open (only when the service says so: S.cover) ----
+  // One pick left and the rest in: under the cash out, the member may buy the other team in the last game for an amount
+  // they name. It is the buy ticket's order: the service answers with what the venue's offers give, the tap sends back what
+  // was shown, and the service sends that order or answers with the new price. The ticket itself is not touched.
+  const cvOf = (st) => st.cv || (st.cv = { spend: 0, other: "", quote: null, quoteAt: 0, loading: false, err: null, errCode: null, busy: false, moved: false, done: null, seq: 0 });
+  const coverOn = (p) => !!(S.cover && p.combo && p.lastLeg && !(p.lock && p.lock.status !== "closed"));
+  const comboAsked = (st) => !!(st.quote && (st.quote.code === "combo_waiting" || st.quote.code === "combo_idle"));
+  const openLeg = (p) => (p.legs || []).find((l) => l.state === "pending" || l.state === "live") || null;
+  // the two clubs of the last game: the pick left open, and the one a cover buys
+  const coverClubs = (p, q) => { const l = openLeg(p) || {}; return { pick: nickOf((p.lastLeg && p.lastLeg.side) || l.side || "your pick"), opp: nickOf((p.cover && p.cover.side) || (q && q.side) || (p.lastLeg && p.lastLeg.opponent) || l.opponent || "the other team") }; };
+  const coverFact = (p) => { if (!p.cover) return ""; return "<b>" + usd(p.cover.payoutCents) + "</b> or <b>" + usd(p.payoutCents) + "</b> · ticket open"; };
+  const coverQuote = async (p, quiet) => {
+    const st = stateOf(posKey(p)), c = cvOf(st);
+    if (!c.spend || c.busy) return;
+    const seq = ++c.seq;
+    if (!quiet) { c.loading = true; c.err = null; c.errCode = null; paintRow(currentPos(p)); }
+    const r = await api("/api/shadow/member/cover/quote?ticker=" + encodeURIComponent(p.ticker) + "&spend=" + c.spend);
+    if (seq !== c.seq || c.busy) return;
+    c.loading = false; c.quoteAt = Date.now();
+    if (r.ok && r.json && r.json.ok) { c.quote = r.json.cover; c.err = null; c.errCode = null; }
+    else { c.quote = null; c.err = buyWords(r); c.errCode = (r.json && (r.json.code || r.json.error)) || null; }
+    paintRow(currentPos(p));
+  };
+  // the row opens priced at the first amount; one that already holds the other team waits for an amount to be picked
+  const coverStart = (p) => {
+    if (!coverOn(p)) return;
+    const c = cvOf(stateOf(posKey(p)));
+    c.done = null; c.moved = false;
+    if (!c.spend && !c.other && !p.cover) c.spend = S.cover.picksCents[0];
+    if (c.spend) void coverQuote(p, false);
+  };
+  const coverSetSpend = (p, centsOrNull) => {
+    const c = cvOf(stateOf(posKey(p)));
+    c.moved = false; c.done = null;
+    if (centsOrNull == null) { c.spend = 0; c.quote = null; c.err = null; c.errCode = null; c.seq++; c.loading = false; paintRow(currentPos(p)); return; }
+    c.spend = centsOrNull; c.quote = null; void coverQuote(p, false);
+  };
+  let cvT = 0;
+  const coverOther = (p, raw) => {
+    const cfg = S.cover; if (!cfg) return;
+    const c = cvOf(stateOf(posKey(p)));
+    c.other = raw;
+    clearTimeout(cvT);
+    cvT = setTimeout(() => {
+      const bad = (msg) => { c.spend = 0; c.quote = null; c.seq++; c.loading = false; c.err = msg; c.errCode = null; paintRow(currentPos(p)); };
+      const t = String(c.other || "").trim().replace(/^\$/, "");
+      if (!t) { coverSetSpend(p, null); return; }
+      if (!/^\d{1,5}(\.\d{1,2})?$/.test(t)) { bad("Enter an amount in dollars, like 20 or 12.50."); return; }
+      const parts = t.split(".");
+      const n = Number(parts[0]) * 100 + (parts[1] ? Number((parts[1] + "0").slice(0, 2)) : 0);
+      if (n < cfg.minOrderCents || n > cfg.maxOrderCents) { bad("One order here is from " + dollars(cfg.minOrderCents) + " to " + dollars(cfg.maxOrderCents) + "."); return; }
+      coverSetSpend(p, n);
+    }, 450);
+  };
+  const coverNow = async (p) => {
+    p = currentPos(p);
+    const st = stateOf(posKey(p)), c = cvOf(st), q = c.quote;
+    if (c.busy || st.busy || !q || !c.spend) return;
+    c.busy = true; st.busy = "cover"; c.err = null; c.errCode = null; c.moved = false; c.seq++; paintRow(p);
+    const r = await api("/api/shadow/member/cover", "POST", { ticker: p.ticker, spendCents: c.spend, shown: { venueContracts: q.venueContracts, limitPriceCents: q.limitPriceCents } });
+    c.busy = false; st.busy = null; st.doneAt = Date.now();
+    if (r.ok && r.json && r.json.ok) {
+      const d = r.json.cover || {};
+      c.done = Object.assign({ partial: !!r.json.partial, leftOpen: r.json.leftOpen || null }, d); c.quote = null; c.other = ""; c.spend = 0;
+      // the row says what is held at once; the positions are read again a moment later
+      const had = p.cover || { contracts: 0, costCents: 0, payoutCents: 0 };
+      p.cover = { side: d.side || had.side, contracts: had.contracts + (d.boughtContracts || 0), costCents: had.costCents + (d.costCents || 0), payoutCents: had.payoutCents + (d.payoutCents || 0), canEndLevel: !!d.canEndLevel };
+      paintRow(p);
+      toast("Bought <b>" + esc(d.boughtContracts) + "</b> " + esc(nickOf(d.side)) + " · the ticket stays open");
+      setTimeout(() => void loadPositions(true), 1500);
+      setTimeout(() => { void loadAccount(true).then(() => creditBalance(-((d.costCents || 0) + (d.feeCents || 0)))); }, 1200);
+      S.history = null; void loadHistory();
+      return;
+    }
+    if (r.ok && r.json && r.json.code === "price_moved" && r.json.cover) { c.quote = r.json.cover; c.quoteAt = Date.now(); c.moved = true; paintRow(p); return; }
+    c.err = buyWords(r); c.errCode = (r.json && (r.json.code || r.json.error)) || null;
+    // it prices again by itself, unless the order may still be open at the venue: then the words stay
+    if (c.errCode === "not_filled") { c.quote = null; if (!(r.json && r.json.leftOpen)) void coverQuote(p, true); }
+    paintRow(p);
+  };
+  // the section under a ticket's cash out (alone: there is no cash out block above it)
+  const coverHtml = (p, st, alone) => {
+    const held = p.cover || null, on = coverOn(p);
+    if (!held && !on) return "";
+    const c = cvOf(st), cfg = S.cover, q = c.quote;
+    const n = coverClubs(p, q), opp = esc(n.opp), pick = esc(n.pick);
+    const a = S.account && S.account.balance;
+    const avail = q && q.availableCents != null ? q.availableCents : a && a.availableCents != null ? a.availableCents : null;
+    let h = '<div class="cv"><div class="tk-h"><b>' + (held ? "Ticket open · you hold " + opp + " too" : alone ? "Keep the ticket open" : "Or keep the ticket open") + "</b>" + (on && avail != null ? "<span>" + usd(avail) + " available</span>" : "") + "</div>";
+    if (c.done) {
+      const d = c.done;
+      h += '<div class="ael-fine cv-done">' + TICK + "<span>Bought <b>" + esc(d.boughtContracts) + "</b> " + esc(nickOf(d.side)) + " at " + cents(d.avgPriceCents) + " · <b>" + usd(d.costCents || 0) + "</b>" + (d.feeCents ? " · " + esc(VN) + " fee " + usd(d.feeCents) : "") + "</span></div>" +
+        (d.partial ? '<div class="ael-fine">' + esc(VN) + " filled " + esc(d.boughtContracts) + " of " + esc(d.requestedContracts) + " at this price" + (d.leftOpen ? ". " + esc(d.leftOpen) : "; the rest was cancelled.") + "</div>" : "");
+    }
+    if (held) {
+      h += '<div class="ael-ledger ael-two">' +
+        '<div class="ael-lr ael-hero"><span class="ael-l">If ' + opp + " win</span><b>" + usd(held.payoutCents) + "</b></div>" +
+        '<div class="ael-lr"><span class="ael-l">If ' + pick + " win</span><b>" + usd(p.payoutCents) + "</b></div>" +
+        '<div class="ael-lr ael-last"><span class="ael-l">' + opp + " cost you</span><b>" + usd(held.costCents) + "</b></div></div>" +
+        (held.canEndLevel ? '<div class="ael-fine">If the game ends level, neither pays.</div>' : "") +
+        (alone ? "" : '<div class="ael-fine">A cash out closes the ticket; your ' + opp + " contracts stay in your account.</div>");
+    } else h += '<div class="ael-fine">Buy ' + opp + " in the last game. If " + pick + " lose, " + opp + " pay you. If " + pick + " win, the ticket pays as before.</div>";
+    if (!on || !cfg) return h + "</div>";
+    const picks = cfg.picksCents.map((x) => '<button type="button" class="tk-amt" data-camt="' + x + '" aria-pressed="' + (c.spend === x && !c.other) + '"' + (c.busy ? " disabled" : "") + ">" + dollars(x) + "</button>").join("");
+    const other = '<label class="tk-other' + (c.other ? " on" : "") + '"><span>$</span><input type="text" inputmode="decimal" autocomplete="off" maxlength="8" placeholder="Other" aria-label="Another amount, in dollars" data-cother="1" value="' + esc(c.other) + '"' + (c.busy ? " disabled" : "") + "></label>";
+    let body = "";
+    if (q) {
+      body = (c.moved ? '<div class="ael-fine ael-warn">' + esc(VN) + "'s offers moved; nothing was sent. This is the price now.</div>" : "") +
+        '<div class="ael-ledger ael-two">' +
+        '<div class="ael-lr ael-hero"><span class="ael-l">If ' + opp + " win</span><b>" + usd((q.heldPayoutCents || 0) + q.payoutCents) + "</b></div>" +
+        '<div class="ael-lr"><span class="ael-l">If ' + pick + " win</span><b>" + usd(q.ticketPayoutCents) + "</b></div>" +
+        '<div class="ael-lr ael-last"><span class="ael-l">Costs <span class="ael-dim">' + esc(q.contracts) + " " + opp + " at about " + cents(q.avgCentsPerDollar) + "</span></span><b>" + usd(q.costCents) + "</b></div></div>" +
+        (q.canEndLevel ? '<div class="ael-fine">If the game ends level, neither pays.</div>' : "") +
+        (q.full ? '<div class="ael-fine">That is as much as the ticket pays; more would be a bet on ' + opp + ".</div>" : q.depthLimited ? '<div class="ael-fine">' + esc(VN) + "'s offers have " + esc(q.contracts) + " contracts right now; this is all of them.</div>" : "") +
+        '<div class="ael-fine' + (q.live ? " ael-live" : "") + '">Your own order on ' + esc(VN) + (q.live ? " · live price" : "") + " · at most " + usd(q.maxCostCents) + " · " + esc(VN) + "'s fee, if any, on top</div>";
+    } else if (c.loading) body = '<div class="tk-wait">Pricing from ' + esc(VN) + "'s offers…</div>";
+    else if (!c.spend && !c.err) body = '<div class="tk-wait">' + (held ? "Add more: pick an amount." : "Pick an amount.") + "</div>";
+    const err = c.err ? '<div class="ael-fine ael-err">' + esc(c.err) + "</div>" : "";
+    // beside a cash out this is the second choice, so its button is the quiet one; a ticket that already holds the other team shows no button until an amount is picked
+    const go = held && !c.spend && !c.other && !c.busy ? "" : '<button type="button" class="ael-go' + (alone ? "" : " ael-quiet") + (c.busy ? " ael-busy" : "") + '" data-cgo="1"' + (c.busy || !q ? " disabled" : "") + ">" + (c.busy ? "Buying on " + esc(VN) + "…" : q ? "Buy " + opp + " · " + usd(q.costCents) : "Buy " + opp) + "</button>";
+    return h + '<div class="tk-amts">' + picks + other + "</div>" + body + err + go + "</div>";
   };
 
   // ---- the portfolio ----
@@ -1796,7 +1943,7 @@ const JS = String.raw`
   const buyLineHtml = (b) => (b.picks && b.picks.length
     ? '<div class="pos-h">' + PARLAY_MARK + '<div class="pos-t"><div class="name">' + esc(b.picks.length + "-leg Combo") + '</div><div class="evt"><b>' + esc(b.picks.map(nickOf).join(" + ")) + "</b>" + (b.eventTimeIso ? " · last leg " + esc(fmtAt(b.eventTimeIso)) : "") + "</div></div></div>"
     : '<div class="pos-h">' + markHtml(b.side) + '<div class="pos-t"><div class="name">' + esc(b.side) + '<small>to win</small></div><div class="evt"><b>' + esc(opponentWords(b.side, b.event)) + "</b>" + (b.eventTimeIso ? " · " + esc(fmtAt(b.eventTimeIso)) : "") + "</div></div></div>") +
-    '<div class="ael-row"><div class="ael-box">' + lineHtml("off", "Bought", "<b>" + esc(b.contracts) + "</b> at " + cents(b.avgPriceCents) + " · <b>" + usd(b.costCents) + '</b> <span class="ael-dim">· ' + esc(fmtAt(b.at)) + "</span>", false) + "</div></div>";
+    '<div class="ael-row"><div class="ael-box">' + lineHtml("off", "Bought", "<b>" + esc(b.contracts) + "</b> at " + cents(b.avgPriceCents) + " · <b>" + usd(b.costCents) + '</b> <span class="ael-dim">· ' + (b.coverFor ? "for a combo's last leg · " : "") + esc(fmtAt(b.at)) + "</span>", false) + "</div></div>";
   const historyScaffold = () => { main.innerHTML = '<h1 class="pg">History</h1>' + '<div id="htally"></div><div id="hlist" class="rows"></div><div id="hempty"></div>'; };
   // what the locks have done, in money, against riding every ticket out: a loss paid the floor instead of $0, a win paid the cap instead
   // of the full payout, an early leave its round trip. The record's own settled figures, summed; nothing projected.
@@ -1938,6 +2085,7 @@ const JS = String.raw`
     if (r.ok && r.json && r.json.ok) {
       if (r.json.cutoffMinutes) S.cutoff = r.json.cutoffMinutes;
       S.inPlay = !!r.json.inPlay;
+      S.cover = r.json.cover && r.json.cover.on ? r.json.cover : null;
       const rows = (r.json.positions || []).filter((p) => p.venue === "stx");
       const before = new Map(S.positions.map((p) => [posKey(p), p]));
       // a row with an order out, or one whose order came back after this read began, keeps what the page holds: the read cannot know the order's result
@@ -2012,6 +2160,8 @@ const JS = String.raw`
     setInterval(() => void loadAccount(false).then(paintBalance), POLL_ACCT_MS);
     setInterval(() => { if (S.screen === "portfolio") S.positions.forEach((p) => { const st = stateOf(posKey(p)); if (p.ticker && !(p.lock && p.lock.status !== "closed") && !st.busy && (!st.open || p.combo) && !timing(p)) void quoteFor(p, false); }); }, 5000);
     // an open buy ticket is priced again every few seconds, quietly, so the tap is on a price the member has just seen
+    // an open last-leg section keeps its price fresh the same way
+    setInterval(() => { if (S.screen !== "portfolio" || !S.cover) return; S.positions.forEach((p) => { if (!coverOn(p)) return; const st = stateOf(posKey(p)), c = st.cv; if (st.open && c && !c.busy && c.spend && c.quote && Date.now() - c.quoteAt > 7000) void coverQuote(p, true); }); }, 4000);
     setInterval(() => { if (S.screen !== "games" || !buyCfg()) return; BUYS.forEach((b, ticker) => { if (b.open && !b.busy && !b.done && b.spend && Date.now() - b.quoteAt > 7000) { const s = ((S.games && S.games.games) || []).find((x) => x.ticker === ticker); if (s && !s.held) void buyQuote(s, true); } }); }, 4000);
     setInterval(() => void comboPoll(), 2500);
     // the relative stamps, without repainting anything else

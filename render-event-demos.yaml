@@ -930,6 +930,12 @@ services:
       #                                         may have, a whole number from 2 to 20 (5 unless set).
       #                                         The venue takes 5 today and has said 20 is coming:
       #                                         raise this when the venue says its limit has moved.
+      #   MEMBER_APP_LAST_LEG=1                  optional; ON unless set to 0, and only with MEMBER_APP_BUY=1.
+      #                                         A combo with one pick left and the rest in gets a second
+      #                                         choice beside the cash out: keep the ticket open and buy
+      #                                         the other team in the last game, as the member's own
+      #                                         order, for an amount they name. Refused when the balance
+      #                                         is short. Status: /healthz, lock.member.lastLeg.
       #   MEMBER_APP_COMPARE_WAIT_MS=4000        optional; the bound on the background comparison priced
       #                                         on the hedge routes beside the member's sale (0 turns it
       #                                         off); priced, nothing sent, written as memberSale.compared

@@ -521,6 +521,30 @@ games listed, past locks):
   own limit, STX refuses the request and the slip says "STX is not taking a combo of that many
   picks yet." STX also said any market can be a leg; this page still offers game winners only
   (one pick per game), which is what the Games list carries.
+  *The last pick, with the ticket left open* (`MEMBER_APP_LAST_LEG`, on unless set to 0, and only
+  with `MEMBER_APP_BUY=1`). STX's cash out is the whole ticket or nothing, so a part of a combo
+  cannot be taken as cash. Once one pick is left and every other pick has won, the ticket is one
+  position on the last game, and the member can keep it open and still be paid if the last pick
+  misses, by buying the other club in that game in STX's single-game market. The Portfolio row
+  for such a ticket carries a second section under the cash out ("Or keep the ticket open"): the
+  member names an amount, `GET /api/shadow/member/cover/quote?ticker=<the combo's>&spend=<cents>`
+  answers with what STX's offers give for it (what the other club pays if it wins, what the
+  ticket pays if the pick wins, the cost), and `POST /api/shadow/member/cover {ticker,
+  spendCents, shown}` sends the order shown: one limit buy at the price shown or better, in the
+  member's own account, or nothing and the new price when the offers moved. It is the buy
+  ticket's order with the buy ticket's bounds, terms gate and one-at-a-time guard. It is refused
+  in words when the ticket is not there yet (`not_last_leg`), when a pick was voided, when the
+  last pick is not on a game winner or STX does not list the other club's market on the same
+  event at the same start (`not_offered`, `leg_unplaced`), when there are no offers, when the
+  game has started and locks are not taken in play, and when the balance does not cover the most
+  the order can cost (`insufficient_balance`). It never prices more contracts than the ticket
+  pays dollars, counting what the member already holds of the other club (`cover_full` past
+  that). A fill is one line in `member-buys.jsonl` with `cover` (the ticket's market id, its
+  picks, the pick left open); while both the ticket and those contracts are held, the contracts
+  show on the ticket's row (`cover` on the position) and not as a row of their own. Where a
+  game can end level (anything but NBA, NHL, MLB winner markets), the page says neither pays.
+  The row is offered whether or not STX's firms price combos. Nothing of ours is on either side
+  and nothing new is needed from STX. Status: `lock.member.lastLeg` on `/healthz`.
   **The token and the socket.** STX said on Nov 21 2026 what closes a combo socket opened on a
   member's OAuth token: the access token expiring (one hour) and the token being refreshed (the
   old one stops at once). Being idle does not. When the socket closes, every request open on it
