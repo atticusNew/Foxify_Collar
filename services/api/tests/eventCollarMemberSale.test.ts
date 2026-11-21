@@ -69,6 +69,8 @@ interface FakeVenue {
   base: string;
   close(): void;
   fillMode: FillMode;
+  /** the venue refuses every cancel and leaves the order open */
+  cancelRefused: boolean;
   /** every order the venue received, as sent */
   orders: Array<Record<string, unknown>>;
   /** what the browser would get from the venue's authorize page: a code bound to the challenge */
@@ -121,6 +123,7 @@ async function fakeVenue(): Promise<FakeVenue> {
     base: "",
     close: () => undefined,
     fillMode: "full",
+    cancelRefused: false,
     orders: [],
     issueCode: (u) => {
       const url = new URL(u);
@@ -244,6 +247,7 @@ async function fakeVenue(): Promise<FakeVenue> {
       if (one && req.method === "DELETE") {
         const o = orders.get(decodeURIComponent(one[1]));
         if (!o) return json(res, 404, { error: "not found" });
+        if (V.cancelRefused) return json(res, 409, { error: "order cannot be cancelled" });
         o.status = Number(o.filled) > 0 ? "partially_cancelled" : "cancelled";
         return json(res, 200, { order_id: o.id, status: o.status });
       }
@@ -840,6 +844,17 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
     assert.match(none.body.message, /nothing was locked/);
     recs = loadShadowPositions(ledger);
     assert.deepEqual(recs.map((r) => r.ticker).sort(), [TICKER, TICKER2].sort());
+
+    // a cancel the venue refuses: nothing is written, and the answer says the order may still be open instead of "nothing changed"
+    venue.cancelRefused = true;
+    const stuck = await post<Any>("/api/shadow/lock", { ticker: TICKER3, contracts: 10, venue: "stx" });
+    venue.cancelRefused = false;
+    const LEFT_OPEN = "STX did not confirm that the unfilled part of the order was cancelled. It may still be open in your STX account: check your open orders there.";
+    assert.deepEqual([stuck.status, stuck.body.ok, stuck.body.code, stuck.body.order.status, stuck.body.leftOpen], [200, false, "not_filled", "open", LEFT_OPEN]);
+    assert.ok(stuck.body.message.endsWith(`nothing was locked. ${LEFT_OPEN}`), stuck.body.message);
+    assert.match(stuck.body.order.note, /; the order could not be cancelled \(http_409\) and may still be open at the venue$/);
+    assert.equal(none.body.leftOpen, undefined);
+    assert.deepEqual(loadShadowPositions(ledger).map((r) => r.ticker).sort(), [TICKER, TICKER2].sort());
     venue.fillMode = "full";
 
     // the operator's health: the member app on, who is connected by alias and venue id, never a token

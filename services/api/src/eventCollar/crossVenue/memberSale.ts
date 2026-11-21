@@ -258,6 +258,11 @@ export interface OrderOutcome {
   figuresFrom: "fills" | "order";
   /** what happened, in words for the receipt */
   note: string;
+  /**
+   * Set only when the venue refused the cancel of what was left of the order and its own read does
+   * not show the order ended: the refusal's code. What was left may still be open at the venue.
+   */
+  cancelRefused?: string;
 }
 
 export interface ExecuteOptions {
@@ -301,7 +306,9 @@ export async function executeLimitOrder(client: MemberClient, body: PlaceOrderBo
  * An order already at the venue (one this file placed, or one the venue placed for the member when
  * a combo quote was accepted): wait for it (polling), cancel whatever is left of it so nothing of
  * the member's stays resting, read the fills. `limitMicro` is the price the order cannot have done
- * worse than; `priceWords` is that price as the receipt says it.
+ * worse than; `priceWords` is that price as the receipt says it. A cancel the venue refuses twice,
+ * on an order its own read still shows open, is said as such (`cancelRefused`, and in the note):
+ * the caller tells the member and the operator.
  */
 export async function followOrder(client: MemberClient, order: RawMemberOrder, p: { sell: boolean; wantMilli: number; limitMicro: number; priceWords: string }, opts: ExecuteOptions = {}): Promise<OrderOutcome> {
   const waitMs = opts.waitMs ?? 3000;
@@ -320,29 +327,52 @@ export async function followOrder(client: MemberClient, order: RawMemberOrder, p
       // a read that fails leaves the last answer; the loop ends on time
     }
   }
-  let cancelled: string | null = null;
-  if (LIVE_ORDER_STATUSES.has(cur.status) && orderFilledMilli(cur) < wantMilli) {
-    try {
-      const c = await client.cancelOrder(order.id);
-      cancelled = c.status ?? "cancelled";
-    } catch (err) {
-      cancelled = `cancel refused (${err instanceof MemberApiError ? err.code : "error"})`;
-    }
-    try {
-      cur = await client.order(order.id);
-    } catch {
-      // the fills below are what count
+  const open = (o: RawMemberOrder): boolean => LIVE_ORDER_STATUSES.has(o.status) && orderFilledMilli(o) < wantMilli;
+  let cancelled = false;
+  // the refusal's code while what was left may still be open at the venue; null once the venue took the cancel or shows the order ended
+  let refused: string | null = null;
+  if (open(cur)) {
+    // a refused cancel is tried once more: nothing of the member's is meant to stay resting
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let failed: string | null = null;
+      try {
+        await client.cancelOrder(order.id);
+      } catch (err) {
+        failed = err instanceof MemberApiError ? err.code : "error";
+      }
+      let read = false;
+      try {
+        cur = await client.order(order.id);
+        read = true;
+      } catch {
+        // the fills below are what count
+      }
+      if (failed === null) {
+        cancelled = true;
+        refused = null;
+        break;
+      }
+      // a cancel refused because the order had already ended (filled, expired, cancelled at the venue): its own status says which
+      if (read && !open(cur)) {
+        refused = null;
+        break;
+      }
+      refused = failed;
+      if (attempt === 0) await sleep(pollMs);
     }
   }
   const o = await outcomeFromFills(client, order, cur, sell, limitMicro);
   const status = o.status;
+  // the fills are the truth here too: an order that filled whole while the cancel was refused has nothing left open
+  const left = refused !== null && o.filledMilli < wantMilli ? refused : null;
+  const leftWords = `could not be cancelled (${left}) and may still be open at the venue`;
   const note =
     o.filled === 0
-      ? `nothing filled at ${p.priceWords} within ${Math.round(waitMs / 1000)}s; the order was ${cancelled ? "cancelled" : status}`
+      ? `nothing filled at ${p.priceWords} within ${Math.round(waitMs / 1000)}s; the order ${left !== null ? leftWords : `was ${cancelled ? "cancelled" : status}`}`
       : o.filledMilli < wantMilli
-        ? `${o.filled} of ${want} filled at ${p.priceWords} or better; the rest ${cancelled ? "cancelled" : status}`
+        ? `${o.filled} of ${want} filled at ${p.priceWords} or better; the rest ${left !== null ? leftWords : cancelled ? "cancelled" : status}`
         : `${o.filled} filled at ${p.priceWords} or better`;
-  return { ...o, note };
+  return { ...o, note, ...(left !== null ? { cancelRefused: left } : {}) };
 }
 
 /**

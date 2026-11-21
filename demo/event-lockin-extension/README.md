@@ -598,7 +598,10 @@ contracts pay $0), the cap that cash plus $1 on every riding contract (the side 
 row reads **In your STX balance when the sale fills +$10.80** rather than Credit at lock in; the panel, the Shape control
 and the Locked in line are otherwise the same. The tap sends one limit sell for the shape's share
 at the walked price, waits briefly, cancels the rest and writes the record from the fills, never
-from the quote: a partial fill is a smaller sale with more riding, said once on the facts line
+from the quote (a cancel STX refuses is tried once more; if its own read still shows the order
+open, the answer carries `leftOpen`, the page keeps those words on Portfolio until dismissed and
+the operator gets a `member_order_unknown` alert, so nothing is ever called cancelled that was
+not): a partial fill is a smaller sale with more riding, said once on the facts line
 ("28 of the 30 asked sold; the rest rides"), and no fill writes nothing ("STX's bid moved before
 the order reached it; nothing was sold", priced again in a few seconds). Details carries the sale
 as STX filled it (**Sold 28 of 50 at 54¢ · STX order 1a2b3c… · 22 still riding**), the cash with
