@@ -16,11 +16,12 @@ import { join } from "node:path";
 import { AUDIENCES } from "../src/sportsVenues/audiences";
 import { SportsCollector, sportsCollectorFromEnv } from "../src/sportsVenues/collector";
 import { loadDkexRecord } from "../src/sportsVenues/dkexRecord";
-import { FIRST_CARD_SIZE, FIRST_LOOK_HELD, cryptocomFirst, dkexFirst, firstCardOf, firstFigures, kalshiFirst, novigFirst, renderFirstCardHtml, renderFirstLookHtml, rotheraFirst } from "../src/sportsVenues/firstLookHtml";
+import { FIRST_CARD_SIZE, FIRST_LOOK_HELD, cryptocomFirst, dkexFirst, firstCardOf, firstFigures, kalshiFirst, novigFirst, renderFirstCardHtml, renderFirstLookHtml, rotheraFirst, underdogFirst } from "../src/sportsVenues/firstLookHtml";
 import { loadKalshiRecord } from "../src/sportsVenues/kalshiRecord";
 import { loadNovigRecord } from "../src/sportsVenues/novigRecord";
 import { contracts, num, pct, usd } from "../src/sportsVenues/replayHtml";
 import { loadRotheraRecord } from "../src/sportsVenues/rotheraRecord";
+import { loadUnderdogRecord } from "../src/sportsVenues/underdogRecord";
 import { lockTallyOf, openTallyOf, parseCapsule, replayGame, sumReplays } from "../src/sportsVenues/tapeReplay";
 
 const KEYS = {
@@ -34,6 +35,8 @@ const KEYS = {
   robinhood: "robinhood-key-0123456789",
   "robinhood-first": "robinhood-first-key-0123456789",
   "kalshi-first": "kalshi-first-key-0123456789",
+  underdog: "underdog-key-0123456789",
+  "underdog-first": "underdog-first-key-0123456789",
 };
 const FIRST = [
   { id: "novig-first", base: "/first/novig", keyEnv: "NOVIG_FIRST_KEY", exchange: "Novig", full: "/novig" },
@@ -42,6 +45,7 @@ const FIRST = [
   { id: "robinhood-first", base: "/first/robinhood", keyEnv: "ROBINHOOD_FIRST_KEY", exchange: "Rothera", full: "/robinhood" },
   // a first look only: Kalshi has no full page
   { id: "kalshi-first", base: "/first/kalshi", keyEnv: "KALSHI_FIRST_KEY", exchange: "Kalshi", full: "" },
+  { id: "underdog-first", base: "/first/underdog", keyEnv: "UNDERDOG_FIRST_KEY", exchange: "UDX", full: "/underdog" },
 ] as const;
 
 const FEE = { theta: 0, flat: 2 };
@@ -99,12 +103,13 @@ test("the words a first look never uses are the ones the full pages use for what
   for (const fine of ["Lock in", "takes cash now and keeps the rest riding", "finished at $0", "40%", "captured", "ahead at some point"]) assert.doesNotMatch(fine, FIRST_LOOK_HELD, fine);
 });
 
-test("a first look of Novig, of DKeX, of Rothera and of Kalshi: the record's own figures with all of Lock in on every retail ticket, and nothing of how", () => {
+test("a first look of Novig, of DKeX, of Rothera, of Kalshi and of UDX: the record's own figures with all of Lock in on every retail ticket, and nothing of how", () => {
   for (const [name, source, rec] of [
     ["Novig", novigFirst(loadNovigRecord()), loadNovigRecord()],
     ["DraftKings", dkexFirst(loadDkexRecord()), loadDkexRecord()],
     ["Robinhood", rotheraFirst(loadRotheraRecord()), loadRotheraRecord()],
     ["Kalshi", kalshiFirst(loadKalshiRecord()), loadKalshiRecord()],
+    ["Underdog", underdogFirst(loadUnderdogRecord()), loadUnderdogRecord()],
   ] as const) {
     assert.ok(rec && source.report, name);
     const t = rec.report.all;
@@ -151,7 +156,7 @@ test("a first look of Novig, of DKeX, of Rothera and of Kalshi: the record's own
   assert.ok(!/DraftKings|DKeX|Novig|Crypto\.com|Prospect|Kalshi/.test(rothera));
   // with no record: said, and nothing else
   assert.match(kalshiFirst(loadKalshiRecord()).span, /^Sep 1\d, 2026 to [A-Z][a-z]{2} \d{1,2}, 2026$/);
-  for (const source of [novigFirst(null), dkexFirst(null), rotheraFirst(null), kalshiFirst(null), cryptocomFirst(null, "2¢ a contract")]) {
+  for (const source of [novigFirst(null), dkexFirst(null), rotheraFirst(null), kalshiFirst(null), underdogFirst(null), cryptocomFirst(null, "2¢ a contract")]) {
     const input = { audience: { name: "", short: "", base: "/first/x" }, key: "k", ...source };
     assert.equal(firstCardOf(input), null);
     assert.ok(renderFirstLookHtml(input).includes("The record of these games is not on this service yet.") && renderFirstCardHtml(null).includes("The record of these games is not on this service yet."));
@@ -208,7 +213,7 @@ test("the first looks on the service: each under its own key and no other, the p
   // nothing sits at /first itself
   assert.equal(get(`/first?k=${KEYS["novig-first"]}`), null);
   // the full pages are still there under their own keys, and they do name what a first look does not
-  for (const [path, key] of [["/novig", KEYS.novig], ["/draftkings", KEYS.draftkings], ["/prospect", KEYS.prospect], ["/robinhood", KEYS.robinhood]] as const) {
+  for (const [path, key] of [["/novig", KEYS.novig], ["/draftkings", KEYS.draftkings], ["/prospect", KEYS.prospect], ["/robinhood", KEYS.robinhood], ["/underdog", KEYS.underdog]] as const) {
     const full = get(`${path}?k=${key}`)!;
     assert.equal(full.status, 200, path);
     assert.match(words(full.body), /stake back/i, path);
@@ -228,9 +233,10 @@ test("the first looks on the service: each under its own key and no other, the p
   assert.ok(cdc.includes("For the platform the customer trades on, it is one more order, sent to the exchange like any other. Nobody takes the other side: not the platform, not Atticus.") && !/Prospect|Novig|DraftKings|DKeX/.test(cdc));
   const cdcCard = words(get(`/first/cryptocom/card?k=${KEYS["cryptocom-first"]}`)!.body);
   assert.ok(cdcCard.includes("Lock in on Crypto.com's exchange 1 games · 2 retail tickets on a team to win · Nov 11, 2026 to Nov 11, 2026") && cdcCard.includes("50% of retail tickets finished at $0 100% of those were ahead at some point in the game 0% finish at $0 with Lock in on the same tickets"));
-  // the first looks of the four exchanges with a record are of the records shipped with the code
+  // the first looks of the five exchanges with a record are of the records shipped with the code
   assert.ok(words(get(`/first/novig?k=${KEYS["novig-first"]}`)!.body).includes(`Across ${num(loadNovigRecord()!.report.all.games)} games on Novig`));
   assert.ok(words(get(`/first/draftkings?k=${KEYS["draftkings-first"]}`)!.body).includes(`Across ${num(loadDkexRecord()!.report.all.games)} games on DKeX`));
   assert.ok(words(get(`/first/robinhood?k=${KEYS["robinhood-first"]}`)!.body).includes(`Across ${num(loadRotheraRecord()!.report.all.games)} games on Rothera`));
   assert.ok(words(get(`/first/kalshi?k=${KEYS["kalshi-first"]}`)!.body).includes(`Across ${num(loadKalshiRecord()!.report.all.games)} games on Kalshi`));
+  assert.ok(words(get(`/first/underdog?k=${KEYS["underdog-first"]}`)!.body).includes(`Across ${num(loadUnderdogRecord()!.report.all.games)} games on UDX`));
 });
