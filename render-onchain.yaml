@@ -34,6 +34,15 @@
 # Unset, the page works as before: Limitless's game markets come from its own
 # public list. /healthz says "limitlessKey": set, unusable or not set (never
 # the key), and under "limitless" what the partner's list added.
+# WHAT IT GAVE (21 November 2026, a trade key of the event pod, since the
+# founder could not make a second pod): the list answered, 815 markets the
+# venue's football list does not carry, 141 of them sports, none tied. The
+# partner's list names a game market "Bucks vs. 76ers" with outcomes Yes and
+# No, no start and no side. Limitless's own public list carries the same NBA,
+# NFL and UFC games with the side of each token and the start, and the service
+# reads those with no key (limitless.sided on /healthz). So the key adds
+# nothing here: the founder's decision that day was to take it off. Leave both
+# unset.
 #
 # NO DISK. The page shows the last read and keeps no history.
 #
