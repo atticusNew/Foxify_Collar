@@ -59,6 +59,8 @@ export interface FeedSource {
   listLimitlessPublic?(): Promise<LimitlessGameMarket[]>;
   /** true when the partner's Limitless list is asked with a key of its own, not the feed's key */
   limitlessKey?: boolean;
+  /** what the partner says that key is; asked only after the list is refused to it, to say why */
+  limitlessWhoami?(): Promise<Whoami>;
 }
 export type BookReader = (markets: MarketStream[]) => Promise<StreamResult[]>;
 
@@ -637,7 +639,19 @@ export class OnchainFeed {
       }
     } catch (err) {
       const refused = err instanceof AggregatorApiError && err.status === 403;
-      const why = refused ? `${key} is not allowed to read the partner's Limitless list (403)` : `the partner's Limitless list did not answer: ${words160(err)}`;
+      // A 403 is the partner saying the key is live and its permission does not cover the list. Which
+      // permission it has, and whether it is tied to a pod, is the partner's own answer: no id is kept.
+      let is = "";
+      if (refused && this.source.limitlessKey && this.source.limitlessWhoami) {
+        try {
+          const w = await this.source.limitlessWhoami();
+          const can = (Array.isArray(w.capabilities) ? w.capabilities : []).map((c) => String(c).slice(0, 20)).slice(0, 6);
+          is = `: the partner says it is a ${can.length ? can.join(" and ") : "no-permission"} key, scope ${String(w.scope ?? "not said").slice(0, 20)}, ${w.podId ? "tied to a pod" : "tied to no pod"}`;
+        } catch (inner) {
+          is = `: what kind of key it is was not read (${words160(inner)})`;
+        }
+      }
+      const why = refused ? `${key} is not allowed to read the partner's Limitless list (403)${is}` : `the partner's Limitless list did not answer: ${words160(err)}`;
       all.length = 0;
       try {
         if (!this.source.listLimitlessPublic) throw new Error("no other list to read");

@@ -674,6 +674,25 @@ test("onchain Limitless: when the partner's list answers, the venue's own list i
   assert.deepEqual(r.feed.limitless, { state: "listed", source: "venue", ownKey: true, markets: 3, sports: 3, matched: 3, startsInWindow: 3, matchedInWindow: 3 });
   assert.match(r.feed.notes.join(" "), /the Limitless key is not allowed to read the partner's Limitless list \(403\); its game markets were read from Limitless's own public list instead/);
   assert.match(renderOnchainHtml({ board: buildBoard(r), coverage: r.coverage, unmatchedLimitless: r.unmatchedLimitless, feed: r.feed, hasFeed: true, intervalSec: 60, horizonHours: 48 }), /because the partner's list is refused to the Limitless key/);
+
+  // and why: the partner's own word on what that key is, with no id of the key or the pod
+  const no = async (): Promise<never> => Promise.reject(new AggregatorApiError(403, "FORBIDDEN", "not permitted"));
+  const kind = async (limitlessWhoami: FeedSource["limitlessWhoami"]): Promise<string> => {
+    const f = feedOf(standIn({ listLimitlessMarkets: no, listLimitlessPublic: async () => own, limitlessKey: true, limitlessWhoami }).source);
+    await f.discover(NOW);
+    return (await f.snapshot(NOW)).feed.notes.join(" ");
+  };
+  const dataKey = await kind(async () => ({ keyId: "key-id-1234", credentialId: "cred-5678", podId: null as unknown as string, scope: "organization", capabilities: ["data"] }));
+  assert.match(dataKey, /the Limitless key is not allowed to read the partner's Limitless list \(403\): the partner says it is a data key, scope organization, tied to no pod; its game markets were read from Limitless's own public list instead/);
+  const tradeKey = await kind(async () => ({ keyId: "key-id-1234", credentialId: "cred-5678", podId: "pod-9012", scope: "trader", capabilities: ["trade"] }));
+  assert.match(tradeKey, /\(403\): the partner says it is a trade key, scope trader, tied to a pod;/);
+  assert.ok(!/key-id-1234|cred-5678|pod-9012/.test(dataKey + tradeKey), "no id goes on the page");
+  assert.match(await kind(async () => Promise.reject(new Error("aggregator 401 on /v1/whoami"))), /\(403\): what kind of key it is was not read \(aggregator 401 on \/v1\/whoami\);/);
+  // the feed's own key refused, with no second key: nothing more is asked
+  let askedWho = 0;
+  const plain = feedOf(standIn({ listLimitlessMarkets: no, listLimitlessPublic: async () => own, limitlessWhoami: async () => { askedWho += 1; return { keyId: "k", credentialId: "c", podId: "p", scope: "trader", capabilities: ["trade"] }; } }).source);
+  await plain.discover(NOW);
+  assert.equal(askedWho, 0);
 });
 
 test("onchain service: a second key, when set, signs the partner's Limitless list and nothing else; the feed key signs the rest", async () => {
@@ -700,6 +719,9 @@ test("onchain service: a second key, when set, signs the partner's Limitless lis
   await two.source.listLimitlessMarkets("p2");
   await two.source.listLimitlessPublic!();
   assert.deepEqual(by("list-key"), ["GET partner.test/v1/time", "GET partner.test/v1/limitless/markets", "GET partner.test/v1/limitless/markets"], "the partner's clock once, then the list: nothing else");
+  await two.source.limitlessWhoami!();
+  assert.equal(by("list-key").at(-1), "GET partner.test/v1/whoami", "and who it is, when the feed asks after a refusal");
+  assert.ok(asked.every((a) => a.method === "GET"));
   assert.deepEqual(by("feed-key"), ["GET partner.test/v1/time", "GET partner.test/v1/whoami", "GET partner.test/v1/sports"]);
   assert.deepEqual(by(null), ["GET venue.test/markets/active"], "the venue's own list carries no key");
 
@@ -708,6 +730,7 @@ test("onchain service: a second key, when set, signs the partner's Limitless lis
   const one = onchainSourceFromEnv(base, fetchImpl)!;
   assert.equal(one.limitlessKey, "not set");
   assert.equal(one.source.limitlessKey, false);
+  assert.equal(one.source.limitlessWhoami, undefined);
   await one.source.listLimitlessMarkets();
   assert.deepEqual(by("feed-key"), ["GET partner.test/v1/limitless/markets"]);
 
