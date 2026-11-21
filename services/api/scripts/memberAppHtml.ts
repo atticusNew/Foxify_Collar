@@ -486,8 +486,15 @@ h2.grp[hidden] { display: none; }
 .gbar .f:hover { color: var(--ael-fg-strong); border-color: var(--ael-edge-hover); }
 .gbar .f[aria-pressed="true"] { background: var(--ael-bg-raise); border-color: var(--ael-edge-hover); color: var(--ael-fg-strong); font-weight: 600; }
 .gbar[hidden] { display: none; }
+/* Single | Combo and the leagues, one row that stays under the tabs while the list scrolls: the filter is changed from anywhere in the list */
+.gctl { position: sticky; top: calc(56px + 45px + env(safe-area-inset-top)); z-index: 3; display: flex; align-items: center; gap: 10px; background: #010101; margin: -8px 0 6px; padding: 8px 0; }
+.gctl.none { display: none; }
+.gctl .gmode { flex: none; margin: 0; }
+.gctl .gbar { flex: 1; min-width: 0; margin: 0; flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+.gctl .gbar::-webkit-scrollbar { display: none; }
+.gctl .gbar .f { flex: none; }
 .day { margin: 0 0 8px; }
-.day-h { position: sticky; top: calc(56px + 45px + env(safe-area-inset-top)); z-index: 2; background: #010101; padding: 10px 0 8px; font-size: 12px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ael-dim); display: flex; align-items: baseline; gap: 10px; }
+.day-h { position: sticky; top: calc(56px + 45px + var(--gctl, 0px) + env(safe-area-inset-top)); z-index: 2; background: #010101; padding: 10px 0 8px; font-size: 12px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ael-dim); display: flex; align-items: baseline; gap: 10px; }
 .day-h small { font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--ael-faint); }
 .game { position: relative; padding: 14px 0 14px 14px; border-bottom: 1px solid #1c1c1c; }
 .game::before { content: ""; position: absolute; left: 0; top: 16px; bottom: 16px; width: 3px; border-radius: 3px; background: transparent; }
@@ -692,7 +699,10 @@ h2.grp[hidden] { display: none; }
   .tabs button { flex: 1; padding: 9px 0; border-radius: 8px; font-size: 13.5px; }
   .tabs button[aria-selected="true"] { background: var(--ael-bg-raise); box-shadow: inset 0 0 0 1px var(--ael-edge); }
   .tabs button[aria-selected="true"]::after { display: none; }
-  .day-h { top: calc(52px + 53px + env(safe-area-inset-top)); }
+  .day-h { top: calc(52px + 53px + var(--gctl, 0px) + env(safe-area-inset-top)); }
+  .gctl { top: calc(52px + 53px + env(safe-area-inset-top)); margin: -8px -14px 4px; padding: 8px 14px; }
+  /* more leagues than fit scroll sideways, out to the edge of the screen, where a cut chip says there are more */
+  .gctl .gbar { margin-right: -14px; padding-right: 14px; }
   .main { padding: 16px 14px 32px; }
   h1 { font-size: 20px; margin-bottom: 12px; }
   /* the balance stays in view while the rows scroll, one line: who, then the figure; the credit lands where the eye already is */
@@ -725,10 +735,7 @@ h2.grp[hidden] { display: none; }
   .sheet { align-items: flex-end; padding: 0; }
   .sheet-c { max-width: none; max-height: 88vh; border-radius: 16px 16px 0 0; border-bottom: 0; padding: 20px 18px calc(18px + env(safe-area-inset-bottom)); animation: ael-up 0.22s ease-out; }
   .game { padding-left: 12px; }
-  /* the filter bar is one row (it scrolls sideways if it ever has to; the count is on the tab); a tile is the mark, the name and the action on one row, and, without the buy ticket, the two price chips under them */
-  .gbar { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; margin: 0 -14px 16px; padding: 0 14px; }
-  .gbar::-webkit-scrollbar { display: none; }
-  .gbar .f { flex: none; }
+  /* a tile is the mark, the name and the action on one row, and, without the buy ticket, the two price chips under them */
   .side { flex-wrap: wrap; row-gap: 8px; column-gap: 10px; }
   .side .sn { flex: 1; min-width: 0; }
   .side .buy, .side .have { order: 3; flex: none; margin-left: auto; }
@@ -1397,7 +1404,7 @@ const JS = String.raw`
   const gamesScaffold = () => {
     // with the buy ticket on (CFG.buy) a row is the club and its price: no chips, so no line above them and nothing to explain
     // without it: one line, and what the two chips mean behind the ? beside the heading
-    main.innerHTML = (CFG.buy ? '<h1 class="pg">Games</h1>' : '<h1>Games<button type="button" class="qm" id="g-help" aria-expanded="false" aria-label="What bid and floor mean">' + INFO + "</button></h1>" + '<p class="sub" id="g-sub">Buy a side on ' + esc(VN) + ". It lands here with its Lock in line.</p>" + '<p class="sub help" id="g-help-p" hidden><b>Bid</b> is ' + esc(VN) + "'s best bid right now. <b>Floor</b> is what a Max floor lock keeps per contract on a loss.</p>") + '<div><div class="gmode" id="gmode" role="group" aria-label="One game or a combo"></div></div><div class="gbar" id="gbar"></div><div id="glist"></div><div id="gmore"></div><div class="status" id="g-at"></div><div class="slip" id="gslip"></div><div class="slip-pad"></div>';
+    main.innerHTML = (CFG.buy ? '<h1 class="pg">Games</h1>' : '<h1>Games<button type="button" class="qm" id="g-help" aria-expanded="false" aria-label="What bid and floor mean">' + INFO + "</button></h1>" + '<p class="sub" id="g-sub">Buy a side on ' + esc(VN) + ". It lands here with its Lock in line.</p>" + '<p class="sub help" id="g-help-p" hidden><b>Bid</b> is ' + esc(VN) + "'s best bid right now. <b>Floor</b> is what a Max floor lock keeps per contract on a loss.</p>") + '<div class="gctl none" id="gctl"><div class="gmode" id="gmode" role="group" aria-label="One game or a combo"></div><div class="gbar" id="gbar" role="group" aria-label="League"></div></div><div id="glist"></div><div id="gmore"></div><div class="status" id="g-at"></div><div class="slip" id="gslip"></div><div class="slip-pad"></div>';
     const h = document.getElementById("g-help"), hp = document.getElementById("g-help-p");
     if (h && hp) h.onclick = () => { hp.hidden = !hp.hidden; h.setAttribute("aria-expanded", String(!hp.hidden)); };
   };
@@ -1718,8 +1725,11 @@ const JS = String.raw`
     const gbar = document.getElementById("gbar");
     if (gbar) gbar.hidden = !bar.length;
     if (setHtml(gbar, bar.map(([k, w]) => '<button type="button" class="f" data-f="' + esc(k) + '" aria-pressed="' + (S.gLeague === k) + '">' + esc(w) + "</button>").join(""))) {
-      document.querySelectorAll("#gbar [data-f]").forEach((b) => { b.onclick = () => { S.gLeague = b.getAttribute("data-f"); S.gAll = false; syncGames(); window.scrollTo({ top: 0 }); }; });
+      document.querySelectorAll("#gbar [data-f]").forEach((b) => { b.onclick = () => { S.gLeague = b.getAttribute("data-f"); S.gAll = false; syncGames(); window.scrollTo({ top: 0 }); const on = document.querySelector('#gbar [aria-pressed="true"]'); if (on && on.scrollIntoView) on.scrollIntoView({ block: "nearest", inline: "nearest" }); }; });
     }
+    // the bar shows when it has something in it; the day headings stick under it, so they are told how tall it is
+    const gctl = document.getElementById("gctl");
+    if (gctl) { gctl.classList.toggle("none", !comboCfg() && !bar.length); document.documentElement.style.setProperty("--gctl", gctl.offsetHeight + "px"); }
     const filtered = all.filter((g) => S.gLeague === "all" || g.league === S.gLeague);
     // by game, then by day; held games first within a day
     const byGame = new Map();
