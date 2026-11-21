@@ -521,6 +521,16 @@ games listed, past locks):
   own limit, STX refuses the request and the slip says "STX is not taking a combo of that many
   picks yet." STX also said any market can be a leg; this page still offers game winners only
   (one pick per game), which is what the Games list carries.
+  **The token and the socket.** STX said on Nov 21 2026 what closes a combo socket opened on a
+  member's OAuth token: the access token expiring (one hour) and the token being refreshed (the
+  old one stops at once). Being idle does not. When the socket closes, every request open on it
+  is cancelled. So before a request is opened (`request_quote` or `cash_out`) the service reads
+  how long the member's token has left: under seven minutes (a request's five, the 90 seconds
+  before expiry at which a REST call refreshes the token, and a margin), it refreshes the token
+  and opens the socket again first, then opens the request on the new one. One refresh per
+  member at a time; an accept on its way is finished first; a refresh that fails opens the
+  request on what is left of the token. Anything still open on the old socket ends with it and
+  the page asks again. The count is `tokenRotations` on the desk's health counts.
   **The switch.** `MEMBER_APP_COMBO_RFQ` unset or `=auto` finds out from STX: the first time a
   member holds a live combo, or opens Games with the buy ticket on, the service joins the combo
   topic as that member. A join that is accepted turns combos on for everyone; `unmatched topic`
