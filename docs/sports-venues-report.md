@@ -1126,6 +1126,71 @@ The keeper is not part of the deployed service. It needs a machine that stays up
 `src/sportsVenues/combosSeed/record.json`, on start-up. `/healthz` gives the record's last
 reading as `sports.combosThrough`.
 
+### Keeping it with no hours missing
+
+Kept on a machine that sleeps, the record has hours missing, and the replay leaves out every
+ticket that crosses one (see "Breaks in the record"). The past cannot be read again, so the
+only way to a whole week is a keeper that is always up from the start of it.
+
+**The keeper for that** is the same one with `--daily` (`src/sportsVenues/combosKeeper.ts` runs
+it):
+
+- **A file a day**: `ticks-2026-11-22.jsonl` and so on, by the UTC day a line was written. A
+  day that is over is compressed where it lies (`.jsonl.gz`). The replay reads both, and a
+  record kept the old way as well.
+- **A start reads back the last two days only**, and the keeper lets go of a combo once it has
+  been gone from the exchange's list for three sweeps. What it holds is then the combos open
+  now, not every combo it ever saw.
+- **A sweep reads at most 4,000 tapes**, the ones that traded since they were last read first.
+  A start on a Saturday night finds some 66,000 tapes it has not read; read in one sweep they
+  held the settlement feed up for a quarter of an hour. Which tapes were read is kept in
+  `tapes.json`, so a start after a stop does not read them all again.
+- **The directory is kept under a budget** (`--budget-mb`) by removing whole days, oldest
+  first, never the day it is or the day before.
+- **It stops itself** (exit 3) when it holds more memory than `--max-rss-mb`, to be started
+  again from its files.
+- **`keeper.json`** beside the record says how it is doing: the last reading and sweep, what
+  it holds, its memory, the disk used.
+
+**Measured, 21 November 2026, a Saturday night, 67,000 combos open:** the keeper as one
+process held 220 to 275 MB over 52 minutes (JavaScript heap 80 to 105 MB), a reading of 13,000 picks' books
+takes under 2 seconds, a sweep of 4,000 tapes 55 seconds.
+
+**Where it can run.** Not beside a service we already have. Each runs on a 512 MB instance,
+and the cross-venue demo alone holds about 310 MB (its own process 170 to 185 MB, and the
+`npm exec` and `tsx` wrappers its start command leaves running about 135 MB more). So the
+keeper has a service of its own, `scripts/sportsCombosKeeperService.ts`, in a blueprint of
+its own, **`render-combos-keeper.yaml`. Nothing creates it: it is a new paid service (a starter
+instance and a 2 GB disk, about $7.50 a month at Render's November 2026 prices) and is made
+only on the founder's word**, by New, Blueprint in the Render dashboard.
+
+What that service answers:
+
+| Address | What |
+| --- | --- |
+| `/healthz` | open. `record`: `keeping`, `starting` or `not keeping` (no reading for five minutes), then the keeper's status. No key on it |
+| `/combos-record` | with the `x-combos-key` header: the files kept and their sizes |
+| `/combos-record/<file>` | with the header: one file, as it lies on the disk |
+
+Without the key (`COMBOS_KEEPER_KEY`, made by Render, 24 characters or more) the last two are
+a plain 404. The record is public market data; the key is there so nobody else can make the
+service send hundreds of megabytes. It reads Crypto.com's public data only, holds no venue
+credential and places nothing.
+
+**From its disk to the page.** The replay holds a whole record in memory, which that machine
+does not have. So the files are copied off with the key and replayed elsewhere:
+
+```
+# every file the service lists, into one directory (the key from the service's Environment tab)
+curl -s -H "x-combos-key: $COMBOS_KEEPER_KEY" https://<address>/combos-record
+curl -s -H "x-combos-key: $COMBOS_KEEPER_KEY" -o ticks-2026-11-22.jsonl.gz https://<address>/combos-record/ticks-2026-11-22.jsonl.gz
+npx tsx services/api/scripts/sportsCombosBuild.ts --dir /path/to/copied/record
+```
+
+**What a restart costs.** A deploy, or the keeper stopping itself for memory, is a minute or
+two without a reading. The replay takes five minutes as a break, so that is not one. A longer
+outage is, and the page states the hours kept either way.
+
 **The replay** (`src/sportsVenues/combosReplay.ts`).
 
 - **A ticket** is a taker's buy on a combo. Fills within a second are one purchase, at what

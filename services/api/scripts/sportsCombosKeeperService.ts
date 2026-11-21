@@ -6,7 +6,7 @@
  * Why a service of its own. The exchange forgets a combo the moment it settles, so its record
  * can only be kept as it happens (src/sportsVenues/combosRecord.ts). Kept on a machine that
  * sleeps, the record has hours missing, and the replay has to leave out every ticket that
- * crosses one. The keeper holds about 280 MB with 66,000 combos open (measured 21 November
+ * crosses one. The keeper holds 220 to 275 MB with 58,000 to 68,000 combos open (measured 21 November
  * 2026), which no service here has to spare beside its own work on a 512 MB instance: the demo
  * service alone holds about 310 MB. So it runs alone.
  *
