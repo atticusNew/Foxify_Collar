@@ -876,6 +876,8 @@ export interface MemberParlayLeg {
   marketId: string | null;
   /** the pick as the venue names it (the club, or the market's own words) */
   side: string;
+  /** the other club in the pick's game, when the pick is placed on a winner market */
+  opponent?: string;
   event: string;
   startsIso: string | null;
   state: "pending" | "live" | "won" | "lost" | "void";
@@ -1071,7 +1073,7 @@ export async function comboLegs(client: MemberClient, m: RawOutcomeMarket & { le
       const club = mk ? winnerClubOf(mk) : null;
       const event = (mk?.event_title ?? "").trim() || (club ? [club.side === "away" ? club.name : club.opponent, club.side === "home" ? club.name : club.opponent].filter(Boolean).join(" at ") : "");
       const state = legState({}, mk, nowMs);
-      return { marketId: mk?.market_id ?? null, side: club?.name ?? pick, event, startsIso: mk?.event_start ? new Date(mk.event_start).toISOString() : null, state, priceCents: state === "won" || state === "lost" || state === "void" ? null : legPriceCents(mk) };
+      return { marketId: mk?.market_id ?? null, side: club?.name ?? pick, ...(club?.opponent ? { opponent: club.opponent } : {}), event, startsIso: mk?.event_start ? new Date(mk.event_start).toISOString() : null, state, priceCents: state === "won" || state === "lost" || state === "void" ? null : legPriceCents(mk) };
     });
   }
   const ids = raw.map((l) => l.market?.market_id ?? l.market_id ?? null).filter((id): id is string => typeof id === "string" && !known.has(id) && !raw.some((l) => l.market?.market_id === id));
@@ -1090,7 +1092,7 @@ export async function comboLegs(client: MemberClient, m: RawOutcomeMarket & { le
     const event = (l.event_title ?? mk?.event_title ?? "").trim() || (club ? [club.side === "away" ? club.name : club.opponent, club.side === "home" ? club.name : club.opponent].filter(Boolean).join(" at ") : "");
     const start = l.event_start ?? mk?.event_start ?? null;
     const state = legState(l, mk, nowMs);
-    return { marketId: id, side: side || "Pick", event, startsIso: start ? new Date(start).toISOString() : null, state, priceCents: state === "won" || state === "lost" || state === "void" ? null : legPriceCents(mk) };
+    return { marketId: id, side: side || "Pick", ...(club?.opponent ? { opponent: club.opponent } : {}), event, startsIso: start ? new Date(start).toISOString() : null, state, priceCents: state === "won" || state === "lost" || state === "void" ? null : legPriceCents(mk) };
   });
 }
 
@@ -1158,4 +1160,4 @@ export async function memberHolderPositions(client: MemberClient, protectable: P
 }
 
 /** an id of ours on the venue's order, so a placement whose answer was lost can be found and never sent twice */
-export const clientOrderIdFor = (kind: "lock" | "leave" | "hold" | "buy", ticker: string): string => `atticus-${kind}-${ticker.toLowerCase().slice(-24)}-${randomUUID().slice(0, 8)}`;
+export const clientOrderIdFor = (kind: "lock" | "leave" | "hold" | "buy" | "cover", ticker: string): string => `atticus-${kind}-${ticker.toLowerCase().slice(-24)}-${randomUUID().slice(0, 8)}`;
