@@ -20,7 +20,9 @@
  * team names and the start time, and the page marks every such row. The list is the partner's;
  * when the partner refuses it to this key (it did, on 13 November 2026), it is the venue's own
  * public list of game markets instead, and the page says which. A title this cannot read, and a
- * market that could be either of two games, is left off and counted, never guessed.
+ * market that could be either of two games, is left off and counted, never guessed. Which side a
+ * market's Yes token is comes from its title (a football pick) or from the venue's own field (a
+ * single winner market that names its two sides: limitlessPublic.ts); with neither, it is left off.
  *
  * BOOKS (every cycle): one snapshot per market over the partner's stream, at most 200 markets a
  * connection (their cap), a few connections side by side. A snapshot is the book as the venue
@@ -56,7 +58,7 @@ export interface FeedSource {
   listEventMarkets(eventId: string): Promise<Market[]>;
   listLimitlessMarkets(pageToken?: string): Promise<{ markets: LimitlessMarket[]; nextPageToken: string | null }>;
   /** the venue's own public list of game markets, in the same shape: read in place of the partner's list when that is refused or fails, and beside it when it answers */
-  listLimitlessPublic?(): Promise<LimitlessGameMarket[]>;
+  listLimitlessPublic?(say?: (note: string) => void): Promise<LimitlessGameMarket[]>;
   /** true when the partner's Limitless list is asked with a key of its own, not the feed's key */
   limitlessKey?: boolean;
   /** what the partner says that key is; asked only after the list is refused to it, to say why */
@@ -269,11 +271,14 @@ export function eventShape(markets: Market[]): EventShape {
 // ---------------------------------------------------------------------------
 
 const STOP = new Set(["fc", "cf", "sc", "afc", "ac", "cd", "club", "the", "and", "de", "team"]);
+// letters that do not come apart into a plain letter and a mark ("Bodø" is Bodo, "Fenerbahçe" comes apart by itself)
+const FOLD: Record<string, string> = { ø: "o", æ: "ae", œ: "oe", ß: "ss", ł: "l", đ: "d", ı: "i" };
 const words = (s: string): string[] =>
   s
+    .toLowerCase()
+    .replace(/[øæœßłđı]/g, (c) => FOLD[c] ?? c)
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
     .replace(/&/g, " ")
     .split(/[^a-z0-9]+/)
     .filter((w) => w && !STOP.has(w));
@@ -285,6 +290,30 @@ export function sameTeam(a: string, b: string): boolean {
   if (!wa.length || !wb.length) return false;
   const [short, long] = wa.length <= wb.length ? [wa, wb] : [wb, wa];
   return short.every((w) => long.includes(w)) && short.some((w) => w.length >= 4);
+}
+
+/**
+ * Two spellings of one team where a word is written longer on one list than on the other:
+ * "Stade Brestois 29" on Limitless and "Stade Brest 29" in the catalog (21 November 2026). As
+ * sameTeam, with a word also finding a word it begins, or that begins it, when the shorter of
+ * the two has five letters or more. Looser than sameTeam ("Inter" begins "Internacional"), so it
+ * is used only where sameTeam found nothing and only when it leaves one answer: see gameOf and
+ * outcomeFor.
+ */
+export function alikeTeam(a: string, b: string): boolean {
+  const wa = words(a);
+  const wb = words(b);
+  if (!wa.length || !wb.length) return false;
+  const [short, long] = wa.length <= wb.length ? [wa, wb] : [wb, wa];
+  const begins = (x: string, y: string): boolean => x === y || (Math.min(x.length, y.length) >= 5 && (x.startsWith(y) || y.startsWith(x)));
+  // each word of the shorter name to a word of its own in the longer
+  const left = [...long];
+  for (const w of short) {
+    const i = left.findIndex((l) => begins(w, l));
+    if (i < 0) return false;
+    left.splice(i, 1);
+  }
+  return short.some((w) => w.length >= 4);
 }
 
 const VERSUS = /\s+(?:@|vs\.?|v\.?|at)\s+/i;
@@ -303,7 +332,7 @@ export interface LimitlessTitle {
 /**
  * A child of a grouped game market is titled with its group: "UEFA NL, Belgium vs Italy: Belgium",
  * and its Yes token is that pick. The one other shape read is a single market on a game whose two
- * outcomes are named for the two teams (limitlessSides). A market on a map, a half or a prop, and
+ * outcomes are named for the two teams (LimitlessGameMarket.sides, or limitlessGame). A market on a map, a half or a prop, and
  * a single market whose Yes side is not named, are left alone.
  */
 export function parseLimitlessTitle(title: string): LimitlessTitle | null {
@@ -344,8 +373,12 @@ const START_APART_MS = 3 * 3_600_000;
 const CLOSE_BEFORE_MS = 12 * 3_600_000;
 const CLOSE_AFTER_MS = 36 * 3_600_000;
 
-/** A Limitless market with the match's start, when the list it came from names one. */
-export type LimitlessGameMarket = LimitlessMarket & { startsAt?: string };
+/**
+ * A Limitless market with the match's start, when the list it came from names one, and its two
+ * sides, when the venue names them in a field: then the market's two outcomes are named for
+ * those sides, in that order, and its title is not read.
+ */
+export type LimitlessGameMarket = LimitlessMarket & { startsAt?: string; sides?: [string, string] };
 
 // ---------------------------------------------------------------------------
 // what discovery keeps
@@ -656,7 +689,7 @@ export class OnchainFeed {
       try {
         if (!this.source.listLimitlessPublic) throw new Error("no other list to read");
         await this.sleep(this.paceMs);
-        all.push(...(await this.source.listLimitlessPublic()));
+        all.push(...(await this.source.listLimitlessPublic((n) => notes.push(n))));
         source = "venue";
         notes.push(`${why}; its game markets were read from Limitless's own public list instead`);
       } catch (inner) {
@@ -673,7 +706,7 @@ export class OnchainFeed {
     if (source === "partner" && this.source.listLimitlessPublic) {
       try {
         await this.sleep(this.paceMs);
-        const own = await this.source.listLimitlessPublic();
+        const own = await this.source.listLimitlessPublic((n) => notes.push(n));
         const ownSlugs = new Set(own.map((m) => m.marketSlug));
         const rest = all.filter((m) => !ownSlugs.has(m.marketSlug));
         partnerOnly = new Set(rest.map((m) => m.marketSlug));
@@ -694,28 +727,41 @@ export class OnchainFeed {
     const near: NonNullable<FeedHealth["limitless"]["unmatchedSample"]> = [];
     let matched = 0;
     let matchedPartnerOnly = 0;
+    let matchedSided = 0;
     const tiedPartnerOnly = new Set<string>();
     const gameOf = (teams: [string, string], m: LimitlessGameMarket): FoundGame | undefined => {
       const starts = Date.parse(m.startsAt ?? "");
       const closes = Date.parse(m.expiresAt ?? "");
-      const fits = found.filter((g) => {
-        const gameStart = Date.parse(g.event.startTime ?? "");
-        if (!Number.isFinite(gameStart)) return false;
-        // the game's two sides by its name, or, when the name is short codes ("WSH @ NJD"), by its two outcomes
-        const sameTwo = [teamsOf(g.event.name), sidesOf(g)].some((mine) => mine !== null && ((sameTeam(mine[0], teams[0]) && sameTeam(mine[1], teams[1])) || (sameTeam(mine[0], teams[1]) && sameTeam(mine[1], teams[0]))));
-        if (!sameTwo) return false;
-        if (Number.isFinite(starts)) return Math.abs(starts - gameStart) <= START_APART_MS;
-        const after = closes - gameStart;
-        return Number.isFinite(closes) && after >= -CLOSE_BEFORE_MS && after <= CLOSE_AFTER_MS;
-      });
+      const fitting = (one: (a: string, b: string) => boolean): FoundGame[] =>
+        found.filter((g) => {
+          const gameStart = Date.parse(g.event.startTime ?? "");
+          if (!Number.isFinite(gameStart)) return false;
+          // the game's two sides by its name, or, when the name is short codes ("WSH @ NJD"), by its two outcomes
+          const sameTwo = [teamsOf(g.event.name), sidesOf(g)].some((mine) => mine !== null && ((one(mine[0], teams[0]) && one(mine[1], teams[1])) || (one(mine[0], teams[1]) && one(mine[1], teams[0]))));
+          if (!sameTwo) return false;
+          if (Number.isFinite(starts)) return Math.abs(starts - gameStart) <= START_APART_MS;
+          const after = closes - gameStart;
+          return Number.isFinite(closes) && after >= -CLOSE_BEFORE_MS && after <= CLOSE_AFTER_MS;
+        });
+      // by the same words first; only when that finds no game, by a word written longer on one list than the other
+      const exact = fitting(sameTeam);
+      const fits = exact.length ? exact : fitting(alikeTeam);
       // two games it could be (the same two teams on consecutive days): neither
       return fits.length === 1 ? fits[0] : undefined;
     };
-    const tie = (outcome: FoundOutcome, m: LimitlessMarket, tokenId: string): void => {
+    /** The outcome of a game that a name is: by the same words, or failing that the one outcome a longer spelling of a word leaves. */
+    const outcomeFor = (game: FoundGame, name: string): FoundOutcome | undefined => {
+      const exact = game.outcomes.find((o) => sameTeam(o.name, name));
+      if (exact) return exact;
+      const loose = game.outcomes.filter((o) => alikeTeam(o.name, name));
+      return loose.length === 1 ? loose[0] : undefined;
+    };
+    const tie = (outcome: FoundOutcome, m: LimitlessGameMarket, tokenId: string): void => {
       // the partner's own listing wins when it has one
       if (outcome.listings.some((l) => l.venue === "limitless")) return;
       outcome.listings.push({ venue: "limitless", id: `${m.marketSlug} ${tail(tokenId)}`, executable: null, matchedBy: "names", stream: { venue: "LIMITLESS", kind: "CLOB", marketId: m.marketSlug, outcomeId: tokenId } });
       matched += 1;
+      if (m.sides) matchedSided += 1;
       if (partnerOnly?.has(m.marketSlug)) {
         matchedPartnerOnly += 1;
         tiedPartnerOnly.add(m.marketSlug);
@@ -726,7 +772,7 @@ export class OnchainFeed {
     // and it is not a draw"), so none of the three is tied, and the game is marked.
     const threeWay = new Set<FoundGame>();
     for (const m of sportsMarkets) {
-      const title = parseLimitlessTitle(m.title);
+      const title = m.sides ? null : parseLimitlessTitle(m.title);
       if (!title || !/^draw$/i.test(title.pick)) continue;
       const game = gameOf(title.teams, m);
       if (game && !game.outcomes.some((o) => o.side === "DRAW" || /^(draw|tie|x)$/i.test(o.name.trim()))) {
@@ -736,14 +782,15 @@ export class OnchainFeed {
     }
     for (const m of sportsMarkets) {
       const yes = m.outcomes.find((o) => /^yes$/i.test(o.name));
-      const title = parseLimitlessTitle(m.title);
+      // a market whose two sides the venue names in a field is read by those, never by its title
+      const title = m.sides ? null : parseLimitlessTitle(m.title);
       if (title && yes) {
         const game = gameOf(title.teams, m);
         if (game && threeWay.has(game)) {
           unmatched.push(m.title);
           continue;
         }
-        const outcome = game?.outcomes.find((o) => (/^draw$/i.test(title.pick) ? o.side === "DRAW" || /^(draw|tie)$/i.test(o.name) : sameTeam(o.name, title.pick)));
+        const outcome = game ? (/^draw$/i.test(title.pick) ? game.outcomes.find((o) => o.side === "DRAW" || /^(draw|tie)$/i.test(o.name)) : outcomeFor(game, title.pick)) : undefined;
         if (outcome) {
           tie(outcome, m, yes.tokenId);
           if (insideWindow(m)) matchedInWindow += 1;
@@ -751,9 +798,9 @@ export class OnchainFeed {
         }
       }
       // a single market on the game, its two outcomes named for the two teams
-      const sides = limitlessGame(m.title);
+      const sides = m.sides ?? limitlessGame(m.title);
       const game = sides && m.outcomes.length === 2 ? gameOf(sides, m) : undefined;
-      const pairs = game ? m.outcomes.map((lo) => ({ lo, outcome: game.outcomes.find((o) => sameTeam(o.name, lo.name)) })) : [];
+      const pairs = game ? m.outcomes.map((lo) => ({ lo, outcome: outcomeFor(game, lo.name) })) : [];
       if (game && game.outcomes.length === 2 && pairs.length === 2 && pairs[0].outcome && pairs[1].outcome && pairs[0].outcome !== pairs[1].outcome) {
         for (const p of pairs) tie(p.outcome as FoundOutcome, m, p.lo.tokenId);
         if (insideWindow(m)) matchedInWindow += 1;
@@ -783,6 +830,7 @@ export class OnchainFeed {
       }
     }
     const sportsPartnerOnly = partnerOnly ? sportsMarkets.filter((m) => partnerOnly.has(m.marketSlug)) : [];
+    const sided = sportsMarkets.filter((m) => m.sides).length;
     const shown = (m: LimitlessGameMarket): string => `${m.title} [${m.outcomes.map((o) => o.name).join(" / ")}]`.slice(0, 120);
     const sample = [...sportsPartnerOnly.filter((m) => !tiedPartnerOnly.has(m.marketSlug)), ...sportsPartnerOnly.filter((m) => tiedPartnerOnly.has(m.marketSlug))].slice(0, 12).map(shown);
     health.limitless = {
@@ -794,6 +842,7 @@ export class OnchainFeed {
       matched,
       // counted only when a list names starts at all (the venue's own list does, the partner's does not)
       ...(sportsMarkets.some((m) => Number.isFinite(startOf(m))) ? { startsInWindow, matchedInWindow } : {}),
+      ...(sided ? { sided: { markets: sided, matched: matchedSided } } : {}),
       ...(partnerOnly ? { partnerOnly: { markets: partnerOnly.size, sports: sportsPartnerOnly.length, matched: matchedPartnerOnly } } : {}),
       ...(mapped ? { detail: "the partner's mapping carries Limitless listings; those are used first" } : {}),
       ...(near.length ? { unmatchedSample: near } : {}),

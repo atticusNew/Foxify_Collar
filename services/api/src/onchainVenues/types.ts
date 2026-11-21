@@ -122,6 +122,8 @@ export interface FeedHealth {
     source?: "partner" | "venue" | "both";
     /** the partner's list is asked with a key of its own, not the feed's key */
     ownKey?: true;
+    /** single winner markets whose two sides the venue names in a field (its own public list: NBA, NFL and UFC on 21 November 2026), and how many outcomes were tied from them: two a game */
+    sided?: { markets: number; matched: number };
     /** when both lists were read: what the partner's list carries that the venue's does not, and how many outcomes were tied from it */
     partnerOnly?: { markets: number; sports: number; matched: number };
     /** a few of those sports markets, each with its outcomes as the partner names them, the ones not tied first. For checking the pairing. */
