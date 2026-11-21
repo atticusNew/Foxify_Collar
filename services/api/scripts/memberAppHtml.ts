@@ -1225,7 +1225,7 @@ const JS = String.raw`
     p = currentPos(p);
     st.busy = "lock"; st.err = null;
     const delay = st.quote && st.quote.live ? Number(st.quote.inPlayDelaySec) || 0 : 0;
-    const stages = p.combo ? ["Asking " + VN + "…", "Taking " + VN + "'s price…", "Writing the record…"] : ["Pricing from " + VN + "'s book…", delay ? "In " + VN + "'s " + delay + "s in-play hold…" : "Locking at the price shown…", delay ? "Locking at the price shown…" : "Writing the record…"];
+    const stages = p.combo ? ["Asking " + VN + "…", "Taking " + VN + "'s price…", ...(delay ? ["In " + VN + "'s " + delay + "s in-play hold…"] : []), "Writing the record…"] : ["Pricing from " + VN + "'s book…", delay ? "In " + VN + "'s " + delay + "s in-play hold…" : "Locking at the price shown…", delay ? "Locking at the price shown…" : "Writing the record…"];
     let i = 0; st.busyWords = stages[0]; paintRow(p);
     const tick = setInterval(() => { i = Math.min(i + 1, stages.length - 1); st.busyWords = stages[i]; paintRow(p); }, delay ? Math.max(900, (delay * 1000) / 2) : 900);
     const t0 = Date.now();

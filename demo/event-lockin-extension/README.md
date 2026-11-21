@@ -487,6 +487,12 @@ games listed, past locks):
   that answer the service refused such a ticket itself, as `combo_leg_decided`; that refusal is
   gone.) A leg STX has closed or paused refuses the request (`leg_not_quotable`), which the row
   says as `combo_unavailable`, "STX is not pricing this ticket right now. Try again in a moment."
+  *In play.* STX holds an order on a combo by the in-play rules of its legs (its answer of Nov 21
+  2026). With a leg on, the quote carries `inPlayDelaySec`, the longest `in_play_delay_sec` among
+  the legs that are on (and the ticket's own if it states one), and the order STX places at the
+  bind is left to rest that long past the usual wait before what is left of it is cancelled, the
+  same as a single in play. Before, a combo order was followed on the pre-game wait alone and
+  could have been cancelled while STX was still holding it.
   *A part of a ticket* (`MEMBER_APP_COMBO_PART=1`, **off by default and not for members until STX
   answers**): because the request has no size, the service rests an order of the member's own for
   the part that should ride (one tick under the ceiling, where nobody trades), asks for the cash

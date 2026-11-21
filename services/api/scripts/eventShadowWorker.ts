@@ -1663,15 +1663,18 @@ const withLeftOpen = (message: string, open: { leftOpen?: string }): string => (
  * The order the venue placed for the member when a combo answer was accepted, followed to its
  * fills like one of ours: read it, wait, cancel whatever of it is left so nothing of the member's
  * stays resting, sum the fills. A read that fails leaves the order's id and the fills to speak.
+ * `holdSec` is the venue's in-play hold on the order, which on a combo is set by the legs that are
+ * on (the venue's answer of Nov 21 2026): the order rests that much longer before what is left of
+ * it is cancelled, so it is not taken back while the venue is still holding it.
  */
-async function followComboOrder(client: MemberClient, placed: ComboPlaced, sell: boolean): Promise<OrderOutcome> {
+async function followComboOrder(client: MemberClient, placed: ComboPlaced, sell: boolean, holdSec = 0): Promise<OrderOutcome> {
   let order: RawMemberOrder;
   try {
     order = await client.order(placed.orderId);
   } catch {
     order = { id: placed.orderId, status: "open", action: sell ? "sell" : "buy", market_id: placed.marketId, price: placed.price, quantity: String(placed.contracts) };
   }
-  return followOrder(client, order, { sell, wantMilli: placed.contracts * MILLI_PER_CONTRACT, limitMicro: placed.priceMicro, priceWords: placed.price }, memberOrderOpts);
+  return followOrder(client, order, { sell, wantMilli: placed.contracts * MILLI_PER_CONTRACT, limitMicro: placed.priceMicro, priceWords: placed.price }, memberOrderOptsFor(holdSec > 0, holdSec));
 }
 
 /**
@@ -1692,9 +1695,14 @@ async function memberComboPriced(member: string, ticker: string, contracts: numb
   if (legs.some((l) => l.state === "lost")) return { ok: false, status: 200, body: { ok: false, code: "combo_missed", message: "A leg missed; this ticket has settled its way." } };
   if (legs.length > 0 && legs.every((l) => l.state === "won" || l.state === "void")) return { ok: false, status: 200, body: { ok: false, code: "combo_settling", message: `Every leg hit; ${VN} is settling this ticket.` } };
   const client = memberSessions!.client(member);
+  // the ticket, and with it the legs that are on: the venue holds an order on a combo by the in-play rules of its legs
+  const liveLegIds = [...new Set(legs.filter((l) => l.state === "live" && l.marketId).map((l) => l.marketId as string))];
   let market: RawOutcomeMarket | undefined;
+  let liveLegMarkets: RawOutcomeMarket[] = [];
   try {
-    market = (await client.markets([pos.marketId]))[0];
+    const read = await client.markets([pos.marketId, ...liveLegIds]);
+    market = read.find((m) => m.market_id === pos.marketId);
+    liveLegMarkets = read.filter((m) => liveLegIds.includes(m.market_id));
   } catch (err) {
     return { ok: false, ...memberRefusal(err) };
   }
@@ -1707,6 +1715,8 @@ async function memberComboPriced(member: string, ticker: string, contracts: numb
   const live = legs.some((l) => l.state === "live") || LIVE_EVENT_WORDS.test(statusWords);
   if (live && !memberInPlay) return { ok: false, status: 200, body: { ok: false, code: "market_not_active", message: "A leg is in play; the lock is pre-game only." } };
   if (market.trading === false || /suspend/.test(statusWords)) return { ok: false, status: 200, body: { ok: false, code: "market_suspended", message: `${VN} has paused this ticket for the moment; try again in a few seconds.` } };
+  // the longest hold among the legs that are on, and the ticket's own when it states one
+  const inPlayDelaySec = live ? Math.max(inPlayDelaySecOf(market), ...liveLegMarkets.map(inPlayDelaySecOf)) : 0;
   const maxPriceMicro = maxPriceMicroOf(market);
   const tickMicro = comboTickMicroOf(market as { tick_size?: unknown });
   // a combo is priced on everything held: the venue's request has no size of its own
@@ -1783,7 +1793,7 @@ async function memberComboPriced(member: string, ticker: string, contracts: numb
       bestBidCents: bidCents,
       bidDepth: size,
       live,
-      inPlayDelaySec: 0,
+      inPlayDelaySec,
       combo: { request, best, legs: legs.length, tickMicro, mode: part ? "part" : "whole" },
     },
   };
@@ -1839,7 +1849,7 @@ async function comboLockOrder(member: string, ticker: string, P: MemberPriced, t
     } catch (err) {
       return { ok: false, ...comboAcceptRefusal(err, "lock", what) };
     }
-    const outcome = await followComboOrder(client, placed, true);
+    const outcome = await followComboOrder(client, placed, true, P.live ? P.inPlayDelaySec : 0);
     return { ok: true, outcome, limitPriceCents: divInt(placed.priceMicro, MICRO_PER_CENT, "down"), requested: placed.contracts, clientOrderId: C.request.rfqId, combo: meta(C.request, desk.get(member, C.request.rfqId)?.best ?? C.best, placed) };
   }
   // PART. The whole-size request goes first: the venue sizes the next one by what is free.
@@ -2086,7 +2096,9 @@ async function memberLock(res: ServerResponse, holder: string | null, ticker: st
     const why = P.combo
       ? stillOpen.leftOpen
         ? `${VENUE_NAMES[MEMBER_VENUE]} placed the order but nothing filled; nothing was locked.`
-        : `${VENUE_NAMES[MEMBER_VENUE]} placed the order but nothing filled, and what was left of it was cancelled; nothing was locked.`
+        : P.live && P.inPlayDelaySec > 0
+          ? `${VENUE_NAMES[MEMBER_VENUE]} held the order for its ${P.inPlayDelaySec}s in-play delay and nothing filled; what was left of it was cancelled and nothing was locked.`
+          : `${VENUE_NAMES[MEMBER_VENUE]} placed the order but nothing filled, and what was left of it was cancelled; nothing was locked.`
       : P.live && P.inPlayDelaySec > 0
         ? `${VENUE_NAMES[MEMBER_VENUE]} held the order for its ${P.inPlayDelaySec}s in-play delay and the bid moved away before it could match; nothing was locked.`
         : `${VENUE_NAMES[MEMBER_VENUE]}'s bid moved before the order reached it; nothing was locked.`;
@@ -2502,7 +2514,7 @@ async function memberBuyNow(res: ServerResponse, holder: string | null, ticker: 
 // ---------------------------------------------------------------------------
 
 /** the picks behind each open request this service asked for, so a later read or tap names them without asking the venue again */
-const comboBuilds = new Map<string, { member: string; picks: MemberComboPick[]; atMs: number }>();
+const comboBuilds = new Map<string, { member: string; picks: MemberComboPick[]; atMs: number; holds: Array<{ startMs: number; delaySec: number }> }>();
 const tidyComboBuilds = (): void => {
   const cut = Date.now() - COMBO_REQUEST_LIFE_MS - 60_000;
   for (const [id, b] of comboBuilds) if (b.atMs < cut) comboBuilds.delete(id);
@@ -2545,6 +2557,8 @@ async function comboBuildAsk(member: string, tickers: string[], stakeCents: numb
   }
   const picks: MemberComboPick[] = [];
   const legs: ComboLegAsk[] = [];
+  // each pick's start and the venue's in-play hold on it, should a game have started by the tap
+  const holds: Array<{ startMs: number; delaySec: number }> = [];
   const games = new Set<string>();
   for (const ticker of tickers) {
     const row = listed.rows.find((x) => x.ticker === ticker);
@@ -2557,6 +2571,7 @@ async function comboBuildAsk(member: string, tickers: string[], stakeCents: numb
     const club = winnerClubOf(hit.market);
     picks.push({ ticker, league: row.league, side: club?.name ?? row.sideName, event: (hit.market.event_title ?? "").trim() || row.title, eventTimeIso: row.startIso });
     legs.push({ marketId: hit.market.market_id, outcome: "won" });
+    holds.push({ startMs: Date.parse(row.startIso), delaySec: inPlayDelaySecOf(hit.market) });
   }
   if (availableCents !== null && stakeCents > availableCents) return no(200, "insufficient_balance", `Your ${VN} balance has ${usdWords(availableCents)} available; this combo costs up to ${usdWords(stakeCents)}.`, { availableCents });
   const desk = comboDesk();
@@ -2572,18 +2587,18 @@ async function comboBuildAsk(member: string, tickers: string[], stakeCents: numb
     return { ok: false, ...comboRefusal(err, "buy") };
   }
   tidyComboBuilds();
-  comboBuilds.set(request.rfqId, { member, picks, atMs: Date.now() });
+  comboBuilds.set(request.rfqId, { member, picks, atMs: Date.now(), holds });
   await desk.waitBest(member, request.rfqId, comboWaits.buyMs);
   return { ok: true, body: { combo: comboBuildView(request, picks, availableCents) } };
 }
 
 /** A request this member opened here, still open at the venue; null when it lapsed, was taken or was never theirs. */
-function comboBuildOpen(member: string, rfqId: string): { request: ComboRequest; picks: MemberComboPick[] } | null {
+function comboBuildOpen(member: string, rfqId: string): { request: ComboRequest; picks: MemberComboPick[]; holds: Array<{ startMs: number; delaySec: number }> } | null {
   const b = comboBuilds.get(rfqId);
   if (!b || b.member !== member) return null;
   const request = comboDesk().get(member, rfqId);
   if (!request || request.side !== "buy" || !comboDesk().open(request)) return null;
-  return { request, picks: b.picks };
+  return { request, picks: b.picks, holds: b.holds };
 }
 
 /**
@@ -2599,7 +2614,7 @@ async function comboBuildBuy(res: ServerResponse, holder: string | null, rfqId: 
   const lapsed = () => sendJson(res, 200, { ok: false, at: atIso, code: "quote_lapsed", combo: true, message: `${VN}'s price lapsed; nothing was bought. Ask again.` });
   const open = comboBuildOpen(member, rfqId);
   if (!open) return lapsed();
-  const { request, picks } = open;
+  const { request, picks, holds } = open;
   const stakeCents = request.stakeCents ?? 0;
   const view = () => comboBuildView(request, picks, null);
   const best = desk.liveBest(request);
@@ -2624,7 +2639,8 @@ async function comboBuildBuy(res: ServerResponse, holder: string | null, rfqId: 
   }
   comboBuilds.delete(rfqId);
   const client = memberSessions!.client(member);
-  const outcome = await followComboOrder(client, placed, false);
+  // the Games list closes before a game starts, so a pick is not in play at the tap; if one ever is, the order rests for the venue's hold on it
+  const outcome = await followComboOrder(client, placed, false, Math.max(0, ...holds.filter((h) => h.startMs <= Date.now()).map((h) => h.delaySec)));
   memberPositionsCache.delete(member);
   memberBalanceCache.delete(member);
   const stillOpen = memberOrderLeftOpen(what, member, outcome);

@@ -1410,6 +1410,24 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
     const missed = pos.body.positions.find((p: Any) => p.event === "UTA / POR combo");
     assert.deepEqual([missed.ticker, missed.combo, missed.legs.map((l: Any) => l.state)], [null, undefined, ["lost", "pending"]], "a missed leg: shown as it always was, nothing to lock");
     assert.equal(pos.body.positions.some((p: Any) => p.event === "BOS / MIA / DET combo"), false, "the ticket locked whole is no longer a position");
+    // IN PLAY, THE VENUE'S HOLD. An order on a combo is held by the in-play rules of its legs (the venue's answer of Nov 21
+    // 2026): the quote names the longest hold among the legs that are on, and the order the venue places is left to rest
+    // that long past the usual wait before what is left of it is cancelled. Here nothing fills: it is not taken back early.
+    venue.markets["m-hold"] = { ...market("m-hold", "Chicago Bulls", "Toronto Raptors", START_LIVE, [["0.50", "100"]], [["0.52", "100"]]), event_status: "in_progress", in_play_delay_sec: 0.4 };
+    venue.markets["m-combo-hold"] = { ...market("m-combo-hold", "", "", START_LIVE, [], []), rules: "combo", event_title: "", symbol: "CHI / DET combo", participants: [], legs: [{ market_id: "m-hold" }, { market_id: "m-det" }] } as RawOutcomeMarket;
+    venue.positions.push({ market_id: "m-combo-hold", position: "4.00", average_open_premium: "0.20" });
+    const HOLD = comboTickerOf("m-combo-hold");
+    q = await get<Any>(`/api/shadow/quote?ticker=${HOLD}&contracts=4&venue=stx&ask=1&fresh=1`);
+    assert.deepEqual([q.body.ok, q.body.live, q.body.inPlayDelaySec], [true, true, 0.4], JSON.stringify(q.body));
+    venue.comboFill = "none";
+    const heldAt = Date.now();
+    const heldLock = await post<Any>("/api/shadow/lock", { ticker: HOLD, contracts: 4, venue: "stx" });
+    const heldMs = Date.now() - heldAt;
+    assert.deepEqual([heldLock.body.ok, heldLock.body.code, heldLock.body.message], [false, "not_filled", "STX held the order for its 0.4s in-play delay and nothing filled; what was left of it was cancelled and nothing was locked."], JSON.stringify(heldLock.body));
+    assert.ok(heldMs >= 400, `the order rested through the venue's hold before it was cancelled (${heldMs} ms)`);
+    assert.equal(venue.book.get(heldLock.body.order.id)?.status, "cancelled");
+    venue.comboFill = "full";
+    venue.positions = venue.positions.filter((p) => p.market_id !== "m-combo-hold");
     // settlement: the record settles after the last leg on the venue's own word for the ticket, the pinned text checked.
     // A ticket whose legs are on (in play) settles as soon as the venue says; here the venue says the ticket won.
     venue.markets["m-combo-live"] = { ...market("m-combo-live", "", "", START_LIVE, [], []), rules: "combo", event_title: "", symbol: "MIL / ORL combo", participants: [], description: "A combination settling into its ceiling only if every leg lands: Bucks Won, Magic Won.", legs: [{ market_id: "m-mil" }, { market_id: "m-mil-paused" }] } as RawOutcomeMarket;
@@ -1418,7 +1436,7 @@ test("shadow worker member routes: connect through the venue's OAuth, read the m
     venue.combo.cashOutPerContract = "0.45";
     const ll = await post<Any>("/api/shadow/lock", { ticker: COMBO3, contracts: 10, venue: "stx" });
     assert.equal(ll.status, 200, JSON.stringify(ll.body));
-    assert.deepEqual([ll.body.ok, ll.body.live, ll.body.memberSale.soldContracts, ll.body.memberSale.cashNowCents, ll.body.eventTimeIso], [true, true, 10, 450, START_LIVE], "legs in play: priced and locked, the record dated to the last leg's start");
+    assert.deepEqual([ll.body.ok, ll.body.live, ll.body.inPlayDelaySec, ll.body.memberSale.soldContracts, ll.body.memberSale.cashNowCents, ll.body.eventTimeIso], [true, true, 5, 10, 450, START_LIVE], "legs in play: priced and locked, the legs' hold named, the record dated to the last leg's start");
     await worker.settleTick();
     let ledgerNow = loadShadowPositions(ledger);
     assert.equal(ledgerNow.find((p) => p.ticker === COMBO3)?.status, "open", "no word from the venue yet: the record waits");
