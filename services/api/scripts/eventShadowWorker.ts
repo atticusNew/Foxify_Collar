@@ -245,11 +245,12 @@ import { letterScoreboardVenues, venueScoreboard, venueScoreboardCsv } from "../
 import { retailCrossQuote } from "../src/eventCollar/retailShowcase";
 import { saleSharePercent } from "../src/eventCollar/shareScale";
 import { appendTermsAcceptance, loadTermsAcceptances, parseAcceptRequest, TERMS_NOT_ACCEPTED, termsInForceFromEnv, termsOnRecordFor, termsRefusalMessage, termsStanding, type TermsInForce } from "../src/eventCollar/crossVenue/termsAcceptance";
-import { ComboLegMemory, MemberApiError, MemberSessions, clientOrderIdFor, comboTickerOf, isComboTicker, leagueOfCompetition, marketResultWord, matchMemberMarket, maxPriceMicroOf, memberAppConfigFromEnv, memberDemoFromEnv, memberHolderPositions, memberKeyOf, winnerClubOf, type MemberBalance, type MemberClient, type MemberHolderPosition, type RawMemberOrder } from "../src/eventCollar/crossVenue/memberApp";
+import { ComboLegMemory, MemberApiError, MemberSessions, clientOrderIdFor, comboTickerOf, isComboTicker, leagueOfCompetition, marketResultWord, matchMemberMarket, maxPriceMicroOf, memberAppConfigFromEnv, memberDemoFromEnv, memberHolderPositions, memberKeyOf, winnerClubOf, type MemberBalance, type MemberClient, type MemberHolderPosition, type MemberParlayLeg, type RawMemberOrder } from "../src/eventCollar/crossVenue/memberApp";
 import { askLevels, bidLevels, buyBackRecordOf, centsPerDollarOf, executeLimitOrder, followOrder, memberTailTerms, ownContracts, priceString, quoteBuyBack, quoteSaleTiers, saleEvCostBps, saleRecordOf, venueContractsOf, type ExecuteOptions, type OrderOutcome, type SaleTierQuote } from "../src/eventCollar/crossVenue/memberSale";
 import { COMBO_LEGS_CEILING, COMBO_MIN_LEGS, COMBO_REQUEST_LIFE_MS, ComboDesk, ComboError, comboBuyTerms, comboMaxLegsOf, comboCashOutTerms, comboPriceString, comboTickMicroOf, isMoneyString, isRfqId, type ComboBest, type ComboLegAsk, type ComboPlaced, type ComboRequest } from "../src/eventCollar/crossVenue/memberCombo";
 import { MICRO_PER_CENT, MICRO_PER_DOLLAR, MILLI_PER_CONTRACT, decimalUnits, divInt, mulDiv } from "../src/eventCollar/crossVenue/exactDecimal";
-import { appendMemberBuy, buyRecordOf, buyStillGood, loadMemberBuys, memberBuyFromEnv, memberBuyTotals, memberBuyView, memberBuysOf, parseBuyShown, parseSpendCents, quoteBuy, usdWords, type BuyQuote, type MemberBuySettings, type MemberComboPick } from "../src/eventCollar/crossVenue/memberBuy";
+import { appendMemberBuy, buyRecordOf, buyStillGood, loadMemberBuys, memberBuyFromEnv, memberBuyTotals, memberBuyView, memberBuysOf, parseBuyShown, parseSpendCents, quoteBuy, usdWords, type BuyQuote, type MemberBuyRecord, type MemberBuySettings, type MemberComboPick } from "../src/eventCollar/crossVenue/memberBuy";
+import { coverBuysOf, coverCapVenueContracts, gameCanEndLevel, heldCovers, lastLegOf, memberLastLegFromEnv, opponentMarketOf, quoteCover, type CoverQuote } from "../src/eventCollar/crossVenue/memberCover";
 import type { MemberComboSale, MemberSaleComparison, MemberSaleRecord } from "../src/eventCollar/crossVenue/shadowLedger";
 import type { RawOutcomeMarket } from "../src/eventCollar/crossVenue/venueMarkets";
 import { outcomeCompetitionCode } from "../src/eventCollar/crossVenue/venueBooks";
@@ -604,7 +605,7 @@ let TERMS: TermsInForce = termsInForceFromEnv(process.env);
 const TERMS_PATH = process.env.EVENT_SHADOW_TERMS_PATH || join(dirname(LOCK_LEDGER_PATH), "terms-acceptances.jsonl");
 let termsRefusals = 0;
 const LOCK_ROUTES_ON = Boolean(LOCK_KEY) || HOLDER_KEYS.holders.length > 0;
-const LOCK_PATHS = new Set(["/api/shadow/terms", "/api/shadow/terms/accept", "/api/shadow/lock", "/api/shadow/quote", "/api/shadow/markets", "/api/shadow/picks", "/api/shadow/positions", "/api/shadow/receipt", "/api/shadow/unwind", "/api/shadow/unwind/quote", "/api/shadow/ext-telemetry", "/api/shadow/member", "/api/shadow/member/connect", "/api/shadow/member/disconnect", "/api/shadow/member/account", "/api/shadow/member/games", "/api/shadow/member/history", "/api/shadow/member/buy", "/api/shadow/member/buy/quote", "/api/shadow/member/combo/quote", "/api/shadow/member/combo/buy", "/api/shadow/member/combo/cancel"]);
+const LOCK_PATHS = new Set(["/api/shadow/terms", "/api/shadow/terms/accept", "/api/shadow/lock", "/api/shadow/quote", "/api/shadow/markets", "/api/shadow/picks", "/api/shadow/positions", "/api/shadow/receipt", "/api/shadow/unwind", "/api/shadow/unwind/quote", "/api/shadow/ext-telemetry", "/api/shadow/member", "/api/shadow/member/connect", "/api/shadow/member/disconnect", "/api/shadow/member/account", "/api/shadow/member/games", "/api/shadow/member/history", "/api/shadow/member/buy", "/api/shadow/member/buy/quote", "/api/shadow/member/cover", "/api/shadow/member/cover/quote", "/api/shadow/member/combo/quote", "/api/shadow/member/combo/buy", "/api/shadow/member/combo/cancel"]);
 /**
  * THE EXTENSION'S SWITCHES, served with the markets list so the service, not the build, decides:
  * EVENT_SHADOW_EXT_MIN_VERSION   the version below which the extension shows "update" and draws nothing
@@ -1006,6 +1007,24 @@ let memberBuy: MemberBuySettings = memberBuyFromEnv(process.env);
 let memberDemo = memberDemoFromEnv(process.env, memberApp.config?.host ?? null);
 for (const note of memberBuy.notes) console.warn(`[member app] ${note}`);
 const MEMBER_BUYS_PATH = process.env.MEMBER_APP_BUYS_PATH || join(dirname(LOCK_LEDGER_PATH), "member-buys.jsonl");
+/**
+ * The last pick of a combo, with the ticket left open (memberCover.ts): on unless MEMBER_APP_LAST_LEG
+ * says off, and only where the buy ticket is on, since what it places is a buy.
+ */
+let memberLastLeg = memberLastLegFromEnv(process.env);
+const memberLastLegOn = (): boolean => memberLastLeg && memberBuy.on;
+/** the buys file as last read, read again only when it has grown or changed: the positions read asks on every poll */
+let memberBuysRead: { key: string; records: MemberBuyRecord[] } | null = null;
+const memberBuysNow = (): MemberBuyRecord[] => {
+  try {
+    const st = statSync(MEMBER_BUYS_PATH);
+    const key = `${st.size}:${st.mtimeMs}`;
+    if (memberBuysRead?.key !== key) memberBuysRead = { key, records: loadMemberBuys(MEMBER_BUYS_PATH) };
+    return memberBuysRead.records;
+  } catch {
+    return [];
+  }
+};
 /** The access code on the hosted page: off unless MEMBER_APP_ACCESS_CODES is set. */
 const MEMBER_ACCESS = accessGateFromEnv(process.env.MEMBER_APP_ACCESS_CODES, "MEMBER_APP_ACCESS_CODES");
 const MEMBER_ACCESS_PATH = `${MEMBER_APP_PATH}/access`;
@@ -1512,6 +1531,16 @@ const comboTicketLive = (p: MemberHolderPosition): boolean => {
 
 /** A member's combination ticket is a row the page prices only while combos go through the venue (comboRfqLive) and the ticket is still live. */
 const comboLockable = (p: MemberHolderPosition): boolean => comboRfqLive() && comboTicketLive(p);
+
+/** a pick's game is on: by the venue's word, or by the clock when the venue has not said */
+const legStarted = (l: MemberParlayLeg): boolean => l.state === "live" || (l.startsIso !== null && Date.parse(l.startsIso) <= Date.now());
+/** The pick a ticket may be kept open on (memberCover.ts): one left, the rest in, and once its game is on only where locks are taken in play. */
+const coverableLeg = (p: MemberHolderPosition): MemberParlayLeg | null => {
+  if (!memberLastLegOn() || !comboTicketLive(p)) return null;
+  const c = lastLegOf(p.legs);
+  // a pick with no club and opponent under it is not a game winner: there is no other team to buy
+  return c.ok && c.leg.opponent && (!legStarted(c.leg) || memberInPlay) ? c.leg : null;
+};
 
 /**
  * Auto: find out whether the venue runs combos, by joining the combo topic as this member. One
@@ -2452,6 +2481,262 @@ async function memberBuyNow(res: ServerResponse, holder: string | null, ticker: 
       costCents: record.costCents,
       ...(record.feeCents !== undefined ? { feeCents: record.feeCents } : {}),
       payoutCents: record.payoutCents,
+      orderId: record.orderId,
+      status: record.status,
+      note: outcome.note,
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// THE LAST PICK OF A COMBO, WITH THE TICKET LEFT OPEN (memberCover.ts)
+//
+// One pick left and every other one in: the member may buy the other club in that last game, in
+// their own account, for an amount they name. The ticket stays open; if the last pick misses, the
+// contracts bought pay. It is the buy ticket's order and the buy ticket's line, with the ticket it
+// covers written on it. Nothing of ours is on either side.
+// ---------------------------------------------------------------------------
+
+interface MemberCoverPriced {
+  member: string;
+  ticker: string;
+  pos: MemberHolderPosition;
+  /** the other club's market, read fresh: its offers are what the buy is priced from */
+  market: RawOutcomeMarket;
+  maxPriceMicro: number;
+  quote: CoverQuote;
+  game: { league: string; side: string; legSide: string; event: string; eventTimeIso: string };
+  /** the ticket by its picks */
+  combo: string;
+  availableCents: number | null;
+  /** what the member's holding of the other club already pays if it wins, cents */
+  heldPayoutCents: number;
+  canEndLevel: boolean;
+  live: boolean;
+  inPlayDelaySec: number;
+}
+
+type MemberCoverPricedResult = { ok: true; priced: MemberCoverPriced } | { ok: false; status: number; body: Record<string, unknown> };
+
+/**
+ * Price a cover of a ticket's last pick: refuse unless the ticket is held, live, with one pick
+ * left and the rest in; read the ticket and the pick's market fresh (the pick's game has to be the
+ * ticket's own last game, not over, and before its start unless locks are taken in play); find
+ * the other club's market on the same event and read it fresh; then what the amount named buys of
+ * its offers, never more contracts than the ticket pays dollars, and whether the balance covers
+ * the most the order can cost. Nothing is sent here.
+ */
+async function memberCoverPriced(member: string, ticker: string, spendCents: number, fresh: boolean): Promise<MemberCoverPricedResult> {
+  const VN = VENUE_NAMES[MEMBER_VENUE];
+  const no = (status: number, code: string, message: string, more: Record<string, unknown> = {}): MemberCoverPricedResult => ({ ok: false, status, body: { ok: false, error: code, code, message, ...more } });
+  if (!memberSessions) return no(404, "member_app_off", "The member app is not configured on this service.");
+  if (!memberLastLegOn()) return no(404, "last_leg_off", "Keeping a combo open on its last pick is not switched on here.");
+  if (!memberSessions.state(member).connected) return no(409, "member_not_connected", `Connect your ${VN} account first.`);
+  let positions: MemberHolderPosition[];
+  try {
+    positions = await refreshMemberPositions(member, fresh);
+  } catch (err) {
+    return { ok: false, ...memberRefusal(err) };
+  }
+  const pos = comboPositionOf(positions, ticker);
+  if (!pos) return no(409, "not_held", `Your ${VN} account holds no such combo.`);
+  const legs = pos.legs ?? [];
+  if (legs.some((l) => l.state === "lost")) return no(200, "combo_missed", "A leg missed; this ticket has settled its way.");
+  const check = lastLegOf(legs);
+  if (!check.ok) {
+    if (check.why === "leg_void") return no(200, "leg_void", "A pick on this ticket was voided; this is offered only when every other pick has won.");
+    if (check.why === "leg_unplaced") return no(200, "leg_unplaced", `${VN} does not say which game the last pick is on; nothing is offered on it.`);
+    return no(200, "not_last_leg", "This is offered once one pick is left and every other pick has won.");
+  }
+  const leg = check.leg;
+  const client = memberSessions.client(member);
+  let ticket: RawOutcomeMarket | undefined;
+  let legMarket: RawOutcomeMarket | undefined;
+  try {
+    const read = await client.markets([pos.marketId, leg.marketId as string]);
+    ticket = read.find((m) => m.market_id === pos.marketId);
+    legMarket = read.find((m) => m.market_id === leg.marketId);
+  } catch (err) {
+    return { ok: false, ...memberRefusal(err) };
+  }
+  if (!ticket || !legMarket) return no(502, "venue_refused", `${VN} did not describe the ticket.`);
+  if (OVER_WORDS.test(`${ticket.status ?? ""} ${ticket.event_status ?? ""}`.toLowerCase()) || ticket.settled_at) return no(200, "market_not_active", `This ticket is over; ${VN} is settling it.`);
+  // the ticket's own start is its last pick's on the wire: a pick placed on another night's game of the same club is not covered
+  const legStartMs = legMarket.event_start ? Date.parse(legMarket.event_start) : NaN;
+  const ticketStartMs = ticket.event_start ? Date.parse(ticket.event_start) : NaN;
+  if (!Number.isFinite(legStartMs) || (Number.isFinite(ticketStartMs) && Math.abs(ticketStartMs - legStartMs) > 3 * 3_600_000)) return no(200, "leg_unplaced", `${VN} does not say which game the last pick is on; nothing is offered on it.`);
+  const legWords = `${legMarket.status ?? ""} ${legMarket.event_status ?? ""}`.toLowerCase();
+  if (OVER_WORDS.test(legWords) || legMarket.settled_at) return no(200, "market_not_active", `The last game is over; ${VN} is settling the ticket.`);
+  const live = marketLive(legMarket, legStartMs, Date.now());
+  if (live && !memberInPlay) return no(200, "market_not_active", "The last game has started; this is offered before it starts.");
+  let listed: RawOutcomeMarket | null = null;
+  try {
+    listed = legMarket.competition ? opponentMarketOf(legMarket, await memberCompetitionMarkets(member, legMarket.competition)) : null;
+  } catch (err) {
+    return { ok: false, ...memberRefusal(err) };
+  }
+  if (!listed) return no(200, "not_offered", `${VN} does not list the other side of the last game as its own market; nothing is offered on it.`);
+  let market: RawOutcomeMarket | undefined;
+  let availableCents: number | null = null;
+  try {
+    market = (await client.markets([listed.market_id]))[0];
+    availableCents = (await memberAccount(member, fresh)).balance?.availableCents ?? null;
+  } catch (err) {
+    return { ok: false, ...memberRefusal(err) };
+  }
+  // read fresh, it still has to be the other side of the same game
+  if (!market || !opponentMarketOf(legMarket, [market])) return no(502, "venue_refused", `${VN} did not describe the market.`);
+  const words = `${market.status ?? ""} ${market.event_status ?? ""}`.toLowerCase();
+  if (OVER_WORDS.test(words) || market.settled_at) return no(200, "market_not_active", `The last game is over; ${VN} is settling the ticket.`);
+  if (market.trading === false || legMarket.trading === false || /suspend/.test(`${words} ${legWords}`)) return no(200, "market_suspended", `${VN} has paused this game for the moment; try again in a few seconds.`);
+  const maxPriceMicro = maxPriceMicroOf(market);
+  const heldRow = positions.find((p) => p.marketId === market.market_id);
+  // our $1 contracts back into the venue's, up: what is held is never undercounted
+  const heldVenueMilli = heldRow ? mulDiv(contractHundredths(heldRow.contracts), 10 * MICRO_PER_DOLLAR, maxPriceMicro, "up") : 0;
+  const cap = coverCapVenueContracts(pos.payoutCents, maxPriceMicro, heldVenueMilli);
+  const club = winnerClubOf(market);
+  const coverSide = club?.name ?? leg.opponent ?? "the other side";
+  if (cap <= 0) return no(200, "cover_full", `You already hold ${coverSide} for everything this ticket pays.`);
+  const q = quoteCover(askLevels(market), spendCents, maxPriceMicro, cap);
+  if (!q.ok) {
+    if (q.why === "too_small") return no(200, "too_small", `The least that buys one contract of ${coverSide} right now is ${usdWords(q.leastCents)}.`, { leastCents: q.leastCents });
+    return no(200, "no_offers", `${VN} shows no offers on ${coverSide} right now; there is nothing to buy at.`);
+  }
+  if (availableCents !== null && q.quote.maxCostCents > availableCents)
+    return no(200, "insufficient_balance", `Your ${VN} balance has ${usdWords(availableCents)} available; this order can cost up to ${usdWords(q.quote.maxCostCents)}.`, { availableCents, maxCostCents: q.quote.maxCostCents });
+  const league = leagueOfCompetition(legMarket.competition, memberSessions.cfg.competitionCodes);
+  return {
+    ok: true,
+    priced: {
+      member,
+      ticker,
+      pos,
+      market,
+      maxPriceMicro,
+      quote: q.quote,
+      game: { league: league ?? "other", side: coverSide, legSide: leg.side, event: (market.event_title ?? "").trim() || leg.event, eventTimeIso: new Date(legStartMs).toISOString() },
+      combo: comboTitleOf(pos, legs) || `${legs.length}-leg combo`,
+      availableCents,
+      heldPayoutCents: heldRow?.payoutCents ?? 0,
+      canEndLevel: gameCanEndLevel(league),
+      live,
+      inPlayDelaySec: live ? Math.max(inPlayDelaySecOf(market), inPlayDelaySecOf(legMarket)) : 0,
+    },
+  };
+}
+
+/** The cover as the page shows it before the tap: what the amount buys of the other club, what the member gets either way, the most it can cost. */
+const memberCoverViewOf = (P: MemberCoverPriced) => ({
+  ticker: P.ticker,
+  venue: MEMBER_VENUE,
+  venueName: VENUE_NAMES[MEMBER_VENUE],
+  league: P.game.league,
+  side: P.game.side,
+  legSide: P.game.legSide,
+  event: P.game.event,
+  eventTimeIso: P.game.eventTimeIso,
+  ...P.quote,
+  ticketPayoutCents: P.pos.payoutCents,
+  heldPayoutCents: P.heldPayoutCents,
+  availableCents: P.availableCents,
+  canEndLevel: P.canEndLevel,
+  live: P.live,
+  inPlayDelaySec: P.inPlayDelaySec,
+});
+
+/**
+ * A COVER OF THE LAST PICK: priced again at the tap; if the offers no longer give what the member
+ * was shown, nothing is sent and the answer is the new price; otherwise the order shown, one limit
+ * buy of the other club in the member's own account, followed to its fills (through the venue's
+ * hold when the game is on). The line is the buy's own, with the ticket it covers on it.
+ */
+async function memberCoverNow(res: ServerResponse, holder: string | null, ticker: string, spendCents: number, shown: { venueContracts: number; limitPriceCents: number }, atIso: string): Promise<void> {
+  const VN = VENUE_NAMES[MEMBER_VENUE];
+  const member = memberKeyOf(holder);
+  const cp = await memberCoverPriced(member, ticker, spendCents, true);
+  if (!cp.ok) {
+    sendJson(res, cp.status, { at: atIso, ticker, ...cp.body });
+    return;
+  }
+  const P = cp.priced;
+  if (!buyStillGood(shown, P.quote)) {
+    sendJson(res, 200, { ok: false, at: atIso, ticker, code: "price_moved", message: `${VN}'s offers moved since the price was shown; nothing was sent. Here is the price now.`, cover: memberCoverViewOf(P) });
+    return;
+  }
+  if (shown.venueContracts * shown.limitPriceCents > spendCents) {
+    sendJson(res, 400, { ok: false, at: atIso, ticker, error: "bad_request", code: "bad_request", message: "The order shown costs more than the amount named; nothing was sent." });
+    return;
+  }
+  const clientOrderId = clientOrderIdFor("cover", ticker);
+  let outcome: OrderOutcome;
+  try {
+    outcome = await executeLimitOrder(
+      memberSessions!.client(member),
+      { action: "buy", market_id: P.market.market_id, order_type: "limit", price: priceString(shown.limitPriceCents), quantity: String(shown.venueContracts), client_order_id: clientOrderId },
+      memberOrderOptsFor(P.live, P.inPlayDelaySec),
+    );
+  } catch (err) {
+    const r = memberRefusal(err);
+    sendJson(res, r.status, { at: atIso, ticker, ...r.body });
+    return;
+  }
+  memberPositionsCache.delete(member);
+  memberBalanceCache.delete(member);
+  const stillOpen = memberOrderLeftOpen(`cover ${ticker}`, member, outcome);
+  if (outcome.filled <= 0) {
+    sendJson(res, 200, { ok: false, at: atIso, ticker, code: "not_filled", message: withLeftOpen(`${VN}'s offers moved before the order reached them; nothing was bought.`, stillOpen), ...stillOpen, order: { id: outcome.orderId, status: outcome.status, note: outcome.note } });
+    return;
+  }
+  const at = new Date().toISOString();
+  const record = buyRecordOf(outcome, {
+    at,
+    holder: member,
+    venue: MEMBER_VENUE,
+    ticker: P.market.market_id,
+    league: P.game.league,
+    side: P.game.side,
+    event: P.game.event,
+    eventTimeIso: P.game.eventTimeIso,
+    marketId: P.market.market_id,
+    maxPriceMicro: P.maxPriceMicro,
+    spendCents,
+    limitPriceCents: shown.limitPriceCents,
+    clientOrderId,
+    requested: shown.venueContracts,
+    cover: { comboMarketId: P.pos.marketId, combo: P.combo, leg: P.game.legSide },
+  });
+  let recorded = true;
+  try {
+    appendMemberBuy(MEMBER_BUYS_PATH, record);
+  } catch (err) {
+    recorded = false;
+    void alerter({ kind: "ledger_write_failed", message: `could not append the member cover on ${ticker} for ${member} to ${MEMBER_BUYS_PATH}: ${String(err instanceof Error ? err.message : err)}; the member's order stands (order ${record.orderId ?? "unknown"})` });
+  }
+  sendJson(res, 200, {
+    ok: true,
+    at,
+    ticker,
+    ...(holder ? { holder } : {}),
+    recorded,
+    partial: record.boughtContracts < record.requestedContracts,
+    ...stillOpen,
+    cover: {
+      venue: MEMBER_VENUE,
+      venueName: VN,
+      side: record.side,
+      legSide: P.game.legSide,
+      combo: P.combo,
+      spendCents,
+      requestedContracts: record.requestedContracts,
+      boughtContracts: record.boughtContracts,
+      limitPriceCents: record.limitPriceCents,
+      avgPriceCents: record.avgPriceCents,
+      costCents: record.costCents,
+      ...(record.feeCents !== undefined ? { feeCents: record.feeCents } : {}),
+      payoutCents: record.payoutCents,
+      heldPayoutCents: P.heldPayoutCents,
+      ticketPayoutCents: P.pos.payoutCents,
+      canEndLevel: P.canEndLevel,
       orderId: record.orderId,
       status: record.status,
       note: outcome.note,
@@ -3826,6 +4111,60 @@ async function handleLockRoutes(req: IncomingMessage, res: ServerResponse, url: 
       }
       return;
     }
+    if (url.pathname === "/api/shadow/member/cover" || url.pathname === "/api/shadow/member/cover/quote") {
+      // THE LAST PICK OF A COMBO (memberCover.ts): GET .../cover/quote?ticker=<the combo's>&spend=<cents> prices a buy of the
+      // other club in the last game, nothing sent; POST .../cover {ticker, spendCents, shown} sends the order shown, or answers with the new price.
+      if (!memberLastLegOn()) {
+        sendJson(res, 404, { ok: false, error: "last_leg_off", code: "last_leg_off", message: "Keeping a combo open on its last pick is not switched on here." });
+        return;
+      }
+      const quoteOnly = url.pathname === "/api/shadow/member/cover/quote";
+      if (!quoteOnly && req.method !== "POST") {
+        sendJson(res, 405, { ok: false, error: "method_not_allowed", message: "POST a JSON body {ticker, spendCents, shown}" });
+        return;
+      }
+      const body = (quoteOnly ? {} : ((await readJsonBody(req)) ?? {})) as Record<string, unknown>;
+      const ticker = String((quoteOnly ? url.searchParams.get("ticker") : body.ticker) ?? "").trim();
+      if (!ticker || ticker.length > 80 || !isComboTicker(ticker)) {
+        sendJson(res, 400, { ok: false, error: "bad_request", code: "bad_request", message: "ticker is required: the combo's" });
+        return;
+      }
+      if (standing.asked && !standing.accepted) {
+        // the same gate as the lock and the buy: refused before anything is priced or sent
+        termsRefusals += 1;
+        sendJson(res, 200, { ok: false, at: atIso, ticker, ...TERMS_NOT_ACCEPTED, message: standing.terms ? "Read and accept the terms on Portfolio first." : termsRefusalMessage(standing.terms), ...(standing.terms ? { terms: standing.terms } : {}) });
+        return;
+      }
+      const spend = parseSpendCents(quoteOnly ? url.searchParams.get("spend") : body.spendCents, memberBuy);
+      if (!spend.ok) {
+        sendJson(res, spend.code === "bad_request" ? 400 : 200, { ok: false, at: atIso, ticker, error: spend.code, code: spend.code, message: spend.message });
+        return;
+      }
+      if (quoteOnly) {
+        const cp = await memberCoverPriced(member, ticker, spend.spendCents, false);
+        if (!cp.ok) sendJson(res, cp.status, { at: atIso, ticker, ...cp.body });
+        else sendJson(res, 200, { ok: true, at: atIso, ...(holder ? { holder } : {}), cover: memberCoverViewOf(cp.priced) });
+        return;
+      }
+      const shown = parseBuyShown(body.shown);
+      if (!shown) {
+        sendJson(res, 400, { ok: false, at: atIso, ticker, error: "bad_request", code: "bad_request", message: "shown is required: the contracts and the limit price the member was shown" });
+        return;
+      }
+      // one cover of a ticket at a time per member: a second tap while the first is at the venue is not a second order
+      const flight = inFlightKey(holder, `cover:${ticker}`);
+      if (lockInFlight.has(flight)) {
+        sendJson(res, 409, { ok: false, at: atIso, ticker, error: "buy_in_flight", code: "buy_in_flight", message: "This order is at the venue right now." });
+        return;
+      }
+      lockInFlight.add(flight);
+      try {
+        await memberCoverNow(res, holder, ticker, spend.spendCents, shown, atIso);
+      } finally {
+        lockInFlight.delete(flight);
+      }
+      return;
+    }
     if (url.pathname === "/api/shadow/member/account" || url.pathname === "/api/shadow/member/games") {
       if (!memberSessions.state(member).connected) {
         sendJson(res, 409, { ok: false, error: "member_not_connected", code: "member_not_connected", message: `Connect your ${VENUE_NAMES[MEMBER_VENUE]} account first.`, member: memberView(member) });
@@ -3935,6 +4274,12 @@ async function handleLockRoutes(req: IncomingMessage, res: ServerResponse, url: 
       const L = ticker ? locks.get(ticker) : undefined;
       return L ? lockSummaryOf(L) : null;
     };
+    // the last pick of a combo (memberCover.ts): the other club's contracts a member bought to keep a ticket open are that
+    // ticket's cover while both are held; they show on the ticket's row, not as a position of their own
+    const covers = memberLastLegOn()
+      ? heldCovers(coverBuysOf(memberBuysNow(), member), memberRows.filter(comboTicketLive).map((r) => r.marketId), new Map(memberRows.map((r) => [r.marketId, contractHundredths(r.contracts)])))
+      : { byTicket: new Map<string, never>(), covered: new Map<string, number>() };
+    const shownRows = memberRows.filter((r) => (covers.covered.get(r.marketId) ?? 0) < contractHundredths(r.contracts));
     sendJson(res, 200, {
       ok: true,
       at: atIso,
@@ -3951,17 +4296,33 @@ async function handleLockRoutes(req: IncomingMessage, res: ServerResponse, url: 
         // A combination ticket the venue will price (MEMBER_APP_COMBO_RFQ) carries its synthetic ticker, so the page quotes and locks it like a single.
         // Each row also carries what the venue pays for it now (the top bid; the last trade when there is no bid, a combo), so the
         // page can say what the ticket is worth against what it cost without a quote.
-        ...memberRows.map((row) => {
+        // A ticket with one pick left and the rest in carries that pick (lastLeg), and its ticker whether or not the venue prices
+        // combos, so the page can offer to keep it open; one already covered carries what the cover pays (cover).
+        ...shownRows.map((row) => {
           const { market: m, marketId: _id, ...p } = row;
-          const ticker = comboLockable(row) ? comboTickerOf(row.marketId) : p.ticker;
+          const lastLeg = coverableLeg(row);
+          const cover = covers.byTicket.get(row.marketId);
+          const ticker = comboLockable(row) || lastLeg || cover ? comboTickerOf(row.marketId) : p.ticker;
           const bids = m ? bidLevels(m) : [];
           const lastMicro = m ? decimalUnits(m.last_traded_price ?? m.price, 6, "nearest") : null;
           // per $1 of payout: the bid a cent down when it is finer than a cent (the page prices the ticket at it); the last trade is a mark, to the nearest
           const bidCents = bids[0] ? centsPerDollarOf(bids[0].priceMicro, row.maxPriceMicro, "down") : null;
           const lastCents = lastMicro !== null && lastMicro > 0 && lastMicro < row.maxPriceMicro ? centsPerDollarOf(lastMicro, row.maxPriceMicro, "nearest") : null;
-          return { ...p, ticker, ...(ticker !== p.ticker ? { combo: true } : {}), bidCents, lastCents, venue: MEMBER_VENUE, lock: lockOf(ticker) };
+          return {
+            ...p,
+            ticker,
+            ...(ticker !== p.ticker ? { combo: true } : {}),
+            ...(lastLeg ? { lastLeg: { side: lastLeg.side, ...(lastLeg.opponent ? { opponent: lastLeg.opponent } : {}), startsIso: lastLeg.startsIso, live: legStarted(lastLeg) } } : {}),
+            ...(cover ? { cover } : {}),
+            bidCents,
+            lastCents,
+            venue: MEMBER_VENUE,
+            lock: lockOf(ticker),
+          };
         }),
       ],
+      // the amounts a cover may be for are the buy ticket's own
+      ...(memberLastLegOn() ? { cover: memberBuyView(memberBuy) } : {}),
       // auto, and the venue has not been asked yet: the answer is seconds away, so the page reads again shortly and does not leave a live combo marked as riding
       ...(comboRfqLive() ? { comboRfq: true } : memberComboRfq === "auto" && comboRfqPath.checkedAtMs === 0 && memberRows.some(comboTicketLive) ? { comboRfqPending: true } : {}),
     });
@@ -5977,6 +6338,8 @@ function healthBody(): Record<string, unknown> {
               compareWaitMs: MEMBER_COMPARE_WAIT_MS,
               // the buy ticket on the Games tab (memberBuy.ts): on or off and the most one order may spend; the totals are the operator's (/api/shadow/member/buys)
               buy: { on: memberBuy.on, maxOrderUsd: memberBuy.maxOrderCents / 100, ...(memberBuy.notes.length ? { notes: memberBuy.notes } : {}) },
+              // the last pick of a combo, with the ticket left open (memberCover.ts): on with the buy ticket unless MEMBER_APP_LAST_LEG says off
+              lastLeg: { on: memberLastLegOn() },
               members: memberSessions.summary(),
               ...(MEMBER_APP_HOSTNAME ? { hostname: MEMBER_APP_HOSTNAME } : {}),
               ...(memberCatalogSample.size ? { catalogue: Object.fromEntries(memberCatalogSample) } : {}),
@@ -6218,7 +6581,7 @@ function route(req: IncomingMessage, res: ServerResponse, url: URL): void {
       return;
     }
     if (url.pathname === `${MEMBER_APP_PATH}/privacy`) {
-      sendHtml(res, 200, memberPrivacyHtml({ venueName: VENUE_NAMES[MEMBER_VENUE], recordUrl: RECORD_URL, appUrl: isMemberAppHost(req) ? "/" : MEMBER_APP_PATH, ...(MEMBER_APP_CONTACT ? { contact: MEMBER_APP_CONTACT } : {}), ...(MEMBER_ACCESS.on ? { accessDays: ACCESS_DAYS } : {}), buy: memberBuy.on }));
+      sendHtml(res, 200, memberPrivacyHtml({ venueName: VENUE_NAMES[MEMBER_VENUE], recordUrl: RECORD_URL, appUrl: isMemberAppHost(req) ? "/" : MEMBER_APP_PATH, ...(MEMBER_APP_CONTACT ? { contact: MEMBER_APP_CONTACT } : {}), ...(MEMBER_ACCESS.on ? { accessDays: ACCESS_DAYS } : {}), buy: memberBuy.on, lastLeg: memberLastLegOn() }));
       return;
     }
     if (url.pathname === MEMBER_ACCESS_PATH) {
@@ -6257,7 +6620,7 @@ function route(req: IncomingMessage, res: ServerResponse, url: URL): void {
       const headers: Record<string, string> = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex, nofollow" };
       if (memberSessions && !memberCookieValue(req)) headers["set-cookie"] = memberCookieHeader(randomBytes(32).toString("base64url"));
       res.writeHead(200, headers);
-      res.end(memberAppHtml({ venueName: VENUE_NAMES[MEMBER_VENUE], configured: Boolean(memberSessions), recordUrl: RECORD_URL, ...(MEMBER_APP_VENUE_URL ? { venueUrl: MEMBER_APP_VENUE_URL } : {}), buy: memberBuy.on, demo: memberDemo, comboMaxLegs: memberComboMaxLegs }));
+      res.end(memberAppHtml({ venueName: VENUE_NAMES[MEMBER_VENUE], configured: Boolean(memberSessions), recordUrl: RECORD_URL, ...(MEMBER_APP_VENUE_URL ? { venueUrl: MEMBER_APP_VENUE_URL } : {}), buy: memberBuy.on, demo: memberDemo, comboMaxLegs: memberComboMaxLegs, lastLeg: memberLastLegOn() }));
       return;
     }
     if (LOCK_PATHS.has(url.pathname)) {
@@ -7176,6 +7539,8 @@ export function wireLockEngine(fns: {
   memberComboWaits?: Partial<typeof comboWaits>;
   /** the most picks a combo may have, in place of MEMBER_APP_COMBO_MAX_LEGS */
   memberComboMaxLegs?: number;
+  /** whether a combo's last pick may be covered with the ticket left open, in place of MEMBER_APP_LAST_LEG */
+  memberLastLeg?: boolean;
   /** the long/short-dialect venue's client behind the operator's key check, in place of the env's; null is "not read" */
   polyUs?: PolyUsClient | null;
   /** that venue's live stream behind the same check, with `polyUs` */
@@ -7211,6 +7576,7 @@ export function wireLockEngine(fns: {
   }
   if (fns.memberComboWaits) comboWaits = { ...comboWaits, ...fns.memberComboWaits };
   if (fns.memberComboMaxLegs !== undefined) memberComboMaxLegs = comboMaxLegsOf(String(fns.memberComboMaxLegs));
+  if (fns.memberLastLeg !== undefined) memberLastLeg = fns.memberLastLeg;
   if (fns.settledMarkets) {
     settledMarketsFn = fns.settledMarkets;
     settledCache.clear();
