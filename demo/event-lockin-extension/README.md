@@ -493,14 +493,13 @@ games listed, past locks):
   bind is left to rest that long past the usual wait before what is left of it is cancelled, the
   same as a single in play. Before, a combo order was followed on the pre-game wait alone and
   could have been cancelled while STX was still holding it.
-  *A part of a ticket* (`MEMBER_APP_COMBO_PART=1`, **off by default and not for members until STX
-  answers**): because the request has no size, the service rests an order of the member's own for
-  the part that should ride (one tick under the ceiling, where nobody trades), asks for the cash
-  out of what is left, requires STX's size to be exactly that part and the firm's answer to be at
-  least what was shown, accepts, then cancels the resting order whatever happened (an alert to
-  the operator if that cancel fails). It is tested against the stand-in only; whether STX wants a
-  member's account used that way, or will add a size to the request, is one of the questions put
-  to STX on Nov 20 2026.
+  *No lock on part of a ticket.* STX confirmed on Nov 21 2026 that `cash_out` is for the full
+  amount only and that no order can rest on a combo market (every trade there comes through the
+  negotiation). The part lock that was built behind `MEMBER_APP_COMBO_PART` worked by resting an
+  order of the member's own for the part to keep; STX does not allow that, so the switch and the
+  code behind it are removed. A combo lock is the whole ticket, and the service never sends an
+  order of its own to a combo market. If STX adds a size to `cash_out`, a part lock is a new
+  piece of work on that field.
   *Building a combo on the Games tab* (with `MEMBER_APP_BUY=1` and combos live). A **Single |
   Combo** switch shows above the list. In Combo each side's button is a pick (one per game; the
   other side of a game replaces it), and a slip at the foot holds the picks (2 to 5), the stake
@@ -522,8 +521,9 @@ games listed, past locks):
   (STX's word for an exchange with no combos) leaves them off and is asked again in half an hour;
   anything else is asked again in five minutes. No firm is asked anything by the join. `=1` forces
   on, `=0` forces off. The old `preview` mode is retired (it reads as auto). The operator's
-  `/healthz` says where it stands under `lock.member.comboRfq` (mode, live, part, path,
-  checkedAt, why, and the desk's counts: sockets, open requests, placed; never a token).
+  `/healthz` says where it stands under `lock.member.comboRfq` (mode, live, path,
+  checkedAt, why, and the desk's counts: sockets, open requests, placed, token rotations; never
+  a token).
   **Refusals in words:** `combo_quotes_unavailable` (STX is not running combos here),
   `combo_missed`, `combo_settling`, `combo_not_booked` (STX shows nothing of
   the ticket free yet), `combo_unavailable`, `combo_busy`, `combo_maker_refused` (the firm backed
