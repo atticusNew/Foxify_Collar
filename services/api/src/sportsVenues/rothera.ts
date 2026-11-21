@@ -287,23 +287,29 @@ export function rotheraFactsOfGamesFile(body: string): Map<string, RotheraGameFa
 // a game
 // ---------------------------------------------------------------------------
 
-export interface RotheraGame {
-  league: RotheraLeague;
+/** A game as its trades give it: of this exchange, or of another whose files are read the same way (underdog.ts). */
+export interface PrintGame {
+  league: string;
   event: string;
   symbols: Record<Side, string>;
   names: Record<Side, string>;
   startMs: number;
-  /** as the exchange settled it: one contract at $1 and the other at $0, or null */
+  /** the side that won, or null */
   winner: Side | null;
   /** the game's trades, oldest first */
   prints: RotheraPrint[];
+}
+export interface RotheraGame extends PrintGame {
+  league: RotheraLeague;
+  /** as the exchange settled it: one contract at $1 and the other at $0, or null */
+  winner: Side | null;
 }
 
 /**
  * The game as the replay reads one: sides read from the price, a trade read as a sale kept
  * three cents under its price, no book.
  */
-export function capsuleOfRothera(g: RotheraGame, saleUnder: number = ROTHERA_SALE_UNDER): Capsule {
+export function capsuleOfRothera(g: PrintGame, saleUnder: number = ROTHERA_SALE_UNDER): Capsule {
   const rows: Array<SidedPrint & { qty: number }> = [];
   for (const p of g.prints) {
     const side: Side | null = p.symbol === g.symbols.away ? "away" : p.symbol === g.symbols.home ? "home" : null;
@@ -331,7 +337,7 @@ export function capsuleOfRothera(g: RotheraGame, saleUnder: number = ROTHERA_SAL
  * other contract's last price add to more than $1, how many add to no more than $1 and
  * `within`. Two buys one after the other add to $1 and the width of the book.
  */
-export function pairWidths(g: RotheraGame, within: number = ROTHERA_SALE_UNDER): { over: number; within: number } {
+export function pairWidths(g: Pick<PrintGame, "prints" | "symbols">, within: number = ROTHERA_SALE_UNDER): { over: number; within: number } {
   const last: Record<string, number> = {};
   const out = { over: 0, within: 0 };
   for (const p of g.prints) {

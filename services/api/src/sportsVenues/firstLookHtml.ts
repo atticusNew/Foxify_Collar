@@ -1,10 +1,10 @@
 /**
  * A first look: the page and the card sent to a reader who has not been met yet. One for each
- * exchange there is a replay of: Novig, DKeX, Rothera and Kalshi from the records shipped with
+ * exchange there is a replay of: Novig, DKeX, Rothera, Kalshi and UDX from the records shipped with
  * the code, Crypto.com's exchange from the tape kept on the service.
  *
  * It gives results and nothing of how they are produced. The full pages (novigHtml.ts,
- * draftkingsHtml.ts, robinhoodHtml.ts, prospectHtml.ts) name the choices a customer is given and the rules a
+ * draftkingsHtml.ts, robinhoodHtml.ts, underdogHtml.ts, prospectHtml.ts) name the choices a customer is given and the rules a
  * customer can set; this one names none of them. It says the one thing that has been shown in
  * public, that a customer takes cash off an open position and keeps the rest riding, and that
  * there is more to Lock in than that. Every figure "with Lock in" is the replay with all of it
@@ -25,6 +25,7 @@ import type { NovigRecord } from "./novigRecord";
 import { ROTHERA_READING } from "./rothera";
 import { ROTHERA_FEE_WORDS, type RotheraRecord } from "./rotheraRecord";
 import { lockTallyOf, openTallyOf, type ReplayCounts, type ReplayReport, type ReplayTotals } from "./tapeReplay";
+import { UNDERDOG_FEE_WORDS, UNDERDOG_LEAGUE_WORDS, type UnderdogRecord } from "./underdogRecord";
 
 /** Words a first look never uses: the choices and rules the full pages name, and how a lock is made. */
 export const FIRST_LOOK_HELD = /stake back|stake-back|whole stake|half back|take it all|loss limit|\blimits?\b|set once|in advance|\brules?\b|\bfloor\b|\bcap\b|\bsell|\bsold\b|\bsale|\bbids?\b|taker|\bAPI\b/i;
@@ -36,7 +37,7 @@ export interface FirstVenue {
   by: string;
   /** after "worked out from": where the trades are */
   source: string;
-  /** the reader owns the exchange (Novig, DraftKings, Robinhood); false for a platform that sends its orders to one */
+  /** the reader owns the exchange (Novig, DraftKings, Robinhood, Underdog); false for a platform that sends its orders to one */
   own: boolean;
   /** a league as the page names it */
   league: (l: string) => string;
@@ -136,6 +137,29 @@ export function rotheraFirst(rec: RotheraRecord | null): FirstSource {
 }
 
 const listOf = (names: readonly string[]): string => (names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : (names[0] ?? ""));
+
+export function underdogFirst(rec: UnderdogRecord | null): FirstSource {
+  const x = rec?.exchange;
+  return {
+    venue: {
+      exchange: "UDX",
+      by: "From UDX's public daily files",
+      source: "UDX's own public daily files",
+      own: true,
+      league: dkexLeague,
+      notes: rec && x
+        ? [
+            `<b>Source.</b> UDX's public daily files of trades and markets, ${num(rec.days)} days with trades. The files give no result: each game's winner and its start are from ESPN's public schedule.`,
+            `<b>What is covered.</b> Contracts on a team to win a game in ${esc(listOf(rec.leagues.map((l) => UNDERDOG_LEAGUE_WORDS[l] ?? l)))}: ${pct(x.winners.usd, x.all.usd)} of the money traded in those files. Combos are ${pct(x.combos.prints, x.all.prints)} of the trades and ${pct(x.combos.usd, x.all.usd)} of the money. The files give a combo a number and not what it is made of, so combos are counted and not followed. No other market is covered.`,
+            `<b>Which way a trade went.</b> The files give a trade's time, price and size, not which way it went. It is read from the price. Checked on ${num(ROTHERA_READING.games)} games of a public tape that does say: read this way, the tickets counted came out ${ROTHERA_READING.ticketsUnder}% under the true count, and the share of losing tickets that had been ahead ${ROTHERA_READING.aheadUnder} points under.`,
+            `<b>Fees.</b> The exchange's fee on an order that takes the price is counted, ${esc(UNDERDOG_FEE_WORDS)}.`,
+          ]
+        : [],
+    },
+    report: rec?.report ?? null,
+    span: rec ? `${dayOf(rec.firstDay)} to ${dayOf(rec.lastDay)}` : "",
+  };
+}
 
 export function kalshiFirst(rec: KalshiRecord | null): FirstSource {
   const x = rec?.exchange;

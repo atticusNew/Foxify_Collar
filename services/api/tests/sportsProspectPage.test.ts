@@ -125,7 +125,7 @@ test("a lock at a moment of a finished game: the bid that was there then, the re
 
 test("a reader's key: the page is on only with a key of its own, long enough and not one that opens something else", () => {
   const a = AUDIENCES[0];
-  assert.deepEqual(AUDIENCES.map((x) => [x.base, x.keyEnv, x.kind]), [["/prospect", "PROSPECT_PAGE_KEY", "broker"], ["/lockin", "LOCK_IN_INTERNAL_KEY", "internal"], ["/draftkings", "DRAFTKINGS_PAGE_KEY", "exchange"], ["/novig", "NOVIG_PAGE_KEY", "exchange"], ["/first/novig", "NOVIG_FIRST_KEY", "first"], ["/first/draftkings", "DRAFTKINGS_FIRST_KEY", "first"], ["/first/cryptocom", "CRYPTOCOM_FIRST_KEY", "first"], ["/robinhood", "ROBINHOOD_PAGE_KEY", "exchange"], ["/first/robinhood", "ROBINHOOD_FIRST_KEY", "first"], ["/first/kalshi", "KALSHI_FIRST_KEY", "first"]]);
+  assert.deepEqual(AUDIENCES.map((x) => [x.base, x.keyEnv, x.kind]), [["/prospect", "PROSPECT_PAGE_KEY", "broker"], ["/lockin", "LOCK_IN_INTERNAL_KEY", "internal"], ["/draftkings", "DRAFTKINGS_PAGE_KEY", "exchange"], ["/novig", "NOVIG_PAGE_KEY", "exchange"], ["/first/novig", "NOVIG_FIRST_KEY", "first"], ["/first/draftkings", "DRAFTKINGS_FIRST_KEY", "first"], ["/first/cryptocom", "CRYPTOCOM_FIRST_KEY", "first"], ["/robinhood", "ROBINHOOD_PAGE_KEY", "exchange"], ["/first/robinhood", "ROBINHOOD_FIRST_KEY", "first"], ["/first/kalshi", "KALSHI_FIRST_KEY", "first"], ["/underdog", "UNDERDOG_PAGE_KEY", "exchange"], ["/first/underdog", "UNDERDOG_FIRST_KEY", "first"]]);
   assert.equal(audienceState(a, undefined, []).off, "its key is not set");
   assert.equal(audienceState(a, "  ", []).off, "its key is not set");
   assert.equal(audienceState(a, "x".repeat(AUDIENCE_KEY_MIN - 1), []).off, "its key is shorter than 16 characters");

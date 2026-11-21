@@ -331,6 +331,8 @@ environment. Ten entries:
 | `/robinhood` | `ROBINHOOD_PAGE_KEY` | Robinhood | one page: the same replay on the public daily files of Rothera, the exchange Robinhood owns with Susquehanna, held back the same way ("Rothera, from its public daily files" below) |
 | `/first/robinhood` | `ROBINHOOD_FIRST_KEY` | Robinhood, before a meeting | the same first look, of Rothera |
 | `/first/kalshi` | `KALSHI_FIRST_KEY` | Kalshi, before a meeting | the same first look, of Kalshi's own public trade data ("Kalshi, from its public trade data" below). A first look only: there is no full page for Kalshi |
+| `/underdog` | `UNDERDOG_PAGE_KEY` | Underdog | one page: the same replay on the public daily files of UDX, the exchange Underdog runs, held back the same way ("UDX, from its public daily files" below) |
+| `/first/underdog` | `UNDERDOG_FIRST_KEY` | Underdog, before a meeting | the same first look, of UDX |
 
 **The meeting brief** (`/lockin/brief`, `brief.ts` and `briefHtml.ts`) is the founder's own
 preparation page and is never sent. `brief.ts` takes the retail tallies of the replay (tickets
@@ -706,7 +708,7 @@ know which tickets are one customer's.
 ## First looks
 
 `firstLookHtml.ts`. A first look is what is sent to a reader who has not been met: a short page
-and a card. There is one for each exchange with a replay: Novig, DKeX, Rothera and Kalshi from
+and a card. There is one for each exchange with a replay: Novig, DKeX, Rothera, Kalshi and UDX from
 the records shipped with the code, Crypto.com's exchange from the tape kept on the service.
 
 | Address | What it is |
@@ -898,6 +900,84 @@ that price than the files show.
 and the price counted three cents under it. The calculator's last box starts at 1¢ a contract,
 the most Robinhood's commission comes to. It names no other exchange and no other reader, and
 holds back the same things as the Prospect page.
+
+## UDX, from its public daily files
+
+`/underdog?k=<UNDERDOG_PAGE_KEY>`: the page made for Underdog, and `/first/underdog?k=<UNDERDOG_FIRST_KEY>`
+(with `/first/underdog/card`): its first look. The Robinhood page's twin, on the trades of UDX,
+the exchange Underdog runs. Six leagues: the NFL, college football, MLB, the NBA, the NHL and
+the WNBA, and contracts on a team to win a whole game only.
+
+**The source.** No key, no account, GET only. A list of the files is at
+`cftc-public-reports.underdogfantasy.com/manifest.json`, two a day, each one JSON list of flat
+rows (plain and `.gz`).
+
+| What | In the list as |
+| --- | --- |
+| Every trade: contract, time to the nanosecond on the Eastern clock, price in whole cents, contracts to a hundredth | `reports.trade_data[]` |
+| Every listed contract each day: the contracts traded in the day and the open interest at its end | `reports.market_data[]` |
+| Each game's start, its clubs' names and its result | ESPN's public scoreboard, one league and one day at a time (the reader made for Rothera; college football is asked for twice, once for each division) |
+
+A game is the two winner contracts of one event:
+`UDX{LEAGUE}GAMEWIN_{AWAY}{HOME}{yy}{MON}{dd}[{HHMM}]_{CLUB}`, the day and the scheduled start
+Eastern. College football is `NCAAMFB`. The time sets the two games of a doubleheader apart.
+
+**What the files do not say, and what is done about each** (`underdog.ts`, its header).
+
+- **Who won.** The market file has no result. The winner is the schedule's, and nothing in the
+  files can bear it out: a game's last trade is often before its end. A game is counted once
+  the schedule has it as final and the market file shows both its contracts paid out, so that
+  none of its trades is in a file not yet read. The market file lists a contract on a day it
+  traded and on a day it ended with open interest, so paid out reads two ways: a row of the
+  game's day or later with open interest at zero, or no row at all in a later day's file.
+- **Which side started a trade.** Read from the price exactly as Rothera's is
+  (`capsuleOfRothera`), and a lock is counted three cents under a trade read as a sale
+  (`UNDERDOG_SALE_UNDER`): of the trades whose price and the other contract's last price add to
+  more than a dollar, 96 in 100 add to 101, 102 or 103 cents. The record keeps the count
+  (`pairs`). How far the reading is off where the truth is published is `ROTHERA_READING`.
+- **The clubs.** The exchange's codes are the schedule's own but for the ones in
+  `SCHEDULE_CODE`, each read off games where the other club and the day matched. This is what
+  lets college football be counted here, where on Rothera it could not be.
+- **What a combo is made of.** A combo is a number (`UDXCOMBO-...`) with no legs. Combos are
+  61% of the exchange's trades and 40% of the money traded, and are counted and not replayed.
+- **The book.** There is none, so a lock is priced only at a trade.
+- **Who traded.** Every participant. Nothing says which trades are Underdog's customers'.
+- **Prices at the ends.** A trade at 0 or 100 cents is a price under half a cent from either
+  end, rounded. It is passed over and counted (`edge`).
+
+**The fee.** `UNDERDOG_FEE` is 7% of the price times one minus the price, on the purchase and
+again on the lock: UDX's fee on an order that takes the price, at most 1.75¢ a contract. An
+order left resting has paid a quarter of that since 11 September 2026, so a ticket filled that
+way is counted as costing more than it did. **This is read from UDX's fee schedule as others
+report it, not from the schedule itself** (its legal page did not load without a browser), and
+the page says so. Check it against the schedule before the figure is leaned on.
+
+**The record.** `scripts/sportsUnderdogBuild.ts` reads the list, downloads the day files it
+does not have (streamed, a row at a time; the game rows are cached), asks the schedule about
+every played game not yet final in `src/sportsVenues/underdogSeed/games.jsonl`, replays every
+game and writes `src/sportsVenues/underdogSeed/record.json`. **The service only reads that
+record.** It calls neither the exchange nor the schedule.
+
+```
+npx tsx services/api/scripts/sportsUnderdogBuild.ts             # new days and new games
+npx tsx services/api/scripts/sportsUnderdogBuild.ts --offline   # from the cache and the games file
+```
+
+Then commit `underdogSeed/record.json` and `underdogSeed/games.jsonl`. No key is needed. There
+is no daily workflow for it yet. A rebuild that reads fewer days or counts fewer games than the
+record in place is refused (`underdogStepsBack`). A full first read is about 3 GB of downloads.
+
+**What the record holds beside the replay.** `exchange` (every trade, the combos, every whole
+game's winner, and the six leagues' winners, each as trades, contracts and dollars at the
+trade's price), `whole` (the two files held against each other, a contract and a day at a
+time), and the games left out by kind: not played or not final, not yet paid out, not on the
+schedule as one game, listed twice, never traded, no winner.
+
+**The page** (`underdogHtml.ts`) has the Robinhood page's eight sections in Underdog's words.
+Its notes say where the result comes from, what share of the exchange is combos, and where the
+fee was read. Section 8 asks for a sixth thing the public files cannot give: what each combo is
+made of. The calculator's last box starts at 1.5¢ a contract. It names no other exchange and no
+other reader, and holds back the same things as the Prospect page.
 
 ## Kalshi, from its public trade data
 
@@ -1145,14 +1225,14 @@ keeps the BTC curve's files; `docs/btc-curve-report.md` has the detail.
 Endpoints: `/` (page, auto-refresh at the interval), `/api/report` (the page's data), `/api/latest`
 (the raw snapshot), `/replay` and `/api/replay`, `/lock` and `/api/lock` (`game=<key>|away` or
 `|home`, `n=` contracts, `paid=` cents), `/healthz` (no token). With `SPORTS_VENUES_TOKEN` set, the page and JSON need
-`?k=<token>`. `/prospect` needs `?k=<PROSPECT_PAGE_KEY>`; `/draftkings` needs `?k=<DRAFTKINGS_PAGE_KEY>`; `/novig` needs `?k=<NOVIG_PAGE_KEY>`; `/robinhood` needs `?k=<ROBINHOOD_PAGE_KEY>`; `/first/novig`, `/first/draftkings`, `/first/cryptocom`, `/first/robinhood` and `/first/kalshi` (and `/card` under each) need their own `?k=<NOVIG_FIRST_KEY>`, `<DRAFTKINGS_FIRST_KEY>`, `<CRYPTOCOM_FIRST_KEY>`, `<ROBINHOOD_FIRST_KEY>`, `<KALSHI_FIRST_KEY>`; `/lockin`, `/lockin/lock` and `/lockin/api` need `?k=<LOCK_IN_INTERNAL_KEY>`
+`?k=<token>`. `/prospect` needs `?k=<PROSPECT_PAGE_KEY>`; `/draftkings` needs `?k=<DRAFTKINGS_PAGE_KEY>`; `/novig` needs `?k=<NOVIG_PAGE_KEY>`; `/robinhood` needs `?k=<ROBINHOOD_PAGE_KEY>`; `/underdog` needs `?k=<UNDERDOG_PAGE_KEY>`; `/first/novig`, `/first/draftkings`, `/first/cryptocom`, `/first/robinhood`, `/first/kalshi` and `/first/underdog` (and `/card` under each) need their own `?k=<NOVIG_FIRST_KEY>`, `<DRAFTKINGS_FIRST_KEY>`, `<CRYPTOCOM_FIRST_KEY>`, `<ROBINHOOD_FIRST_KEY>`, `<KALSHI_FIRST_KEY>`, `<UNDERDOG_FIRST_KEY>`; `/lockin`, `/lockin/lock` and `/lockin/api` need `?k=<LOCK_IN_INTERNAL_KEY>`
 (`game=past:<event>|away` or `|home` with `at=<ms>` for a finished game); `/lockin/engine` the same key. `/standing/v1/...` needs a partner's key in a header (see "The standing engine").
 
 Env: `SPORTS_VENUES_PORT` (8870), `SPORTS_VENUES_DATA_DIR`, `SPORTS_VENUES_INTERVAL_SEC` (60),
 `SPORTS_VENUES_TOKEN`, `SPORTS_VENUES_RETAIN_DAYS` (unset: keep every day),
 `SPORTS_VENUES_DISK_BUDGET_MB` (unset: no budget), `SPORTS_VENUES_HORIZON_DAYS` (3),
 `SPORTS_VENUES_WINDOW_HOURS` (72), `SPORTS_VENUES_CRYPTOCOM_FEE` (`flat`, or `weighted`),
-`PROSPECT_PAGE_KEY` (unset: the reader's page is off), `LOCK_IN_INTERNAL_KEY` (unset: the internal pages are off), `DRAFTKINGS_PAGE_KEY` (unset: DraftKings' page is off), `NOVIG_PAGE_KEY` (unset: Novig's page is off), `ROBINHOOD_PAGE_KEY` (unset: Robinhood's page is off), `NOVIG_FIRST_KEY`, `DRAFTKINGS_FIRST_KEY`, `CRYPTOCOM_FIRST_KEY`, `ROBINHOOD_FIRST_KEY`, `KALSHI_FIRST_KEY` (unset: that first look is off),
+`PROSPECT_PAGE_KEY` (unset: the reader's page is off), `LOCK_IN_INTERNAL_KEY` (unset: the internal pages are off), `DRAFTKINGS_PAGE_KEY` (unset: DraftKings' page is off), `NOVIG_PAGE_KEY` (unset: Novig's page is off), `ROBINHOOD_PAGE_KEY` (unset: Robinhood's page is off), `UNDERDOG_PAGE_KEY` (unset: Underdog's page is off), `NOVIG_FIRST_KEY`, `DRAFTKINGS_FIRST_KEY`, `CRYPTOCOM_FIRST_KEY`, `ROBINHOOD_FIRST_KEY`, `KALSHI_FIRST_KEY`, `UNDERDOG_FIRST_KEY` (unset: that first look is off),
 `SPORTS_STANDING_PARTNERS` (unset: the partner API is off), `SPORTS_STANDING_POLL_SEC` (3), `SPORTS_STANDING_FEED` (`off`: no price feed), `SPORTS_STANDING_FINE` (`off`: no fine record), `SPORTS_STANDING_FINE_KEEP_DAYS` (30),
 `NOVIG_PUBLIC_HOST`, `PROPHETX_PUBLIC_HOST`, `CRYPTOCOM_PUBLIC_HOST`, `POLY_US_REST_BASE`, `KALSHI_REST_BASE`.
 

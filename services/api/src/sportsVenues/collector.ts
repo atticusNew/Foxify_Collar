@@ -18,7 +18,7 @@ import { HolderRecord } from "./holder";
 import { buildReport, type ReportData } from "./report";
 import { renderReportHtml } from "./reportHtml";
 import { AUDIENCES, audienceOf, audienceState, keyMatches, type AudienceState } from "./audiences";
-import { cryptocomFirst, dkexFirst, firstCardOf, kalshiFirst, novigFirst, renderFirstCardHtml, renderFirstLookHtml, rotheraFirst } from "./firstLookHtml";
+import { cryptocomFirst, dkexFirst, firstCardOf, kalshiFirst, novigFirst, renderFirstCardHtml, renderFirstLookHtml, rotheraFirst, underdogFirst } from "./firstLookHtml";
 import { lockAtPrice, lockChoices, lockNow, lockPast, pastMoments, type LockChoice, type LockQuote, type PastMoment } from "./lockNow";
 import { caseFrom } from "./brief";
 import { renderBriefHtml } from "./briefHtml";
@@ -29,6 +29,8 @@ import { loadNovigRecord, type NovigRecord } from "./novigRecord";
 import { renderRobinhoodHtml } from "./robinhoodHtml";
 import { loadKalshiRecord, type KalshiRecord } from "./kalshiRecord";
 import { loadRotheraRecord, type RotheraRecord } from "./rotheraRecord";
+import { renderUnderdogHtml } from "./underdogHtml";
+import { loadUnderdogRecord, type UnderdogRecord } from "./underdogRecord";
 import { renderCombosHtml } from "./combosHtml";
 import { loadComboRecord } from "./combosRecord";
 import type { ComboReport } from "./combosReplay";
@@ -72,6 +74,8 @@ export interface SportsCollectorOptions {
   rotheraRecordPath?: string | null;
   /** test seam: where the record of Kalshi's games is read from (null for none); the one shipped with the code when not given */
   kalshiRecordPath?: string | null;
+  /** test seam: where the record of UDX's games is read from (null for none); the one shipped with the code when not given */
+  underdogRecordPath?: string | null;
   /** test seam: where the replay of combos is read from (null for none); the one shipped with the code when not given */
   comboRecordPath?: string | null;
   /**
@@ -146,6 +150,8 @@ export class SportsCollector {
   private readonly rothera: RotheraRecord | null;
   /** Kalshi's finished games, replayed from its public trade data when the code was built (kalshiRecord.ts); null when the file is not there */
   private readonly kalshi: KalshiRecord | null;
+  /** UDX's finished games, replayed from its public files when the code was built (underdogRecord.ts); null when the file is not there */
+  private readonly underdog: UnderdogRecord | null;
   /** combos bought on Crypto.com's exchange, replayed from the record kept of them (combosRecord.ts); null when the file is not there */
   private readonly combos: ComboReport | null;
   private readonly log: (line: string) => void;
@@ -190,6 +196,7 @@ export class SportsCollector {
     this.novig = opts.novigRecordPath === null ? null : loadNovigRecord(opts.novigRecordPath);
     this.rothera = opts.rotheraRecordPath === null ? null : loadRotheraRecord(opts.rotheraRecordPath);
     this.kalshi = opts.kalshiRecordPath === null ? null : loadKalshiRecord(opts.kalshiRecordPath);
+    this.underdog = opts.underdogRecordPath === null ? null : loadUnderdogRecord(opts.underdogRecordPath);
     this.combos = opts.comboRecordPath === null ? null : loadComboRecord(opts.comboRecordPath);
     this.tape = new TapeRecord({
       dir: join(opts.dataDir, "tape"),
@@ -434,6 +441,8 @@ export class SportsCollector {
       rotheraThrough: this.rothera?.lastDay ?? null,
       // the day of the last game in the shipped record of Kalshi's; null with no record
       kalshiThrough: this.kalshi?.lastDay ?? null,
+      // the last day of UDX's public files the shipped record was built from; null with no record
+      underdogThrough: this.underdog?.lastDay ?? null,
       // the last reading of the shipped record of combos; null with no record
       combosThrough: this.combos ? new Date(this.combos.toMs).toISOString() : null,
       standing: { ...this.standing.health(), feed: this.books ? this.books.health() : "off", fine: this.fine ? { ...this.fine.health(), gamesInPlay: new Set([...this.inPlay.values()].map((x) => x.event)).size, keepDays: this.fineKeepDays } : "off" },
@@ -588,7 +597,17 @@ export class SportsCollector {
         return true;
       }
       const source =
-        state.id === "novig-first" ? novigFirst(this.novig) : state.id === "draftkings-first" ? dkexFirst(this.dkex) : state.id === "robinhood-first" ? rotheraFirst(this.rothera) : state.id === "kalshi-first" ? kalshiFirst(this.kalshi) : cryptocomFirst(this.tape.report(), this.feeWords);
+        state.id === "novig-first"
+          ? novigFirst(this.novig)
+          : state.id === "draftkings-first"
+            ? dkexFirst(this.dkex)
+            : state.id === "robinhood-first"
+              ? rotheraFirst(this.rothera)
+              : state.id === "kalshi-first"
+                ? kalshiFirst(this.kalshi)
+                : state.id === "underdog-first"
+                  ? underdogFirst(this.underdog)
+                  : cryptocomFirst(this.tape.report(), this.feeWords);
       const input = { audience: { name: state.name, short: state.short, base: state.base }, key: state.key, ...source };
       send(200, "text/html", sub === "/card" ? renderFirstCardHtml(firstCardOf(input)) : renderFirstLookHtml(input));
       return true;
@@ -605,7 +624,13 @@ export class SportsCollector {
       send(
         200,
         "text/html",
-        state.id === "novig" ? renderNovigHtml({ ...asked, record: this.novig }) : state.id === "robinhood" ? renderRobinhoodHtml({ ...asked, record: this.rothera }) : renderDraftKingsHtml({ ...asked, record: this.dkex }),
+        state.id === "novig"
+          ? renderNovigHtml({ ...asked, record: this.novig })
+          : state.id === "robinhood"
+            ? renderRobinhoodHtml({ ...asked, record: this.rothera })
+            : state.id === "underdog"
+              ? renderUnderdogHtml({ ...asked, record: this.underdog })
+              : renderDraftKingsHtml({ ...asked, record: this.dkex }),
       );
       return true;
     }

@@ -58,11 +58,15 @@
  *       ROBINHOOD_PAGE_KEY      (optional; the key of the page made for Robinhood at /robinhood,
  *                               from the public daily files of Rothera, the exchange it owns.
  *                               Same rules; it may equal no other key here.)
+ *       UNDERDOG_PAGE_KEY       (optional; the key of the page made for Underdog at /underdog,
+ *                               from the public daily files of UDX, the exchange it runs.
+ *                               Same rules; it may equal no other key here.)
  *       NOVIG_FIRST_KEY, DRAFTKINGS_FIRST_KEY, CRYPTOCOM_FIRST_KEY, ROBINHOOD_FIRST_KEY,
- *       KALSHI_FIRST_KEY        (optional; the keys of the first looks at /first/novig,
- *                               /first/draftkings, /first/cryptocom, /first/robinhood and
- *                               /first/kalshi, each with its card at .../card. Same rules;
- *                               each may equal no other key here.)
+ *       KALSHI_FIRST_KEY, UNDERDOG_FIRST_KEY
+ *                               (optional; the keys of the first looks at /first/novig,
+ *                               /first/draftkings, /first/cryptocom, /first/robinhood,
+ *                               /first/kalshi and /first/underdog, each with its card at
+ *                               .../card. Same rules; each may equal no other key here.)
  *       POLY_US_EXTRA_EVENT_SLUGS  comma-separated Polymarket US event slugs to add
  *       POLY_US_REST_BASE / KALSHI_REST_BASE / DERIBIT_REST_BASE / OKX_REST_BASE (relays)
  *
