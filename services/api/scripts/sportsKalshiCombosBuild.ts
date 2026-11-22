@@ -245,7 +245,14 @@ async function pullCandles(cache: string, tickers: string[], fromS: number, toS:
         await ask(group.slice(half));
       }
     };
-    for (let i = 0; i < chunk.length; i += 8) await ask(chunk.slice(i, i + 8));
+    // three at a time: one read of eight picks' minutes takes over half a second, and one alone leaves reads unused
+    const groups: string[][] = [];
+    for (let i = 0; i < chunk.length; i += 8) groups.push(chunk.slice(i, i + 8));
+    await Promise.all(
+      Array.from({ length: 3 }, async () => {
+        for (let g = groups.shift(); g; g = groups.shift()) await ask(g);
+      }),
+    );
     writeGz(file, chunk.filter((t) => got.has(t)).map((t) => JSON.stringify({ i: t, c: (got.get(t) as CandleRow[]).map((r) => [r.t, r.bid, r.ask]) })));
     writeFileSync(mark, JSON.stringify({ first: chunk[0], last: chunk[chunk.length - 1], n: chunk.length, fromS, toS }));
     for (const [k, v] of got) out.set(k, v);

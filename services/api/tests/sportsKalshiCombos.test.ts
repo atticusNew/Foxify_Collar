@@ -28,6 +28,7 @@ import {
   kalshiComboData,
   kalshiComboFillOf,
   kalshiComboOf,
+  KALSHI_NOT_A_GAME,
   kalshiGameOf,
   kalshiPickOf,
   tickerHash,
@@ -120,8 +121,11 @@ test("a combo and a pick as their markets give them: the picks with the side eac
   assert.equal(kalshiGameOf("KXNFLGAME-26NOV15BUFNYJ"), "KXNFL 26NOV15BUFNYJ");
   assert.equal(kalshiGameOf("KXNFLSPREAD-26NOV15BUFNYJ"), "KXNFL 26NOV15BUFNYJ");
   assert.notEqual(kalshiGameOf("KXNFLGAME-26NOV15HOUCLE"), kalshiGameOf("KXNFLGAME-26NOV15BUFNYJ"));
-  assert.equal(kalshiGameOf("KXHIGHNY-26NOV15"), "KXHIGHNY-26NOV15");
-  assert.equal(kalshiGameOf("FED"), "FED");
+  // a time before the sides, and sides with a figure in them, are still a game
+  assert.equal(kalshiGameOf("KXBSLGAME-26NOV150500BAHESE"), "KXBSL 26NOV150500BAHESE");
+  assert.equal(kalshiGameOf("KXBUNDESLIGATOTAL-26NOV22FCAM05"), kalshiGameOf("KXBUNDESLIGAGAME-26NOV22FCAM05"));
+  // not a game between two sides: a price at a time, a day's weather, a tournament, an election. All filed under one name
+  for (const event of ["KXBTC15M-26NOV150200", "KXETH15M-26NOV150200", "KXINXU-26NOV16H1000", "KXHIGHNY-26NOV15", "KXPGATOP20-RSM26", "SENATEAK-26", "FED"]) assert.equal(kalshiGameOf(event), KALSHI_NOT_A_GAME, event);
 });
 
 test("a pick's book by the minute: the best bid and offer at each minute's end, none where the exchange gives none", () => {

@@ -152,17 +152,28 @@ export function kalshiPickOf(raw: unknown): KalshiPick | null {
   return { ticker, event: text(m.event_ticker), name: sub && title && !title.includes(sub) ? `${sub} (${title})` : title || sub || ticker, expectedMs: ms(m.expected_expiration_time), value: settledValue(m), settledMs: ms(m.settlement_ts) };
 }
 
+/** What every pick that is not a game between two sides is filed under. */
+export const KALSHI_NOT_A_GAME = "(not a game)";
+
 /**
  * The game a pick belongs to, from its event: "KXNFLSPREAD-26NOV15BUFNYJ" and
  * "KXNFLGAME-26NOV15BUFNYJ" are both of "KXNFL 26NOV15BUFNYJ". The first five letters of the
- * series are the league; what follows the first dash is the day and then the two sides. An
- * event of another shape (a day with no sides after it, no day at all) is its own game.
+ * series are the league; what follows the first dash is the day, sometimes a time, and then
+ * the two sides.
+ *
+ * An event of another shape is not a game: a price at a time ("KXBTC15M-26NOV150200",
+ * "KXINXU-26NOV16H1000"), a day's weather, a tournament, an election. On Sunday 15 November
+ * 2026 that was 1,570 of the 23,874 picks in the combos followed. They are all filed under one
+ * name, so a combo holding two of them counts as having picks that share a game and the rules
+ * are not replayed on it: bitcoin and ether over the same quarter of an hour move together, and
+ * multiplying their prices is no estimate of the pair.
  */
 export function kalshiGameOf(event: string): string {
   const dash = event.indexOf("-");
-  if (dash < 5) return event;
+  if (dash < 5) return KALSHI_NOT_A_GAME;
   const rest = event.slice(dash + 1).split("-")[0];
-  return /^\d{2}[A-Z]{3}\d{2}.{2,}$/.test(rest) ? `${event.slice(0, 5)} ${rest}` : event;
+  const sides = /^\d{2}[A-Z]{3}\d{2}(.*)$/.exec(rest)?.[1] ?? "";
+  return /^\d*[A-Z][A-Z0-9]+$/.test(sides) && !/^H\d+$/.test(sides) ? `${event.slice(0, 5)} ${rest}` : KALSHI_NOT_A_GAME;
 }
 
 /** One minute of a pick's book: the minute's end, and the best bid and offer then, hundredths of a cent, 0 for none. */
