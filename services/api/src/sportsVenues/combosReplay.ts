@@ -42,6 +42,27 @@
  * settled so far would count the losers first. For the same reason a ticket with a pick on a
  * season-long market (a future) is not counted: it would only ever settle early, as a loss.
  *
+ * BREAKS IN THE RECORD. The keeper of Crypto.com's record (combosRecord.ts) has not always been
+ * running: the machine it ran on stopped for minutes or hours at a time. Two readings more than
+ * five minutes apart are a break. What a break does, and what is done about it:
+ *
+ *   A ticket bought during a break is not counted. Either its combo settled before the keeper
+ *   came back and was never seen, or it was seen with no prices read at its purchase.
+ *
+ *   A ticket bought while the keeper ran is counted for how it settled whatever came after: the
+ *   exchange's feed of settlements is read from where it was left, so nothing in it is missed.
+ *   To keep the count blind to how a ticket did, the keeper must also have run for two minutes
+ *   after the purchase: a ticket bought in the last seconds before a break is on the record only
+ *   if its combo was still open when the keeper came back, which the losers less often are.
+ *
+ *   What needs the ticket followed minute by minute (what it could have been sold for, the two
+ *   rules, and what its holder sold by hand) is worked out ONLY on tickets followed without a
+ *   break, from the purchase to five hours after the last pick's game started. That, too, looks
+ *   only at the schedule. A ticket followed across a break would have its rules act late, at
+ *   whatever the price was when the keeper came back: stake back taken later is taken at a
+ *   better price than a standing rule would have had, which flatters it. And a sale its holder
+ *   made during the break is not on the record at all.
+ *
  * NOT TICKETS. A purchase sold again within a minute for more than was paid. The tape has
  * hundreds, the same size both ways, seconds apart, a steady tenth or so higher, over and over on
  * the same combos: an automated account working between two prices, not a customer holding a
@@ -69,7 +90,7 @@ import { CRYPTOCOM_WEIGHTED_THETA } from "./cryptocom";
 import { PAYOUT, buyFee, limitNet, lockTerms, netBid, stakeBackNet, stakeBackSold, stakeCharged } from "./lockMath";
 
 /** Raised whenever the arithmetic below changes: a shipped record of another version is not read. */
-export const COMBO_REPLAY_VERSION = 1;
+export const COMBO_REPLAY_VERSION = 2;
 
 export const COMBO_FEE: FeeTerms = { theta: CRYPTOCOM_WEIGHTED_THETA };
 export const COMBO_FEE_WORDS = "0.07 × price × (1 − price) a contract";
@@ -92,6 +113,10 @@ export const COMBO_CHECK_WITHIN_MS = 2 * 60_000;
 export const COMBO_BACK_OPEN_MS = 5 * 60_000;
 /** a purchase sold again this soon, for more than was paid, is an automated round trip and not a ticket */
 export const COMBO_TRIP_WITHIN_MS = 60_000;
+/** two readings further apart than this are a break in the record: the keeper was not running */
+export const COMBO_BREAK_MS = 5 * 60_000;
+/** a ticket is counted when the keeper ran on, unbroken, this long after it was bought */
+export const COMBO_SEEN_FOR_MS = 2 * 60_000;
 
 export interface ComboLeg {
   symbol: string;
@@ -142,8 +167,8 @@ export interface ComboTicket {
   price: number;
 }
 
-/** A combo's taker buys as tickets: fills within a second of each other, with no sale between, are one purchase. Exported for tests. */
-export function ticketsOf(combo: string, fills: ComboFill[]): ComboTicket[] {
+/** A combo's taker buys as tickets: fills within `gapMs` of each other (a second), with no sale between, are one purchase. Exported for tests. */
+export function ticketsOf(combo: string, fills: ComboFill[], gapMs = COMBO_FILL_GAP_MS): ComboTicket[] {
   const out: ComboTicket[] = [];
   let open: { atMs: number; lastMs: number; qty: number; cost: number } | null = null;
   const close = () => {
@@ -155,7 +180,7 @@ export function ticketsOf(combo: string, fills: ComboFill[]): ComboTicket[] {
       close();
       continue;
     }
-    if (open && f.atMs - open.lastMs > COMBO_FILL_GAP_MS) close();
+    if (open && f.atMs - open.lastMs > gapMs) close();
     if (!open) open = { atMs: f.atMs, lastMs: f.atMs, qty: 0, cost: 0 };
     open.qty += f.qty;
     open.cost += f.qty * f.price;
@@ -179,7 +204,7 @@ export interface ComboSale {
  * before it: a sale of exactly a ticket's contracts is that ticket sold whole. The tape names no
  * account, so the match is by size. Exported for tests.
  */
-export function salesOf(fills: ComboFill[], tickets: ComboTicket[]): ComboSale[] {
+export function salesOf(fills: ComboFill[], tickets: ComboTicket[], gapMs = COMBO_FILL_GAP_MS): ComboSale[] {
   const sales: Array<{ atMs: number; lastMs: number; qty: number; cash: number }> = [];
   let open: (typeof sales)[number] | null = null;
   for (const f of fills) {
@@ -187,7 +212,7 @@ export function salesOf(fills: ComboFill[], tickets: ComboTicket[]): ComboSale[]
       open = null;
       continue;
     }
-    if (!open || f.atMs - open.lastMs > COMBO_FILL_GAP_MS) {
+    if (!open || f.atMs - open.lastMs > gapMs) {
       open = { atMs: f.atMs, lastMs: f.atMs, qty: 0, cash: 0 };
       sales.push(open);
     }
@@ -215,6 +240,16 @@ export function readingAfter(readings: number[], ms: number): number {
     else lo = mid + 1;
   }
   return lo;
+}
+
+/**
+ * For each reading, the last reading that follows it with no break between: no two readings in
+ * a row more than `breakMs` apart. Exported for tests.
+ */
+export function unbrokenTo(readings: number[], breakMs = COMBO_BREAK_MS): number[] {
+  const out = new Array<number>(readings.length);
+  for (let i = readings.length - 1; i >= 0; i -= 1) out[i] = i + 1 < readings.length && readings[i + 1] - readings[i] <= breakMs ? out[i + 1] : i;
+  return out;
 }
 
 /** The last change of a pick seen at or before reading `r`; -1 when it had not been read yet. */
@@ -543,11 +578,12 @@ export const COMBO_STORY_NEAR_STAKE = 25_000_000;
 export const COMBO_STORY_MAX_PICKS = 5;
 
 /**
- * What holders did by hand. The tape names no account, so this looks only at counted tickets
- * that are the one ticket on their combo: every sale on that combo after it is that holder's.
+ * What holders did by hand. The tape names no account, so this looks only at tickets followed
+ * without a break that are the one ticket on their combo: every sale on that combo after it is
+ * that holder's.
  */
 export interface ComboSalesFacts {
-  /** counted tickets that are the only ticket on their combo */
+  /** tickets followed without a break that are the only ticket on their combo */
   alone: number;
   /** of those, sold before settlement: every whole contract of it, or a part with the rest kept */
   soldAll: number;
@@ -575,17 +611,21 @@ export interface ComboReport {
   toMs: number;
   readings: number;
   longestGapMs: number;
+  /** the time the keeper was running (waits of five minutes or less between readings, added up), and the unbroken stretches it ran in */
+  onMs: number;
+  stretches: number;
   fee: FeeTerms;
   /** the share of the picks' bids multiplied together that is taken as the quote, percent */
   sharePercent: number;
   /** everything on the record, counted or not */
   seen: { combos: number; settled: number; buys: number; sells: number; buyQty: number; sellQty: number; buyMicro: number; sellMicro: number };
-  /** purchases on the record and why some are not counted; `trips` were sold again within a minute for more than was paid */
-  tickets: { all: number; before: number; trips: number; unnamed: number; futures: number; open: number; unread: number; unsettled: number; counted: number };
-  /** counted tickets, what happened to them: all of them, and the ones whose picks share a game */
+  /** purchases on the record and why some are not counted; `trips` were sold again within a minute for more than was paid; `followed` of the counted were followed without a break */
+  tickets: { all: number; before: number; trips: number; unnamed: number; futures: number; open: number; unread: number; unsettled: number; counted: number; followed: number };
+  /** counted tickets, what happened to them: all of them, the ones whose picks share a game, and the ones whose picks are all in different games */
   all: ComboFacts;
   same: ComboFacts;
-  /** counted tickets whose picks are all in different games, with the rules: together, and by how many picks */
+  apartAll: ComboFacts;
+  /** tickets followed without a break whose picks are all in different games, with the rules: together, and by how many picks */
   apart: ComboTally;
   bands: Record<PickBand, ComboTally>;
   sales: ComboSalesFacts;
@@ -598,22 +638,36 @@ const middle = (xs: number[]): number => (xs.length ? [...xs].sort((a, b) => a -
 
 /**
  * The whole record replayed. `sharePercent` is the share of the picks' bids multiplied together taken as the quote.
- * `overAfterMs` is a test seam for how long after its last game's start a ticket is over.
+ * `overAfterMs` is how long after its last pick's "start" a ticket is over: five hours where the
+ * start is a game's (Crypto.com), nothing where it is the time the exchange expected the pick
+ * to be decided (Kalshi). `fillGapMs` is how close together the fills of one purchase are: a
+ * second where the tape's times are to the millisecond, nothing where one order's fills carry
+ * one time.
  */
-export function replayCombos(data: ComboData, opts: { fee?: FeeTerms; sharePercent?: number; builtAt?: string; overAfterMs?: number } = {}): ComboReport {
+export function replayCombos(data: ComboData, opts: { fee?: FeeTerms; sharePercent?: number; builtAt?: string; overAfterMs?: number; fillGapMs?: number } = {}): ComboReport {
   const fee = opts.fee ?? COMBO_FEE;
   const sharePercent = opts.sharePercent ?? 100;
   const overAfterMs = opts.overAfterMs ?? COMBO_OVER_AFTER_MS;
+  const fillGapMs = opts.fillGapMs ?? COMBO_FILL_GAP_MS;
   const readings = data.readings;
   const fromMs = readings[0] ?? 0;
   const toMs = readings[readings.length - 1] ?? 0;
   let longestGapMs = 0;
-  for (let i = 1; i < readings.length; i += 1) longestGapMs = Math.max(longestGapMs, readings[i] - readings[i - 1]);
+  let onMs = 0;
+  let stretches = readings.length ? 1 : 0;
+  for (let i = 1; i < readings.length; i += 1) {
+    const wait = readings[i] - readings[i - 1];
+    longestGapMs = Math.max(longestGapMs, wait);
+    if (wait <= COMBO_BREAK_MS) onMs += wait;
+    else stretches += 1;
+  }
+  const runTo = unbrokenTo(readings);
 
   const seen = { combos: data.combos.size, settled: 0, buys: 0, sells: 0, buyQty: 0, sellQty: 0, buyMicro: 0, sellMicro: 0 };
-  const tickets = { all: 0, before: 0, trips: 0, unnamed: 0, futures: 0, open: 0, unread: 0, unsettled: 0, counted: 0 };
+  const tickets = { all: 0, before: 0, trips: 0, unnamed: 0, futures: 0, open: 0, unread: 0, unsettled: 0, counted: 0, followed: 0 };
   const all = emptyComboFacts();
   const same = emptyComboFacts();
+  const apartAll = emptyComboFacts();
   const apart = emptyComboTally();
   const bands = Object.fromEntries(PICK_BANDS.map((b) => [b, emptyComboTally()])) as Record<PickBand, ComboTally>;
   const sales: ComboSalesFacts = { alone: 0, soldAll: 0, soldPart: 0, soldThenZero: 0, soldThenFull: 0, soldUp: 0, upPaid: 0, upSold: 0, downPaid: 0, downSold: 0, partThenZero: 0, partThenFull: 0, partShare: 0 };
@@ -645,7 +699,7 @@ export function replayCombos(data: ComboData, opts: { fee?: FeeTerms; sharePerce
         seen.buyMicro += f.qty * f.price;
       }
     }
-    const bought = ticketsOf(symbol, fills);
+    const bought = ticketsOf(symbol, fills, fillGapMs);
     if (!bought.length) continue;
     const group = comboGroup(legs, data.names);
     let lastStart = 0;
@@ -657,7 +711,7 @@ export function replayCombos(data: ComboData, opts: { fee?: FeeTerms; sharePerce
       else lastStart = Math.max(lastStart, n.startMs);
       if (n && isFuture(n)) future = true;
     }
-    const sold = salesOf(fills, bought);
+    const sold = salesOf(fills, bought, fillGapMs);
     // bought and sold again within a minute for more than was paid: an automated round trip, not a ticket
     const trips = new Set<ComboTicket>();
     const tripSales = new Set<ComboSale>();
@@ -680,6 +734,7 @@ export function replayCombos(data: ComboData, opts: { fee?: FeeTerms; sharePerce
       if (bids !== null && bids > 0) ratios[group].sold.push(s.price / PAYOUT / bids);
     }
     const counted: ComboTicket[] = [];
+    const followed = new Set<ComboTicket>();
     for (const ticket of bought) {
       tickets.all += 1;
       if (ticket.atMs < fromMs) {
@@ -703,7 +758,8 @@ export function replayCombos(data: ComboData, opts: { fee?: FeeTerms; sharePerce
         continue;
       }
       const r = readingAfter(readings, ticket.atMs);
-      if (r >= readings.length || readings[r] - ticket.atMs > COMBO_FOLLOW_WITHIN_MS) {
+      // read at its purchase, and the keeper ran on for two minutes: bought in the last seconds before a break, it is on the record only if its combo outlived the break
+      if (r >= readings.length || readings[r] - ticket.atMs > COMBO_FOLLOW_WITHIN_MS || readings[runTo[r]] < Math.min(toMs, ticket.atMs + COMBO_SEEN_FOR_MS)) {
         tickets.unread += 1;
         continue;
       }
@@ -713,14 +769,17 @@ export function replayCombos(data: ComboData, opts: { fee?: FeeTerms; sharePerce
       }
       tickets.counted += 1;
       counted.push(ticket);
-      if (group === "same") {
-        const stake = stakeCharged({ qty: ticket.qty, price: ticket.price }, fee);
-        addFacts(all, ticket, done.value, stake);
-        addFacts(same, ticket, done.value, stake);
-        continue;
+      // followed without a break from its purchase to when it is over by the schedule
+      const unbroken = readings[runTo[r]] >= lastStart + overAfterMs - COMBO_BREAK_MS;
+      if (unbroken) {
+        tickets.followed += 1;
+        followed.add(ticket);
       }
+      const stake = stakeCharged({ qty: ticket.qty, price: ticket.price }, fee);
+      addFacts(all, ticket, done.value, stake);
+      addFacts(group === "same" ? same : apartAll, ticket, done.value, stake);
+      if (group === "same" || !unbroken) continue;
       const run = runComboTicket(data, legs, ticket, done.atMs, done.value, fee, sharePercent);
-      addFacts(all, ticket, done.value, run.stake);
       addRun(apart, ticket, done.value, run, fee);
       addRun(bands[pickBandOf(legs.length)], ticket, done.value, run, fee);
 
@@ -749,8 +808,8 @@ export function replayCombos(data: ComboData, opts: { fee?: FeeTerms; sharePerce
         }
       }
     }
-    // what the holder did by hand, where the tape can say whose sale it was: the one ticket on its combo
-    if (counted.length !== 1 || bought.length - trips.size !== 1 || !done) continue;
+    // what the holder did by hand, where the tape can say whose sale it was: the one ticket on its combo, followed without a break
+    if (counted.length !== 1 || bought.length - trips.size !== 1 || !done || !followed.has(counted[0])) continue;
     const ticket = counted[0];
     sales.alone += 1;
     let qty = 0;
@@ -792,12 +851,15 @@ export function replayCombos(data: ComboData, opts: { fee?: FeeTerms; sharePerce
     toMs,
     readings: readings.length,
     longestGapMs,
+    onMs,
+    stretches,
     fee,
     sharePercent,
     seen,
     tickets,
     all,
     same,
+    apartAll,
     apart,
     bands,
     sales,

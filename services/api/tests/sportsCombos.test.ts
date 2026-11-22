@@ -23,6 +23,7 @@ import { SportsCollector } from "../src/sportsVenues/collector";
 import { renderCombosHtml } from "../src/sportsVenues/combosHtml";
 import { COMBO_FILES, ComboRecorder, comboFrom, comboOpenMs, comboTradeFrom, eventOfContract, loadComboRecord, nameGroups, pickWords, readComboData, settleCursorAt, tickFrom } from "../src/sportsVenues/combosRecord";
 import {
+  COMBO_BREAK_MS,
   COMBO_FEE,
   COMBO_OVER_AFTER_MS,
   COMBO_REPLAY_VERSION,
@@ -36,6 +37,7 @@ import {
   salesOf,
   spreadOf,
   ticketsOf,
+  unbrokenTo,
   type ComboData,
   type ComboFill,
   type ComboLeg,
@@ -488,7 +490,10 @@ test("the record replayed: which tickets are counted, how they finished, what ea
   // nine purchases: one before the record, one sold again within a minute for more, one with a game that started under five hours
   // before the record ends, one with a pick the list did not name, one with a pick on a season-long market (it settled at $0 tonight
   // because its other pick missed, and is still not counted), one over and not settled, three counted
-  assert.deepEqual(r.tickets, { all: 9, before: 1, trips: 1, unnamed: 1, futures: 1, open: 1, unread: 0, unsettled: 1, counted: 3 });
+  assert.deepEqual(r.tickets, { all: 9, before: 1, trips: 1, unnamed: 1, futures: 1, open: 1, unread: 0, unsettled: 1, counted: 3, followed: 3 });
+  // a record with no break in it: one stretch, on for all of it, and every counted ticket followed
+  assert.deepEqual([r.onMs, r.stretches], [(end - 1) * MIN, 1]);
+  assert.deepEqual(r.apartAll, { n: r.apart.n, qty: r.apart.qty, stake: r.apart.stake, zero: r.apart.zero, full: r.apart.full, part: r.apart.part, hold: r.apart.hold });
 
   // what happened to them, nothing estimated: all three, and the one whose picks share a game
   assert.deepEqual([r.all.n, r.all.zero, r.all.full, r.all.part, r.all.hold], [3, 2, 1, 0, 2_000 * PAYOUT]);
@@ -545,7 +550,7 @@ test("the record replayed: which tickets are counted, how they finished, what ea
   const gap = dataOf({ readings: 3, ticks: { [A]: [[0, 40, 42]], [B]: [[0, 50, 52]] }, combos: { [C1]: LEGS }, trades: { [C1]: [buy(T + 30_000, 2_200, 1_000)] }, settled: { [C1]: [0, T + 400 * MIN] }, starts: { [A]: T - 400 * MIN, [B]: T - 400 * MIN } });
   gap.readings[1] = T + 5 * MIN;
   gap.readings[2] = T + 6 * MIN;
-  assert.deepEqual(replayCombos(gap).tickets, { all: 1, before: 0, trips: 0, unnamed: 0, futures: 0, open: 0, unread: 1, unsettled: 0, counted: 0 });
+  assert.deepEqual(replayCombos(gap).tickets, { all: 1, before: 0, trips: 0, unnamed: 0, futures: 0, open: 0, unread: 1, unsettled: 0, counted: 0, followed: 0 });
   // a ticket that leaves the fraction of a contract behind is sold whole; a second ticket on the combo and the tape cannot say whose sale it was
   const frac = (extra: ComboFill[]) => replayCombos(dataOf({ readings: 400, ticks: { [A]: [[0, 40, 42]], [B]: [[0, 50, 52]] }, combos: { [C1]: LEGS }, trades: { [C1]: [buy(T + 30_000, 2_200, 22_370), sell(T + 20 * MIN, 1_500, 22_300), ...extra] }, settled: { [C1]: [PAYOUT, T + 90 * MIN] }, starts: { [A]: T, [B]: T } })).sales;
   assert.deepEqual([frac([]).alone, frac([]).soldAll, frac([]).soldUp, frac([]).downPaid, frac([]).downSold, frac([]).soldThenFull], [1, 1, 0, 2_200, 1_500, 1]);
@@ -558,6 +563,68 @@ test("the record replayed: which tickets are counted, how they finished, what ea
   const less = replayCombos(twice, { sharePercent: 50 });
   assert.equal(less.sharePercent, 50);
   assert.equal(less.apart.back, 0);
+});
+
+test("a keeper that was not always running: what is counted, what is followed without a break, and the hours it ran", () => {
+  assert.deepEqual(unbrokenTo([0, MIN, 2 * MIN, 2 * MIN + COMBO_BREAK_MS + 1, 3 * MIN + COMBO_BREAK_MS + 1, 20 * MIN + 2 * COMBO_BREAK_MS]), [2, 2, 2, 4, 4, 5]);
+  assert.deepEqual(unbrokenTo([0, COMBO_BREAK_MS]), [1, 1], "a wait of exactly the limit is not a break");
+  assert.deepEqual(unbrokenTo([]), []);
+
+  // readings a minute apart for 100 minutes, nothing for three hours, then 400 minutes more
+  const OFF = 180 * MIN;
+  const starts = { [A]: T + 20 * MIN, [B]: T + 30 * MIN, [D]: T + 20 * MIN };
+  const make = (trades: Record<string, ComboFill[]>, ticks: Record<string, Array<[number, number, number]>> = { [A]: [[0, 40, 42]], [B]: [[0, 50, 52]], [D]: [[0, 30, 33]] }): ComboData => {
+    const data = dataOf({
+      readings: 500,
+      ticks,
+      combos: { [C1]: LEGS, [C2]: [{ symbol: B, sell: false }, { symbol: D, sell: true }], [C3]: LEGS },
+      trades,
+      settled: { [C1]: [0, T + 150 * MIN], [C2]: [PAYOUT, T + 160 * MIN], [C3]: [0, T + 400 * MIN] },
+      starts,
+    });
+    for (let i = 100; i < data.readings.length; i += 1) data.readings[i] += OFF;
+    return data;
+  };
+  // C1 bought in the tenth minute: the keeper ran on for ninety minutes, then stopped while its games were on
+  // C2 bought in the last minute before the keeper stopped: on the record only because its combo outlived the break
+  // C3 bought once the keeper was back
+  const broken = make({ [C1]: [buy(T + 10 * MIN + 1, 2_200, 1_000), sell(T + 120 * MIN, 3_000, 1_000)], [C2]: [buy(T + 98 * MIN + 30_000, 3_700, 1_000)], [C3]: [buy(T + 101 * MIN + OFF + 1, 2_200, 1_000)] });
+  const r = replayCombos(broken);
+  assert.deepEqual([r.stretches, r.onMs, r.longestGapMs], [2, 498 * MIN, OFF + MIN]);
+  // C1 is counted for how it settled, which the settlement feed gives whatever the keeper missed; C2 is not counted; C3's games had
+  // started hours before it was bought, and it is counted and followed
+  assert.deepEqual(r.tickets, { all: 3, before: 0, trips: 0, unnamed: 0, futures: 0, open: 0, unread: 1, unsettled: 0, counted: 2, followed: 1 });
+  assert.deepEqual([r.all.n, r.all.zero, r.apartAll.n], [2, 2, 2]);
+  // the rules run only on the one followed without a break
+  assert.equal(r.apart.n, 1);
+  assert.equal(r.bands["2"].n, 1);
+  // C1's holder sold it while the keeper was off (the exchange gave the trade when it came back): the ticket crossed a break, so it
+  // is not among those the holders' sales are counted on
+  assert.deepEqual([r.sales.alone, r.sales.soldAll], [1, 0]);
+
+  // across the break C1's quote had tripled. Followed from late, stake back would be taken at the first reading after the break,
+  // at that better price. It is left out instead: no rule is run on it.
+  const jumped = make({ [C1]: [buy(T + 10 * MIN + 1, 2_200, 1_000)] }, { [A]: [[0, 40, 42], [100, 90, 92]], [B]: [[0, 50, 52], [100, 80, 82]], [D]: [[0, 30, 33]] });
+  const j = replayCombos(jumped);
+  assert.deepEqual([j.tickets.counted, j.tickets.followed, j.apartAll.n, j.apart.n, j.apart.back], [1, 0, 1, 0, 0]);
+
+  // the same ticket with the keeper running throughout is followed, and stake back is reached at the reading the quote rose
+  const whole = make({ [C1]: [buy(T + 10 * MIN + 1, 2_200, 1_000)] }, { [A]: [[0, 40, 42], [100, 90, 92]], [B]: [[0, 50, 52], [100, 80, 82]], [D]: [[0, 30, 33]] });
+  for (let i = 100; i < whole.readings.length; i += 1) whole.readings[i] -= OFF;
+  const w = replayCombos(whole);
+  assert.deepEqual([w.stretches, w.tickets.followed, w.apart.n, w.apart.back], [1, 1, 1, 1]);
+
+  // the page says so: the hours kept, the tickets followed, and that the others are left out of the rules
+  const html = renderCombosHtml(r, { nav: "" });
+  assert.ok(html.includes("kept for <b>8.3 of the 11.3 hours</b>, in 2 stretches"), "the hours kept, on the strip");
+  assert.ok(html.includes("<b>The hours this record missed.</b>") && html.includes("The keeper ran for <b>8.3</b> of them, in 2 stretches; the longest time it was off was 3 h 1 min."));
+  assert.ok(html.includes("<b>1 of the 2</b> counted"));
+  assert.ok(html.includes("<p>1 tickets, each followed without a break from its purchase to 5 hours after its last game started. The 1 other tickets of this kind crossed a break and are left out"));
+  assert.ok(html.includes("So this is not every ticket of the week"));
+  assert.ok(!html.includes("—") && !html.includes("undefined") && !html.includes("NaN"));
+  // a record with no break says none of it
+  const clean = renderCombosHtml(w, { nav: "" });
+  assert.ok(!clean.includes("The hours this record missed") && !clean.includes("crossed a break") && clean.includes("about a minute apart"));
 });
 
 test("the keeper's directory read back and replayed, the record as a file, and the page", async () => {
@@ -656,7 +723,9 @@ test("the record shipped with the code, when there is one: read by the service, 
   assert.equal(shipped.v, COMBO_REPLAY_VERSION);
   assert.ok(shipped.tickets.counted > 0 && shipped.all.n === shipped.tickets.counted);
   assert.equal(shipped.all.zero + shipped.all.full + shipped.all.part, shipped.all.n);
-  assert.equal(shipped.apart.n + shipped.same.n, shipped.all.n);
+  assert.equal(shipped.apartAll.n + shipped.same.n, shipped.all.n);
+  assert.ok(shipped.apart.n <= shipped.apartAll.n && shipped.tickets.followed <= shipped.tickets.counted);
+  assert.ok(shipped.onMs <= shipped.toMs - shipped.fromMs && shipped.stretches >= 1);
   assert.equal(Object.values(shipped.bands).reduce((n, b) => n + b.n, 0), shipped.apart.n);
   assert.ok(shipped.apart.n > 0, "tickets the rules are replayed on");
   const html = renderCombosHtml(shipped, { nav: "" });

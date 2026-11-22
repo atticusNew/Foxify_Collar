@@ -49,13 +49,15 @@ async function main(): Promise<void> {
   const data = await readComboData(dir);
   const r = replayCombos(data, { sharePercent: share });
   const t = r.tickets;
-  console.log(`record ${new Date(r.fromMs).toISOString()} to ${new Date(r.toMs).toISOString()}: ${r.readings} readings, longest wait ${Math.round(r.longestGapMs / 1000)}s`);
+  const hrs = (ms: number): string => (ms / 3_600_000).toFixed(1);
+  console.log(`record ${new Date(r.fromMs).toISOString()} to ${new Date(r.toMs).toISOString()}: ${r.readings} readings, longest wait ${Math.round(r.longestGapMs / 1000)}s; the keeper ran ${hrs(r.onMs)} of ${hrs(r.toMs - r.fromMs)} hours, in ${r.stretches} stretches`);
   console.log(`combos ${r.seen.combos}, settled ${r.seen.settled}; taker buys ${r.seen.buys}, taker sells ${r.seen.sells}`);
   console.log(`purchases ${t.all}: bought before the record ${t.before}, sold again within a minute for more ${t.trips}, a pick not named ${t.unnamed}, a pick on a future ${t.futures}, not over yet ${t.open}, no prices read at the purchase ${t.unread}, not settled ${t.unsettled}, counted ${t.counted}`);
   const facts = (name: string, x: typeof r.all): string => `${name}: ${x.n} tickets, paid $${Math.round(x.stake / 1e6)}; finished at $0 ${pct(x.zero, x.n)}; held to the end ${pct(x.hold, x.stake)} back`;
   console.log(facts("all", r.all));
   console.log(facts("picks sharing a game (no rules replayed)", r.same));
-  console.log(facts("picks in different games", r.apart));
+  console.log(facts("picks in different games", r.apartAll));
+  console.log(facts(`of those, followed without a break (${t.followed} of ${t.counted} counted tickets were)`, r.apart));
   const x = r.apart;
   console.log(
     `  the rules on those: a minute after the purchase worth ${pct(x.soonWorth, x.soonStake)} of what was paid; too high for stake back ${pct(x.noBack, x.n)}; stake back reached ${pct(x.back, x.n)} (gone again within five minutes ${pct(x.backShut, x.back)}), then $0 ${pct(x.backZero, x.back)}, then $1 ${pct(x.backFull, x.back)}; limit closed ${pct(x.limit, x.n)}, then $0 ${pct(x.limitZero, x.limit)}, then $1 ${pct(x.limitFull, x.limit)}`,
@@ -72,7 +74,7 @@ async function main(): Promise<void> {
     console.log(`check, ${g}: bought over the offers' product ${words(c.bought)}; sold over the bids' product ${words(c.sold)}`);
   }
   const s = r.sales;
-  console.log(`holders, of ${s.alone} counted tickets alone on their combo: sold whole ${s.soldAll} (${s.soldUp} for more than was paid; then $0 ${s.soldThenZero}, then $1 ${s.soldThenFull}), sold in part ${s.soldPart} (middle share ${s.partShare}%; then $0 ${s.partThenZero}, then $1 ${s.partThenFull})`);
+  console.log(`holders, of ${s.alone} tickets followed without a break and alone on their combo: sold whole ${s.soldAll} (${s.soldUp} for more than was paid; then $0 ${s.soldThenZero}, then $1 ${s.soldThenFull}), sold in part ${s.soldPart} (middle share ${s.partShare}%; then $0 ${s.partThenZero}, then $1 ${s.partThenFull})`);
   if (!t.counted) {
     console.error("no ticket is counted yet: nothing written");
     process.exit(2);

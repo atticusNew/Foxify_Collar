@@ -202,6 +202,8 @@ const READ_AT_RUNTIME: Readonly<Record<string, readonly string[]>> = {
   "services/api/src/sportsVenues/dkexRecord.ts": ["services/api/src/sportsVenues/dkexSeed/record.json"],
   // the combos bought on Crypto.com's exchange, replayed from the record kept of them, read on start-up
   "services/api/src/sportsVenues/combosRecord.ts": ["services/api/src/sportsVenues/combosSeed/record.json"],
+  // a day of the combos bought on Kalshi, replayed from its public history, read on start-up
+  "services/api/src/sportsVenues/kalshiCombosRecord.ts": ["services/api/src/sportsVenues/kalshiCombosSeed/record.json"],
   // Novig's season replayed from its daily trade files, read on start-up
   "services/api/src/sportsVenues/novigRecord.ts": ["services/api/src/sportsVenues/novigSeed/record.json"],
   // Rothera's season replayed from its public daily files, read on start-up; the games file beside it is read only when the record is built

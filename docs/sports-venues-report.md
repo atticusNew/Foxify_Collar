@@ -1149,11 +1149,29 @@ reading as `sports.combosThrough`.
 - **Both**: whichever comes first, as the standing engine does it.
 
 **Which tickets are counted.** Bought after the record began; picks' prices read within three
-minutes of the purchase; every pick named with its game's start; no pick on a season-long
+minutes of the purchase, and the keeper still running two minutes after it; every pick named with its game's start; no pick on a season-long
 market; the last of the games started at least five hours before the record ends; and
 settled. The five hours is by the schedule and not by the result, on purpose: a combo with a
 missed pick settles at once and one that is still alive settles last, so counting whatever
 has settled so far would count the losers first.
+
+**Breaks in the record.** The keeper has run on a machine that sleeps, so the record has hours
+missing, and the exchange keeps nothing to fill them from. The replay states this and works
+round it (version 2 of the replay):
+
+- Two readings more than five minutes apart are a break. The page says how many hours the
+  keeper ran, out of how many, and in how many stretches.
+- A ticket bought while the keeper was off is not on the tape the keeper has, so it is not on
+  the page. A combo made and settled inside a break was never seen at all.
+- A ticket is counted only if the keeper ran on, unbroken, for two minutes after it was
+  bought. How it settled comes from the settlement feed, which is read from where it was left
+  and is whole.
+- **The rules and the holders' own sales use only tickets followed without a break**: readings
+  from the purchase to five hours after the last of its games started, less five minutes. This
+  is by the schedule, never by the result. A ticket that crosses a break could have reached a
+  level unseen, and its holder could have sold unseen, so it is left out of both.
+- What this does to the figures: they are not the week's totals, and the followed tickets lean
+  to ones bought close to their games, since a long unbroken stretch is rare.
 
 **The estimate, checked, and where it is used.** No one publishes what a maker would have bid
 for a combo at each moment. But the tape has the price of every purchase and every sale, and
@@ -1188,13 +1206,119 @@ own app lets its customer do, or anything about the rules on combos whose picks 
 A trade made in the seconds before a combo settles can be missed, since tapes are read about
 every half minute and the exchange stops giving them at settlement.
 
-**The first record.** One night, 16 November 2026, 5:33 PM to 3:50 AM ET, 609 readings, one
-wait of 11 minutes between two of them and none over a minute and a half otherwise. 116,620
-purchases, 50,981 counted, $3,442,887 paid, 88% finished at $0. 15,919 have every pick in a
-different game. The check: those were bought at 1.00 times the product of the offers and sold
-at 1.00 times the product of the bids; combos whose picks share a game were bought at 1.10
-times and sold at 0.98 times, half of the sales between 0.76 and 1.03. The figures a reader
-needs are in `docs/sports-venues-study-guide.md`, section 12.
+**The record as built on 22 November 2026.** From 16 November 5:33 PM ET to 21 November
+8:31 PM ET, 2,942 readings. **The keeper ran 48.5 of those 123.0 hours, in 30 stretches.** One
+stretch is long (the night of Monday 16 November, about 11 hours); the others run from a
+quarter of an hour to four hours; the longest gap is 34.8 hours. 527,200 purchases are on
+the tape the keeper has. 225,990 are counted, $16,093,599 paid, 84.4% finished at $0. 102,367
+were bought with no reading at the purchase or the keeper stopping within two minutes, and
+are left out. 118,407 counted tickets have every pick in a different game; 16,619 of those
+were followed without a break, and the rules are replayed on those. The check: tickets with
+every pick in a different game were bought at 0.99 times the product of the offers and sold
+at 1.00 times the product of the bids (half of the sales between 0.96 and 1.03, 17,264
+sales); combos whose picks share a game were bought at 1.07 times and sold at 0.98 times,
+half of the sales between 0.82 and 1.02. The figures a reader needs are in
+`docs/sports-venues-study-guide.md`, section 12.
+
+The first record, one night (16 November, 609 readings, 50,981 tickets counted, 88% at $0),
+is replaced by this one. Its figures for the rules were close to these: 57% of the tickets
+that finished at $0 had been worth more than was paid (60% now), and 10% ended with nothing
+under both rules (9.6% now).
+
+## Combos on Kalshi, a day read back
+
+`/lockin/combos/kalshi?k=<LOCK_IN_INTERNAL_KEY>`: the same replay on the combos bought on
+Kalshi on one day. Internal only. The Crypto.com view links to it and it links back.
+
+**Why Kalshi can be read back.** Kalshi keeps a combo after it settles: its market, its picks,
+its trades and each pick's best bid and offer by the minute can all still be asked for. So a
+day is read whole, with no hours missing, and nothing has to be kept as it happens.
+
+**What is read**, all from `api.elections.kalshi.com/trade-api/v2`, GET only, no key:
+
+| Call | What it gives |
+| --- | --- |
+| `/markets/trades?min_ts=&max_ts=` | every trade of the exchange in an hour: market, time to the microsecond, contracts, price, the taker's side. A combo's ticker begins `KXMVE` |
+| `/markets?tickers=` | a combo's market: its picks and the side each was taken on, how it settled and when. And each pick's market: its name, its event, when it was expected to be decided, how it settled |
+| `/markets/candlesticks?period_interval=1` | each pick's best bid and offer at the end of every minute |
+| `/series/KXMVECROSSCATEGORY` | the fee on a combo: 0.07 × price × (1 − price) a contract |
+
+**The build** (`scripts/sportsKalshiCombosBuild.ts`, cache in a directory of its own so a stop
+loses at most the hour being read):
+
+```
+npx tsx services/api/scripts/sportsKalshiCombosBuild.ts --from 2026-11-15T05:00:00Z --cache /path/to/cache
+```
+
+It reads every trade for 29 hours from `--from` (a Sunday from midnight ET, and five hours
+after it for the late games to settle), counts every combo's purchases and sales, and follows
+**one combo in 10**, chosen by a hash of its ticker, which knows nothing of the combo but its
+name. The day's totals on the page are of every combo; every other figure is of the sample.
+The read is about 28,000 requests at Kalshi's public rate and takes about three hours.
+
+**How the day is handed to the replay** (`src/sportsVenues/kalshiCombos.ts`). It is the same
+replay as Crypto.com's (`combosReplay.ts`), given a reading a minute:
+
+- **A ticket** is a taker's buy on a combo's market. The fills of one microsecond on one combo
+  are one purchase.
+- **Counted**: bought in the 24 hours, every pick expected to be decided before the read ends
+  (the exchange's own schedule time, not the result), and settled.
+- **The game a pick is of** is read from its event: `KXNFLSPREAD-26NOV15BUFNYJ` and
+  `KXNFLGAME-26NOV15BUFNYJ` are the same game. A pick that is not a game between two sides (a
+  coin's price at a time, an index, a tournament, an election: 1,570 of the 23,874 picks that
+  day) is filed with every other such pick, so a combo holding two of them counts as sharing a
+  game and the rules are not replayed on it.
+- **The quote** is the product of the picks' best bids at each minute's end, counted from 1¢ to
+  99¢. Combos on Kalshi trade under 1¢; a rule never acts on a quote under 1¢, so the limit
+  on a ticket bought for under about 2¢ does not close it. That leaves the rules doing less
+  than they might, not more.
+- **The rules** are replayed, as on Crypto.com, only on tickets whose picks are all in
+  different games, and the estimate is checked the same way against the day's real purchases
+  and sales (section 3 of the page).
+
+**What it cannot say.** It is one day and a sample of it. It is the whole exchange: Kalshi's
+own app and every broker that sends orders to it. It cannot say how many holders would set a
+rule, or what a maker would quote for part of a ticket.
+
+**Two things the page states about the day, because the figures lean on them.**
+
+- *One combo, counted many times.* Most combos are bought once or twice; a few are bought by
+  thousands. A sample of one combo in ten holds such a combo at ten times its weight or not at
+  all. The record carries the sample's most-bought combo and the main figures without it
+  (`most`), and the page gives both.
+- *The kind of day it was.* The record carries how the picks did against their prices at the
+  start of the day, each pick counted once for every purchase that holds it (`cameIn`). A
+  combo multiplies any difference, so on a day the favourites come in holders as a group get
+  back far more than they paid and selling early costs them, and on a day the favourites lose
+  it is the reverse. The page says which kind of day it reads and tells the reader not to
+  take one day's dollars as what the rules earn or cost.
+
+**The record as built on 22 November 2026: Sunday 15 November 2026, midnight to midnight ET.**
+
+- Every combo on the exchange that day (measured, nothing sampled): 20,919,634 trades,
+  5,165,512 of them on combos; 4,081,410 purchases of combos for $119,807,183 before fees;
+  857,808 sales back for $79,743,973.
+- The sample: 229,986 combos, 412,755 purchases, 357,419 counted (54,961 had a pick due
+  after the read ends, 375 were sold again within a minute for more). $12,121,534 paid.
+- 79.5% finished at $0. 53% have picks that share a game (86.5% at $0), 47% have every pick
+  in a different game (166,863 tickets, 71.7% at $0).
+- The most-bought combo (the Rams, Seattle and San Francisco to win): 15,750 tickets,
+  $1,128,844 paid, and it came in. Without it 83.2% of tickets finished at $0, and 79.1% of
+  those with every pick in a different game.
+- It was a day the favourites came in: the picks held were priced to come in 67.2% of the
+  time and 75.7% did. Held to the end the sample got back 144¢ on each dollar paid.
+- The check: tickets with every pick in a different game were bought at 1.01 times the
+  product of the offers and sold at 1.01 times the product of the bids (half of the sales
+  between 0.99 and 1.03, 45,013 sales). Combos whose picks share a game were bought at 1.22
+  times.
+- The rules, on the 166,863: of the tickets that finished at $0, 60.7% had been worth more
+  than was paid (the same without the most-bought combo) and 20.8% double. Stake back
+  reached on 62.1%; 55.8% of those then finished at $0; for 53.1% the chance was gone again
+  within five minutes. The limit closed 60.0%; 81.4% of those then finished at $0 and 18.5%
+  went on to pay $1. End with nothing: 71.7% held, 37.0% with stake back, 22.9% with the
+  limit, 14.6% with both (16.1% without the most-bought combo).
+- Holders by hand: of 176,893 tickets alone on their combo, 31,440 were sold whole before
+  the end (17.8%), 16,708 of them for more than was paid; 463 were sold in part.
 
 ## Storage and ops
 
