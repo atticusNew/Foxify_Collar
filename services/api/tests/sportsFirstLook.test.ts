@@ -84,8 +84,9 @@ const words = (html: string): string =>
 const holdsBack = (html: string, what: string) => {
   const text = words(html);
   assert.equal(text.match(FIRST_LOOK_HELD), null, `${what}: ${text.match(FIRST_LOOK_HELD)?.[0]}`);
-  // nor in the page's source: its style sheet, its class names
-  assert.equal(html.match(FIRST_LOOK_HELD), null, `${what}, in the source: ${html.match(FIRST_LOOK_HELD)?.[0]}`);
+  // nor in the page's source: its style sheet, its class names (the company's mark is a drawing, not words)
+  const source = html.replace(/<svg[\s\S]*?<\/svg>/g, " ");
+  assert.equal(source.match(FIRST_LOOK_HELD), null, `${what}, in the source: ${source.match(FIRST_LOOK_HELD)?.[0]}`);
   assert.equal(text.match(/\byou\b|\byour\b|guarantee|risk-free|risk free|protect/i), null, what);
   assert.ok(!html.includes("—") && !html.includes("<script") && !html.includes("<form") && !html.includes('http-equiv="refresh"'), what);
   // no way from it to another page of the service
@@ -144,6 +145,9 @@ test("a first look of Novig, of DKeX, of Rothera, of Kalshi and of UDX: the reco
     const cardHtml = renderFirstCardHtml(card);
     assert.ok(cardHtml.includes(`.card{width:${FIRST_CARD_SIZE.width}px;height:${FIRST_CARD_SIZE.height}px;`));
     assert.match(cardHtml, new RegExp(`<div><b>${card.zero}</b><span>of retail tickets finished at \\$0</span></div>\\s*<div><b>${card.ahead}</b><span>of those were ahead at some point in the game</span></div>\\s*<div class="with"><b>${card.withLock}</b><span>finish at \\$0 with Lock in on the same tickets</span></div>`));
+    // signed with the company's mark, bottom right, and not its name in type
+    assert.match(cardHtml, /Nothing is simulated\.<\/span><svg class="mark" role="img" aria-label="Atticus" [^>]*viewBox="0 0 580 147"[\s\S]*<\/svg><\/div>\s*<\/div><\/body>/);
+    assert.ok(!cardHtml.includes("<b>Atticus</b>") && !cardHtml.includes("<img"));
     holdsBack(cardHtml, `${name} card`);
   }
   assert.match(novigFirst(loadNovigRecord()).span, /^Aug 3, 2026 to [A-Z][a-z]{2} \d{1,2}, 2026$/);
