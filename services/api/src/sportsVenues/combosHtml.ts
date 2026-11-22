@@ -71,6 +71,37 @@ function storyHtml(s: ComboStory): string {
 const STYLE = `.opts{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;margin:12px 0}.opt{border:1px solid var(--line);border-radius:8px;padding:12px 14px;background:#fff}.opt h3{margin:0 0 6px;font-size:15px}.opt ul{margin:6px 0 8px 18px;padding:0;font-size:13.5px}.then{background:#f3f8f5;border-left:3px solid #0f6b4a;padding:8px 10px;border-radius:4px}td.rule{white-space:normal;min-width:200px;font-weight:500}`;
 
 /**
+ * Kalshi's view: what kind of day it was for the picks. Said when the picks came in three
+ * points or more above or below what their prices expected, which a combo multiplies.
+ */
+function dayNote(k: KalshiComboRecord, r: ComboReport): string {
+  const c = k.cameIn ?? null;
+  if (!c || !c.picks) return "";
+  const expected = c.implied / c.picks;
+  const came = c.won / c.picks;
+  if (Math.abs(came - expected) < 0.03) return "";
+  const up = came > expected;
+  const back = perDollar(r.all.hold, r.all.stake);
+  return `<div class="note"><b>The kind of day it was.</b> ${up ? "The picks people put in their combos came in more often than their prices said they would." : "The picks people put in their combos came in less often than their prices said they would."} Counting each pick once for every purchase that holds it, the prices at the start of the day expected ${pct(c.implied, c.picks)} to come in and ${pct(c.won, c.picks)} did. A combo multiplies that. So held to the end, the tickets on this page got back ${back} on each $1 paid${up ? ", which is far above what a combo returns over many days" : ", which is far below what a combo returns over many days"}. ${up ? "On a day like this, selling early costs holders as a group: the dollar columns in section 4 show it, and on a day the favourites lose they would show the opposite." : "On a day like this, selling early saves holders as a group: the dollar columns in section 4 show it, and on a day the favourites win they would show the opposite."} Read the counts and the shares. Do not read one day's dollars as what the rules earn or cost.</div>`;
+}
+
+/**
+ * Kalshi's view: how far the sample leans on its most-bought combo. Said only when that one
+ * combo is a hundredth of the tickets counted or more.
+ */
+function mostNote(k: KalshiComboRecord, r: ComboReport): string {
+  const m = k.most ?? null;
+  if (!m || m.tickets * 100 < r.all.n) return "";
+  const w = m.without;
+  const how = m.value === null ? "has not settled" : m.value >= PAYOUT ? "came in" : m.value <= 0 ? "finished at $0" : "settled at part of $1";
+  const rules =
+    m.group === "apart"
+      ? ` Of the tickets with every pick in a different game, ${pct(w.apart.zero, w.apart.n)} finish at $0 held to the end without it (${pct(r.apart.zero, r.apart.n)} with it) and ${pct(w.apart.bothNothing, w.apart.n)} end with nothing under both rules (${pct(r.apart.bothNothing, r.apart.n)} with it). Of those that finished at $0, ${pct(w.apart.zeroAhead, w.apart.zero)} had been worth more than was paid (${pct(r.apart.zeroAhead, r.apart.zero)} with it).`
+      : "";
+  return `<div class="note"><b>One combo, counted many times.</b> A few combos are bought by thousands. The most bought in this sample, ${esc(m.picks.join(" + "))}, was bought ${num(m.tickets)} times for ${usd(m.stake)}, and it ${how}. A sample of one combo in ${num(k.oneIn)} holds such a combo at ${num(k.oneIn)} times its weight, or not at all. Here it is ${pct(m.tickets, r.all.n)} of the tickets counted and ${pct(m.stake, r.all.stake)} of what was paid, so the shares and above all the dollar figures below lean on it. Without it, ${pct(w.all.zero, w.all.n)} of tickets finish at $0 (${pct(r.all.zero, r.all.n)} with it).${rules} What holders sold by hand is counted only on combos with one ticket, so it does not lean on it.</div>`;
+}
+
+/**
  * `nav` is the line of links of the internal pages, `views` the line that switches between the
  * two exchanges. `kalshi` is given for the view of Kalshi's day and carries what is its own: the
  * sample and the day's totals. With no record shipped the page says how one is made.
@@ -131,7 +162,7 @@ ${foot}`;
 </div>
 ${
   k
-    ? `<div class="note"><b>The day, and the sample.</b> Purchases are counted from ${et(k.buyFromMs)} to ${et(k.buyToMs)}. In those hours the exchange's tape has ${num(k.day.trades)} trades, ${num(k.day.comboTrades)} of them on combos: ${num(k.day.purchases)} purchases of combos for ${usd(k.day.buyMicro)} before fees, and ${num(k.day.sales)} sales back for ${usd(k.day.sellMicro)}. Nearly every combo is a market of its own, bought once, so following each one is one read apiece. This page follows one combo in ${num(k.oneIn)}, chosen by a hash of its ticker, which is a random string the exchange makes: the choice is blind to what the combo is and how it did. Every figure below is of that sample. It is one day, and the dollar figures of one day follow which combos happened to come in.</div>`
+    ? `<div class="note"><b>The day, and the sample.</b> Purchases are counted from ${et(k.buyFromMs)} to ${et(k.buyToMs)}. In those hours the exchange's tape has ${num(k.day.trades)} trades, ${num(k.day.comboTrades)} of them on combos: ${num(k.day.purchases)} purchases of combos for ${usd(k.day.buyMicro)} before fees, and ${num(k.day.sales)} sales back for ${usd(k.day.sellMicro)}. Every combo is a market of its own and most are bought once or twice, so following each one is a read apiece. This page follows one combo in ${num(k.oneIn)}, chosen by a hash of its ticker, which is a random string the exchange makes: the choice is blind to what the combo is and how it did. Every figure below is of that sample. It is one day, and the dollar figures of one day follow which combos happened to come in.</div>${dayNote(k, r)}${mostNote(k, r)}`
     : broken
       ? `<div class="note"><b>The hours this record missed.</b> The exchange keeps no history of a combo, so the record is only what our keeper read as it happened, and the keeper ran on a machine that was not always on. From ${et(r.fromMs)} to ${et(r.toMs)} is ${hours(wholeMs)} hours. The keeper ran for <b>${hours(r.onMs)}</b> of them, in ${num(r.stretches)} stretches; the longest time it was off was ${span(r.longestGapMs)}. A wait of more than ${breakMin} minutes between two readings is taken as a break. What that means for the figures: tickets bought during a break are not on this page at all. Tickets bought while it ran are counted for how they settled, which the exchange's settlement feed gives in full. The rules, and what holders sold by hand, are worked out only on tickets followed without a break to the end of their last game: <b>${num(r.tickets.followed)} of the ${num(t.n)}</b> counted. Those lean to tickets bought close to their games, since a ticket bought a day ahead is more likely to cross a break.</div>`
       : ""

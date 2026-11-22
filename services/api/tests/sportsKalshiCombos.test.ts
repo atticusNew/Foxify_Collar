@@ -37,7 +37,7 @@ import {
   type KalshiComboFill,
   type KalshiPick,
 } from "../src/sportsVenues/kalshiCombos";
-import { loadKalshiComboRecord, type KalshiComboRecord, type KalshiComboTotals } from "../src/sportsVenues/kalshiCombosRecord";
+import { kalshiMostBought, kalshiPicksCameIn, loadKalshiComboRecord, type KalshiComboRecord, type KalshiComboTotals } from "../src/sportsVenues/kalshiCombosRecord";
 import { kalshiFeeOf } from "../src/sportsVenues/kalshiRecord";
 import { PAYOUT, stakeCharged } from "../src/sportsVenues/lockMath";
 
@@ -224,8 +224,23 @@ test("a day handed to the replay: a reading a minute, a ticket the fills of one 
 test("the record as a file, the view of it on the internal Combos page, and the page on the service", () => {
   const d = day();
   const fee = { theta: 0.07 };
-  const report = replayCombos(kalshiComboData(d), { fee, overAfterMs: 0, fillGapMs: 0, builtAt: "2026-11-21T00:00:00.000Z" });
-  const record: KalshiComboRecord = { ...report, venue: "kalshi", buyFromMs: T, buyToMs: T + 24 * HOUR, oneIn: 10, day: totals(4_321), after: totals(12) };
+  const data = kalshiComboData(d);
+  const replay = (x: typeof data) => replayCombos(x, { fee, overAfterMs: 0, fillGapMs: 0, builtAt: "2026-11-21T00:00:00.000Z" });
+  const report = replay(data);
+  // the combo with the most purchases, and the day without it: here the one with picks in two games, bought twice (three fills)
+  const most = kalshiMostBought(data, report, replay);
+  assert.deepEqual([most?.picks, most?.group, most?.tickets, most?.value], [[BUF, CLE], "apart", 2, 0]);
+  assert.equal(most?.stake, report.apart.stake);
+  assert.deepEqual([most?.without.all.n, most?.without.same.n, most?.without.apartAll.n, most?.without.apart.n, most?.without.all.full], [1, 1, 0, 0, 1]);
+  assert.equal(data.combos.size, 3, "the day itself is left as it was");
+  assert.equal(kalshiMostBought({ ...data, trades: new Map() }, report, replay), null, "no purchase, no such combo");
+  // the picks against their prices at the start of the day, once for each purchase that holds one: Buffalo (41 cents, came in)
+  // five times, Cleveland (51 cents, did not) three times, Buffalo's spread (61 cents, came in) once; the Monday pick has not settled
+  const cameIn = kalshiPicksCameIn(data, T);
+  assert.equal(cameIn.picks, 9);
+  assert.ok(Math.abs(cameIn.implied - (5 * 0.41 + 3 * 0.51 + 0.61)) < 1e-9);
+  assert.equal(cameIn.won, 6);
+  const record: KalshiComboRecord = { ...report, venue: "kalshi", buyFromMs: T, buyToMs: T + 24 * HOUR, oneIn: 10, day: totals(4_321), after: totals(12), most, cameIn };
   const dir = mkdtempSync(join(tmpdir(), "kalshi-combos-"));
   const path = join(dir, "record.json");
   writeFileSync(path, JSON.stringify(record));
@@ -245,6 +260,23 @@ test("the record as a file, the view of it on the internal Combos page, and the 
   assert.ok(html.includes("0.07 × price × (1 − price) a contract"));
   assert.ok(html.includes("Kalshi's public market-data API") && !html.includes("Crypto.com"), "Kalshi's page names Kalshi only");
   assert.ok(html.includes("<li><b>A sample.</b> One combo in 10"));
+  // the sample leans on its most-bought combo, and the page says by how much and what stands without it
+  assert.ok(html.includes(`<b>One combo, counted many times.</b> A few combos are bought by thousands. The most bought in this sample, ${BUF} + ${CLE}, was bought 2 times`));
+  assert.ok(html.includes("and it finished at $0. A sample of one combo in 10 holds such a combo at 10 times its weight, or not at all. Here it is 67% of the tickets counted"));
+  assert.ok(html.includes("Without it, 0% of tickets finish at $0 (67% with it)."));
+  assert.ok(html.includes("What holders sold by hand is counted only on combos with one ticket"));
+  // what kind of day it was: said when the picks came in well above or below their prices
+  assert.ok(html.includes("<b>The kind of day it was.</b> The picks people put in their combos came in more often than their prices said they would. Counting each pick once for every purchase that holds it, the prices at the start of the day expected 47% to come in and 67% did."));
+  assert.ok(html.includes("Do not read one day's dollars as what the rules earn or cost."));
+  const even = { ...record, cameIn: { picks: 100, implied: 60, won: 61 } };
+  assert.ok(!renderCombosHtml(even, { kalshi: even }).includes("The kind of day it was"));
+  const down = { ...record, cameIn: { picks: 100, implied: 60, won: 50 } };
+  assert.ok(renderCombosHtml(down, { kalshi: down }).includes("came in less often than their prices said they would"));
+  // a combo that is under a hundredth of the tickets is not worth the words, and a record built before this has none
+  const small = { ...record, most: { ...most!, tickets: 0 } };
+  assert.ok(!renderCombosHtml(small, { kalshi: small }).includes("counted many times"));
+  const { most: _none, cameIn: _no, ...older } = record;
+  assert.ok(!renderCombosHtml(older as KalshiComboRecord, { kalshi: older as KalshiComboRecord }).includes("counted many times"));
   assert.ok(!html.includes("—") && !html.includes("undefined") && !html.includes("NaN"));
   const none = renderCombosHtml(null, { nav: "", kalshi: null });
   assert.ok(none.includes("No record is shipped yet") && none.includes("sportsKalshiCombosBuild.ts") && !none.includes("—"));

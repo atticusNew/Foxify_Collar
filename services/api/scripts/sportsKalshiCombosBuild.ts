@@ -46,7 +46,7 @@ import {
   type KalshiComboFill,
   type KalshiPick,
 } from "../src/sportsVenues/kalshiCombos";
-import { KALSHI_COMBO_RECORD_PATH, type KalshiComboRecord, type KalshiComboTotals } from "../src/sportsVenues/kalshiCombosRecord";
+import { KALSHI_COMBO_RECORD_PATH, kalshiMostBought, kalshiPicksCameIn, type KalshiComboRecord, type KalshiComboTotals } from "../src/sportsVenues/kalshiCombosRecord";
 import { kalshiFeeOf } from "../src/sportsVenues/kalshiRecord";
 import { kalshiMicros } from "../src/sportsVenues/kalshiTape";
 
@@ -344,7 +344,9 @@ async function main(): Promise<void> {
   const kept = fills.filter((x) => !x.buy || x.tUs < buyToMs * 1000);
   const data = kalshiComboData({ fromMs: fromMs - LEAD_MS, toMs, combos, fills: kept, picks, candles });
   const report = replayCombos(data, { fee, overAfterMs: 0, fillGapMs: 0 });
-  const record: KalshiComboRecord = { ...report, venue: "kalshi", buyFromMs: fromMs, buyToMs, oneIn, day, after };
+  const most = kalshiMostBought(data, report, (d) => replayCombos(d, { fee, overAfterMs: 0, fillGapMs: 0, builtAt: report.builtAt }));
+  const cameIn = kalshiPicksCameIn(data, fromMs);
+  const record: KalshiComboRecord = { ...report, venue: "kalshi", buyFromMs: fromMs, buyToMs, oneIn, day, after, most, cameIn };
   const t = report.tickets;
   console.log(`every combo, the ${buyHours} hours: ${n(day.purchases)} purchases, $${n(Math.round(day.buyMicro / 1e6))} paid; ${n(day.sales)} sales`);
   console.log(`sample: purchases ${n(t.all)}: sold again within a minute for more ${n(t.trips)}, a pick not named ${n(t.unnamed)}, not over by the end of the record ${n(t.open)}, no prices read at the purchase ${n(t.unread)}, not settled ${n(t.unsettled)}, counted ${n(t.counted)}`);
@@ -361,6 +363,12 @@ async function main(): Promise<void> {
   }
   const s = report.sales;
   console.log(`holders, of ${n(s.alone)} tickets alone on their combo: sold whole ${n(s.soldAll)} (${pct(s.soldAll, s.alone)}; ${n(s.soldUp)} for more than was paid; then $0 ${n(s.soldThenZero)}, then $1 ${n(s.soldThenFull)}), sold in part ${n(s.soldPart)}`);
+  console.log(`the picks, once for each purchase that holds one, priced at the start of the day: expected to come in ${pct(cameIn.implied, cameIn.picks)}, came in ${pct(cameIn.won, cameIn.picks)} (${n(cameIn.picks)})`);
+  if (most) {
+    const w = most.without;
+    console.log(`the most-bought combo of the sample (${most.picks.join(" + ")}): ${n(most.tickets)} tickets, $${n(Math.round(most.stake / 1e6))} paid, settled at ${most.value === null ? "nothing yet" : `$${most.value / 10_000}`}`);
+    console.log(`  without it: all ${n(w.all.n)} tickets, finished at $0 ${pct(w.all.zero, w.all.n)}, held to the end ${pct(w.all.hold, w.all.stake)} back; different games ${n(w.apart.n)} tickets, $0 ${pct(w.apart.zero, w.apart.n)}, stake back reached ${pct(w.apart.back, w.apart.n)}, limit closed ${pct(w.apart.limit, w.apart.n)}, nothing with both ${pct(w.apart.bothNothing, w.apart.n)}, lost after being worth more than paid ${pct(w.apart.zeroAhead, w.apart.zero)}, back per $1 held ${pct(w.apart.hold, w.apart.stake)} both ${pct(w.apart.bothEnd, w.apart.stake)}`);
+  }
   if (!t.counted) {
     console.error("no ticket is counted: nothing written");
     process.exit(2);
