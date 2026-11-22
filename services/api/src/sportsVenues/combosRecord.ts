@@ -37,14 +37,27 @@
  *   ticks.jsonl    {t, q: {contract: [bid, offer, last]}}                  a line a reading, changes only
  *   settle.jsonl   {i, v, t}                                               every settlement in the feed
  *   picks.jsonl    {i, name, event, league, start, market, kind}           once a pick
+ *
+ * KEPT FOR WEEKS. The exchange has tens of thousands of combos open at once and makes and settles
+ * about a hundred thousand a day. Two things let the keeper run for weeks on a small machine:
+ *
+ *   It holds only what is open. A combo gone from the exchange's list for three sweeps has
+ *   settled and is forgotten, with its tape; so is the last price of a pick no open combo has.
+ *
+ *   With `daily`, each file is a file a day (combos-2026-11-22.jsonl). A day that is over is
+ *   compressed where it lies, and a start reads back only the last two days. What that can write
+ *   twice (a combo or a trade older than two days and still open) is harmless: the reader takes
+ *   a combo, a trade, a settlement and a pick's name once, whichever line comes first.
  */
 
-import { appendFileSync, createReadStream, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
+import { createGunzip, createGzip } from "node:zlib";
 import { COMBO_REPLAY_VERSION, type ComboData, type ComboFill, type ComboLeg, type ComboReport, type PickName, type PickTicks } from "./combosReplay";
-import { BadArgument, cryptocomHost, getResult } from "./cryptocom";
+import { BadArgument, cryptocomHost, getResult } from "./cryptocomPublic";
 import { PAYOUT, priceOfDollars, quantityOf } from "./lockMath";
 
 export interface ComboPick {
@@ -173,6 +186,128 @@ async function pooled<T>(items: T[], concurrency: number, fn: (item: T) => Promi
 
 export const COMBO_FILES = { combos: "combos.jsonl", trades: "trades.jsonl", ticks: "ticks.jsonl", settle: "settle.jsonl", picks: "picks.jsonl", state: "state.json" } as const;
 
+/** With a file a day: which tapes the keeper has read and at what, so a start does not read them all again. Not part of the record. */
+export const COMBO_TAPES_FILE = "tapes.json";
+
+/** The five files that hold lines; the sixth, state.json, is one small file whatever the day. */
+export type ComboKind = Exclude<keyof typeof COMBO_FILES, "state">;
+export const COMBO_KINDS: readonly ComboKind[] = ["combos", "trades", "ticks", "settle", "picks"];
+/** A file of one day: "ticks-2026-11-22.jsonl", or the same with ".gz" once the day is over. */
+export const COMBO_DAY_FILE = /^(combos|trades|ticks|settle|picks)-(\d{4}-\d{2}-\d{2})\.jsonl(\.gz)?$/;
+/** The day a moment falls in, UTC: "2026-11-22". */
+export const comboDayOf = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
+
+/**
+ * The files of one kind in a record's directory, oldest first: the one file of a record kept
+ * without days, then each day's (compressed or not; where both are there, a stop came between
+ * the two, and the compressed one is whole). `since` leaves out the days before it.
+ */
+export function comboRecordFiles(dir: string, kind: ComboKind, since?: string): string[] {
+  const out: string[] = [];
+  if (existsSync(join(dir, COMBO_FILES[kind]))) out.push(join(dir, COMBO_FILES[kind]));
+  let names: string[] = [];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return out;
+  }
+  const days = new Map<string, string>();
+  for (const name of names.sort()) {
+    const m = COMBO_DAY_FILE.exec(name);
+    if (!m || m[1] !== kind || (since && m[2] < since)) continue;
+    // sorted, "x.jsonl" comes before "x.jsonl.gz": the compressed one stands
+    days.set(m[2], name);
+  }
+  for (const day of [...days.keys()].sort()) out.push(join(dir, days.get(day) as string));
+  return out;
+}
+
+/** Every line of a record's file, compressed or not, as the object it holds. A line cut short by a stop is passed over. */
+export async function eachComboLine(path: string, each: (row: Record<string, unknown>) => void): Promise<void> {
+  if (!existsSync(path)) return;
+  const raw = createReadStream(path);
+  const rl = createInterface({ input: path.endsWith(".gz") ? raw.pipe(createGunzip()) : raw, crlfDelay: Infinity });
+  for await (const line of rl) {
+    if (!line) continue;
+    try {
+      each(JSON.parse(line) as Record<string, unknown>);
+    } catch {
+      // a line cut short by a stop: the fact is read again from the exchange
+    }
+  }
+}
+
+/**
+ * Compresses the files of days that are over, each where it lies, and removes the plain one
+ * once the compressed one is whole. Returns the names compressed. The keeper only ever appends
+ * to the file of the day it is, so a day that is over is not written to again.
+ */
+export async function compressClosedDays(dir: string, nowMs: number): Promise<string[]> {
+  const today = comboDayOf(nowMs);
+  const done: string[] = [];
+  let names: string[] = [];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return done;
+  }
+  for (const name of names.sort()) {
+    const m = COMBO_DAY_FILE.exec(name);
+    if (!m || m[3] || m[2] >= today) continue;
+    const plain = join(dir, name);
+    const packed = `${plain}.gz`;
+    if (!existsSync(packed)) {
+      await pipeline(createReadStream(plain), createGzip(), createWriteStream(`${packed}.part`));
+      renameSync(`${packed}.part`, packed);
+    }
+    unlinkSync(plain);
+    done.push(name);
+  }
+  return done;
+}
+
+/** What a record's directory holds: bytes on disk, and the days it has files of, oldest first. */
+export function comboRecordSize(dir: string): { bytes: number; days: string[] } {
+  let bytes = 0;
+  const days = new Set<string>();
+  let names: string[] = [];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return { bytes, days: [] };
+  }
+  for (const name of names) {
+    try {
+      bytes += statSync(join(dir, name)).size;
+    } catch {
+      // gone between the list and the look
+    }
+    const m = COMBO_DAY_FILE.exec(name);
+    if (m) days.add(m[2]);
+  }
+  return { bytes, days: [...days].sort() };
+}
+
+/**
+ * Keeps a record's directory under `budgetBytes` by removing whole days, oldest first, and never
+ * the day it is or the day before. Returns the days removed. A record kept this way is the last
+ * weeks, not everything since it began: what is wanted for longer is copied off first.
+ */
+export function trimComboRecord(dir: string, budgetBytes: number, nowMs: number): string[] {
+  const removed: string[] = [];
+  const keepFrom = comboDayOf(nowMs - 24 * 3_600_000);
+  for (;;) {
+    const { bytes, days } = comboRecordSize(dir);
+    const oldest = days[0];
+    if (bytes <= budgetBytes || !oldest || oldest >= keepFrom) return removed;
+    for (const name of readdirSync(dir)) {
+      const m = COMBO_DAY_FILE.exec(name);
+      if (m && m[2] === oldest) unlinkSync(join(dir, name));
+    }
+    removed.push(oldest);
+  }
+}
+
 /** How far back the settlement feed is read on a first start: picks of combos made the day before may have settled since. */
 export const COMBO_SETTLE_BACK_MS = 24 * 3_600_000;
 /** How long before a game whose picks came back without a name is asked for again. */
@@ -188,6 +323,19 @@ export interface ComboRecorderOptions {
   /** lines of the settlement feed asked for at once (the exchange gives up to 1,000) */
   settlePage?: number;
   log?: (line: string) => void;
+  /** a file a day instead of one file for ever, and a start that reads back only the last days */
+  daily?: boolean;
+  /** with `daily`, the days a start reads back, the day it is among them (default 2) */
+  loadDays?: number;
+  /** sweeps in a row a combo is gone from the exchange's list before it is forgotten (default 3) */
+  forgetAfter?: number;
+  /**
+   * The most tapes one sweep reads (default: every tape that moved). A start on a busy day
+   * finds tens of thousands of tapes it has not read; with a limit they are read over several
+   * sweeps, the ones that have traded since they were last read first, and the settlement feed
+   * and the picks' names do not wait for them.
+   */
+  tapesPerSweep?: number;
 }
 
 export interface SweepCount {
@@ -199,6 +347,10 @@ export interface SweepCount {
   settled: number;
   named: number;
   failed: number;
+  /** combos gone from the list long enough to be let go of */
+  forgotten: number;
+  /** tapes that moved and were left for a later sweep (see tapesPerSweep) */
+  tapesLeft: number;
 }
 
 /**
@@ -215,14 +367,21 @@ export class ComboRecorder {
   private readonly concurrency: number;
   private readonly settlePage: number;
   private readonly log: (line: string) => void;
+  private readonly daily: boolean;
+  private readonly loadDays: number;
+  private readonly forgetAfter: number;
+  private readonly tapesPerSweep: number;
 
-  /** combos written down, with the picks of each */
+  /** combos written down and not known to have settled, with the picks of each */
   private readonly combos = new Map<string, string[]>();
+  /** sweeps in a row a combo has been gone from the list */
+  private readonly missed = new Map<string, number>();
   /** open at the last sweep */
   private listed = new Set<string>();
   /** what a combo's ticker said of its tape (contracts traded, last price) when its trades were last read */
   private readonly tapeAt = new Map<string, string>();
-  private readonly tradeIds = new Set<string>();
+  /** the trades written of each combo still held */
+  private readonly tradeIds = new Map<string, Set<string>>();
   private readonly lastTick = new Map<string, string>();
   private readonly named = new Set<string>();
   private readonly nameMissed = new Map<string, number>();
@@ -238,6 +397,10 @@ export class ComboRecorder {
     this.concurrency = opts.concurrency ?? 12;
     this.settlePage = opts.settlePage ?? 1_000;
     this.log = opts.log ?? (() => undefined);
+    this.daily = opts.daily === true;
+    this.loadDays = Math.max(1, opts.loadDays ?? 2);
+    this.forgetAfter = Math.max(1, opts.forgetAfter ?? 3);
+    this.tapesPerSweep = Math.max(1, opts.tapesPerSweep ?? Infinity);
     mkdirSync(this.dir, { recursive: true });
   }
 
@@ -245,30 +408,38 @@ export class ComboRecorder {
     return join(this.dir, COMBO_FILES[name]);
   }
 
-  private append(name: keyof typeof COMBO_FILES, rows: unknown[]): void {
-    if (rows.length) appendFileSync(this.path(name), rows.map((r) => `${JSON.stringify(r)}\n`).join(""));
+  private append(name: ComboKind, rows: unknown[]): void {
+    if (!rows.length) return;
+    const file = this.daily ? join(this.dir, `${name}-${comboDayOf(this.now())}.jsonl`) : this.path(name);
+    appendFileSync(file, rows.map((r) => `${JSON.stringify(r)}\n`).join(""));
   }
 
-  private async lines(name: keyof typeof COMBO_FILES, each: (row: Raw) => void): Promise<void> {
-    if (!existsSync(this.path(name))) return;
-    const rl = createInterface({ input: createReadStream(this.path(name)), crlfDelay: Infinity });
-    for await (const line of rl) {
-      if (!line) continue;
-      try {
-        each(JSON.parse(line) as Raw);
-      } catch {
-        // a line cut short by a stop: the fact is read again from the exchange
-      }
-    }
+  private async lines(name: ComboKind, each: (row: Raw) => void): Promise<void> {
+    const since = this.daily ? comboDayOf(this.now() - (this.loadDays - 1) * 24 * 3_600_000) : undefined;
+    for (const file of comboRecordFiles(this.dir, name, since)) await eachComboLine(file, each);
   }
 
-  /** Reads back what an earlier run wrote, so nothing is written twice. */
+  private idsOf(symbol: string): Set<string> {
+    let ids = this.tradeIds.get(symbol);
+    if (!ids) this.tradeIds.set(symbol, (ids = new Set()));
+    return ids;
+  }
+
+  /** What the keeper holds in memory, for the line it logs and the status it gives. */
+  held(): { combos: number; trades: number; picks: number } {
+    let trades = 0;
+    for (const ids of this.tradeIds.values()) trades += ids.size;
+    return { combos: this.combos.size, trades, picks: this.lastTick.size };
+  }
+
+  /** Reads back what an earlier run wrote (with `daily`, the last days of it), so nothing is written twice. */
   async load(): Promise<void> {
     await this.lines("combos", (r) => {
       if (typeof r.s === "string" && Array.isArray(r.picks)) this.combos.set(r.s, (r.picks as unknown[][]).map((p) => String(p[0])));
     });
     await this.lines("trades", (r) => {
-      if (typeof r.d === "string") this.tradeIds.add(r.d);
+      // a trade of a combo not read back is of one long settled, or of one that will be written again with its tape
+      if (typeof r.d === "string" && typeof r.s === "string" && this.combos.has(r.s)) this.idsOf(r.s).add(r.d);
     });
     await this.lines("ticks", (r) => {
       for (const [i, q] of Object.entries((r.q ?? {}) as Record<string, unknown>)) this.lastTick.set(i, JSON.stringify(q));
@@ -282,6 +453,15 @@ export class ComboRecorder {
         if (typeof s.settleCursor === "string") this.settleCursor = s.settleCursor;
       } catch {
         // the feed is read again from a day back
+      }
+    }
+    // which tapes were read, and at what: without it a start reads every open combo's tape again
+    if (this.daily && existsSync(join(this.dir, COMBO_TAPES_FILE))) {
+      try {
+        const tapes = JSON.parse(readFileSync(join(this.dir, COMBO_TAPES_FILE), "utf8")) as Record<string, unknown>;
+        for (const [symbol, t] of Object.entries(tapes)) if (typeof t === "string" && this.combos.has(symbol)) this.tapeAt.set(symbol, t);
+      } catch {
+        // the tapes are read again
       }
     }
     this.listed = new Set(this.combos.keys());
@@ -343,7 +523,7 @@ export class ComboRecorder {
 
   /** The list of open combos, the trades of those whose tape moved, the settlement feed, the picks' names. */
   async sweep(): Promise<SweepCount> {
-    const count: SweepCount = { listed: 0, fresh: 0, withoutPicks: 0, tradesRead: 0, trades: 0, settled: 0, named: 0, failed: 0 };
+    const count: SweepCount = { listed: 0, fresh: 0, withoutPicks: 0, tradesRead: 0, trades: 0, settled: 0, named: 0, failed: 0, forgotten: 0, tapesLeft: 0 };
     const at = this.now();
 
     // 1. the open combos
@@ -375,6 +555,25 @@ export class ComboRecorder {
     this.listed = open;
     count.listed = open.size;
     count.fresh = fresh.length;
+    // A combo gone from the list has settled: the exchange gives nothing more of it. It is let go
+    // of after a few sweeps without it, not one, in case a page of the list was read as the list
+    // moved. Without this the keeper holds every combo it ever saw.
+    for (const symbol of this.combos.keys()) {
+      if (open.has(symbol)) {
+        this.missed.delete(symbol);
+        continue;
+      }
+      const gone = (this.missed.get(symbol) ?? 0) + 1;
+      if (gone < this.forgetAfter) {
+        this.missed.set(symbol, gone);
+        continue;
+      }
+      this.combos.delete(symbol);
+      this.missed.delete(symbol);
+      this.tapeAt.delete(symbol);
+      this.tradeIds.delete(symbol);
+      count.forgotten += 1;
+    }
 
     // 2. the tape of each open combo that moved since it was last read
     // The ticker's own time is no guide: it moves for thousands of combos a minute with no trade
@@ -392,25 +591,42 @@ export class ComboRecorder {
         count.failed += 1;
       }
     });
-    const trades: unknown[] = [];
-    await pooled(moved, this.concurrency, async ({ symbol, t }) => {
-      try {
-        const rows = await this.readTrades(symbol);
-        count.tradesRead += 1;
-        for (const r of rows) {
-          if (this.tradeIds.has(r.id)) continue;
-          this.tradeIds.add(r.id);
-          trades.push({ s: r.symbol, d: r.id, t: r.atMs, p: r.price, q: r.contracts, sell: r.sell });
+    // a tape read before and moved since has a trade not written yet: those first, then the ones never read
+    moved.sort((a, b) => Number(this.tapeAt.has(b.symbol)) - Number(this.tapeAt.has(a.symbol)));
+    const reading = moved.slice(0, this.tapesPerSweep);
+    count.tapesLeft = moved.length - reading.length;
+    // written a thousand tapes at a time, so a stop in the middle of a long sweep loses little
+    for (let from = 0; from < reading.length; from += 1_000) {
+      const trades: unknown[] = [];
+      await pooled(reading.slice(from, from + 1_000), this.concurrency, async ({ symbol, t }) => {
+        try {
+          const rows = await this.readTrades(symbol);
+          count.tradesRead += 1;
+          const ids = this.idsOf(symbol);
+          for (const r of rows) {
+            if (ids.has(r.id)) continue;
+            ids.add(r.id);
+            trades.push({ s: r.symbol, d: r.id, t: r.atMs, p: r.price, q: r.contracts, sell: r.sell });
+          }
+          this.tapeAt.set(symbol, t);
+        } catch (err) {
+          // settled between the list and the read: its tape is gone
+          if (err instanceof BadArgument) this.tapeAt.set(symbol, t);
+          else count.failed += 1;
         }
-        this.tapeAt.set(symbol, t);
-      } catch (err) {
-        // settled between the list and the read: its tape is gone
-        if (err instanceof BadArgument) this.tapeAt.set(symbol, t);
-        else count.failed += 1;
+      });
+      this.append("trades", trades);
+      count.trades += trades.length;
+    }
+    if (this.daily) {
+      try {
+        const part = join(this.dir, `${COMBO_TAPES_FILE}.part`);
+        writeFileSync(part, JSON.stringify(Object.fromEntries(this.tapeAt)));
+        renameSync(part, join(this.dir, COMBO_TAPES_FILE));
+      } catch {
+        // not written: a start reads the tapes again
       }
-    });
-    this.append("trades", trades);
-    count.trades = trades.length;
+    }
 
     // 3. the settlement feed, from where it was left
     // The cursor is a moment and the feed answers with what came after it. A page can end in the
@@ -447,7 +663,12 @@ export class ComboRecorder {
     // A pick asked for and not in its game's list is asked for again a quarter of an hour on; a
     // pick new to the record is asked for at once, whenever its game was last read.
     const events = new Map<string, string[]>();
-    for (const p of this.openPicks()) {
+    const openPicks = this.openPicks();
+    // the last price of a pick no open combo has, and when its name was last asked for, are let go of
+    const stillOpen = new Set(openPicks);
+    for (const p of this.lastTick.keys()) if (!stillOpen.has(p)) this.lastTick.delete(p);
+    for (const p of this.nameMissed.keys()) if (!stillOpen.has(p)) this.nameMissed.delete(p);
+    for (const p of openPicks) {
       if (this.named.has(p) || at - (this.nameMissed.get(p) ?? -Infinity) < COMBO_NAMES_RETRY_MS) continue;
       const ev = eventOfContract(p);
       if (!ev) continue;
@@ -488,7 +709,7 @@ export class ComboRecorder {
     this.append("picks", names);
     count.named = names.length;
     this.log(
-      `sweep ${new Date(at).toISOString()} open ${count.listed} new ${count.fresh} no-picks-yet ${count.withoutPicks} tapes read ${count.tradesRead} trades ${count.trades} settlements ${count.settled} picks named ${count.named} failed ${count.failed} in ${Math.round((this.now() - at) / 1000)}s`,
+      `sweep ${new Date(at).toISOString()} open ${count.listed} new ${count.fresh} no-picks-yet ${count.withoutPicks} tapes read ${count.tradesRead} trades ${count.trades} settlements ${count.settled} picks named ${count.named} forgotten ${count.forgotten} failed ${count.failed} in ${Math.round((this.now() - at) / 1000)}s`,
     );
     return count;
   }
@@ -504,29 +725,21 @@ export function pickWords(displayName: string): string {
   return parts.length >= 2 ? `${parts[1]} (${parts[0]})` : displayName.trim();
 }
 
-async function eachLine(path: string, each: (row: Raw) => void): Promise<void> {
-  if (!existsSync(path)) return;
-  const rl = createInterface({ input: createReadStream(path), crlfDelay: Infinity });
-  for await (const line of rl) {
-    if (!line) continue;
-    try {
-      each(JSON.parse(line) as Raw);
-    } catch {
-      // a line cut short by a stop
-    }
-  }
+/** Every line of one kind in a record's directory: the one file of a record kept without days, then each day's. */
+async function eachLine(dir: string, kind: ComboKind, each: (row: Raw) => void): Promise<void> {
+  for (const file of comboRecordFiles(dir, kind)) await eachComboLine(file, each);
 }
 
 /** The directory the keeper writes, as the replay reads it (combosReplay.ts). */
 export async function readComboData(dir: string): Promise<ComboData> {
   const data: ComboData = { readings: [], ticks: new Map(), combos: new Map(), trades: new Map(), settled: new Map(), names: new Map() };
-  await eachLine(join(dir, COMBO_FILES.combos), (r) => {
+  await eachLine(dir, "combos", (r) => {
     if (typeof r.s !== "string" || !Array.isArray(r.picks)) return;
     const legs: ComboLeg[] = (r.picks as unknown[][]).map((p) => ({ symbol: String(p[0]), sell: p[1] === "S" }));
     if (legs.length >= 2) data.combos.set(r.s, legs);
   });
   const seen = new Set<string>();
-  await eachLine(join(dir, COMBO_FILES.trades), (r) => {
+  await eachLine(dir, "trades", (r) => {
     if (typeof r.s !== "string" || typeof r.d !== "string" || seen.has(r.d)) return;
     const fill: ComboFill = { atMs: Number(r.t), price: priceOfDollars(Number(r.p)), qty: quantityOf(Number(r.q)), sell: r.sell === true };
     if (!Number.isFinite(fill.atMs) || !fill.price || !fill.qty) return;
@@ -536,7 +749,7 @@ export async function readComboData(dir: string): Promise<ComboData> {
     else data.trades.set(r.s, [fill]);
   });
   for (const list of data.trades.values()) list.sort((a, b) => a.atMs - b.atMs);
-  await eachLine(join(dir, COMBO_FILES.ticks), (r) => {
+  await eachLine(dir, "ticks", (r) => {
     const t = Number(r.t);
     // a reading out of order would break every search over them: it is passed over
     if (!Number.isFinite(t) || (data.readings.length && t <= data.readings[data.readings.length - 1])) return;
@@ -549,13 +762,13 @@ export async function readComboData(dir: string): Promise<ComboData> {
       ticks.ask.push(priceOfDollars(Number(q?.[1] ?? 0)));
     }
   });
-  await eachLine(join(dir, COMBO_FILES.settle), (r) => {
+  await eachLine(dir, "settle", (r) => {
     const v = Number(r.v);
     const t = Number(r.t);
     if (typeof r.i !== "string" || data.settled.has(r.i) || !(v >= 0 && v <= 1) || !Number.isFinite(t)) return;
     data.settled.set(r.i, { value: Math.round(v * PAYOUT), atMs: t });
   });
-  await eachLine(join(dir, COMBO_FILES.picks), (r) => {
+  await eachLine(dir, "picks", (r) => {
     if (typeof r.i !== "string" || data.names.has(r.i)) return;
     const name: PickName = { name: pickWords(String(r.name ?? "")), event: String(r.event ?? ""), league: String(r.league ?? ""), market: String(r.market ?? ""), startMs: Number(r.start) || 0 };
     data.names.set(r.i, name);

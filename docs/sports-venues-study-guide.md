@@ -633,8 +633,11 @@ that.**
   yet.
 
 **If the Crypto.com record is wanted whole.** The keeper has to run on a machine that is
-always up. That needs a small service of its own and the founder's word. Until then the
-record has the hours our own machine was awake, and the page says which.
+always up. It does not fit beside a service we already have (it holds 220 to 275 MB; each
+instance has 512 MB and the demo service alone uses about 310 MB). It is ready as a small
+service of its own, `render-combos-keeper.yaml`, about $7.50 a month, and is created only on
+the founder's word. Until then the record has the hours our own machine was awake, and the
+page says which.
 
 ## 13. The page made for Novig
 

@@ -86,7 +86,7 @@
  */
 
 import type { FeeTerms } from "./analytics";
-import { CRYPTOCOM_WEIGHTED_THETA } from "./cryptocom";
+import { CRYPTOCOM_WEIGHTED_THETA } from "./cryptocomPublic";
 import { PAYOUT, buyFee, limitNet, lockTerms, netBid, stakeBackNet, stakeBackSold, stakeCharged } from "./lockMath";
 
 /** Raised whenever the arithmetic below changes: a shipped record of another version is not read. */

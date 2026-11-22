@@ -42,21 +42,15 @@
 import { LEAGUE_TEMPLATES } from "../eventCollar/crossVenue/resolutionWhitelist";
 import { etDate } from "./readers";
 import type { Game, Side, SideQuote, VenueListing } from "./types";
+import { BadArgument, CRYPTOCOM_WEIGHTED_THETA, cryptocomHost, getResult } from "./cryptocomPublic";
 
-export const CRYPTOCOM_PUBLIC_HOST = "https://api.crypto.com/fcm/v1/public";
-
-export function cryptocomHost(env: NodeJS.ProcessEnv = process.env): string {
-  return (env.CRYPTOCOM_PUBLIC_HOST ?? CRYPTOCOM_PUBLIC_HOST).trim().replace(/\/+$/, "");
-}
+export { BadArgument, CRYPTOCOM_PUBLIC_HOST, CRYPTOCOM_WEIGHTED_THETA, cryptocomHost, getResult } from "./cryptocomPublic";
 
 /** The venue's own name for each league: its series are that name and a year, and every event says it. */
 export const CRYPTOCOM_LEAGUES: Record<string, string> = { nba: "NBA", nfl: "NFL", nhl: "NHL" };
 
 /** The exchange fee on a $1 event contract, cents per contract per side. */
 export const CRYPTOCOM_FLAT_FEE_CENTS = 2;
-/** The schedule's price-weighted alternative: 0.07 x p x (1 - p) per contract. */
-export const CRYPTOCOM_WEIGHTED_THETA = 0.07;
-
 /** The exchange fee as it is counted on the page: a fixed number of cents, or the weighted coefficient. */
 export interface CryptocomFee {
   theta: number;
@@ -193,29 +187,6 @@ export interface CryptocomCache {
   pairs: Map<string, Record<Side, string>>;
 }
 export const newCryptocomCache = (): CryptocomCache => ({ events: new Map(), askedAt: new Map(), pairs: new Map() });
-
-/** The venue saying an argument names nothing (HTTP 400): a series, an event or a contract it does not know. */
-export class BadArgument extends Error {}
-
-/** One GET. A 400 is the venue saying the argument names nothing: not retried. Anything else is tried once more. */
-export async function getResult(url: string, fetchImpl: typeof fetch): Promise<{ data: unknown[]; next: string }> {
-  let last: unknown;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      const res = await fetchImpl(url, { headers: { accept: "application/json", "user-agent": "atticus-event-demo" }, signal: AbortSignal.timeout(15_000) });
-      if (res.status === 400) throw new BadArgument(`HTTP 400 for ${url}`);
-      if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
-      const body = (await res.json()) as { code?: number; result?: { data?: unknown[]; next_cursor?: string | null } };
-      if (body.code !== 0 || !Array.isArray(body.result?.data)) throw new Error(`Crypto.com answered code ${String(body.code)} for ${url}`);
-      return { data: body.result.data, next: body.result.next_cursor ? String(body.result.next_cursor) : "" };
-    } catch (err) {
-      if (err instanceof BadArgument) throw err;
-      last = err;
-      if (attempt === 0) await new Promise((r) => setTimeout(r, 400));
-    }
-  }
-  throw last;
-}
 
 async function getAll<T>(url: string, fetchImpl: typeof fetch, maxPages = 8): Promise<T[]> {
   const out: T[] = [];
