@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { BOOK_NOT_SERVED_YET_MS, EPISODE_KEEP, EPISODE_LABEL, EPISODE_MIN_CYCLES, STALE_AFTER_SEC, bandOf, closeEpisodes, emptyEpisodeBook, episodeSummary, lockEpisodesReport, lockSightings, pruneEpisodes, stepEpisodes, unjudgedPairs, type EpisodeBook, type LockEpisode, type LockSighting, bookFailureOf, bundleOf, cleanScore, fifteenSet, gapHistoryKey, freshnessOf, horizonSet, kalshiEventTicker, legReadOf, lockOf, pairId, persistenceOf, polyEventSlug, recordGaps, regimeOf, selectStrikes, sigmaToClose, staleBoundsFrom, gridStep, strikeLevels, type GapHistory, type PairsReport, type StrikePair, type VenueUrls } from "../src/btcCurve/pairs";
+import { BOOK_NOT_SERVED_YET_MS, EPISODE_KEEP, EPISODE_LABEL, EPISODE_MIN_CYCLES, STALE_AFTER_SEC, bandOf, closeEpisodes, emptyEpisodeBook, episodeSummary, lockEpisodesReport, lockSightings, pruneEpisodes, stepEpisodes, unjudgedPairs, type EpisodeBook, type LockEpisode, type LockSighting, bookFailureOf, bundleOf, cleanScore, fifteenSet, gapHistoryKey, freshnessOf, horizonSet, kalshiEventTicker, legReadOf, lockOf, locksNow, pairId, persistenceOf, polyEventSlug, recordGaps, regimeOf, selectStrikes, sigmaToClose, staleBoundsFrom, gridStep, strikeLevels, type GapHistory, type PairsReport, type StrikePair, type VenueUrls } from "../src/btcCurve/pairs";
 import { pickLabel, readLine, renderPairsBody, renderPairsHtml } from "../src/btcCurve/pairsHtml";
 import type { Ladder, VenueQuote } from "../src/btcCurve/types";
 
@@ -554,6 +554,69 @@ test("lock sightings: a lock after fees above zero on fresh reads counts, at the
   const l = fifteenLadder();
   const failed = fifteenSet({ ...l, quotes: l.quotes.map((x) => (x.venue === "kalshi" ? readAt(x, 1) : { ...x, failure: { kind: "http" as const, status: 500, url: "https://x/book", detail: "HTTP 500", cacheAgeSec: null } })) }, null, 73214, NOW, new Map(), urls);
   assert.deepEqual(lockSightings([failed]), [], "no book, no lock");
+});
+
+test("a lock needs size: both sides under 100¢ with no size at one of the prices is shown as a cost, is not called a lock, and does not count toward an episode", () => {
+  const read = (x: VenueQuote): VenueQuote => ({ ...x, read: { fetchedAtMs: NOW - 1000, cacheAgeSec: x.venue === "kalshi" ? null : 4, venueAtMs: null, state: null } });
+  const setWith = (polyBidQty: number, kalshiAskQty = 1600) => {
+    const l = fifteenLadder();
+    const quotes = l.quotes.map((x) => read(x.venue === "kalshi" ? { ...x, askQty: kalshiAskQty } : { ...x, bidQty: polyBidQty }));
+    return fifteenSet({ ...l, quotes }, null, 73214, NOW, new Map(), urls, { pricedAtMs: NOW })!;
+  };
+  const report = (set: NonNullable<ReturnType<typeof setWith>>): PairsReport => ({
+    at: new Date(NOW).toISOString(),
+    pricedAt: new Date(NOW).toISOString(),
+    spotUsd: 73214,
+    spotSource: "BRTI",
+    intervalSec: 10,
+    historyPoints: 1,
+    collectingSince: null,
+    fifteen: set,
+    hourly: null,
+    daily: null,
+    regime: null,
+    bundle: bundleOf([set]),
+    staleAfterSec: STALE_AFTER_SEC,
+    health: {},
+    errors: [],
+    lockEpisodes: lockEpisodesReport(emptyEpisodeBook(), NOW),
+  });
+
+  // with size on both books: a lock, said as one, and counted
+  const sized = setWith(1800);
+  assert.ok(locksNow(sized.pairs[0].lock) && sized.pairs[0].lock?.qty === 1600);
+  assert.match(renderPairsBody(report(sized)), /<b class="ok">locks [\d.]+¢<\/b>/);
+  assert.match(sized.pairs[0].reading, /cross: both sides for/);
+  assert.equal(lockSightings([sized]).length, 1);
+
+  // the same prices with no size at the Polymarket US bid, or at the Kalshi offer
+  for (const [name, none] of [["no size at the bid taken", setWith(0)], ["no size at the offer taken", setWith(1800, 0)]] as const) {
+    const row = none.pairs[0];
+    assert.equal(row.freshness, "fresh", name);
+    assert.ok(row.lock && row.lock.edgeCents > 0 && row.lock.qty === 0, `${name}: the arithmetic is unchanged and the size is zero`);
+    assert.ok(!locksNow(row.lock), name);
+    const html = renderPairsBody(report(none));
+    assert.ok(!/locks [\d.]+¢/.test(html), `${name}: the page does not say it locks`);
+    assert.ok(html.includes(`<b>${row.lock.costCents.toFixed(2)}¢</b>`) && html.includes("no size at that price, so not a lock"), `${name}: the cost, and why it is not a lock`);
+    assert.match(row.reading, /but a book shows no size there/, name);
+    assert.ok(!/cross:/.test(row.reading), name);
+    assert.deepEqual(lockSightings([none]), [], `${name}: not counted toward an episode`);
+    assert.deepEqual(unjudgedPairs([none]), [], `${name}: a fresh read with no lock, so it ends a run and does not carry one`);
+  }
+  assert.ok(!locksNow(null) && !locksNow(undefined));
+
+  // a run on a lock that loses its size ends there, at the last cycle that had size
+  let book = emptyEpisodeBook();
+  for (const [i, set] of [sized, sized, setWith(0)].entries()) {
+    const step = stepEpisodes(book, lockSightings([set]), NOW + i * 10_000, { unjudged: unjudgedPairs([set]) });
+    book = step.book;
+    if (i < 2) assert.deepEqual([book.open.length, step.finished.length], [1, 0]);
+    else {
+      assert.deepEqual([book.open.length, step.finished.length], [0, 1]);
+      assert.deepEqual([step.finished[0].cycles, step.finished[0].minQty, step.finished[0].durationSec], [2, 1600, 10]);
+      assert.ok(step.finished[0].valueCents > 0, "an episode's dollars are never at zero size");
+    }
+  }
 });
 
 test("lock episodes: a run opens on the first cycle, is an episode from the second, carries its smallest lock and size, and ends at the last cycle that showed it", () => {

@@ -189,8 +189,11 @@ A single cycle showing a lock says little: it may be one odd read. What matters 
 stands. So the collector follows runs.
 
 **Definition.** A lock episode is a run of cycles in which the same pair (the same contract on
-both venues, bought the same way round) shows a lock after fees above zero, on fresh reads. It
-counts once two or more cycles have shown it. It ends only when a fresh read shows the lock gone,
+both venues, bought the same way round) shows a lock after fees above zero, with size at both
+prices taken, on fresh reads. It counts once two or more cycles have shown it. Since 23 November
+2026 a fresh read that prices under 100¢ with no size at one of the two prices is a read with no
+lock: it is not counted and it ends a run. Before that date such a read counted, at a size of
+zero, so an episode kept from before it can show a smallest size of 0 and $0.00. It ends only when a fresh read shows the lock gone,
 or the contract is no longer listed (the market closed). A cycle that cannot be judged (a stale
 read, a book that did not answer) is not counted and does not end it. Before this rule a stale
 cycle ended the run, so one lock standing for ten minutes on the 15-minute window, read through
@@ -523,8 +526,10 @@ that hangs can hold a cycle for up to its timeout (8 seconds, `EVENT_FETCH_TIMEO
 **Both sides, cheapest.** Yes at venue A's ask plus No at 100 minus venue B's Yes bid, plus both
 taker fees (`Θ·p·(1−p)` per $1: Kalshi 0.07 times the series multiplier, Polymarket US the
 market's own coefficient, 0.095 at Tier 1). Both directions are priced; the cheaper is shown.
-Under 100¢ is a cross and locks the difference whichever way BRTI settles. Size is the thinner of
-the two levels taken.
+Under 100¢ is a cross and locks the difference whichever way BRTI settles, when both books show
+size at the prices taken. Size is the thinner of the two levels taken. With no size at one of
+them the page shows the cost, says "no size at that price, so not a lock", and does not use the
+word "locks"; the JSON still carries the arithmetic with `qty: 0`.
 
 **Clean score, 0 to 100.** 40% how tight (both spreads summed; 0¢ full marks, 10¢ none), 30% how
 deep (thinnest of the four best levels; 200 contracts full marks), 30% how closely the two mids

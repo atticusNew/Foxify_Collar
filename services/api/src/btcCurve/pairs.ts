@@ -530,6 +530,16 @@ export function lockOf(k: LockQuote | null, p: LockQuote | null): Lock | null {
 }
 
 /**
+ * Whether the pair locks: both sides for under 100¢ after fees, with size at both prices taken.
+ * A price a book shows no size at cannot be taken, so it is a cost under 100¢ and not a lock.
+ * The one rule for the page's word "locks", for what counts toward an episode, and for the
+ * overview under a brand; the replay asks for its own size and so already holds to it.
+ */
+export function locksNow(l: Lock | null | undefined): boolean {
+  return Boolean(l && l.edgeCents > 0 && l.qty > 0);
+}
+
+/**
  * How cleanly the pair trades on both venues, 0..100. Three parts: how tight the two books are
  * together (both spreads summed; 0¢ scores full, 10¢ scores nothing), how deep the thinnest best
  * level is (200 contracts scores full), and how closely the two mids agree (0¢ apart scores full,
@@ -571,7 +581,8 @@ function readingOf(p: Omit<StrikePair, "reading">): string {
   if (p.depth !== null) parts.push(p.depth >= 200 ? "deep" : p.depth >= 50 ? `${Math.round(p.depth)} contracts at the thinnest level` : `thin: ${Math.round(p.depth)} at the thinnest level`);
   if (p.gapCents !== null) parts.push(Math.abs(p.gapCents) < 1 ? "mids agree" : `mids ${Math.abs(p.gapCents).toFixed(1)}¢ apart`);
   if (p.freshness === "stale") parts.push(staleReading(p));
-  else if (p.lock && p.lock.edgeCents > 0) parts.push(`cross: both sides for ${p.lock.costCents.toFixed(2)}¢`);
+  else if (p.lock && locksNow(p.lock)) parts.push(`cross: both sides for ${p.lock.costCents.toFixed(2)}¢`);
+  else if (p.lock && p.lock.edgeCents > 0) parts.push(`both sides price at ${p.lock.costCents.toFixed(2)}¢ but a book shows no size there`);
   return parts.join(" · ");
 }
 
@@ -909,15 +920,17 @@ export function lockRunId(s: Omit<LockSighting, "lockCents" | "qty">): string {
 
 /**
  * This cycle's locks that count toward an episode: both books read fresh (a row whose read
- * cannot be judged is not counted either) and a lock after fees above zero. The size is the
- * one the lock is already quoted at, the thinner of the two top-of-book levels.
+ * cannot be judged is not counted either), a lock after fees above zero, and size at both
+ * prices taken (locksNow). The size is the one the lock is already quoted at, the thinner of
+ * the two top-of-book levels; a fresh read that prices under 100¢ with no size at one of them
+ * is a read with no lock, so it ends a run as any other does.
  */
 export function lockSightings(sets: Array<HorizonSet | null>): LockSighting[] {
   const out: LockSighting[] = [];
   for (const s of sets) {
     if (!s) continue;
     for (const p of s.pairs) {
-      if (p.freshness !== "fresh" || p.errors.length || !p.kalshi || !p.poly || !p.lock || !(p.lock.edgeCents > 0)) continue;
+      if (p.freshness !== "fresh" || p.errors.length || !p.kalshi || !p.poly || !p.lock || !locksNow(p.lock)) continue;
       out.push({ horizon: p.horizon, settlesAt: p.settlesAt, key: p.key, strike: p.strike, kalshiId: p.kalshi.id, polyId: p.poly.id, yesOn: p.lock.yesOn, noOn: p.lock.noOn, lockCents: p.lock.edgeCents, qty: p.lock.qty });
     }
   }

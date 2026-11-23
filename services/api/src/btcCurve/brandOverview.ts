@@ -11,7 +11,7 @@
  * pair that costs money to hold says what it costs. No em dashes in copy.
  */
 
-import { pairId, type HorizonSet, type PairsReport, type StrikePair } from "./pairs";
+import { locksNow, pairId, type HorizonSet, type PairsReport, type StrikePair } from "./pairs";
 import { horizonLabel, pickLabel } from "./pairsHtml";
 import type { ReportData as CurveReport } from "./report";
 import type { ReportData as SportsReport } from "../sportsVenues/report";
@@ -92,10 +92,10 @@ function bothSidesCell(p: StrikePair): string {
   const stale = p.freshness === "stale" ? " · read too old to act on" : "";
   // the cost as the pairs page prints it, so the two pages never differ by a rounding
   const cost = Number(k.costCents.toFixed(2));
-  if (k.edgeCents > 0 && k.qty > 0) {
+  if (locksNow(k)) {
     return `<td><b class="ok">locks ${cents(k.edgeCents, 2)}</b><small>both sides for ${cents(cost, 2)}, one of them pays 100¢ · ${esc(how)} · ${num(k.qty)} contracts at that price${stale}</small></td>`;
   }
-  // a price with no size behind it cannot be taken: it is shown, and it is not called a lock
+  // the pairs page's own rule (locksNow): a price with no size behind it is shown, and it is not called a lock
   const what = k.edgeCents > 0 ? "under the 100¢ one of them pays, but a book shows no size at that price, so it is not a lock" : `${cents(cost - 100, 2)} more than the 100¢ one of them pays`;
   return `<td><b>${cents(cost, 2)}</b><small>${what} · ${esc(how)}${stale}</small></td>`;
 }
