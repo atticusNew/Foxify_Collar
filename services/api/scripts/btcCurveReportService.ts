@@ -67,6 +67,11 @@
  *                               /first/draftkings, /first/cryptocom, /first/robinhood,
  *                               /first/kalshi and /first/underdog, each with its card at
  *                               .../card. Same rules; each may equal no other key here.)
+ *       CERIOUS_PAGE_KEY        (optional; the key of the market pages shown under Cerious
+ *                               Systems' name at /cerious: an overview, the BTC pairs, the BTC
+ *                               curve and the sports board, with the Lock in sections left
+ *                               out. Same rules; it may equal no other key here. With
+ *                               embed=1 the page is the one for a frame inside its product.)
  *       POLY_US_EXTRA_EVENT_SLUGS  comma-separated Polymarket US event slugs to add
  *       POLY_US_REST_BASE / KALSHI_REST_BASE / DERIBIT_REST_BASE / OKX_REST_BASE (relays)
  *
@@ -103,6 +108,8 @@ import { renderReportHtml } from "../src/btcCurve/reportHtml";
 import { pairsCollectorFromEnv, type PairsCollector } from "../src/btcCurve/pairsCollector";
 import { pageLinks } from "../src/btcCurve/pageLinks";
 import { accessAnswer } from "../src/btcCurve/accessPage";
+import { CERIOUS, brandFromEnv } from "../src/btcCurve/brand";
+import { serveBrand } from "../src/btcCurve/brandRoutes";
 import { mountSports, sportsCollectorFromEnv, type SportsMount } from "../src/sportsVenues/collector";
 import type { IndexCandle, Ladder, OptionRow, Snapshot } from "../src/btcCurve/types";
 
@@ -127,6 +134,8 @@ export const sports: SportsMount | null = ["off", "0", "false", "no"].includes((
   : mountSports(() =>
       sportsCollectorFromEnv(process.env, { dataDir: join(DATA_DIR, "sports"), retainDays: process.env.BTC_CURVE_RETAIN_DAYS ?? "", retainSetting: "BTC_CURVE_RETAIN_DAYS", windowHours: SPORTS_WINDOW_HOURS }),
     );
+// the market pages under another firm's name, with a key of their own: on only when that key is set, long enough and no other key of this service
+const BRAND = brandFromEnv(CERIOUS);
 const LINKS = pageLinks(TOKEN || undefined, [...(pairs ? [{ label: "BTC pairs", base: PAIRS_BASE }] : []), ...(sports ? [{ label: "Sports", base: SPORTS_BASE }] : [])]);
 
 const store = new SnapshotStore(DATA_DIR, { retention: RETENTION, budget: parseBudgetMb(process.env.BTC_CURVE_DISK_BUDGET_MB, "BTC_CURVE_DISK_BUDGET_MB") });
@@ -323,10 +332,14 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
       data: store.dataHealth(),
       pairs: pairs ? pairs.health() : undefined,
       sports: sports ? sports.health() : "off (BTC_CURVE_SPORTS)",
+      // without a name: /healthz needs no key
+      brandPage: BRAND.key ? "on" : `off: ${BRAND.off}`,
     });
   }
   // a page made for one reader has its own key, checked there; this service's key does not open it
   if (sports?.audience(req, res, url)) return;
+  // the pages under another firm's name: their own key again, and neither this service's key nor a reader's opens them
+  if (serveBrand(req, res, url, { brand: BRAND, pairs, sports, curve: buildReportData, refreshSec: INTERVAL_SEC })) return;
   if (!authorized(url)) {
     // the key was changed: on this service's own pages the holder of an old link is told so and who to write to, and is shown nothing else
     const answer = accessAnswer(url.pathname, url.searchParams.has("k"), ["/", "/api", PAIRS_BASE, SPORTS_BASE]);

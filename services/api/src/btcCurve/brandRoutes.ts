@@ -1,0 +1,110 @@
+/**
+ * The addresses a brand's pages answer at (brand.ts), for the service that hosts them:
+ *
+ *   <base>            the overview
+ *   <base>/pairs      the BTC pairs page, with the two calls its own script makes
+ *                     (/fragment for the refresh, /api/pair for Launch) and no other API
+ *   <base>/curve      the BTC curve page without its Lock in section
+ *   <base>/sports     the sports board without its holder section, its replay or its lock
+ *
+ * Every one needs the brand's key (?k=). Without it, with a wrong one, or with the brand off,
+ * the answer is the plain 404 an address that does not exist gets. `embed=1` is the page for a
+ * frame inside the firm's own product and is carried from tab to tab.
+ *
+ * Nothing here sends a header that stops the page being framed: being framed is what it is for.
+ */
+
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { ReportData as CurveReport } from "./report";
+import { renderReportHtml as renderCurveHtml } from "./reportHtml";
+import type { PairsCollector } from "./pairsCollector";
+import { renderPairsHtml } from "./pairsHtml";
+import type { SportsMount } from "../sportsVenues/collector";
+import type { ReportData as SportsReport } from "../sportsVenues/report";
+import { renderReportHtml as renderSportsHtml } from "../sportsVenues/reportHtml";
+import { brandHref, brandOpens, brandSub, brandWrap, type BrandState, type BrandTab } from "./brand";
+import { renderBrandNote, renderBrandOverview } from "./brandOverview";
+
+export interface BrandHost {
+  brand: BrandState;
+  /** null when the service runs without that part */
+  pairs: Pick<PairsCollector, "latest" | "launchUrl" | "launchMode" | "handle"> | null;
+  sports: Pick<SportsMount, "collector"> | null;
+  /** the curve report as of the last snapshot; null before the first */
+  curve: () => CurveReport | null;
+  refreshSec: number;
+}
+
+const HEADERS = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow" };
+/** the calls the pairs page's own script makes; the rest of the pairs API stays under the service's own key */
+const PAIRS_CALLS = new Set(["/fragment", "/api/pair"]);
+
+function notFound(res: ServerResponse): true {
+  res.writeHead(404, { "content-type": "text/plain" });
+  res.end("not found");
+  return true;
+}
+
+/** The sports report, or null: a fault in the sports part is that tab's problem and no one else's. */
+function sportsReport(host: BrandHost): SportsReport | null {
+  try {
+    return host.sports?.collector?.reportData() ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** True when the address is the brand's, answered or refused; false leaves it to the host. */
+export function serveBrand(req: IncomingMessage, res: ServerResponse, url: URL, host: BrandHost): boolean {
+  const { brand } = host;
+  const sub = brandSub(brand, url.pathname);
+  if (sub === null) return false;
+  if (!brandOpens(brand, url.searchParams.get("k"))) return notFound(res);
+  if ((req.method ?? "GET") !== "GET" && req.method !== "HEAD") return notFound(res);
+  const embed = url.searchParams.get("embed") === "1";
+  const page = (status: number, html: string, tab: BrandTab): true => {
+    res.writeHead(status, HEADERS);
+    res.end(brandWrap(html, brand, tab, { embed }));
+    return true;
+  };
+  const waiting = (tab: BrandTab, text: string): true => page(503, renderBrandNote(text, 10), tab);
+
+  if (sub === "/") {
+    return page(
+      200,
+      renderBrandOverview({
+        pairs: host.pairs?.latest ?? null,
+        curve: host.curve(),
+        sports: sportsReport(host),
+        pairsOn: Boolean(host.pairs),
+        sportsOn: Boolean(host.sports),
+        href: { pairs: brandHref(brand, "pairs", embed), curve: brandHref(brand, "curve", embed), sports: brandHref(brand, "sports", embed) },
+        refreshSec: host.refreshSec,
+      }),
+      "overview",
+    );
+  }
+  if (sub === "/curve") {
+    const data = host.curve();
+    if (!data) return waiting("curve", "First snapshot in progress. This page refreshes itself.");
+    return page(200, renderCurveHtml(data, { refreshSec: host.refreshSec, lockSection: false }), "curve");
+  }
+  if (sub === "/pairs") {
+    if (!host.pairs) return notFound(res);
+    const d = host.pairs.latest;
+    if (!d) return waiting("pairs", "First reading in progress. This page refreshes itself.");
+    return page(200, renderPairsHtml(d, { token: brand.key, base: `${brand.base}/pairs`, launchUrl: host.pairs.launchUrl, launchMode: host.pairs.launchMode, apiList: false }), "pairs");
+  }
+  if (sub.startsWith("/pairs/")) {
+    const call = sub.slice("/pairs".length);
+    if (!host.pairs || !PAIRS_CALLS.has(call)) return notFound(res);
+    return host.pairs.handle(req, res, call, url, { base: `${brand.base}/pairs`, token: brand.key }) || notFound(res);
+  }
+  if (sub === "/sports") {
+    if (!host.sports) return notFound(res);
+    const data = sportsReport(host);
+    if (!data) return waiting("sports", "First snapshot in progress. This page refreshes itself.");
+    return page(200, renderSportsHtml(data, { refreshSec: host.refreshSec, lockPages: false, holderSection: false }), "sports");
+  }
+  return notFound(res);
+}

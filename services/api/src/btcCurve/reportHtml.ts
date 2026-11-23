@@ -303,12 +303,16 @@ function yearEndVolsHtml(t: YearEndVolTable | null): string {
 <p>Range mids summed above each $5,000 line into P(above), each venue divided by its own sum; a bucket bid at 0¢ counts as zero. Inverted to vol on the venue's own 50% point: the vol columns compare shape, the strip compares level. Band: the same sum over bids and over asks; near the centre on $5,000 buckets a digital has little vega, so the band is wide there. Deribit vol at the line beside. Inside: shape agrees. Venue over or under: it does not, and the band is narrow enough to say so. Above any lognormal: more weight past the line than any single vol allows. Wings under 5% or over 95% and the line at the centre are blank. Tail mass in the strip is raw mids, no normalisation, same contracts on all three sources. A venue whose mids sum well past 100¢ is not a coherent distribution; normalising spreads the excess over every line, so read its vol columns as where its book is heavy, with the band as the limit of what it can say.</p>${strip}<div class="tbl"><table><tr><th rowspan="2">Boundary</th><th colspan="3">Kalshi</th><th colspan="3">Polymarket US</th><th rowspan="2">Deribit vol<br><small>at boundary</small></th></tr><tr><th>P(above)<br><small>normalised</small></th><th>Vol<br><small>mid · bid to ask band</small></th><th>Listed vs band</th><th>P(above)<br><small>normalised</small></th><th>Vol<br><small>mid · bid to ask band</small></th><th>Listed vs band</th></tr>${rows}</table></div>`;
 }
 
-export function renderReportHtml(d: ReportData, opts: { refreshSec?: number; links?: PageLink[] } = {}): string {
+/** `lockSection: false` leaves §6 (Lock in on the ladder) and its source out: a page shown under another firm's name carries the market reads only. */
+export function renderReportHtml(d: ReportData, opts: { refreshSec?: number; links?: PageLink[]; lockSection?: boolean } = {}): string {
+  const lockSection = opts.lockSection !== false;
   const range = d.yearEnd.find((v) => v.id === "btc-yearend-2026-range");
   const high = d.yearEnd.find((v) => v.id === "btc-yearend-2026-high");
   const low = d.yearEnd.find((v) => v.id === "btc-yearend-2026-low");
   const crosses = d.yearEnd.flatMap((v) => v.rows.filter((r) => r.cross));
   const healthLine = Object.entries(d.health)
+    // the hedge legs' venue is read for §6 alone: without the section, its line is not the reader's
+    .filter(([k]) => lockSection || k !== "okx")
     .map(([k, h]) => `<span class="${h.ok ? "ok" : "bad"}">${esc(k)} ${h.ok ? `${h.ms}ms` : esc(h.detail ?? "down")}</span>`)
     .join(" · ");
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -374,9 +378,13 @@ ${range ? gapsTable(range.gaps, range.venues.includes("polymarket_us")) : ""}
 <p>Each hourly ladder seen with 20 min to 2 h left: one $1 at-the-money digital sold at Kalshi mid, carried to settlement from the same snapshots. Static: listed call spread bracketing the strike, bought at offer, sold at bid on the first snapshot after close. Dynamic: option-implied digital delta in spot, rebalanced every snapshot through the close, 2 bps on traded notional. Settlement: Kalshi's simple 60-second BRTI average. Naked: premium kept minus payout. Figures per $1 contract; negative is a loss to the writer. Per-contract hedging is the worst case; a book nets delta across strikes and hours.</p>
 ${replayHtml(d)}
 
-<h2>6 · Lock in on the ${collarTenor(d)} ladder</h2>
+${
+  lockSection
+    ? `<h2>6 · Lock in on the ${collarTenor(d)} ladder</h2>
 <p>Holder-side terms per strike on Kalshi's ${collarTenor(d) === "daily" ? "5 PM ET daily contract (KXBTCD)" : "current hourly ladder"}: floor, cap, credit at settlement. Priced leg for leg off live listed option books, exchange fees and the writer's margin included. Give-up shown. A strike is refused when no floor/cap pair leaves a positive credit after the legs, fees and margin; away from the money that is the usual outcome.</p>
-${collarHtml(d)}
+${collarHtml(d)}`
+    : ""
+}
 
 <h2>Notes and limits</h2>
 <ul class="limits">
@@ -390,7 +398,7 @@ ${collarHtml(d)}
 </ul>
 
 <footer>
-<p><b>Sources.</b> Kalshi public market API (KXBTCY, KXBTCMAXY, KXBTCMINY, KXBTCD) · Polymarket US public Retail API (gateway.polymarket.us; BTC series events, books, BRTI candles) · Deribit public book summaries (BTC options) · OKX public option books for the hedge legs in §6. Both event venues settle on CF Benchmarks' Bitcoin Real-Time Index; Kalshi's year-end and hourly ladders take the simple 60-second average, Polymarket US's the 20% trimmed mean over the same 60 seconds; both venues' one-touch ladders use the trimmed mean.</p>
+<p><b>Sources.</b> Kalshi public market API (KXBTCY, KXBTCMAXY, KXBTCMINY, KXBTCD) · Polymarket US public Retail API (gateway.polymarket.us; BTC series events, books, BRTI candles) · Deribit public book summaries (BTC options)${lockSection ? " · OKX public option books for the hedge legs in §6" : ""}. Both event venues settle on CF Benchmarks' Bitcoin Real-Time Index; Kalshi's year-end and hourly ladders take the simple 60-second average, Polymarket US's the 20% trimmed mean over the same 60 seconds; both venues' one-touch ladders use the trimmed mean.</p>
 <p><b>Health this cycle.</b> ${healthLine}</p>
 <p>Read-only. No credentials loaded. Cannot place orders, move funds or see an account.</p>
 </footer></main></body></html>`;

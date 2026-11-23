@@ -132,6 +132,14 @@
 #                                   its own.
 #                                   docs/sports-venues-report.md
 #
+#   (no service) /cerious on        The pairs, the curve and the sports board
+#   atticus-btc-curve               under Cerious Systems' name, with a short
+#                                   overview, for a frame inside its product.
+#                                   The same pages in another shell, Lock in
+#                                   left out, under CERIOUS_PAGE_KEY (below).
+#                                   docs/btc-curve-report.md, "Under another
+#                                   firm's name"
+#
 #   (no service) /pairs on          BTC pairs UI for a trader: the same
 #   atticus-btc-curve               contract on Kalshi and Polymarket US, the
 #                                   15-minute up/down window, next close and
@@ -368,6 +376,18 @@ services:
       # - key: KALSHI_FIRST_KEY
       #   sync: false
       # - key: UNDERDOG_FIRST_KEY
+      #   sync: false
+      # The market pages shown under Cerious Systems' name at /cerious: an overview, the BTC
+      # pairs (/cerious/pairs), the BTC curve (/cerious/curve) and the sports board
+      # (/cerious/sports), in its colours with its mark, each saying "Analytics by Atticus".
+      # They are this service's own pages in another shell: the Lock in sections, the replay
+      # and the lock are left out, and of the pairs API only the two calls the pairs page
+      # itself makes are answered. Add embed=1 for the page to sit in a frame inside its
+      # product (no bar with the mark). Same rules as the keys above: 16 characters or more,
+      # equal to no other key here; it opens nothing else, and BTC_CURVE_TOKEN does not open
+      # it. Whoever can see the frame's address can see this key, so treat it as shared with
+      # everyone who uses that product, and change it here to cut the address off.
+      # - key: CERIOUS_PAGE_KEY
       #   sync: false
       # The standing engine's partners (docs/sports-venues-report.md, "The standing engine"): a
       # JSON list, [{"id":"acme","key":"<24+ chars>","signalUrl":"https://...","secret":"<24+

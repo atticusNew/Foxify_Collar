@@ -206,6 +206,40 @@ with ProphetX on 18 of them and Crypto.com on all 43 (a snapshot measured at 59 
 before Crypto.com), on top of about 345 MB raw and 47 MB gzipped for the curve and pairs. The
 3 GB disk holds the current day raw plus about 42 closed days, against about 55 without sports.
 
+## Under another firm's name
+
+The pairs page, this page and the sports board can be shown under another firm's name, in its
+colours with its mark, on this same service: no second service, no second reader of the venues,
+nothing computed twice. The first is Cerious Systems, at `/cerious`.
+
+| Address | What it is |
+|---|---|
+| `/cerious` | A short overview drawn from the three reports: one row per BTC tenor at the strike whose two sides cost least across the two books, the venues against listed options, and the same game priced on every venue |
+| `/cerious/pairs` | The BTC pairs page, with Launch. Of the pairs API only the two calls the page itself makes are answered (`/fragment`, `/api/pair`) |
+| `/cerious/curve` | This page without §6 (Lock in on the ladder) |
+| `/cerious/sports` | The sports board without §5 (a holder on each venue), the replay or the lock |
+
+Every address needs `?k=<CERIOUS_PAGE_KEY>`. The key follows the rules of the pages made for one
+reader: 16 characters or more, equal to no other key of this service, and it opens nothing else;
+`BTC_CURVE_TOKEN` does not open `/cerious`. Unset, the addresses read like ones that do not
+exist, and `/healthz` says `brandPage: "off: its key is not set"` (it names no firm, since it
+needs no key).
+
+`&embed=1` gives the page for a frame inside the firm's own product: the bar with the mark is
+left out, the tabs and the credit stay, and the tabs carry `embed=1` with them. The
+service sends no header that forbids framing on these addresses. The key is in the frame's
+address, so everyone who uses that product can read it: it should be treated as shared with
+them, and changed in the dashboard to cut the address off.
+
+What is under the firm's name is the shell only (`src/btcCurve/brand.ts`): a stylesheet placed
+after each page's own, the mark, the tabs, the credit and a foot. The credit is "Analytics by"
+followed by the Atticus lockup (the word with the finch, the same inlined SVG the access page
+carries) beside the tabs, and the words "Analytics by Atticus" at the foot. It is not a
+setting. The look was read off the firm's public site on 23 November 2026 and the mark is inlined
+(`src/btcCurve/brandCeriousLogo.ts`), so the page loads nothing from anywhere; both are to be
+replaced by what the firm sends. A second firm is a second entry beside `CERIOUS` and a second
+key.
+
 ## What it does not do
 
 It does not trade, hold keys, or see an account. It does not read Polymarket US's authenticated
