@@ -235,6 +235,15 @@ ${block(d.daily, "daily", "Daily, 5 PM ET", "No daily contract within 36 hours (
 }
 
 /** `apiList: false` leaves out the line listing the JSON endpoints: a host that serves the page and its Launch but not the rest of the API under that key. */
+/**
+ * What Launch and Test say when the browser got no answer from the address in the Engine box. The browser
+ * gives one word for every cause ("Failed to fetch"): nothing listens there, the address is not reachable
+ * from the reader's machine, or the engine answers but does not allow a POST from a web page. The page is
+ * working in each case; the sentence says where to look.
+ */
+export const LAUNCH_NO_ANSWER =
+  "no answer from the engine address. This page is working. The address in the Engine box has to be an engine you run, reachable from this browser, that accepts a POST from a web page (CORS). Or choose open.";
+
 export function renderPairsHtml(d: PairsReport, opts: { token?: string; base?: string; launchUrl?: string; launchMode?: "send" | "open"; links?: PageLink[]; apiList?: boolean } = {}): string {
   const base = (opts.base ?? "").replace(/\/$/, "");
   const q = opts.token ? `?k=${encodeURIComponent(opts.token)}&` : "?";
@@ -314,10 +323,11 @@ ${opts.apiList === false ? "" : `<p><code>GET ${esc(base)}/api/pairs</code> ever
   function post(url,payload){return fetch(url,{method:'POST',mode:'cors',headers:{'content-type':'application/json'},body:JSON.stringify(payload)})}
   function withQuery(url,params){var u=url+(url.indexOf('?')<0?'?':'&')+Object.keys(params).map(function(k){return encodeURIComponent(k)+'='+encodeURIComponent(params[k])}).join('&');window.open(u,'_blank','noopener');return u}
   function stamp(){return new Date().toLocaleTimeString('en-US',{timeZone:'America/New_York',hour:'numeric',minute:'2-digit',second:'2-digit'})}
+  var NOANSWER=${JSON.stringify(LAUNCH_NO_ANSWER)};
   document.getElementById('engine-save').onclick=function(){try{localStorage.setItem(KEY,engine());localStorage.setItem(MKEY,mode())}catch(e){}estat.textContent='saved: '+mode()};
   document.getElementById('engine-test').onclick=function(){var u=engine();if(!u){estat.textContent='set a URL first';return}
     if(mode()==='open'){withQuery(u,{atticus:'ping',at:new Date().toISOString()});estat.textContent='opened your page with atticus=ping';return}
-    estat.textContent='sending…';post(u,{type:'atticus.btc_pair.ping',at:new Date().toISOString()}).then(function(r){estat.textContent='engine answered '+r.status}).catch(function(e){estat.textContent='could not reach it: '+(e&&e.message||e)})};
+    estat.textContent='sending…';post(u,{type:'atticus.btc_pair.ping',at:new Date().toISOString()}).then(function(r){estat.textContent='engine answered '+r.status}).catch(function(){estat.textContent=NOANSWER})};
   document.addEventListener('change',function(e){if(e.target&&e.target.name==='mode'){try{localStorage.setItem(MKEY,mode())}catch(x){}}});
   document.addEventListener('click',function(e){
     var b=e.target.closest?e.target.closest('button.go,button.use'):null;if(!b)return;
@@ -334,8 +344,8 @@ ${opts.apiList === false ? "" : `<p><code>GET ${esc(base)}/api/pairs</code> ever
           var src=location.origin+BASE+'/api/pair?id='+encodeURIComponent(id);
           withQuery(u,{atticus:'btc_pair',id:id,horizon:p.pair.horizon,strike:String(p.pair.strike),settlesAt:p.pair.settlesAt,kalshi:(p.pair.kalshi&&p.pair.kalshi.id)||'',poly:(p.pair.poly&&p.pair.poly.id)||'',src:src});
           if(st)st.textContent='opened your page · '+stamp();return null}
-        if(st)st.textContent='posting…';return post(u,p).then(function(r){if(st)st.textContent='engine answered '+r.status+' · '+stamp()})})
-      .catch(function(err){if(st)st.textContent='failed: '+(err&&err.message||err)})
+        if(st)st.textContent='posting…';return post(u,p).then(function(r){if(st)st.textContent='engine answered '+r.status+' · '+stamp()},function(){if(st)st.textContent=NOANSWER})})
+      .catch(function(err){if(st)st.textContent='this page could not read the pair ('+(err&&err.message||err)+'). Reload the page.'})
       .then(function(){b.disabled=false});
   });
 })();

@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { BOOK_NOT_SERVED_YET_MS, EPISODE_KEEP, EPISODE_LABEL, EPISODE_MIN_CYCLES, STALE_AFTER_SEC, bandOf, closeEpisodes, emptyEpisodeBook, episodeSummary, lockEpisodesReport, lockSightings, pruneEpisodes, stepEpisodes, unjudgedPairs, type EpisodeBook, type LockEpisode, type LockSighting, bookFailureOf, bundleOf, cleanScore, fifteenSet, gapHistoryKey, freshnessOf, horizonSet, kalshiEventTicker, legReadOf, lockOf, locksNow, pairId, persistenceOf, polyEventSlug, recordGaps, regimeOf, selectStrikes, sigmaToClose, staleBoundsFrom, gridStep, strikeLevels, type GapHistory, type PairsReport, type StrikePair, type VenueUrls } from "../src/btcCurve/pairs";
-import { pickLabel, readLine, renderPairsBody, renderPairsHtml } from "../src/btcCurve/pairsHtml";
+import { LAUNCH_NO_ANSWER, pickLabel, readLine, renderPairsBody, renderPairsHtml } from "../src/btcCurve/pairsHtml";
 import type { Ladder, VenueQuote } from "../src/btcCurve/types";
 
 const SETTLE = "2026-11-09T22:00:00Z";
@@ -906,6 +906,13 @@ test("page: the bundle, both tables, the lock arithmetic, the links, the refresh
   assert.equal((html.match(/class="use"/g) ?? []).length, 6, "a use button on each strike row of the ladders, none on the one-row window");
   assert.equal((html.match(/<tr class="band">/g) ?? []).length, 4, "two bands per ladder");
   assert.ok(!html.includes("data-open="), "no per-row venue buttons");
+
+  // an engine address that does not answer: the page says so in its own words, for Launch and for Test, and never the browser's "Failed to fetch"
+  assert.ok(html.includes(`var NOANSWER=${JSON.stringify(LAUNCH_NO_ANSWER)};`), "the sentence is on the page");
+  assert.equal((html.match(/textContent=NOANSWER/g) ?? []).length, 2, "Launch and Test both say it");
+  assert.ok(!html.includes("'failed: '") && !html.includes("could not reach it"), "the browser's word is not shown as the page's");
+  assert.match(LAUNCH_NO_ANSWER, /This page is working/);
+  assert.ok(html.includes("this page could not read the pair"), "a pair the page itself could not read is said apart");
 
   assert.ok(!html.includes("<nav"), "no line of links unless the host passes one");
   const links = [{ label: "BTC curve", href: "/?k=abc" }, { label: "BTC pairs", href: "/pairs?k=abc" }, { label: "Sports", href: "/sports?k=abc" }];
