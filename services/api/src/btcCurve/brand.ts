@@ -16,11 +16,13 @@
  * short, or shared: the address reads like one that does not exist. The same rules as the pages
  * made for one reader (sportsVenues/audiences.ts).
  *
- * The credit line ("Analytics by Atticus") is part of the shell, not a setting: it is on every
- * page, framed or not.
+ * The credit is part of the shell, not a setting: "Analytics by" and the Atticus lockup (the
+ * word with the finch) beside the tabs, and the words "Analytics by Atticus" at the foot, on
+ * every page, framed or not.
  */
 
 import { AUDIENCES, AUDIENCE_KEY_MIN, keyMatches } from "../sportsVenues/audiences";
+import { LOCKUP_SVG } from "./accessPage";
 import { CERIOUS_LOGO } from "./brandCeriousLogo";
 
 export type BrandTab = "overview" | "pairs" | "curve" | "sports";
@@ -88,10 +90,10 @@ const SHELL_STYLE = `.bx-top,.bx-tabs,.bx-foot{max-width:var(--bx-w);margin:0 au
 .bx-tabs{display:flex;align-items:center;gap:6px 26px;flex-wrap:wrap}
 .bx-tabs a{display:inline-flex;align-items:center;min-height:42px;color:#e6e8ef;font-size:12px;font-weight:700;text-transform:uppercase;text-decoration:none;border-bottom:2px solid transparent;margin-bottom:-1px}
 .bx-tabs a:hover{color:#50ddfa}.bx-tabs a[aria-current=page]{color:#50ddfa;border-image:linear-gradient(90deg,var(--k),var(--p)) 1}
-.bx-by{margin-left:auto;color:var(--dim);font-size:12px;white-space:nowrap}.bx-by b{color:var(--ink);font-weight:600}
+.bx-by{margin-left:auto;display:inline-flex;align-items:center;gap:9px;color:var(--dim);font-size:12px;white-space:nowrap}.bx-by .mark{display:block;height:24px;width:auto;flex:none}
 .bx-foot{display:flex;justify-content:space-between;gap:8px 20px;flex-wrap:wrap;padding-top:14px;padding-bottom:26px;color:var(--dim);font-size:12px;border-top:1px solid var(--line)}.bx-foot b{color:var(--ink);font-weight:600}
 main{max-width:var(--bx-w);padding-top:16px}
-@media (max-width:600px){.bx-logo img{width:120px}.bx-sec{display:none}.bx-tabs{gap:2px 16px}.bx-tabs a{font-size:11px;min-height:38px}.bx-by{width:100%;margin:0 0 8px}}
+@media (max-width:600px){.bx-logo img{width:120px}.bx-sec{display:none}.bx-tabs{gap:2px 16px}.bx-tabs a{font-size:11px;min-height:38px}.bx-by{width:100%;margin:0 0 8px}.bx-by .mark{height:20px}}
 `;
 
 export type BrandState = Brand & ({ key: string; off?: undefined } | { key?: undefined; off: string });
@@ -152,7 +154,7 @@ export function brandWrap(html: string, brand: BrandState, here: BrandTab, opts:
   const top = embed
     ? ""
     : `<div class="bx-top" role="banner"><a class="bx-logo" href="${esc(brandHref(brand, "overview"))}"><img src="${brand.logo.dataUri}" width="${brand.logo.width}" height="${brand.logo.height}" alt="${esc(brand.name)}"></a><span class="bx-sec">${esc(brand.section)}</span><span class="bx-read">Live public market data. Read-only.</span></div>`;
-  const shell = `${top}<div class="bx-rule"><nav class="bx-tabs" aria-label="${esc(brand.section)}">${tabs}<span class="bx-by">Analytics by <b>Atticus</b></span></nav></div>`;
+  const shell = `${top}<div class="bx-rule"><nav class="bx-tabs" aria-label="${esc(brand.section)}">${tabs}<span class="bx-by">Analytics by ${LOCKUP_SVG}</span></nav></div>`;
   const foot = `<div class="bx-foot" role="contentinfo"><span>${esc(brand.name)} · ${esc(brand.section)} · <b>${BRAND_CREDIT}</b></span><span>Arithmetic over public order books. Nothing here places an order or recommends one.</span></div>`;
   const style = `<meta name="referrer" content="no-referrer"><style>:root{--bx-w:${tab.widthPx}px}\n${brand.theme}${SHELL_STYLE}</style>`;
   return html

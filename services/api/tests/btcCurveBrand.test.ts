@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { LOCKUP_SVG } from "../src/btcCurve/accessPage";
 import { BRAND_CREDIT, BRAND_TABS, CERIOUS, brandFromEnv, brandHref, brandOpens, brandState, brandSub, brandWrap, type BrandState } from "../src/btcCurve/brand";
 import { cheaperThanKalshi, furthestFromOptions, notAnswering, overviewPair, renderBrandNote, renderBrandOverview, type OverviewInput } from "../src/btcCurve/brandOverview";
 import { serveBrand, type BrandHost } from "../src/btcCurve/brandRoutes";
@@ -26,6 +27,8 @@ import type { ReportData as SportsReport } from "../src/sportsVenues/report";
 import { renderReportHtml as renderSportsHtml } from "../src/sportsVenues/reportHtml";
 
 const FIX = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "fixtures", "brand-reports-2026-11-23.json"), "utf8")) as { pairs: PairsReport; curve: CurveReport; sports: SportsReport };
+/** the credit beside the tabs: the words and the Atticus lockup (the word with the finch), inlined */
+const CREDIT = 'Analytics by <svg class="mark" role="img" aria-label="Atticus"';
 const KEY = "a-cerious-key-0123456789";
 const ON = brandState(CERIOUS, KEY, []) as BrandState & { key: string };
 const HREF = { pairs: brandHref(ON, "pairs"), curve: brandHref(ON, "curve"), sports: brandHref(ON, "sports") };
@@ -80,8 +83,10 @@ test("brand shell: the firm's mark, the tabs, and whose analytics they are, roun
     assert.ok(html.includes(`<title>Cerious Systems · ${p.label}</title>`), `${p.tab}: the title is the firm's`);
     assert.ok(html.includes('<img src="data:image/webp;base64,'), `${p.tab}: the mark is on the page`);
     assert.ok(html.includes('alt="Cerious Systems"'));
-    assert.ok(html.includes("Analytics by <b>Atticus</b>"), `${p.tab}: the credit sits with the tabs`);
+    assert.ok(html.includes(CREDIT), `${p.tab}: the credit sits with the tabs`);
     assert.ok(html.includes(`<b>${BRAND_CREDIT}</b>`), `${p.tab}: and at the foot`);
+    assert.equal(html.split(CREDIT).length, 2, `${p.tab}: the lockup once`);
+    assert.ok(html.includes(LOCKUP_SVG), `${p.tab}: the same lockup the access page carries`);
     assert.ok(html.includes(`<a href="${brandHref(ON, p.tab).replace("&", "&amp;")}" aria-current="page">${p.label}</a>`), `${p.tab}: its own tab is marked`);
     assert.equal((html.match(/aria-current="page"/g) ?? []).length, 1);
     for (const t of BRAND_TABS) assert.ok(html.includes(`href="${brandHref(ON, t.id)}"`), `${p.tab} links ${t.id}`);
@@ -100,7 +105,7 @@ test("brand shell in a frame: no bar with the mark, the tabs and the credit stay
   const html = brandWrap(PAGES[0].html(), ON, "overview", { embed: true });
   assert.ok(!html.includes("<img"), "the firm's own product already shows its mark");
   assert.ok(!html.includes('class="bx-top"'));
-  assert.ok(html.includes("Analytics by <b>Atticus</b>"));
+  assert.ok(html.includes(CREDIT));
   for (const t of BRAND_TABS) assert.ok(html.includes(`href="${brandHref(ON, t.id, true).replace("&", "&amp;")}"`), t.id);
   // the links from the overview into the pages keep the frame mark too
   const inFrame = renderBrandOverview(overviewInput({ href: { pairs: brandHref(ON, "pairs", true), curve: brandHref(ON, "curve", true), sports: brandHref(ON, "sports", true) } }));
@@ -311,7 +316,7 @@ test("brand addresses on a host: the four pages under the key, the two calls the
   ] as const) {
     const r = get(h, `${path}?k=${KEY}`);
     assert.deepEqual([r.served, r.status], [true, 200], path);
-    assert.ok(r.body.includes(mark) && r.body.includes("Analytics by <b>Atticus</b>") && r.body.includes("<img"), path);
+    assert.ok(r.body.includes(mark) && r.body.includes(CREDIT) && r.body.includes("<img"), path);
     assert.match(r.headers["content-type"], /text\/html/);
     assert.equal(r.headers["cache-control"], "no-store");
     assert.equal(r.headers["referrer-policy"], "no-referrer");
@@ -353,7 +358,7 @@ test("brand addresses on a host: before the first reading a page says so in the 
   for (const tab of ["pairs", "curve", "sports"]) {
     const r = get(cold, `/cerious/${tab}?k=${KEY}`);
     assert.equal(r.status, 503, tab);
-    assert.ok(r.body.includes("in progress. This page refreshes itself.") && r.body.includes('<meta http-equiv="refresh" content="10">') && r.body.includes("Analytics by <b>Atticus</b>"), tab);
+    assert.ok(r.body.includes("in progress. This page refreshes itself.") && r.body.includes('<meta http-equiv="refresh" content="10">') && r.body.includes(CREDIT), tab);
   }
   // a fault in the sports part is that tab's alone
   const faulty = host({ sports: { collector: { reportData: () => { throw new Error("boom"); } } } as unknown as BrandHost["sports"] }).host;
@@ -380,7 +385,7 @@ test("on the curve service: /cerious opens with its own key only, that key opens
     };
     const page = await ask(`/cerious?k=${KEY}`);
     assert.equal(page.status, 200);
-    assert.ok(page.body.includes("<title>Cerious Systems · Overview</title>") && page.body.includes("Analytics by <b>Atticus</b>"));
+    assert.ok(page.body.includes("<title>Cerious Systems · Overview</title>") && page.body.includes(CREDIT));
     assert.equal((await ask(`/cerious/curve?k=${KEY}`)).status, 503, "no snapshot yet");
     assert.equal((await ask(`/cerious/pairs?k=${KEY}`)).status, 503);
     for (const path of ["/cerious", "/cerious?k=wrong", `/cerious?k=${CURVE}`, "/cerious?k=a-prospect-key-0123456789", `/cerious/pairs/api/pairs?k=${KEY}`]) {

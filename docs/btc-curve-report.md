@@ -226,13 +226,15 @@ exist, and `/healthz` says `brandPage: "off: its key is not set"` (it names no f
 needs no key).
 
 `&embed=1` gives the page for a frame inside the firm's own product: the bar with the mark is
-left out, the tabs and "Analytics by Atticus" stay, and the tabs carry `embed=1` with them. The
+left out, the tabs and the credit stay, and the tabs carry `embed=1` with them. The
 service sends no header that forbids framing on these addresses. The key is in the frame's
 address, so everyone who uses that product can read it: it should be treated as shared with
 them, and changed in the dashboard to cut the address off.
 
 What is under the firm's name is the shell only (`src/btcCurve/brand.ts`): a stylesheet placed
-after each page's own, the mark, the tabs, the credit line and a foot. The credit line is not a
+after each page's own, the mark, the tabs, the credit and a foot. The credit is "Analytics by"
+followed by the Atticus lockup (the word with the finch, the same inlined SVG the access page
+carries) beside the tabs, and the words "Analytics by Atticus" at the foot. It is not a
 setting. The look was read off the firm's public site on 23 November 2026 and the mark is inlined
 (`src/btcCurve/brandCeriousLogo.ts`), so the page loads nothing from anywhere; both are to be
 replaced by what the firm sends. A second firm is a second entry beside `CERIOUS` and a second
