@@ -82,6 +82,16 @@ Under the fold "Engine endpoint and the API": the engine URL (kept in the browse
 `BTC_PAIRS_LAUNCH_URL`), the mode (**send** or **open**, prefilled from `BTC_PAIRS_LAUNCH_MODE`,
 kept in the browser), Save, a Test button, the payload schema, the pull endpoints, and the limits.
 
+Launch goes one way: from the reader's browser out to the reader's own engine. This service
+receives nothing from it and has no address that takes an order. With the box empty, Launch says
+"set the engine URL below". When the browser gets no answer from the address in the box, Launch
+and Test say "no answer from the engine address. This page is working. ..." (it
+was "failed: Failed to fetch" until 23 November 2026, which read as a fault of the page). The
+browser gives no cause, so the sentence names all three: nothing listens there, the address is
+not reachable from that machine, or the engine does not allow a POST from a web page (it must
+answer the `OPTIONS` preflight with `access-control-allow-origin` and allow the `content-type`
+header). An engine that answers is reported by its status, whatever it is ("engine answered 405").
+
 ## How old each read is
 
 Each book on the page is one HTTP read. Three clocks describe it, and the page keeps them apart:
