@@ -250,8 +250,12 @@ details{margin:8px 0}summary{cursor:pointer;color:var(--k);font-size:13px}
 .note{border-left:3px solid var(--line);padding:4px 12px;color:var(--dim);font-size:13px;margin:10px 0}.limits{padding-left:18px;font-size:13px;color:var(--dim);margin:6px 0}.limits li{margin:5px 0}.limits b{color:var(--ink)}footer{margin-top:40px;color:var(--dim);font-size:12px;border-top:1px solid var(--line);padding-top:12px}
 `;
 
-/** `lockPages: false` leaves out the line of links to the replay and the lock: a host that does not serve them under its key. */
-export function renderReportHtml(d: ReportData, opts: { refreshSec?: number; links?: PageLink[]; lockPages?: boolean } = {}): string {
+/**
+ * `lockPages: false` leaves out the line of links to the replay and the lock: a host that does not serve them under its key.
+ * `holderSection: false` leaves out §5 (a holder on each venue): a page shown under another firm's name carries the market reads only.
+ */
+export function renderReportHtml(d: ReportData, opts: { refreshSec?: number; links?: PageLink[]; lockPages?: boolean; holderSection?: boolean } = {}): string {
+  const holderSection = opts.holderSection !== false;
   const healthLine = Object.entries(d.health)
     .map(([k, h]) => `<span class="${h.ok ? "ok" : "bad"}">${esc(k)} ${h.ok ? `${h.ms}ms${h.detail ? ` (${esc(h.detail)})` : ""}` : esc(h.detail ?? "down")}</span>`)
     .join(" · ");
@@ -265,7 +269,7 @@ ${pageLinksHtml(opts.links, "Sports")}${opts.lockPages === false ? "" : sportsNa
 <div class="strip"><span>As of <b>${et(d.at)}</b> <small>refresh ${d.intervalSec}s</small></span><span>Games on the board <b>${d.slate.games}</b> <small>NFL, NBA, NHL · next three days · ${d.slate.live} live</small></span><span>Window <b>${d.historyPoints}</b> snapshots <small>${d.windowHours ? `the last ${d.windowHours} hours · ` : ""}${d.collectingSince ? `${d.windowHours ? "collecting " : ""}since ${et(d.collectingSince)}` : "first cycle"}</small></span></div>
 <div class="key"><span><i class="tag ref">Reference</i>what the venues show on their own: bid, ask, depth, each venue's fee, gaps over time</span><span><i class="tag eng">Engine</i>what reading every venue's book for the same game at once adds: all-in prices, the consensus and who sits off it, the cheapest other side for every position with the saving, the crosses in dollars</span></div>
 ${tiles(d)}
-<p class="dim">If you hedge one venue's position on another, start at the last column of §1 and at §3. §2 is the part of the disagreement that locks. §5 asks the same from the side of a holder on each venue, over every snapshot kept.</p>
+<p class="dim">If you hedge one venue's position on another, start at the last column of §1 and at §3. §2 is the part of the disagreement that locks.${holderSection ? " §5 asks the same from the side of a holder on each venue, over every snapshot kept." : ""}</p>
 
 <h2>1 · The board <span class="tag ref">Reference</span><span class="tag eng">Engine</span></h2>
 <p>One game, two rows: each team's "wins" contract on each venue, bid / ask with depth at the best level and the venue's taker fee as it applies now. Consensus: each venue's two mids scaled to sum to 100, averaged over the venues quoting both sides. The gap columns: each venue's scaled mid minus that mean. Last column, for a holder of this side: the other side's all-in ask (ask plus fee) on every venue, the cheapest named, and what it saves against Kalshi's own.</p>
@@ -283,9 +287,13 @@ ${hedgerHtml(d.slate, d.window)}
 <p>Kalshi's mid minus each other venue's mid on the away side, per game, every snapshot in the window; the home side is the mirror. Persistent gap: quoting difference. Flickering gap: latency.</p>
 ${gapsHtml(d.gaps)}
 
-<h2>5 · A holder on each venue <span class="tag eng">Engine</span></h2>
+${
+  holderSection
+    ? `<h2>5 · A holder on each venue <span class="tag eng">Engine</span></h2>
 <p>Someone holds one side of a game on a venue and wants out. One row per venue as the holder's venue. Exit on its own book: the consensus minus that venue's bid after its fee, so half its spread, its fee and any lean. Other side cheaper elsewhere: how often another venue's all-in ask on the other side beats that venue's own, and by how much. Room for a better bid: how often someone could take the holder's contract at that venue's bid, pay that venue's fee on it, buy the other side on the cheapest venue and still have something left, which is the most a better bid could add. A reading is one side of one game in one snapshot while the game is open (consensus between 5¢ and 95¢).</p>
-${holderHtml(d.holder)}
+${holderHtml(d.holder)}`
+    : ""
+}
 
 <h2>Notes and limits</h2>
 <ul class="limits">
