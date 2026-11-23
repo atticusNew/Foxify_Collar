@@ -91,7 +91,17 @@ test("brand shell: the firm's mark, the tabs, and whose analytics they are, roun
     assert.equal((html.match(/aria-current="page"/g) ?? []).length, 1);
     for (const t of BRAND_TABS) assert.ok(html.includes(`href="${brandHref(ON, t.id)}"`), `${p.tab} links ${t.id}`);
     // the theme comes after the page's own stylesheet, so it wins
-    assert.ok(html.indexOf("--bx-bg:#00000b") > html.indexOf("--ink:#111"), `${p.tab}: the theme is last`);
+    assert.ok(html.indexOf("--bx-bg:#0A0B0D") > html.indexOf("--ink:#111"), `${p.tab}: the theme is last`);
+    // the firm's sheet (23 November 2026), by value: ground, panel, ink and its two steps, the blue, red, green, gold, and its type
+    for (const v of ["--bx-bg:#0A0B0D", "--bx-panel:#111317", "--bx-field:#171A1F", "--ink:#E8ECF3", "--dim:#A7AEB9", "--bx-label:#6B7380", "--line:rgba(255,255,255,.07)", "--bx-line2:rgba(255,255,255,.13)", "--k:#4C9BFF", "--hot:#FF5C7A", "--ok:#3DDC97", "--warm:#F5C542", 'font:13px/1.4 Inter,"Segoe UI",system-ui,sans-serif']) {
+      assert.ok(html.includes(v), `${p.tab}: ${v}`);
+    }
+    // its labels are not in capitals, and the open tab is its ink over its blue
+    const themed = html.slice(html.indexOf("--bx-bg:#0A0B0D"), html.indexOf("</style>", html.indexOf("--bx-bg:#0A0B0D")));
+    assert.ok(!themed.includes("text-transform:uppercase"), `${p.tab}: no capitals in the shell`);
+    assert.ok(themed.includes(".bx-tabs a[aria-current=page]{color:var(--ink);border-bottom-color:var(--k)}"), `${p.tab}: the open tab`);
+    // the sheet's font files are the firm's own and are not asked for: the face by name only
+    assert.ok(!html.includes("@font-face") && !html.includes("@import"), `${p.tab}: no font file`);
     // everything the page had is still there
     const body = raw.slice(raw.indexOf("<main>"), raw.indexOf("</main>"));
     assert.ok(html.includes(body), `${p.tab}: the page's content is untouched`);

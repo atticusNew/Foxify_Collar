@@ -235,10 +235,14 @@ What is under the firm's name is the shell only (`src/btcCurve/brand.ts`): a sty
 after each page's own, the mark, the tabs, the credit and a foot. The credit is "Analytics by"
 followed by the Atticus lockup (the word with the finch, the same inlined SVG the access page
 carries) beside the tabs, and the words "Analytics by Atticus" at the foot. It is not a
-setting. The look was read off the firm's public site on 23 November 2026 and the mark is inlined
-(`src/btcCurve/brandCeriousLogo.ts`), so the page loads nothing from anywhere; both are to be
-replaced by what the firm sends. A second firm is a second entry beside `CERIOUS` and a second
-key.
+setting. The look is the stylesheet the firm sent on 23 November 2026 (its research desk), taken
+by value: its ground, panels, three inks, hairlines, its blue, red, green and gold, Inter at
+13px with tabular figures, small labels without capitals. The sheet itself is not loaded, and
+neither are the font files it names on the firm's own host: Inter shows where the reader's
+machine has it, Segoe UI or the system face where it does not. The mark is still the one read
+off the firm's public site that day, inlined (`src/btcCurve/brandCeriousLogo.ts`), to be
+replaced by the file the firm sends. So the page loads nothing from anywhere. A second firm is a
+second entry beside `CERIOUS` and a second key.
 
 ## What it does not do
 
