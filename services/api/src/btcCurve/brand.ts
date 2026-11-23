@@ -52,21 +52,30 @@ export interface Brand {
 }
 
 /**
- * Cerious Systems' look, read off its own site on 23 November 2026 (cerioustrading.com): the
- * near-black blue ground, the pale ink, the cyan and the magenta of its mark, hairlines in
- * slate, Arial, small capitals for labels. To be replaced by the stylesheet the firm sends.
+ * Cerious Systems' look, from the stylesheet the firm sent on 23 November 2026 (its research
+ * desk): the near-black ground, the panel and the raised panel, the pale ink with its two dimmer
+ * steps, hairlines in white at 7% and 13%, one blue for what is pressed or picked, red, green
+ * and gold for what a number says, Inter at 13px with tabular figures, labels at 11px in the
+ * dimmest ink, no capitals. Only the values are taken: the sheet is not loaded, here or by
+ * address. It names Inter from font files the firm hosts; none is loaded here, so Inter shows
+ * where the reader's machine has it and Segoe UI or the system face where it does not, the
+ * fallbacks the sheet itself names.
+ *
+ * The sheet has one accent, so the curve's second series (Polymarket US beside Kalshi's blue)
+ * takes its gold.
  */
-const CERIOUS_THEME = `:root{color-scheme:dark;--bx-bg:#00000b;--bx-panel:#07101c;--bx-field:#101d2b;--bx-label:#7ab5cc;--ink:#f1f3f8;--dim:#8e99aa;--line:#1d2333;--k:#00c9f4;--p:#e541cf;--m:#f7f9fc;--hot:#ff5c7a;--warm:#f2b04c;--ok:#35d6a0;--best:#06171a;--pick:#04182a}
-html,body{background:var(--bx-bg)}body{color:var(--ink);font-family:Arial,Helvetica,sans-serif}
-a{color:var(--k)}h1,h2,h3{font-weight:600}
-th{color:var(--bx-label);font-size:11px;font-weight:700;text-transform:uppercase}
-.strip,.kpis div,.kpis.now div,tr.sum td,tr.atm td,tr.game td{background:var(--bx-panel)}
+const CERIOUS_THEME = `:root{color-scheme:dark;--bx-bg:#0A0B0D;--bx-panel:#111317;--bx-field:#171A1F;--bx-label:#6B7380;--bx-line2:rgba(255,255,255,.13);--ink:#E8ECF3;--dim:#A7AEB9;--line:rgba(255,255,255,.07);--k:#4C9BFF;--p:#F5C542;--m:#E8ECF3;--hot:#FF5C7A;--warm:#F5C542;--ok:#3DDC97;--best:#0E1C18;--pick:#111925}
+html,body{background:var(--bx-bg)}body{color:var(--ink);font:13px/1.4 Inter,"Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+a{color:var(--k)}h1{font-size:18px;font-weight:700;letter-spacing:.01em}h2{font-size:15px;font-weight:600}h3{font-size:13px;font-weight:600}.lead{font-size:14px}
+table{font-size:13px}th{color:var(--bx-label);font-size:11px;font-weight:500;border-bottom-color:var(--bx-line2)}small{font-size:11px}
+.strip,.kpis div,.kpis.now div,tr.sum td,tr.atm td,tr.game td{background:var(--bx-panel)}.kpis b{font-size:16px;font-weight:600}
 tr.band td{background:var(--bx-bg);color:var(--ink)}
-.note{border-left-color:#24506a}
-.tag.ref{background:#131c2b;color:var(--dim)}.tag.eng{background:rgba(0,201,244,.12);color:var(--k)}
-.go{background:var(--k);color:#00101a}.use{background:transparent;color:var(--k);border-color:#24506a}tr.picked .use{background:var(--k);color:#00101a;border-color:var(--k)}
+.note{border-left-color:var(--bx-line2);font-size:12px}.limits,.key,summary{font-size:12px}
+.tag{font-size:10px;font-weight:500;letter-spacing:0;text-transform:none;padding:1px 6px;border-radius:4px}
+.tag.ref{background:none;border:1px solid var(--bx-line2);color:var(--dim)}.tag.eng{background:none;border:1px solid rgba(76,155,255,.5);color:#8DBCFF}
+.go{background:var(--k);color:#06111F;border-radius:6px}.use{background:transparent;color:var(--k);border-color:var(--bx-line2);border-radius:6px}tr.picked .use{background:var(--k);color:#06111F;border-color:var(--k)}
 details code{background:var(--bx-field);color:var(--ink)}
-.engine input[type=url],.engine button{background:var(--bx-field);color:var(--ink);border-color:#344351}.engine label.mode{color:var(--ink)}
+.engine input[type=url],.engine button{background:var(--bx-panel);color:var(--ink);border-color:var(--bx-line2);border-radius:6px}.engine label.mode{color:var(--ink)}
 @media (max-width:760px){td.lbl,th:first-child,td.act,th.act{background:var(--bx-bg)}tr.atm td.lbl,tr.atm td.act{background:var(--bx-panel)}}
 `;
 
@@ -84,16 +93,16 @@ export const CERIOUS: Brand = {
 const SHELL_STYLE = `.bx-top,.bx-tabs,.bx-foot{max-width:var(--bx-w);margin:0 auto;padding-left:16px;padding-right:16px}
 .bx-top{display:flex;align-items:center;gap:18px;padding-top:16px;padding-bottom:8px}
 .bx-logo{display:block;line-height:0;flex:none}.bx-logo img{display:block;width:176px;height:auto;mix-blend-mode:screen}
-.bx-sec{color:var(--bx-label);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;border-left:1px solid var(--line);padding:4px 0 4px 18px}
+.bx-sec{color:var(--bx-label);font-size:12px;font-weight:500;border-left:1px solid var(--bx-line2);padding:4px 0 4px 18px}
 .bx-read{margin-left:auto;color:var(--dim);font-size:12px;text-align:right}
 .bx-rule{border-bottom:1px solid var(--line)}
 .bx-tabs{display:flex;align-items:center;gap:6px 26px;flex-wrap:wrap}
-.bx-tabs a{display:inline-flex;align-items:center;min-height:42px;color:#e6e8ef;font-size:12px;font-weight:700;text-transform:uppercase;text-decoration:none;border-bottom:2px solid transparent;margin-bottom:-1px}
-.bx-tabs a:hover{color:#50ddfa}.bx-tabs a[aria-current=page]{color:#50ddfa;border-image:linear-gradient(90deg,var(--k),var(--p)) 1}
+.bx-tabs a{display:inline-flex;align-items:center;min-height:42px;color:var(--bx-label);font-size:13px;font-weight:500;text-decoration:none;border-bottom:2px solid transparent;margin-bottom:-1px}
+.bx-tabs a:hover{color:var(--ink)}.bx-tabs a[aria-current=page]{color:var(--ink);border-bottom-color:var(--k)}
 .bx-by{margin-left:auto;display:inline-flex;align-items:center;gap:9px;color:var(--dim);font-size:12px;white-space:nowrap}.bx-by .mark{display:block;height:24px;width:auto;flex:none}
 .bx-foot{display:flex;justify-content:space-between;gap:8px 20px;flex-wrap:wrap;padding-top:14px;padding-bottom:26px;color:var(--dim);font-size:12px;border-top:1px solid var(--line)}.bx-foot b{color:var(--ink);font-weight:600}
 main{max-width:var(--bx-w);padding-top:16px}
-@media (max-width:600px){.bx-logo img{width:120px}.bx-sec{display:none}.bx-tabs{gap:2px 16px}.bx-tabs a{font-size:11px;min-height:38px}.bx-by{width:100%;margin:0 0 8px}.bx-by .mark{height:20px}}
+@media (max-width:600px){.bx-logo img{width:120px}.bx-sec{display:none}.bx-tabs{gap:2px 16px}.bx-tabs a{font-size:12px;min-height:38px}.bx-by{width:100%;margin:0 0 8px}.bx-by .mark{height:20px}}
 `;
 
 export type BrandState = Brand & ({ key: string; off?: undefined } | { key?: undefined; off: string });
