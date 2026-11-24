@@ -125,7 +125,7 @@ test("lab venue: a market, a game, a start and a fee are read from Kalshi's answ
   assert.equal(parseLabMarket(market(PHI, "Philadelphia", { status: "finalized", result: "no" }))?.settle, 0);
   assert.equal(parseLabMarket(market(PHI, "Philadelphia", { status: "finalized", result: "scalar", settlement_value_dollars: "0.5000" }))?.settle, 5_000, "a game that ended level");
   assert.equal(parseLabMarket(market(PHI, "Philadelphia", { settlement_value_dollars: "0.0000" }))?.settle, null, "no result: not settled, whatever the value field says");
-  assert.equal(parseLabMarket({ ticker: "KXBTCD-26NOV23-T1", event_ticker: "KXBTCD-26NOV23" }), null);
+  assert.equal(parseLabMarket({ ticker: "KXSOLD-26NOV23-T1", event_ticker: "KXSOLD-26NOV23" }), null, "a series that is not listed");
   assert.equal(parseLabMarket(null), null);
 
   const starts = (e: string) => (e === EVENT ? { startMs: START, title: "POR Trail Blazers at PHI 76ers" } : null);
@@ -279,6 +279,9 @@ class FakeVenue implements LabVenue {
     if (this.down) throw new Error("down");
     return [{ event: EVENT, series: "KXNBAGAME", league: "NBA", label: "POR Trail Blazers at PHI 76ers", startMs: this.startMs, aboutMs: START + 3 * 3_600_000, sides: [{ contract: PHI, team: "Philadelphia", bid: 5100, ask: 5200 }, { contract: POR, team: "Portland", bid: 4800, ask: 4900 }] }];
   }
+  async crypto(): Promise<LabGame[]> {
+    return [];
+  }
   async start(): Promise<{ startMs: number; title: string } | null> {
     return this.startMs === null ? null : { startMs: this.startMs, title: "POR Trail Blazers at PHI 76ers" };
   }
@@ -360,7 +363,7 @@ test("lab: nothing is read from the venue and nothing is written until something
 test("lab: a ticket is bought from the offers as they stand, for the money given or less", async () => {
   const { lab, venue, state, log } = setUp();
   const q = await lab.quoteBuy({ contract: PHI, dollars: 50 });
-  assert.deepEqual(q.body.quote, { team: "Philadelphia", game: "POR Trail Blazers at PHI 76ers", contracts: 93.02, expect: 9302, avgPriceCents: 52, costCents: 5000, feeCents: 162.53, paysCents: 9302, askCents: 52, readAt: new Date(T0).toISOString() });
+  assert.deepEqual(q.body.quote, { team: "Philadelphia", game: "POR Trail Blazers at PHI 76ers", winWords: "if Philadelphia win", contracts: 93.02, expect: 9302, avgPriceCents: 52, costCents: 5000, feeCents: 162.53, paysCents: 9302, askCents: 52, readAt: new Date(T0).toISOString() });
   assert.equal(view(lab).tickets.length, 0, "a quote changes nothing");
 
   const tk = await buy50(lab);
@@ -391,7 +394,7 @@ test("lab: a ticket is bought from the offers as they stand, for the money given
   for (const [body, status, says] of [
     [{ contract: PHI, dollars: 0.5 }, 400, /\$1 or more/],
     [{ contract: PHI, dollars: 501 }, 400, /most one ticket may cost here is \$500\.00/],
-    [{ contract: "KXBTCD-26NOV23-T1", dollars: 50 }, 400, /contract/],
+    [{ contract: "KXSOLD-26NOV23-T1", dollars: 50 }, 400, /contract/],
     [{ contract: "KXNBAGAME-26NOV23AAABBB-AAA", dollars: 50 }, 404, /not on the board/],
     [{ contract: PHI, dollars: "lots" }, 400, /dollars/],
   ] as Array<[Record<string, unknown>, number, RegExp]>) {
@@ -976,7 +979,7 @@ test("lab routes: the page, the JSON, the files, and what is refused", async () 
     assert.ok(!/https?:\/\//.test(html), "nothing is loaded from elsewhere");
 
     const games = (await (await fetch(`${at}/api/lab/games`)).json()) as { ok: boolean; games: Array<Record<string, any>> };
-    assert.deepEqual(games.games[0], { event: EVENT, league: "NBA", game: "POR Trail Blazers at PHI 76ers", startsAt: new Date(START).toISOString(), sides: [{ contract: PHI, team: "Philadelphia", bidCents: 51, askCents: 52 }, { contract: POR, team: "Portland", bidCents: 48, askCents: 49 }] });
+    assert.deepEqual(games.games[0], { event: EVENT, kind: "game", league: "NBA", game: "POR Trail Blazers at PHI 76ers", startsAt: new Date(START).toISOString(), sides: [{ contract: PHI, team: "Philadelphia", bidCents: 51, askCents: 52 }, { contract: POR, team: "Portland", bidCents: 48, askCents: 49 }] });
 
     const quote = (await (await post("/api/lab/buy/quote", { contract: PHI, dollars: 50 })).json()) as { quote: { expect: number } };
     const bought = await post("/api/lab/buy", { contract: PHI, dollars: 50, expect: quote.quote.expect });
@@ -994,8 +997,8 @@ test("lab routes: the page, the JSON, the files, and what is refused", async () 
     assert.match(tickets.headers.get("content-disposition") ?? "", /attachment; filename="lab-tickets\.csv"/);
     const rows = (await tickets.text()).trim().split("\n");
     assert.equal(rows.length, 2);
-    assert.match(rows[0], /^ticket,league,game,team,contract,bought_at,/);
-    assert.match(rows[1], /^T1,NBA,POR Trail Blazers at PHI 76ers,Philadelphia,KXNBAGAME-26NOV23PORPHI-PHI,/);
+    assert.match(rows[0], /^ticket,kind,league,game,team,contract,bought_at,/);
+    assert.match(rows[1], /^T1,game,NBA,POR Trail Blazers at PHI 76ers,Philadelphia,KXNBAGAME-26NOV23PORPHI-PHI,/);
     const fills = (await (await fetch(`${at}/api/lab/export/fills.csv`)).text()).trim().split("\n");
     assert.deepEqual(fills.slice(1).map((r) => r.split(",").slice(0, 2).concat(r.split(",")[3])), [["F1", "T1", "buy"], ["F2", "T1", "lock"]]);
     assert.match(fills[1], /,93\.02,52,52,48\.3704,1\.6253,-49\.9957,/);

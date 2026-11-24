@@ -33,6 +33,29 @@
  *                    filled down to 2 cents under the price seen. What does not fill is tried
  *                    again on the next reading
  *
+ * CRYPTO. Kalshi's short Bitcoin and Ethereum contracts are tickets of the same kind: one
+ * contract, one book, one result. Either side can be bought (labKalshi.ts reads the No side
+ * from the same book turned over). They have no scheduled start, so a rule on one counts
+ * prices from the moment it is set.
+ *
+ * COMBOS. Two to five game winners in different games, bought as one ticket that pays when
+ * every pick wins. Kalshi trades combos by quote and has no order book for them, so the price
+ * here is an ESTIMATE: the picks' best offers multiplied together, times COMBO_MARKUP (what
+ * Kalshi's different-game combos were measured to cost against that product). The fee is the
+ * combo series' own.
+ *   - While more than one pick is still to play there is no market to lock in, and none is
+ *     offered. A rule can be set, and waits.
+ *   - When one pick is left and the others have won (the last leg), the ticket is that pick's
+ *     price times its payout, and Lock in works through the last game's own market, as the
+ *     original demo does it: the other side of the last pick is bought. One contract of the
+ *     combo and one of the other side pay $1 between them whichever way the game goes.
+ *   - The arithmetic is the single ticket's (the other side at 100 less the buyers' price is
+ *     the same order, with the same fee). The cash is not: what the lock costs leaves the
+ *     balance when it fills and the $1 a contract comes back at the result. A lock the
+ *     balance cannot carry is refused, and a rule that cannot be funded misses and waits.
+ *   - A rule on a combo counts prices from when the last leg is reached, in play or before
+ *     the last game starts: by then the ticket has already moved from what it cost.
+ *
  * WHAT IS AT RISK. A rule is set on what the ticket still has at risk: what it cost, less the
  * cash already taken out of it. That is handed to the engine as the price paid for the
  * contracts still held, so "stake back" on a ticket that was part locked returns the rest.
@@ -46,7 +69,8 @@
  *   state.json               the account, the tickets and the fills
  *   log-<day>.jsonl          a line for everything that happened, with the readings behind it. Kinds:
  *                            buy, lock, stake_back, stop_loss (the fills), rule_set, rule_fired,
- *                            rule_miss, rule_wait_again, rule_end, settle, pause, reset
+ *                            rule_miss, rule_wait_again, rule_end, settle, pause, reset,
+ *                            pick_result, last_leg (a combo's picks as they are settled)
  *   prices-<day>.jsonl       the best buyer and offer of every contract held, as they changed:
  *                            [ms, contract, bid, bidQty, ask, askQty]
  *   state-<when>.json        the account as it stood before each "start over"
@@ -56,10 +80,10 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renam
 import { join } from "node:path";
 import type { FeeTerms } from "../../sportsVenues/analytics";
 import { MICRO_PER_CENT, PAYOUT, TIERS, TIER_NAME, TIER_SHARE, buyFee, centsOf as centsOfMath, stakeCharged, tierSold, type Tier } from "../../sportsVenues/lockMath";
-import { MAX_LOSS_SHARE, SIGNAL_SLACK, instructionView, newInstruction, step, type Action, type Instruction, type InstructionAsk, type Picked } from "../../sportsVenues/standing";
+import { INSTRUCTION_LIFE_MS, MAX_LOSS_SHARE, SIGNAL_SLACK, instructionView, newInstruction, step, type Action, type Instruction, type InstructionAsk, type Picked } from "../../sportsVenues/standing";
 import { BACK_SHARE, LIMIT_LEVELS, LOCK_MAX_BID, LOCK_MIN_BID } from "../../sportsVenues/tapeReplay";
 import { BALANCE_STEP_DIRECT, avgPrice, buyForBudget, fewestToReturn, settleOrder, walkBids, type Book, type Level, type Walk } from "./labBook";
-import { CONTRACT_NAME, KalshiLabVenue, LAB_SERIES_DEFAULT, SERIES_NAME, seriesOf, type LabGame, type LabVenue } from "./labKalshi";
+import { COMBO_SERIES, CONTRACT_NAME, CRYPTO_SERIES, KalshiLabVenue, LAB_CRYPTO_DEFAULT, LAB_SERIES_DEFAULT, SERIES_NAME, isCrypto, seriesOf, validKey, type LabGame, type LabMarket, type LabVenue } from "./labKalshi";
 
 const MICRO_PER_DOLLAR = 1_000_000;
 /** micro-dollars as whole cents; nothing is 0 and never the -0 a rounding of nothing gives */
@@ -77,6 +101,16 @@ const TICKETS_KEPT = 3_000;
 const ARCHIVES_KEPT = 10;
 /** how many games' scheduled starts are read on one reading of the board: the rest fill in on the next ones */
 const STARTS_PER_READ = 24;
+/** a combo: this many picks */
+export const COMBO_PICKS = { from: 2, to: 5 } as const;
+/**
+ * What a combo costs against its picks' best offers multiplied together. Measured on Kalshi's
+ * different-game combos of 15 November 2026 (sportsVenues/kalshiCombosSeed/record.json): the
+ * middle one of 189,282 was bought at 1.010 times that product, half of them from 0.986 to 1.069.
+ */
+export const COMBO_MARKUP = 1.01;
+/** a combo is priced from 1 cent to 90 cents a contract */
+export const COMBO_PRICE = { from: 100, to: 9_000 } as const;
 
 // ---------------------------------------------------------------------------
 // settings
@@ -90,6 +124,8 @@ export interface LabConfig {
   maxOpen: number;
   everyMs: number;
   series: string[];
+  /** the crypto series listed; none takes crypto off the board */
+  crypto: string[];
   keepDays: number;
   budgetBytes: number;
 }
@@ -107,6 +143,7 @@ const within = (raw: string | undefined, fallback: number, lo: number, hi: numbe
  *       EVENT_X_LAB_MAX_OPEN    the most tickets open at once, 1 to 50 (20)
  *       EVENT_X_LAB_EVERY_SEC   how often the books of the contracts held are read, 1 to 60 seconds (3)
  *       EVENT_X_LAB_SERIES      Kalshi's game series to list, comma separated (KXNFLGAME,KXNBAGAME,KXNHLGAME,KXMLBGAME)
+ *       EVENT_X_LAB_CRYPTO      Kalshi's crypto series to list, of KXBTC15M, KXBTCD, KXETH15M, KXETHD (all four); off lists none
  */
 export function labConfigFromEnv(env: Record<string, string | undefined>, defaultDir: string): LabConfig {
   const named = (env.EVENT_X_LAB_SERIES ?? "").split(",").map((s) => s.trim().toUpperCase()).filter((s) => SERIES_NAME.test(s));
@@ -118,9 +155,17 @@ export function labConfigFromEnv(env: Record<string, string | undefined>, defaul
     maxOpen: Math.round(within(env.EVENT_X_LAB_MAX_OPEN, 20, 1, 50)),
     everyMs: Math.round(within(env.EVENT_X_LAB_EVERY_SEC, 3, 1, 60) * 1000),
     series: named.length ? [...new Set(named)] : [...LAB_SERIES_DEFAULT],
+    crypto: cryptoNamed(env.EVENT_X_LAB_CRYPTO),
     keepDays: 30,
     budgetBytes: 150 * 1024 * 1024,
   };
+}
+
+function cryptoNamed(raw: string | undefined): string[] {
+  const text = (raw ?? "").trim();
+  if (/^(off|0|false|no|none)$/i.test(text)) return [];
+  const named = text.split(",").map((s) => s.trim().toUpperCase()).filter((s) => Object.prototype.hasOwnProperty.call(CRYPTO_SERIES, s));
+  return named.length ? [...new Set(named)] : [...LAB_CRYPTO_DEFAULT];
 }
 
 // ---------------------------------------------------------------------------
@@ -145,6 +190,12 @@ export interface LabFill {
   gross: number;
   fee: number;
   cash: number;
+  /**
+   * A lock on a combo's last leg: what it locked (the single ticket's cash), and the $1 a
+   * contract that comes back at the result. `cash` is then what the lock cost: under zero.
+   */
+  locked?: number;
+  held?: number;
   /** a rule's fill: the reading the rule fired on, the price its level stands at, the least it would take, and how long the fill came after */
   seen?: { t: number; bid: number; bidQty: number };
   level?: number;
@@ -176,8 +227,28 @@ export interface LabRule {
   misses: number;
 }
 
+/** One pick of a combo. */
+export interface LabLeg {
+  contract: string;
+  event: string;
+  series: string;
+  league: string;
+  team: string;
+  game: string;
+  startMs: number | null;
+  /** its series' fee, and its best offer when the combo was bought */
+  theta: number;
+  ask: number;
+  /** "part": settled between nothing and $1 (a level game) */
+  state: "open" | "won" | "lost" | "part";
+  settle?: number;
+}
+
 export interface LabTicket {
   id: string;
+  /** a game winner when absent */
+  kind?: "crypto" | "combo";
+  /** the contract its price is read on. A combo has none until its last leg, then that pick's */
   contract: string;
   event: string;
   series: string;
@@ -204,6 +275,11 @@ export interface LabTicket {
   settle?: number;
   settledMs?: number;
   payout?: number;
+  /** a crypto contract: when it closes */
+  closeMs?: number;
+  /** a combo: its picks, and the $1 a contract its locks hold until the result (what was locked plus what the lock cost) */
+  legs?: LabLeg[];
+  held?: number;
 }
 
 export interface LabState {
@@ -290,6 +366,24 @@ export function lockOptions(tk: Pick<LabTicket, "qty" | "cost" | "back" | "theta
   return options.length ? { options } : { options, note: "There are not enough buyers within 2¢ of the price for a lock right now." };
 }
 
+/** The pick a combo rides on when every other one has won; null while more than one is to play, or when one was lost or settled in part. */
+export function lastLeg(tk: Pick<LabTicket, "legs">): LabLeg | null {
+  if (!tk.legs) return null;
+  const open = tk.legs.filter((l) => l.state === "open");
+  return open.length === 1 && tk.legs.every((l) => l === open[0] || l.state === "won") ? open[0] : null;
+}
+
+/** A combo's price from its picks' best offers, hundredths of a cent, rounded up: their product times COMBO_MARKUP. */
+export function comboPrice(asks: readonly number[]): number {
+  return Math.ceil(asks.reduce((p, a) => (p * a) / PAYOUT, PAYOUT) * COMBO_MARKUP - 1e-9);
+}
+
+/** What a lock costs the balance until the result: nothing on a single ticket, on a combo the $1 a contract less what the lock locks. */
+const setAside = (tk: Pick<LabTicket, "kind">, o: { qty: number; cash: number }): number => (tk.kind === "combo" ? o.qty * PAYOUT - o.cash : 0);
+
+/** How a ticket's rule ended when its result came. */
+const overWords = (tk: Pick<LabTicket, "kind">): string => (tk.kind === "crypto" ? "the contract has closed" : tk.kind === "combo" ? "the combo is settled" : "the game is over");
+
 /** The engine's words, in the page's: its loss limit is the stop loss here. */
 const pageWords = (s: string): string => s.replace(/\bloss limit\b/g, "stop loss").replace(/\bLoss limit\b/g, "Stop loss").replace(/\bthe customer\b/g, "you").replace(/\byou names\b/g, "you name");
 
@@ -313,6 +407,8 @@ export class Lab {
   private readonly books = new Map<string, Book>();
   private readonly priceLines = new Map<string, { bid: number; ask: number; t: number }>();
   private gamesKept: { at: number; games: LabGame[] } | null = null;
+  private cryptoKept: { at: number; games: LabGame[] } | null = null;
+  private cryptoDown = false;
   private chain: Promise<void> = Promise.resolve();
   private timer: NodeJS.Timeout | null = null;
   private running = false;
@@ -475,10 +571,12 @@ export class Lab {
       this.lastPassMs = now;
       const open = this.state.tickets.filter((t) => t.state === "open");
       for (const c of [...this.books.keys()]) if (!open.some((t) => t.contract === c)) this.books.delete(c);
-      if (open.length) {
+      // a combo has no contract to read until its last leg
+      const read = open.filter((t) => t.contract);
+      if (read.length) {
         let books: Map<string, Book> | null = null;
         try {
-          books = await this.venue.books(open.map((t) => t.contract));
+          books = await this.venue.books(read.map((t) => t.contract));
         } catch {
           this.missedReads += 1;
         }
@@ -489,7 +587,7 @@ export class Lab {
             this.books.set(contract, book);
             this.priceLine(contract, book);
           }
-          for (const tk of open) {
+          for (const tk of read) {
             try {
               await this.runRule(tk, books.get(tk.contract), before.get(tk.contract));
             } catch (err) {
@@ -529,7 +627,7 @@ export class Lab {
     const rule = tk.rule;
     if (!rule || rule.state !== "watching" || !book) return;
     const ins = rule.ins;
-    if (book.t > ins.untilMs) return this.endRule(tk, "ended", "the game is over");
+    if (book.t > ins.untilMs) return this.endRule(tk, "ended", overWords(tk));
     if (this.state.paused) {
       // what the price does while paused does not count towards a wait
       if (ins.underSinceMs !== null) {
@@ -576,12 +674,14 @@ export class Lab {
       const most = Math.floor((tk.qty * BACK_SHARE.live_back80) / 100);
       const w = fewestToReturn(fresh.bids, upToCent(atRisk(tk)), action.minPrice, most, tk.theta);
       if (!w) return miss("the book no longer returned what is at risk from four fifths of the ticket or less");
+      if (!this.funded(tk, w)) return miss(this.unfunded(tk, w));
       this.fill(tk, w, kind, extra);
       this.endRule(tk, "done", "the stake came back");
       return;
     }
     const w = walkBids(fresh.bids, tk.qty, action.minPrice);
     if (w.qty < 1) return miss("no buyer was left within 2¢ of the price seen");
+    if (!this.funded(tk, w)) return miss(this.unfunded(tk, w));
     this.fill(tk, w, kind, extra);
     if (tk.qty === 0) return this.endRule(tk, "done", "cashed out at the stop loss");
     // part filled: the rest is tried on the next reading, and stake back goes with the first close
@@ -589,14 +689,35 @@ export class Lab {
     rule.ins.back = null;
   }
 
-  /** A fill of contracts held: the balance, the ticket and the record. */
+  /** What a lock of these contracts costs the balance until the result: a combo's only. */
+  private aside(tk: LabTicket, w: Walk): number {
+    return setAside(tk, { qty: w.qty, cash: settleOrder(w, "sell", tk.theta, BALANCE_STEP_DIRECT).change });
+  }
+
+  private funded(tk: LabTicket, w: Walk): boolean {
+    return this.aside(tk, w) <= this.state.cash;
+  }
+
+  private unfunded(tk: LabTicket, w: Walk): string {
+    return `the balance, ${dollars(this.state.cash)}, does not carry the lock: it sets aside ${dollars(this.aside(tk, w))} until the result`;
+  }
+
+  /**
+   * A fill of contracts held: the balance, the ticket and the record. On a combo's last leg the
+   * same contracts are locked by buying the other side of the last pick: the ticket's figures
+   * move as they would on a single ticket, the balance pays what the other side costs, and the
+   * $1 a contract is kept on the ticket until the result.
+   */
   private fill(tk: LabTicket, w: Walk, kind: FillKind, extra: Partial<LabFill> = {}): LabFill {
     const s = settleOrder(w, "sell", tk.theta, BALANCE_STEP_DIRECT);
-    this.state.cash += s.change;
+    const held = tk.kind === "combo" ? w.qty * PAYOUT : 0;
+    const cash = s.change - held;
+    this.state.cash += cash;
     tk.qty -= w.qty;
     tk.back += s.change;
+    if (held) tk.held = (tk.held ?? 0) + held;
     if (tk.qty === 0) tk.state = "closed";
-    const f: LabFill = { id: this.fillId(), ticket: tk.id, t: this.now(), kind, qty: w.qty, price: avgPrice(w), worst: w.worst, levels: w.levels, gross: w.gross, fee: s.fee, cash: s.change, ...extra };
+    const f: LabFill = { id: this.fillId(), ticket: tk.id, t: this.now(), kind, qty: w.qty, price: avgPrice(w), worst: w.worst, levels: w.levels, gross: w.gross, fee: s.fee, cash, ...(held ? { locked: s.change, held } : {}), ...extra };
     this.keep(f);
     // the line's kind is the fill's own: lock, stake_back or stop_loss
     this.note(kind, { ...f, left: tk.qty, cashAfter: this.state.cash });
@@ -626,26 +747,76 @@ export class Lab {
   private async readResults(): Promise<void> {
     const waiting = this.state.tickets.filter((t) => t.state !== "settled");
     if (!waiting.length) return;
-    let markets: Awaited<ReturnType<LabVenue["markets"]>>;
+    const names = new Set<string>();
+    for (const tk of waiting) {
+      if (tk.legs) for (const leg of tk.legs) if (leg.state === "open") names.add(leg.contract);
+      if (!tk.legs) names.add(tk.contract);
+    }
+    let markets: Map<string, LabMarket>;
     try {
-      markets = await this.venue.markets(waiting.map((t) => t.contract));
+      markets = await this.venue.markets([...names]);
     } catch {
       this.missedReads += 1;
       return;
     }
     for (const tk of waiting) {
-      const m = markets.get(tk.contract);
-      if (!m || m.settle === null) continue;
-      this.endRule(tk, "ended", "the game is over");
-      tk.settle = m.settle;
+      const settle = tk.legs ? await this.picksResult(tk, markets) : (markets.get(tk.contract)?.settle ?? null);
+      if (settle === null) continue;
+      this.endRule(tk, "ended", overWords(tk));
+      tk.settle = settle;
       tk.settledMs = this.now();
-      tk.payout = tk.qty * m.settle;
+      tk.payout = tk.qty * settle;
       tk.state = "settled";
-      this.state.cash += tk.payout;
-      this.books.delete(tk.contract);
-      this.note("settle", { ticket: tk.id, contract: tk.contract, settle: m.settle, held: tk.qty, payout: tk.payout, cost: tk.cost, back: tk.back, end: tk.back + tk.payout - tk.cost, alone: tk.qty0 * m.settle - tk.cost, cashAfter: this.state.cash });
+      // what a combo's locks set aside comes back with the result, whichever way it went
+      const freed = tk.held ?? 0;
+      this.state.cash += tk.payout + freed;
+      if (tk.contract) this.books.delete(tk.contract);
+      this.note("settle", { ticket: tk.id, contract: tk.contract, settle, held: tk.qty, payout: tk.payout, ...(freed ? { freed } : {}), cost: tk.cost, back: tk.back, end: tk.back + tk.payout - tk.cost, alone: tk.qty0 * settle - tk.cost, cashAfter: this.state.cash });
       this.dirty = true;
     }
+  }
+
+  /**
+   * A combo's picks against their results. What one contract of it settles at once that is
+   * known: nothing as soon as a pick is lost, and the picks' results multiplied together when
+   * all are in (a pick settled between nothing and $1, a level game, counts for its share: the
+   * rule of this paper account). Null while it is still to be decided; when that leaves one pick
+   * to play and the others have won, the ticket moves on to its last leg.
+   */
+  private async picksResult(tk: LabTicket, markets: ReadonlyMap<string, LabMarket>): Promise<number | null> {
+    const legs = tk.legs ?? [];
+    for (const leg of legs) {
+      const settle = leg.state === "open" ? (markets.get(leg.contract)?.settle ?? null) : null;
+      if (settle === null) continue;
+      leg.settle = settle;
+      leg.state = settle === PAYOUT ? "won" : settle === 0 ? "lost" : "part";
+      this.note("pick_result", { ticket: tk.id, contract: leg.contract, team: leg.team, settle, state: leg.state });
+      this.dirty = true;
+    }
+    if (legs.some((l) => l.state === "lost")) return 0;
+    if (legs.every((l) => l.state !== "open")) return Math.round(legs.reduce((p, l) => (p * (l.settle ?? 0)) / PAYOUT, PAYOUT));
+    const leg = lastLeg(tk);
+    if (leg && tk.contract !== leg.contract && tk.state === "open") await this.toLastLeg(tk, leg);
+    return null;
+  }
+
+  /** One pick is left and the others have won: from here the ticket is read, locked and ruled on that pick's market. */
+  private async toLastLeg(tk: LabTicket, leg: LabLeg): Promise<void> {
+    tk.contract = leg.contract;
+    tk.event = leg.event;
+    tk.startMs = leg.startMs;
+    tk.theta = leg.theta;
+    const book = await this.venue.book(leg.contract).catch(() => null);
+    if (book) this.books.set(leg.contract, book);
+    this.note("last_leg", { ticket: tk.id, contract: leg.contract, team: leg.team, game: leg.game, startMs: leg.startMs, bid: book?.bids[0]?.price ?? null, qty: tk.qty, atRisk: atRisk(tk) });
+    this.dirty = true;
+    const rule = tk.rule;
+    if (!rule || rule.state !== "watching") return;
+    // the rule that waited is set now, on this pick's price and its fee
+    const made = this.makeRule(tk, rule.ask, this.now());
+    if ("error" in made) return this.endRule(tk, "ended", `it could not be set on the last pick: ${made.error}`);
+    tk.rule = { ...made, misses: rule.misses };
+    this.note("rule_set", { ticket: tk.id, ask: made.ask, onLastLeg: true, atRisk: atRisk(tk), paidAsTold: made.ins.price, back: made.ins.back, limit: made.ins.limit, holdMs: made.ins.holdMs, fromMs: made.ins.fromMs, untilMs: made.ins.untilMs, notes: made.notes });
   }
 
   // -------------------------------------------------------------------------
@@ -663,29 +834,64 @@ export class Lab {
     return [...this.gamesKept.games].sort((a, b) => rank(a) - rank(b) || (a.startMs ?? a.aboutMs) - (b.startMs ?? b.aboutMs) || a.event.localeCompare(b.event));
   }
 
+  /** The crypto contracts that can be bought now, soonest to close first. None when crypto is off, or when Kalshi's list of them does not answer. */
+  async crypto(): Promise<LabGame[]> {
+    if (!this.cfg.crypto.length) return [];
+    if (!this.cryptoKept || this.now() - this.cryptoKept.at > GAMES_KEPT_MS) {
+      try {
+        this.cryptoKept = { at: this.now(), games: await this.venue.crypto(this.cfg.crypto) };
+        this.cryptoDown = false;
+      } catch {
+        this.cryptoDown = true;
+        this.cryptoKept = { at: this.now(), games: [] };
+      }
+    }
+    return this.cryptoKept.games;
+  }
+
+  /** Everything that can be bought: the games, then the crypto contracts. */
+  async board(): Promise<{ games: LabGame[]; cryptoDown: boolean }> {
+    const [games, crypto] = await Promise.all([this.games(), this.crypto()]);
+    return { games: [...games, ...crypto], cryptoDown: this.cryptoDown };
+  }
+
   private async sideOf(contract: string): Promise<{ game: LabGame; team: string } | null> {
     const find = (games: readonly LabGame[]): { game: LabGame; team: string } | null => {
       for (const game of games) for (const s of game.sides) if (s.contract === contract) return { game, team: s.team };
       return null;
     };
+    if (isCrypto(contract)) {
+      const kept = this.cryptoKept ? find(this.cryptoKept.games) : null;
+      if (kept) return kept;
+      this.cryptoKept = null;
+      const again = find(await this.crypto());
+      if (!again && this.cryptoDown) throw new Error("crypto list down");
+      return again;
+    }
     const kept = this.gamesKept ? find(this.gamesKept.games) : null;
     if (kept) return kept;
     this.gamesKept = null;
     return find(await this.games());
   }
 
-  private async buyQuote(contract: string, spend: unknown): Promise<{ error: Answer } | { side: { game: LabGame; team: string }; theta: number; book: Book; walk: Walk; cost: number; fee: number }> {
-    if (!CONTRACT_NAME.test(contract)) return { error: refuse(400, "contract: one of the contracts on the board") };
+  private budgetOf(spend: unknown): number | { error: Answer } {
     const budget = Math.round(Number(spend) * 100) * MICRO_PER_CENT;
     if (!(Number.isFinite(budget) && budget >= MICRO_PER_DOLLAR)) return { error: refuse(400, "dollars: how much to spend on the ticket, $1 or more") };
     if (budget > this.cfg.maxStake) return { error: refuse(400, `The most one ticket may cost here is ${dollars(this.cfg.maxStake)}.`) };
+    return budget;
+  }
+
+  private async buyQuote(contract: string, spend: unknown): Promise<{ error: Answer } | { side: { game: LabGame; team: string }; theta: number; book: Book; walk: Walk; cost: number; fee: number }> {
+    if (!validKey(contract)) return { error: refuse(400, "contract: one of the contracts on the board") };
+    const budget = this.budgetOf(spend);
+    if (typeof budget !== "number") return budget;
     let side: { game: LabGame; team: string } | null;
     try {
       side = await this.sideOf(contract);
     } catch {
-      return { error: refuse(502, "Kalshi's list of games did not answer. Try again.") };
+      return { error: refuse(502, "Kalshi's list did not answer. Try again.") };
     }
-    if (!side) return { error: refuse(404, "That contract is not on the board: the game may have ended.") };
+    if (!side) return { error: refuse(404, isCrypto(contract) ? "That contract is not on the board now: it may have closed, or its price has moved away from the ones listed." : "That contract is not on the board: the game may have ended.") };
     const [book, theta] = await Promise.all([this.venue.book(contract), this.venue.theta(seriesOf(contract))]);
     if (!book) return { error: refuse(502, "Kalshi's book did not answer. Try again.") };
     const best = book.asks[0]?.price ?? 0;
@@ -700,6 +906,7 @@ export class Lab {
     return {
       team: q.side.team,
       game: q.side.game.label,
+      winWords: q.side.game.closeMs ? `if it settles ${q.side.team.charAt(0).toLowerCase()}${q.side.team.slice(1)}` : `if ${q.side.team} win`,
       contracts: q.walk.qty / 100,
       expect: q.walk.qty,
       avgPriceCents: avgPrice(q.walk) / 100,
@@ -729,10 +936,12 @@ export class Lab {
       if (!(Number.isFinite(expect) && expect >= 1)) return refuse(400, "expect: the contracts the quote showed");
       if (q.walk.qty < expect) return refuse(409, "The price moved; nothing was bought. The amounts now are shown.", { moved: true, quote: this.quoteView(q) });
       if (q.cost > this.state.cash) return refuse(409, `The paper balance is ${dollars(this.state.cash)}: not enough for this ticket.`);
-      const start = await this.venue.start(q.side.game.event).catch(() => null);
+      const coin = isCrypto(String(body.contract));
+      const start = coin ? null : await this.venue.start(q.side.game.event).catch(() => null);
       const now = this.now();
       const tk: LabTicket = {
         id: this.ticketId(),
+        ...(coin ? { kind: "crypto" as const, closeMs: q.side.game.closeMs ?? q.side.game.aboutMs } : {}),
         contract: String(body.contract),
         event: q.side.game.event,
         series: q.side.game.series,
@@ -752,15 +961,139 @@ export class Lab {
         past: [],
       };
       this.state.cash -= q.cost;
-      this.state.tickets.push(tk);
-      if (this.state.tickets.length > TICKETS_KEPT) {
-        const drop = this.state.tickets.findIndex((t) => t.state === "settled");
-        if (drop >= 0) this.state.tickets.splice(drop, 1);
-      }
+      this.keepTicket(tk);
       this.books.set(tk.contract, q.book);
       const f: LabFill = { id: this.fillId(), ticket: tk.id, t: now, kind: "buy", qty: q.walk.qty, price: tk.price, worst: q.walk.worst, levels: q.walk.levels, gross: q.walk.gross, fee: q.fee, cash: -q.cost };
       this.keep(f);
       this.note("buy", { ...f, contract: tk.contract, team: tk.team, game: tk.game, startMs: tk.startMs, theta: tk.theta, cashAfter: this.state.cash });
+      this.save();
+      return { status: 201, body: { ok: true, ticket: this.ticketView(tk, now) } };
+    });
+  }
+
+  private keepTicket(tk: LabTicket): void {
+    this.state.tickets.push(tk);
+    if (this.state.tickets.length > TICKETS_KEPT) {
+      const drop = this.state.tickets.findIndex((t) => t.state === "settled");
+      if (drop >= 0) this.state.tickets.splice(drop, 1);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // a combo
+  // -------------------------------------------------------------------------
+
+  private async comboQuote(picks: unknown, spend: unknown): Promise<{ error: Answer } | { legs: LabLeg[]; theta: number; price: number; walk: Walk; cost: number; fee: number; readMs: number }> {
+    const names = Array.isArray(picks) ? picks.map((p) => String(p)) : [];
+    if (names.length < COMBO_PICKS.from || names.length > COMBO_PICKS.to) return { error: refuse(400, `picks: ${COMBO_PICKS.from} to ${COMBO_PICKS.to} game winners, each in a different game`) };
+    if (!names.every((n) => CONTRACT_NAME.test(n))) return { error: refuse(400, "picks: game winners on the board. A combo here takes no crypto contract.") };
+    const budget = this.budgetOf(spend);
+    if (typeof budget !== "number") return budget;
+    const sides: { game: LabGame; team: string }[] = [];
+    try {
+      for (const name of names) {
+        const side = await this.sideOf(name);
+        if (!side) return { error: refuse(404, "One of the picks is not on the board: its game may have ended.") };
+        sides.push(side);
+      }
+    } catch {
+      return { error: refuse(502, "Kalshi's list of games did not answer. Try again.") };
+    }
+    if (new Set(sides.map((s) => s.game.event)).size !== names.length) return { error: refuse(400, "A combo takes one pick from a game: each pick in a different game.") };
+    let books: Map<string, Book>;
+    let theta: number;
+    const thetas: number[] = [];
+    try {
+      books = await this.venue.books(names);
+      theta = await this.venue.theta(COMBO_SERIES);
+      for (const name of names) thetas.push(await this.venue.theta(seriesOf(name)));
+    } catch {
+      return { error: refuse(502, "Kalshi's books did not answer. Try again.") };
+    }
+    const asks: number[] = [];
+    for (const [i, name] of names.entries()) {
+      const ask = books.get(name)?.asks[0]?.price ?? 0;
+      if (!ask) return { error: refuse(409, `The book shows no offer on ${sides[i].team} right now.`) };
+      asks.push(ask);
+    }
+    const price = comboPrice(asks);
+    if (price < COMBO_PRICE.from || price > COMBO_PRICE.to) return { error: refuse(409, `These picks together come to ${centsWords(price)} a contract. A combo here is priced from ${centsWords(COMBO_PRICE.from)} to ${centsWords(COMBO_PRICE.to)}.`) };
+    // no book to walk: the whole ticket at the one estimated price
+    const walk = buyForBudget([{ price, qty: Number.MAX_SAFE_INTEGER }], budget, price, theta, BALANCE_STEP_DIRECT);
+    if (walk.qty < 1) return { error: refuse(409, `${dollars(budget)} does not buy a hundredth of a contract at ${centsWords(price)}.`) };
+    const s = settleOrder(walk, "buy", theta, BALANCE_STEP_DIRECT);
+    const legs: LabLeg[] = names.map((name, i) => ({ contract: name, event: sides[i].game.event, series: sides[i].game.series, league: sides[i].game.league, team: sides[i].team, game: sides[i].game.label, startMs: sides[i].game.startMs, theta: thetas[i], ask: asks[i], state: "open" }));
+    return { legs, theta, price, walk, cost: -s.change, fee: s.fee, readMs: Math.min(...names.map((n) => books.get(n)?.t ?? this.now())) };
+  }
+
+  private comboView(q: { legs: LabLeg[]; price: number; walk: Walk; cost: number; fee: number; readMs: number }): Record<string, unknown> {
+    return {
+      picks: q.legs.map((l) => ({ contract: l.contract, team: l.team, game: l.game, league: l.league, askCents: l.ask / 100 })),
+      contracts: q.walk.qty / 100,
+      expect: q.walk.qty,
+      priceCents: q.price / 100,
+      productCents: Math.round(q.legs.reduce((p, l) => (p * l.ask) / PAYOUT, PAYOUT)) / 100,
+      markup: COMBO_MARKUP,
+      costCents: centsOf(q.cost, "up"),
+      feeCents: Math.round(q.fee / 100) / 100,
+      paysCents: centsOf(q.walk.qty * PAYOUT, "down"),
+      readAt: new Date(q.readMs).toISOString(),
+    };
+  }
+
+  /** What an amount buys of a combo now, at the estimated price. Nothing is changed. */
+  async quoteCombo(body: { picks?: unknown; dollars?: unknown }): Promise<Answer> {
+    this.boot();
+    const q = await this.comboQuote(body.picks, body.dollars);
+    if ("error" in q) return q.error;
+    return { status: 200, body: { ok: true, quote: this.comboView(q), balanceCents: centsOf(this.state.cash, "down") } };
+  }
+
+  /** Buy the combo, for no fewer contracts than the quote that was shown. */
+  buyCombo(body: { picks?: unknown; dollars?: unknown; expect?: unknown }): Promise<Answer> {
+    return this.serial(async () => {
+      if (this.state.tickets.filter((t) => t.state === "open").length >= this.cfg.maxOpen) return refuse(409, `${this.cfg.maxOpen} tickets are open already: that is the most at once here.`);
+      const q = await this.comboQuote(body.picks, body.dollars);
+      if ("error" in q) return q.error;
+      const expect = Math.round(Number(body.expect));
+      if (!(Number.isFinite(expect) && expect >= 1)) return refuse(400, "expect: the contracts the quote showed");
+      if (q.walk.qty < expect) return refuse(409, "The prices moved; nothing was bought. The amounts now are shown.", { moved: true, quote: this.comboView(q) });
+      if (q.cost > this.state.cash) return refuse(409, `The paper balance is ${dollars(this.state.cash)}: not enough for this ticket.`);
+      for (const leg of q.legs) {
+        const start = await this.venue.start(leg.event).catch(() => null);
+        if (start) {
+          leg.startMs = start.startMs;
+          leg.game = start.title || leg.game;
+        }
+      }
+      const now = this.now();
+      const tk: LabTicket = {
+        id: this.ticketId(),
+        kind: "combo",
+        contract: "",
+        event: "",
+        series: COMBO_SERIES,
+        league: "Combo",
+        team: `${q.legs.length} picks`,
+        game: q.legs.map((l) => l.team).join(" + "),
+        startMs: null,
+        theta: q.theta,
+        boughtMs: now,
+        qty0: q.walk.qty,
+        qty: q.walk.qty,
+        price: q.price,
+        cost: q.cost,
+        back: 0,
+        state: "open",
+        rule: null,
+        past: [],
+        legs: q.legs,
+      };
+      this.state.cash -= q.cost;
+      this.keepTicket(tk);
+      const f: LabFill = { id: this.fillId(), ticket: tk.id, t: now, kind: "buy", qty: q.walk.qty, price: q.price, worst: q.price, levels: q.walk.levels, gross: q.walk.gross, fee: q.fee, cash: -q.cost };
+      this.keep(f);
+      this.note("buy", { ...f, combo: true, estimate: true, markup: COMBO_MARKUP, picks: q.legs.map((l) => ({ contract: l.contract, team: l.team, game: l.game, startMs: l.startMs, ask: l.ask })), theta: tk.theta, cashAfter: this.state.cash });
       this.save();
       return { status: 201, body: { ok: true, ticket: this.ticketView(tk, now) } };
     });
@@ -780,6 +1113,7 @@ export class Lab {
       if (!tk) return refuse(404, "No open ticket by that name.");
       const expect = Math.round(Number(body.expectCents));
       if (!(Number.isFinite(expect) && expect >= 0)) return refuse(400, "expectCents: what the page showed the lock would take out");
+      if (!tk.contract) return refuse(409, this.waitsWords(tk));
       const book = await this.venue.book(tk.contract);
       if (!book) return refuse(502, "Kalshi's book did not answer; nothing was locked. Try again.");
       this.books.set(tk.contract, book);
@@ -788,11 +1122,21 @@ export class Lab {
       const o = made.options.find((x) => x.id === body.option);
       if (!o) return refuse(409, made.note ?? "That lock is not there at the price now; nothing was locked.", { moved: true, ticket: this.ticketView(tk, now) });
       if (centsOf(o.cash, "down") < expect) return refuse(409, "The price moved; nothing was locked. Tap again to lock at the new one.", { moved: true, ticket: this.ticketView(tk, now) });
+      const aside = setAside(tk, o);
+      if (aside > this.state.cash) return refuse(409, `This lock sets aside ${dollars(aside)} until the result, and the paper balance is ${dollars(this.state.cash)}. Nothing was locked. A smaller lock needs less.`, { ticket: this.ticketView(tk, now) });
       const f = this.fill(tk, o.walk, "lock", { option: o.id });
       this.endRule(tk, "ended", "locked by hand: set it again on what is left");
       this.save();
       return { status: 200, body: { ok: true, fill: this.fillView(f), ticket: this.ticketView(tk, now) } };
     });
+  }
+
+  /** Why a combo has nothing to lock yet. */
+  private waitsWords(tk: LabTicket): string {
+    const legs = tk.legs ?? [];
+    const open = legs.filter((l) => l.state === "open").length;
+    if (legs.some((l) => l.state === "part")) return "One pick was settled in part, so this combo has no single game left to lock in. It is paid at the results.";
+    return `Lock in opens on the last leg: when one pick is left and the others have won. ${open} of ${legs.length} have no result yet.`;
   }
 
   // -------------------------------------------------------------------------
@@ -830,12 +1174,14 @@ export class Lab {
       const stake = stakeCharged({ qty: tk.qty, price: paid }, fee);
       most = Math.min(centsOf((stake * MAX_LOSS_SHARE.to) / 100, "down"), Math.max(centsOf((stake * MAX_LOSS_SHARE.from) / 100, "up"), most));
     }
-    const book = this.books.get(tk.contract);
-    const started = tk.startMs === null || tk.startMs <= now;
+    const combo = tk.kind === "combo";
+    const book = tk.contract ? this.books.get(tk.contract) : undefined;
+    // a combo's rule counts from its last leg whether or not the last game has started
+    const started = combo || tk.startMs === null || tk.startMs <= now;
     const bidNow = book && now - book.t <= BOOK_FRESH_MS && started ? (book.bids[0]?.price ?? null) : null;
     const engineAsk: InstructionAsk = {
       ticket: tk.id,
-      contract: tk.contract,
+      contract: tk.contract || `COMBO-${tk.id}`,
       contracts: tk.qty / 100,
       paidCents: paid / 100,
       ...(ask.choose ? { protect: true } : {}),
@@ -843,8 +1189,10 @@ export class Lab {
       ...(ask.stopLoss !== null ? { lossLimit: ask.stopLoss } : {}),
       ...(most !== null ? { maxLossCents: most } : {}),
     };
-    const made = newInstruction(engineAsk, { id: `${tk.id}.${tk.past.length + 1}`, partner: "lab", nowMs: now, fee, startMs: tk.startMs, holdMs: ask.holdSec * 1000, backMode: "signal", bidNow });
+    const made = newInstruction(engineAsk, { id: `${tk.id}.${tk.past.length + 1}`, partner: "lab", nowMs: now, fee, startMs: combo ? null : tk.startMs, holdMs: ask.holdSec * 1000, backMode: "signal", bidNow });
     if ("error" in made) return { error: pageWords(made.error) };
+    // the engine ends a rule 30 hours after the start it is told; a combo's is told none, so its end is put after the last game's
+    if (combo) made.instruction.untilMs = Math.max(now, tk.startMs ?? now) + INSTRUCTION_LIFE_MS;
     const notes = made.notes.map(pageWords);
     // The engine refuses a stop loss the price is already under. A stake back the price is
     // already at is allowed, and acts on the next reading: said before it is set, not after.
@@ -941,14 +1289,22 @@ export class Lab {
   private ruleView(tk: LabTicket, rule: LabRule): Record<string, unknown> {
     const v = instructionView(rule.ins, feeOf(tk)) as { stakeBack: { order: { contracts: string; priceCents: number }; returnsCents: number; ridesContracts: number } | null; lossLimit: { percent: number; atCents: number; keepsCents: number; holdSeconds: number; maxLossCents?: number } | null };
     const words: string[] = [];
-    if (v.stakeBack) {
+    const combo = tk.kind === "combo";
+    // what a combo's lock sets aside: $1 a contract less what it locks
+    const aside = (contracts: number, cents: number): string => dollars((Math.round(contracts * 100) - cents) * MICRO_PER_CENT);
+    if (v.stakeBack && combo) {
+      const b = v.stakeBack;
+      words.push(`Stake back: when the last pick's price reaches ${b.order.priceCents}¢, about ${b.order.contracts} contracts are locked through the last game. ${dollars(b.returnsCents * MICRO_PER_CENT)} is then yours whichever way that game goes, paid at the result, and the lock sets aside about ${aside(Number(b.order.contracts), b.returnsCents)} of the balance until then. The other ${b.ridesContracts.toFixed(2)} keep riding.`);
+    } else if (v.stakeBack) {
       words.push(`Stake back: when the price reaches ${v.stakeBack.order.priceCents}¢, about ${v.stakeBack.order.contracts} contracts are locked and ${dollars(v.stakeBack.returnsCents * MICRO_PER_CENT)} lands in your balance when the lock fills. The other ${v.stakeBack.ridesContracts.toFixed(2)} keep riding.`);
     }
     if (v.lossLimit) {
       const wait = v.lossLimit.holdSeconds ? ` and stays there for ${v.lossLimit.holdSeconds} seconds` : "";
-      words.push(`Stop loss: when the price falls to ${v.lossLimit.atCents}¢${wait}, the whole ticket is cashed out for about ${dollars(v.lossLimit.keepsCents * MICRO_PER_CENT)}. A price that jumps past the level cashes out for less.`);
+      if (combo) words.push(`Stop loss: when the last pick's price falls to ${v.lossLimit.atCents}¢${wait}, the whole ticket is locked through the last game for about ${dollars(v.lossLimit.keepsCents * MICRO_PER_CENT)}, paid at the result. That sets aside about ${aside(rule.ins.qty / 100, v.lossLimit.keepsCents)} of the balance until then. A price that jumps past the level locks for less.`);
+      else words.push(`Stop loss: when the price falls to ${v.lossLimit.atCents}¢${wait}, the whole ticket is cashed out for about ${dollars(v.lossLimit.keepsCents * MICRO_PER_CENT)}. A price that jumps past the level cashes out for less.`);
     }
     if (v.stakeBack && v.lossLimit) words.push("Whichever comes first ends the rule.");
+    if (combo && !tk.contract && rule.state === "watching") words.push("This rule waits: it starts when one pick is left and the others have won, and is set then on that pick's price. If a pick loses first, the combo is lost and the rule ends with it.");
     const from = rule.ins.fromMs > rule.ins.setMs + 1;
     return {
       state: rule.state,
@@ -975,6 +1331,7 @@ export class Lab {
       at: new Date(f.t).toISOString(),
       kind: f.kind,
       ...(f.option ? { option: f.option } : {}),
+      ...(f.held ? { lockedCents: centsOf(f.locked ?? 0, "down"), heldCents: centsOf(f.held, "down") } : {}),
       contracts: f.qty / 100,
       priceCents: f.price / 100,
       worstCents: f.worst / 100,
@@ -988,17 +1345,35 @@ export class Lab {
   }
 
   private ticketView(tk: LabTicket, now: number): Record<string, unknown> {
-    const book = tk.state === "open" ? this.books.get(tk.contract) : undefined;
+    const book = tk.state === "open" && tk.contract ? this.books.get(tk.contract) : undefined;
     const fresh = book && now - book.t <= BOOK_FRESH_MS ? book : undefined;
-    const locks = tk.state === "open" ? lockOptions(tk, fresh) : { options: [] as LockOption[] };
+    const combo = tk.kind === "combo";
+    const last = combo ? lastLeg(tk) : null;
+    const locks = tk.state !== "open" ? { options: [] as LockOption[] } : combo && !tk.contract ? { options: [] as LockOption[], note: this.waitsWords(tk) } : lockOptions(tk, fresh);
     const all = locks.options.find((o) => o.id === "all");
     const out = (cash: number): number => centsOf(tk.back + cash, "down");
+    // the ticket in words: what it is, and the two ways it can go
+    const said = tk.kind === "crypto"
+      ? { title: `${tk.game}: ${tk.team}`, win: `If it settles ${tk.team.charAt(0).toLowerCase()}${tk.team.slice(1)}`, lose: "If it does not" }
+      : combo
+        ? { title: `Combo: ${tk.team}`, win: last ? `If ${last.team} win` : "If every pick wins", lose: last ? `If ${last.team} lose` : "If a pick loses" }
+        : { title: `${tk.team} to win`, win: `If ${tk.team} win`, lose: `If ${tk.team} lose` };
     return {
       id: tk.id,
+      kind: tk.kind ?? "game",
+      ...said,
       contract: tk.contract,
       league: tk.league,
       team: tk.team,
       game: tk.game,
+      ...(tk.closeMs ? { closesAt: new Date(tk.closeMs).toISOString() } : {}),
+      ...(tk.legs
+        ? {
+            picks: tk.legs.map((l) => ({ team: l.team, game: l.game, league: l.league, state: l.state, askCents: l.ask / 100, startsAt: l.startMs === null ? null : new Date(l.startMs).toISOString() })),
+            lastLeg: last ? { team: last.team, game: last.game } : null,
+            heldCents: centsOf(tk.held ?? 0, "down"),
+          }
+        : {}),
       startsAt: tk.startMs === null ? null : new Date(tk.startMs).toISOString(),
       inPlay: tk.state === "open" && tk.startMs !== null && tk.startMs <= now,
       state: tk.state,
@@ -1021,6 +1396,7 @@ export class Lab {
         contracts: o.qty / 100,
         rides: o.rides / 100,
         takesCents: centsOf(o.cash, "down"),
+        ...(combo ? { asideCents: centsOf(setAside(tk, o), "up") } : {}),
         feeCents: Math.round(o.fee / 100) / 100,
         ifLoseCents: out(o.cash),
         ifWinCents: centsOf(tk.back + o.cash + o.rides * PAYOUT, "down"),
@@ -1031,7 +1407,7 @@ export class Lab {
       ...(tk.state === "settled"
         ? {
             settledAt: new Date(tk.settledMs ?? now).toISOString(),
-            result: tk.settle === PAYOUT ? "won" : tk.settle === 0 ? "lost" : "level",
+            result: tk.settle === PAYOUT ? "won" : tk.settle === 0 ? "lost" : combo ? "paid in part" : "level",
             payoutCents: centsOf(tk.payout ?? 0, "down"),
             endCents: centsOf(tk.back + (tk.payout ?? 0), "down"),
             aloneCents: centsOf(tk.qty0 * (tk.settle ?? 0), "down"),
@@ -1081,8 +1457,15 @@ export class Lab {
       now: new Date(now).toISOString(),
       venue: this.venue.name,
       mode: "paper",
-      account: { balanceCents: centsOf(this.state.cash, "down"), startCents: centsOf(this.state.startCash, "down"), since: new Date(this.state.createdMs).toISOString(), paused: this.state.paused },
-      limits: { maxStakeCents: centsOf(this.cfg.maxStake, "down"), maxOpen: this.cfg.maxOpen, everySec: this.cfg.everyMs / 1000, stopLevels: LIMIT_LEVELS, holdSeconds: HOLD_SECONDS, series: this.cfg.series },
+      account: {
+        balanceCents: centsOf(this.state.cash, "down"),
+        // set aside by locks on combos, back at their results
+        heldCents: centsOf(this.state.tickets.reduce((n, t) => n + (t.state === "settled" ? 0 : (t.held ?? 0)), 0), "down"),
+        startCents: centsOf(this.state.startCash, "down"),
+        since: new Date(this.state.createdMs).toISOString(),
+        paused: this.state.paused,
+      },
+      limits: { maxStakeCents: centsOf(this.cfg.maxStake, "down"), maxOpen: this.cfg.maxOpen, everySec: this.cfg.everyMs / 1000, stopLevels: LIMIT_LEVELS, holdSeconds: HOLD_SECONDS, series: this.cfg.series, crypto: this.cfg.crypto, comboPicks: COMBO_PICKS, comboMarkup: COMBO_MARKUP },
       feed: this.health(),
       tickets: tickets.slice(0, 200).map((t) => this.ticketView(t, now)),
       fills: this.state.fills.slice(-300).reverse().map((f) => this.fillView(f)),
@@ -1091,7 +1474,8 @@ export class Lab {
   }
 
   health(): Record<string, unknown> {
-    const open = this.state.tickets.filter((t) => t.state === "open").length;
+    // the tickets a price is read for: a combo has none until its last leg
+    const open = this.state.tickets.filter((t) => t.state === "open" && t.contract).length;
     return {
       running: this.running,
       everySec: this.cfg.everyMs / 1000,
@@ -1110,21 +1494,21 @@ export class Lab {
   // -------------------------------------------------------------------------
 
   ticketsCsv(): string {
-    const cols = ["ticket", "league", "game", "team", "contract", "bought_at", "starts_at", "contracts_bought", "contracts_held", "price_c", "cost_usd", "taken_out_usd", "state", "settled_at", "settle_c", "payout_usd", "end_usd", "left_alone_usd", "rule_state", "rule_why", "stake_back_at_c", "stop_loss_at_c", "stop_loss_wait_s"];
+    const cols = ["ticket", "kind", "league", "game", "team", "contract", "bought_at", "starts_at", "contracts_bought", "contracts_held", "price_c", "cost_usd", "taken_out_usd", "state", "settled_at", "settle_c", "payout_usd", "end_usd", "left_alone_usd", "rule_state", "rule_why", "stake_back_at_c", "stop_loss_at_c", "stop_loss_wait_s"];
     const usd = (micro: number): string => (micro / MICRO_PER_DOLLAR).toFixed(4);
     const iso = (ms: number | null | undefined): string => (ms ? new Date(ms).toISOString() : "");
     const rows = this.state.tickets.map((t) => {
       const r = t.rule ?? t.past[t.past.length - 1] ?? null;
       const done = t.state === "settled";
-      return [t.id, t.league, t.game, t.team, t.contract, iso(t.boughtMs), iso(t.startMs), t.qty0 / 100, t.qty / 100, t.price / 100, usd(t.cost), usd(t.back), t.state, iso(t.settledMs), done ? (t.settle ?? 0) / 100 : "", done ? usd(t.payout ?? 0) : "", done ? usd(t.back + (t.payout ?? 0)) : "", done ? usd(t.qty0 * (t.settle ?? 0)) : "", r?.state ?? "", r?.why ?? "", r?.ins.back ? r.ins.back.atBid / 100 : "", r?.ins.limit ? r.ins.limit.atBid / 100 : "", r?.ins.limit ? r.ins.holdMs / 1000 : ""];
+      return [t.id, t.kind ?? "game", t.league, t.game, t.team, t.contract, iso(t.boughtMs), iso(t.startMs), t.qty0 / 100, t.qty / 100, t.price / 100, usd(t.cost), usd(t.back), t.state, iso(t.settledMs), done ? (t.settle ?? 0) / 100 : "", done ? usd(t.payout ?? 0) : "", done ? usd(t.back + (t.payout ?? 0)) : "", done ? usd(t.qty0 * (t.settle ?? 0)) : "", r?.state ?? "", r?.why ?? "", r?.ins.back ? r.ins.back.atBid / 100 : "", r?.ins.limit ? r.ins.limit.atBid / 100 : "", r?.ins.limit ? r.ins.holdMs / 1000 : ""];
     });
     return csv(cols, rows);
   }
 
   fillsCsv(): string {
-    const cols = ["fill", "ticket", "at", "kind", "option", "contracts", "price_c", "worst_c", "gross_usd", "fee_usd", "cash_usd", "rule_level_c", "seen_bid_c", "seen_at", "least_price_c", "wait_ms"];
+    const cols = ["fill", "ticket", "at", "kind", "option", "contracts", "price_c", "worst_c", "gross_usd", "fee_usd", "cash_usd", "locked_usd", "back_at_result_usd", "rule_level_c", "seen_bid_c", "seen_at", "least_price_c", "wait_ms"];
     const usd = (micro: number): string => (micro / MICRO_PER_DOLLAR).toFixed(4);
-    const rows = this.state.fills.map((f) => [f.id, f.ticket, new Date(f.t).toISOString(), f.kind, f.option ?? "", f.qty / 100, f.price / 100, f.worst / 100, usd(f.gross), usd(f.fee), usd(f.cash), f.level ? f.level / 100 : "", f.seen ? f.seen.bid / 100 : "", f.seen ? new Date(f.seen.t).toISOString() : "", f.minPrice ? f.minPrice / 100 : "", f.waitMs ?? ""]);
+    const rows = this.state.fills.map((f) => [f.id, f.ticket, new Date(f.t).toISOString(), f.kind, f.option ?? "", f.qty / 100, f.price / 100, f.worst / 100, usd(f.gross), usd(f.fee), usd(f.cash), f.held ? usd(f.locked ?? 0) : "", f.held ? usd(f.held) : "", f.level ? f.level / 100 : "", f.seen ? f.seen.bid / 100 : "", f.seen ? new Date(f.seen.t).toISOString() : "", f.minPrice ? f.minPrice / 100 : "", f.waitMs ?? ""]);
     return csv(cols, rows);
   }
 

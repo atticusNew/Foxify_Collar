@@ -4,9 +4,11 @@
  *
  *   GET  /lab                              the page
  *   GET  /api/lab/state                    the account, the tickets with what each can lock for now, the fills
- *   GET  /api/lab/games                    the games Kalshi lists, for buying a ticket
+ *   GET  /api/lab/games                    the games and the crypto contracts Kalshi lists, for buying a ticket
  *   POST /api/lab/buy/quote                {contract, dollars}: what the money buys now. Changes nothing
  *   POST /api/lab/buy                      {contract, dollars, expect}: buy it, for no fewer contracts than the quote showed
+ *   POST /api/lab/combo/quote              {picks: [contract, ...], dollars}: what the money buys of a combo, at the estimated price
+ *   POST /api/lab/combo                    {picks, dollars, expect}: buy it
  *   POST /api/lab/lock                     {ticket, option, expectCents}: lock by hand, for no less than the page showed
  *   POST /api/lab/rule/preview             {ticket, stakeBack, stopLoss, maxLossCents, choose, holdSec}: the rule in words. Changes nothing
  *   POST /api/lab/rule                     the same body: set it (replaces the one being watched)
@@ -86,16 +88,19 @@ export async function handleLab(lab: Lab, req: IncomingMessage, res: ServerRespo
     if (path === "/api/lab/games") {
       try {
         const now = Date.now();
-        const games = await lab.games();
+        const { games, cryptoDown } = await lab.board();
         return json(res, 200, {
           ok: true,
           at: new Date(now).toISOString(),
           total: games.length,
+          ...(cryptoDown ? { note: "Kalshi's list of crypto contracts did not answer: the games are shown without them." } : {}),
           games: games.slice(0, GAMES_SHOWN).map((g) => ({
             event: g.event,
+            kind: g.closeMs ? "crypto" : "game",
             league: g.league,
             game: g.label,
             startsAt: g.startMs === null ? null : new Date(g.startMs).toISOString(),
+            ...(g.closeMs ? { closesAt: new Date(g.closeMs).toISOString() } : {}),
             sides: g.sides.map((s) => ({ contract: s.contract, team: s.team, bidCents: s.bid ? s.bid / 100 : null, askCents: s.ask ? s.ask / 100 : null })),
           })),
         });
@@ -131,6 +136,10 @@ export async function handleLab(lab: Lab, req: IncomingMessage, res: ServerRespo
       return answer(res, await lab.quoteBuy(body));
     case "/api/lab/buy":
       return answer(res, await lab.buy(body));
+    case "/api/lab/combo/quote":
+      return answer(res, await lab.quoteCombo(body));
+    case "/api/lab/combo":
+      return answer(res, await lab.buyCombo(body));
     case "/api/lab/lock":
       return answer(res, await lab.lock(body));
     case "/api/lab/rule/preview":
