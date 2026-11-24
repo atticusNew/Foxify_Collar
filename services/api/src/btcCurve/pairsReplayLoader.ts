@@ -36,6 +36,8 @@ export interface ReplayDaysOptions {
   maxLines?: number;
   /** refuse once the read has taken longer than this */
   maxMs?: number;
+  /** told as the read goes, for whoever shows how far it is */
+  progress?: (at: { file: string; linesRead: number }) => void;
   /** test seam */
   clock?: () => number;
 }
@@ -94,6 +96,7 @@ export async function replayDays(opts: ReplayDaysOptions): Promise<ReplayRun> {
         const parsed = parseCycleLine(line);
         for (const r of replays) r.push(parsed, f.day);
         if (linesRead % every === 0) {
+          opts.progress?.({ file: read.file, linesRead });
           await new Promise<void>((resolve) => setImmediate(resolve));
           if (opts.maxMs !== undefined && clock() - t0 > opts.maxMs) {
             throw new ReplayRefused(`This range took longer than ${Math.round(opts.maxMs / 1000)} seconds to read and was stopped. Ask for fewer days, or run the command-line replay (scripts/btcPairsReplay.ts).`);
@@ -269,6 +272,7 @@ export function replayText(run: ReplayRun, opts: { dir?: string; trades?: boolea
     const u = r.total.unknown;
     if (u.total) out.push(`Unknown ${u.total}: no stored cycle in time ${u.noCycle}${r.signalsOpenAtEnd ? ` (${r.signalsOpenAtEnd} of them because the data ends first)` : ""}, fill read stale ${u.staleRead}, fill read too old ${u.oldRead}, fill read missing ${u.noRead}, fill read not taken after the signal ${u.sameRead}.`);
     if (r.total.fillDelaySec) out.push(`Signal to fill cycle: median ${r.total.fillDelaySec.median} s, longest ${r.total.fillDelaySec.max} s. Shown at the signal cycles: ${centsText(r.total.shownAtSignalMc)} c.`);
+    out.push(`At the size on the book (the whole of the thinner top level, not the size traded): captured ${centsText(r.total.capturedAtBookMc)} c over ${r.total.capturedAtBookContracts} contracts${r.total.largestAtBookMc === null ? "" : `, the largest single trade ${centsText(r.total.largestAtBookMc)} c`}; shown at the signal cycles ${centsText(r.total.shownAtBookMc)} c.`);
     out.push(...table(["tenor", ...SUMMARY_HEAD], r.rule.horizons.map((h) => [TENOR_NAME[h], ...summaryCells(r.byHorizon[h] as ReplaySummary)])));
     out.push("");
     out.push(...table(

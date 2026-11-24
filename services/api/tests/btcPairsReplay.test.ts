@@ -81,11 +81,42 @@ test("lag 0: the signal is the first cycle whose own reads show the lock, and it
   assert.deepEqual(r.total.fillDelaySec, { median: 0, max: 0 });
   assert.match(r.lagLabel, /upper bound nobody achieves/);
   // the cycle before the lock (t = 0) is not the signal: nothing of the next cycle is seen from it
-  assert.deepEqual(r.trades, [{ horizon: "hourly", settlesAt: "2026-11-10T13:00:00.000Z", key: "above:74000", strike: 74000, kalshiId: K_ID, polyId: P_ID, yesOn: "kalshi", signalAt: iso(10), signalEdgeMc: 5_900, outcome: "captured", why: null, fillAt: iso(10), fillEdgeMc: 5_900, capturedMc: 59_000 }]);
+  assert.deepEqual(r.trades, [{ horizon: "hourly", settlesAt: "2026-11-10T13:00:00.000Z", key: "above:74000", strike: 74000, kalshiId: K_ID, polyId: P_ID, yesOn: "kalshi", signalAt: iso(10), signalEdgeMc: 5_900, outcome: "captured", why: null, fillAt: iso(10), fillEdgeMc: 5_900, capturedMc: 59_000, capturedAtBookMc: 593_000 }]);
   assert.equal(r.cyclesRead, 5);
   assert.equal(r.daysCovered, 1);
   assert.deepEqual(r.rule, rule({ lagSec: 0 }));
   assert.equal(r.assumptions, ASSUMPTIONS);
+});
+
+test("at the size on the book: the same trade at the whole of the thinner top level, in whole contracts, with the fees for that order; the outcome is still judged at the size traded", () => {
+  // both books show 100 at the top. A hundred at Kalshi 40 over Polymarket US 50: 100 x 10 = 1000;
+  // fees 1.681 x 100 = 168.1 -> 169 and 2.375 x 100 = 237.5 -> 238; net 1000 - 407 = 593 cents
+  const upper = replayPairs(FADING, rule({ lagSec: 0 }));
+  assert.equal(upper.total.capturedMc, 59_000);
+  assert.equal(upper.total.capturedAtBookMc, 593_000);
+  assert.equal(upper.total.capturedAtBookContracts, 100);
+  assert.equal(upper.total.largestAtBookMc, 593_000);
+  assert.equal(upper.total.shownAtBookMc, 593_000);
+  // one cycle later Kalshi asks 44: 100 x 6 = 600; fees 1.725 x 100 = 172.5 -> 173 and 238; net 600 - 411 = 189 cents.
+  // What the signal cycle showed at that size is still the 593.
+  const later = replayPairs(FADING, rule({ lagSec: 10 }));
+  assert.equal(later.total.capturedMc, 18_000);
+  assert.equal(later.total.capturedAtBookMc, 189_000);
+  assert.equal(later.total.shownAtBookMc, 593_000);
+  assert.equal(later.trades[0].capturedAtBookMc, 189_000);
+  // a trade that is gone captures nothing at any size, and has no largest trade
+  const gone = replayPairs(FADING, rule({ lagSec: 20 }));
+  assert.equal(gone.total.captured, 0);
+  assert.equal(gone.total.capturedAtBookMc, 0);
+  assert.equal(gone.total.capturedAtBookContracts, 0);
+  assert.equal(gone.total.largestAtBookMc, null);
+  assert.equal(gone.total.shownAtBookMc, 593_000);
+  // a top level of 80.6 on one book is 80 whole contracts: 80 x 10 = 800; fees 1.681 x 80 = 134.48 -> 135 and
+  // 2.375 x 80 = 190 exactly; net 800 - 325 = 475 cents
+  const thin = replayPairs([cycleAt(0, [pairOf(kalshi(38, 40, { askQty: 80.6 }), poly(50, 52))])], rule({ lagSec: 0 }));
+  assert.equal(thin.total.capturedMc, 59_000);
+  assert.equal(thin.total.capturedAtBookMc, 475_000);
+  assert.equal(thin.total.capturedAtBookContracts, 80);
 });
 
 test("lag 10: the trade fills one cycle later at that cycle's edge, which is smaller than the signal's", () => {
