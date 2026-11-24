@@ -491,7 +491,7 @@ What the key does: with it, each game's book comes off the venue's live stream. 
 
 ## 12. The private test version
 
-**[after the pull request that adds it is merged]** A paper account on live Kalshi game prices, on the demo service at `/lab`. It sends no order and holds no key. Full description: `docs/event-private-test-version.md`.
+**[after #491]** A paper account on live Kalshi game prices, on the demo service at `/lab`. It sends no order and holds no key. Full description: `docs/event-private-test-version.md`.
 
 - **Open it.** Sign in at `https://event.earnandprotect.xyz/operator` with the demo service's operator token, then open "Private test version".
 - **Stop the rules.** The Pause button on the page. Prices are still read and locks by hand still work.
