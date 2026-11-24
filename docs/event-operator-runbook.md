@@ -491,10 +491,12 @@ What the key does: with it, each game's book comes off the venue's live stream. 
 
 ## 12. The private test version
 
-**[after #491]** A paper account on live Kalshi game prices, on the demo service at `/lab`. It sends no order and holds no key. Full description: `docs/event-private-test-version.md`.
+**[after #491]** A paper account on live Kalshi prices (game winners, short Bitcoin and Ethereum contracts, and combos of game winners), on the demo service at `/lab`. It sends no order and holds no key. Full description: `docs/event-private-test-version.md`.
 
 - **Open it.** Sign in at `https://event.earnandprotect.xyz/operator` with the demo service's operator token, then open "Private test version".
 - **Stop the rules.** The Pause button on the page. Prices are still read and locks by hand still work.
+- **Take crypto off its board.** Set `EVENT_X_LAB_CRYPTO=off` on `atticus-event-demo-cross-venue` and save. Crypto tickets already held are still read and settled.
+- **Combos.** Priced by estimate (Kalshi has no order book for a combo) and locked only on the last leg, through the last game's market. A lock on a combo sets cash aside from the paper balance until the result.
 - **Take it away.** Set `EVENT_X_LAB=off` on `atticus-event-demo-cross-venue` and save. Every address under `/lab` and `/api/lab` then answers 404. Its files stay on the disk.
 - **Check it.** `/api/lab/health` (signed in) says when the books were last read, how many reads failed and the last error. With no ticket open nothing is read, so an old time there is normal.
 - **Its files.** `/var/data/lab` on the demo service's disk. They are not in the nightly backup, which copies the shadow service's ledgers. Download what matters from the Data tab.
