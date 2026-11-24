@@ -96,7 +96,7 @@ function top(){
   $('cash').textContent=usd(S.account.balanceCents);
   $('cashnote').textContent='paper balance, started at '+usd(S.account.startCents)+(S.account.heldCents?', '+usd(S.account.heldCents)+' set aside until results':'');
   var f=S.feed,age=f.lastBooksAt?Math.round((Date.now()-new Date(f.lastBooksAt).getTime())/1000):null;
-  var txt=!f.watching?'no ticket open: nothing is being read':age==null?'reading the first prices':('prices read '+ago(f.lastBooksAt)+', every '+f.everySec+'s');
+  var txt=!f.watching?'no open ticket has a price to read: nothing is being read':age==null?'reading the first prices':('prices read '+ago(f.lastBooksAt)+', every '+f.everySec+'s');
   var stale=f.watching&&age!=null&&age>20;
   $('feed').innerHTML='<span class="'+(stale?'down':'dim')+'">'+esc(txt)+(stale?' (the feed is behind)':'')+'</span>';
   $('paused').style.display=S.account.paused?'':'none';

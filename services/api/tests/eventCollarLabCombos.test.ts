@@ -320,7 +320,7 @@ test("lab crypto: a rule on a contract that closes ends with it, in its own word
 
   const gone = await lab.quoteBuy({ contract: "KXBTCD-26NOV2417-T99999.99", dollars: 50 });
   assert.equal(gone.status, 404);
-  assert.match(String(gone.body.error), /not on the board: it may have closed, or its price has left 5¢ to 95¢/);
+  assert.match(String(gone.body.error), /not on the board now: it may have closed, or its price has moved away from the ones listed/);
   for (const bad of [`${PHI}_NO`, "KXSOLD-26NOV2417-T199.99", "../portfolio/orders"]) assert.equal((await lab.quoteBuy({ contract: bad, dollars: 50 })).status, 400, bad);
 
   // Kalshi's crypto list not answering takes the crypto off the board and leaves the games

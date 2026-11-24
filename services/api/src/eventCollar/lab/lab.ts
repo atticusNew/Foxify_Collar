@@ -891,7 +891,7 @@ export class Lab {
     } catch {
       return { error: refuse(502, "Kalshi's list did not answer. Try again.") };
     }
-    if (!side) return { error: refuse(404, isCrypto(contract) ? "That contract is not on the board: it may have closed, or its price has left 5¢ to 95¢." : "That contract is not on the board: the game may have ended.") };
+    if (!side) return { error: refuse(404, isCrypto(contract) ? "That contract is not on the board now: it may have closed, or its price has moved away from the ones listed." : "That contract is not on the board: the game may have ended.") };
     const [book, theta] = await Promise.all([this.venue.book(contract), this.venue.theta(seriesOf(contract))]);
     if (!book) return { error: refuse(502, "Kalshi's book did not answer. Try again.") };
     const best = book.asks[0]?.price ?? 0;
