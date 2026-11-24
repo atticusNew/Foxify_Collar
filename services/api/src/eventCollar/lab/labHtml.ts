@@ -57,6 +57,9 @@ th{color:var(--dim);font-weight:500}
 .game{display:grid;grid-template-columns:1fr auto;gap:6px 12px;align-items:center}
 .sides{display:flex;gap:8px;flex-wrap:wrap}
 .up{color:var(--go)}.down{color:var(--bad)}
+button.b.on{border-color:var(--go);background:#10261c}
+.picks{margin:6px 0 2px}
+.picks div{margin:2px 0}
 #toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#1a2431;border:1px solid var(--line);padding:10px 16px;border-radius:10px;max-width:90vw;display:none;z-index:9}
 #toast.bad{border-color:var(--bad)}
 .figs{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px}
@@ -69,7 +72,7 @@ pre{white-space:pre-wrap;word-break:break-word;font-size:12px;color:var(--dim);m
 
 const SCRIPT = String.raw`
 (function(){
-var S=null,G=null,tab='tickets',forms={},armed=null,buy=null,league='',days=null,busy=false,gamesAt=0,signedOut=false;
+var S=null,G=null,tab='tickets',forms={},armed=null,buy=null,slip=null,league='',days=null,busy=false,gamesAt=0,signedOut=false;
 function $(id){return document.getElementById(id)}
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
 function usd(c){if(c==null||isNaN(c))return '';var n=Math.abs(c)/100;return (c<0?'-':'')+'$'+n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}
@@ -91,7 +94,7 @@ function top(){
   if(signedOut){$('feed').innerHTML='<span class="down">Signed out.</span> <a href="/lab">Sign in again</a>';return}
   if(!S)return;
   $('cash').textContent=usd(S.account.balanceCents);
-  $('cashnote').textContent='paper balance, started at '+usd(S.account.startCents);
+  $('cashnote').textContent='paper balance, started at '+usd(S.account.startCents)+(S.account.heldCents?', '+usd(S.account.heldCents)+' set aside until results':'');
   var f=S.feed,age=f.lastBooksAt?Math.round((Date.now()-new Date(f.lastBooksAt).getTime())/1000):null;
   var txt=!f.watching?'no ticket open: nothing is being read':age==null?'reading the first prices':('prices read '+ago(f.lastBooksAt)+', every '+f.everySec+'s');
   var stale=f.watching&&age!=null&&age>20;
@@ -104,21 +107,23 @@ function lockHtml(t){
   if(t.state!=='open')return '';
   var h='<div class="sec"><h4>Lock in at the price shown</h4>';
   if(!t.locks.length)return h+'<p class="dim small">'+esc(t.lockNote||'No price has been read for this ticket yet.')+'</p></div>';
+  var combo=t.kind==='combo';
   h+='<div class="locks">';
   t.locks.forEach(function(o){
     var on=armed&&armed.ticket===t.id&&armed.option===o.id;
     var name=o.share?esc(o.name)+' <span style="display:inline">('+o.share+'%)</span>':esc(o.name);
     h+='<button class="lock'+(on?' armed':'')+'" data-act="lock" data-t="'+esc(t.id)+'" data-o="'+esc(o.id)+'">'
       +'<b>'+name+'</b>'
-      +'<span>takes out '+usd(o.takesCents)+'</span>'
+      +(combo?'<span>locks '+usd(o.takesCents)+', paid at the result</span><span>sets aside '+usd(o.asideCents)+' until then</span>':'<span>takes out '+usd(o.takesCents)+'</span>')
       +'<span>locks '+num(o.contracts)+', '+num(o.rides)+' keep riding</span>'
-      +'<span>If '+esc(t.team)+' win: '+usd(o.ifWinCents)+'</span>'
-      +'<span>If '+esc(t.team)+' lose: '+usd(o.ifLoseCents)+'</span></button>';
+      +'<span>'+esc(t.win)+': '+usd(o.ifWinCents)+'</span>'
+      +'<span>'+esc(t.lose)+': '+usd(o.ifLoseCents)+'</span></button>';
   });
   h+='</div>';
   var pick=armed&&armed.ticket===t.id?t.locks.filter(function(o){return o.id===armed.option})[0]:null;
   if(pick)h+='<div class="form"><button class="b go" data-act="confirm" data-t="'+esc(t.id)+'">Lock in: '+esc(pick.name)+', '+usd(pick.takesCents)+'</button><button class="b" data-act="unarm">Not this time</button></div>';
-  h+='<p class="dim small">The cash lands in your balance when the lock fills. The two outcomes are everything the ticket has returned by the end, against the '+usd(t.costCents)+' it cost. Pick one, then press the green button. A lock is filled for the amount on the button or more, or not at all.</p></div>';
+  if(combo)h+='<p class="dim small">A combo has no market of its own, so the lock is made in the last game\'s market, on the other side of the last pick. The amount locked is yours whichever way that game goes and is paid at the result. Until then the balance sets aside what the lock costs. The two outcomes are everything the ticket has returned by the end, against the '+usd(t.costCents)+' it cost. Pick one, then press the green button.</p></div>';
+  else h+='<p class="dim small">The cash lands in your balance when the lock fills. The two outcomes are everything the ticket has returned by the end, against the '+usd(t.costCents)+' it cost. Pick one, then press the green button. A lock is filled for the amount on the button or more, or not at all.</p></div>';
   return h;
 }
 function ruleWords(r){
@@ -163,7 +168,7 @@ function ruleHtml(t){
   h+='</select></label></div>';
   h+='<div id="pv-'+esc(t.id)+'">'+previewHtml(f)+'</div>';
   h+='<div class="form"><button class="b go" data-act="setrule" data-t="'+esc(t.id)+'"'+(f.preview?'':' disabled')+'>Set this rule</button><button class="b" data-act="form" data-t="'+esc(t.id)+'">Close</button></div>';
-  h+='<p class="dim small">What is at risk on this ticket is '+usd(t.atRiskCents)+': what it cost, less the cash already taken out of it. Prices from 5\u00a2 to 95\u00a2 count. A stop loss fills what the buyers in the book will take; in a fast fall that can be less than the level says.</p></div>';
+  h+='<p class="dim small">What is at risk on this ticket is '+usd(t.atRiskCents)+': what it cost, less the cash already taken out of it. Prices from 5\u00a2 to 95\u00a2 count. A stop loss fills what the buyers in the book will take; in a fast fall that can be less than the level says.'+(t.kind==='combo'?' On a combo a rule acts on the last leg, from the moment one pick is left.':t.kind==='crypto'?' On a crypto contract prices count from the moment the rule is set.':'')+'</p></div>';
   return h;
 }
 function previewHtml(f){
@@ -190,17 +195,27 @@ function paintPreview(id){
 }
 function ticketHtml(t){
   var live=t.state==='open';
-  var h='<div class="card"><h3>'+esc(t.team)+' to win</h3><div class="dim small">'+esc(t.league)+' \u00b7 '+esc(t.game)+' \u00b7 '
-    +(t.inPlay?'<span class="up">in play</span>':t.startsAt?'starts '+esc(when(t.startsAt)):'start time not listed by Kalshi')+' \u00b7 '+esc(t.id)+'</div>';
+  var combo=t.kind==='combo';
+  var sub=t.kind==='crypto'?esc(t.league)+' \u00b7 closes '+esc(when(t.closesAt))
+    :combo?(t.lastLeg?'Last leg: '+esc(t.lastLeg.team)+' \u00b7 '+(t.inPlay?'<span class="up">in play</span>':t.startsAt?'starts '+esc(when(t.startsAt)):'start time not listed by Kalshi'):esc(t.game))
+    :esc(t.league)+' \u00b7 '+esc(t.game)+' \u00b7 '+(t.inPlay?'<span class="up">in play</span>':t.startsAt?'starts '+esc(when(t.startsAt)):'start time not listed by Kalshi');
+  var h='<div class="card"><h3>'+esc(t.title)+'</h3><div class="dim small">'+sub+' \u00b7 '+esc(t.id)+'</div>';
+  if(combo){
+    var words={open:'to play',won:'won',lost:'lost',part:'settled in part'};
+    h+='<div class="picks">';
+    t.picks.forEach(function(p){h+='<div class="small"><span class="'+(p.state==='won'?'up':p.state==='lost'?'down':'dim')+'">'+words[p.state]+'</span> \u00b7 <b>'+esc(p.team)+'</b> <span class="dim">'+esc(p.game)+(p.state==='open'&&p.startsAt?', '+esc(when(p.startsAt)):'')+', '+px(p.askCents)+' when bought</span></div>'});
+    h+='</div>';
+  }
   h+='<div class="row">'
     +'<div><span>Contracts held</span><b>'+num(t.contracts)+'</b>'+(t.contracts!==t.contractsBought?' <span style="display:inline">of '+num(t.contractsBought)+'</span>':'')+'</div>'
-    +'<div><span>Paid</span><b>'+px(t.priceCents)+'</b></div>'
+    +'<div><span>'+(t.kind==='combo'?'Paid (an estimate)':'Paid')+'</span><b>'+px(t.priceCents)+'</b></div>'
     +'<div><span>Cost with the fee</span><b>'+usd(t.costCents)+'</b></div>'
     +'<div><span>Taken out so far</span><b>'+usd(t.backCents)+'</b></div>'
     +'<div><span>Still at risk</span><b>'+usd(t.atRiskCents)+'</b></div>';
-  if(live)h+='<div><span>Price to lock at</span><b>'+px(t.bidCents)+'</b></div>'
-    +'<div><span>Worth if cashed out</span><b>'+(t.worthCents==null?'':usd(t.worthCents))+'</b></div>'
-    +'<div><span>If '+esc(t.team)+' win</span><b>'+usd(t.ifWinCents)+'</b></div>';
+  if(combo&&t.heldCents)h+='<div><span>Set aside until the result</span><b>'+usd(t.heldCents)+'</b></div>';
+  if(live&&t.contract)h+='<div><span>'+(combo?'Last pick\'s price':'Price to lock at')+'</span><b>'+px(t.bidCents)+'</b></div>'
+    +'<div><span>'+(combo?'Worth if locked whole':'Worth if cashed out')+'</span><b>'+(t.worthCents==null?'':usd(t.worthCents))+'</b></div>';
+  if(live)h+='<div><span>'+esc(t.win)+'</span><b>'+usd(t.ifWinCents)+'</b></div>';
   else h+='<div><span>State</span><b>waiting for the result</b></div>';
   h+='</div>'+lockHtml(t)+ruleHtml(t)+'</div>';
   return h;
@@ -209,43 +224,67 @@ function tickets(){
   var box=$('tickets');
   if(!S||typing(box))return;
   var open=S.tickets.filter(function(t){return t.state!=='settled'});
-  if(!open.length){put(box,'<div class="card"><p>No ticket is open. Pick a game on the Games tab and buy one with the paper balance.</p><p class="dim small">Limits here: '+usd(S.limits.maxStakeCents)+' a ticket, '+S.limits.maxOpen+' open at once.</p></div>');return}
+  if(!open.length){put(box,'<div class="card"><p>No ticket is open. Pick a game or a crypto contract on the Markets tab and buy one with the paper balance.</p><p class="dim small">Limits here: '+usd(S.limits.maxStakeCents)+' a ticket, '+S.limits.maxOpen+' open at once.</p></div>');return}
   put(box,open.map(ticketHtml).join(''));
 }
 
 function games(){
   var box=$('games');
   if(typing(box))return;
-  if(!G){put(box,'<div class="card dim">Reading the games from Kalshi.</div>');return}
+  if(!G){put(box,'<div class="card dim">Reading the markets from Kalshi.</div>');return}
   if(!G.ok){put(box,'<div class="card err">'+esc(G.error)+'</div>');return}
   var leagues={};G.games.forEach(function(g){leagues[g.league]=(leagues[g.league]||0)+1});
   var names=Object.keys(leagues).sort();
   if(league&&!leagues[league])league='';
   var h='<nav><button class="'+(league?'':'on')+'" data-act="league" data-l="">All ('+G.games.length+')</button>';
   names.forEach(function(n){h+='<button class="'+(league===n?'on':'')+'" data-act="league" data-l="'+esc(n)+'">'+esc(n)+' ('+leagues[n]+')</button>'});
-  h+='</nav>';
-  var list=G.games.filter(function(g){return !league||g.league===league});
-  if(!list.length)h+='<div class="card dim">Kalshi lists no game in these leagues right now.</div>';
+  h+='<button class="'+(slip?'on':'')+'" data-act="slip">'+(slip?'Building a combo':'Build a combo')+'</button></nav>';
+  if(G.note)h+='<div class="card note">'+esc(G.note)+'</div>';
+  if(slip)h+=slipHtml();
+  var list=G.games.filter(function(g){return (!league||g.league===league)&&(!slip||g.kind==='game')});
+  if(!list.length)h+='<div class="card dim">Kalshi lists nothing here right now.</div>';
   var now=Date.now();
   list.forEach(function(g){
     var live=g.startsAt&&new Date(g.startsAt).getTime()<=now;
-    h+='<div class="card"><div class="game"><div><b>'+esc(g.game)+'</b><div class="dim small">'+esc(g.league)+' \u00b7 '+(live?'<span class="up">in play</span>':g.startsAt?'starts '+esc(when(g.startsAt)):'start time not read yet')+'</div></div><div class="sides">';
+    var sub=g.kind==='crypto'?'closes '+esc(when(g.closesAt)):live?'<span class="up">in play</span>':g.startsAt?'starts '+esc(when(g.startsAt)):'start time not read yet';
+    h+='<div class="card"><div class="game"><div><b>'+esc(g.game)+'</b><div class="dim small">'+esc(g.league)+' \u00b7 '+sub+'</div></div><div class="sides">';
     g.sides.forEach(function(s){
-      h+='<button class="b" data-act="pick" data-c="'+esc(s.contract)+'" data-team="'+esc(s.team)+'" data-game="'+esc(g.game)+'">'+esc(s.team)+' '+(s.askCents==null?'no offer':px(s.askCents))+'</button>';
+      var picked=slip&&slip.picks.some(function(p){return p.contract===s.contract});
+      h+='<button class="b'+(picked?' on':'')+'" data-act="pick" data-c="'+esc(s.contract)+'" data-team="'+esc(s.team)+'" data-game="'+esc(g.game)+'" data-e="'+esc(g.event)+'">'+esc(s.team)+' '+(s.askCents==null?'no offer':px(s.askCents))+'</button>';
     });
     h+='</div></div>';
-    if(buy&&g.sides.some(function(s){return s.contract===buy.contract}))h+=buyHtml();
+    if(!slip&&buy&&g.sides.some(function(s){return s.contract===buy.contract}))h+=buyHtml();
     h+='</div>';
   });
-  h+='<p class="dim small">The prices in this list are Kalshi\'s summary and can be a few seconds old. The quote and the fill read the order book itself.</p>';
+  h+='<p class="dim small">The prices in this list are Kalshi\'s summary and can be a few seconds old. The quote and the fill read the order book itself. Crypto contracts are listed while their price is from 5\u00a2 to 95\u00a2 and they close within about a day.</p>';
   put(box,h);
 }
+function slipHtml(){
+  var lim=S?S.limits.comboPicks:{from:2,to:5};
+  var h='<div class="card"><h3>Combo</h3>';
+  if(!slip.picks.length)h+='<p class="dim small">Tap a team in '+lim.from+' to '+lim.to+' different games. The combo pays when every pick wins.</p>';
+  else{
+    h+='<div class="picks">';
+    slip.picks.forEach(function(p){h+='<div class="small"><b>'+esc(p.team)+'</b> <span class="dim">'+esc(p.game)+'</span></div>'});
+    h+='</div>';
+  }
+  h+='<div class="form"><label>$ <input type="number" min="1" step="1" id="slipusd" value="'+esc(slip.dollars)+'"></label><button class="b" data-act="slipquote"'+(slip.picks.length<lim.from?' disabled':'')+'>Get the price</button><button class="b" data-act="slip">Close</button></div>';
+  if(slip.error)h+='<p class="err">'+esc(slip.error)+'</p>';
+  if(slip.quote){
+    var q=slip.quote;
+    h+='<p>'+num(q.contracts)+' contracts at '+px(q.priceCents)+' each. Costs <b>'+usd(q.costCents)+'</b> with a fee of '+usd(q.feeCents)+'. Returns <b>'+usd(q.paysCents)+'</b> if every pick wins.</p>'
+      +'<p class="note">The price is an estimate. Kalshi trades combos by quote and has no order book for them, so this is the picks\' offers multiplied together ('+px(q.productCents)+') times '+q.markup+', what its combos across different games were measured to cost.</p>'
+      +'<div class="form"><button class="b go" data-act="slipbuy">Buy this combo on paper</button></div>'
+      +'<p class="dim small">Lock in, stake back and the stop loss work on the last leg: when one pick is left and the others have won. A rule can be set before that and waits.</p>';
+  }
+  return h+'</div>';
+}
 function buyHtml(){
-  var h='<div class="sec"><h4>Buy a ticket: '+esc(buy.team)+' to win</h4><div class="form"><label>$ <input type="number" min="1" step="1" id="buyusd" value="'+esc(buy.dollars)+'"></label><button class="b" data-act="quote">Get the price</button><button class="b" data-act="unpick">Close</button></div>';
+  var h='<div class="sec"><h4>Buy a ticket: '+esc(buy.team)+'</h4><div class="form"><label>$ <input type="number" min="1" step="1" id="buyusd" value="'+esc(buy.dollars)+'"></label><button class="b" data-act="quote">Get the price</button><button class="b" data-act="unpick">Close</button></div>';
   if(buy.error)h+='<p class="err">'+esc(buy.error)+'</p>';
   if(buy.quote){
     var q=buy.quote;
-    h+='<p>'+num(q.contracts)+' contracts at '+px(q.avgPriceCents)+' on average. Costs <b>'+usd(q.costCents)+'</b> with a fee of '+usd(q.feeCents)+'. Returns <b>'+usd(q.paysCents)+'</b> if '+esc(q.team)+' win.</p>'
+    h+='<p>'+num(q.contracts)+' contracts at '+px(q.avgPriceCents)+' on average. Costs <b>'+usd(q.costCents)+'</b> with a fee of '+usd(q.feeCents)+'. Returns <b>'+usd(q.paysCents)+'</b> '+esc(q.winWords)+'.</p>'
       +'<div class="form"><button class="b go" data-act="buy">Buy this ticket on paper</button></div><p class="dim small">Bought for this many contracts or more, or not at all.</p>';
   }
   return h+'</div>';
@@ -271,18 +310,18 @@ function history(){
     +'<div><span>Rules fired, nothing filled</span><b>'+m.misses+'</b></div>'
     +'</div><p class="dim small">Measured on this paper account only, since '+esc(when(S.account.since))+'. A handful of tickets says little.</p></div>';
   var done=S.tickets.filter(function(t){return t.state!=='open'});
-  h+='<div class="card"><h3>Tickets that are closed</h3><div class="scroll"><table><tr><th>Ticket</th><th class="l">Team</th><th>Cost</th><th>Taken out</th><th>Result</th><th>Returned</th><th>Left alone</th><th>Difference</th></tr>';
+  h+='<div class="card"><h3>Tickets that are closed</h3><div class="scroll"><table><tr><th>Ticket</th><th class="l">What</th><th>Cost</th><th>Taken out</th><th>Result</th><th>Returned</th><th>Left alone</th><th>Difference</th></tr>';
   if(!done.length)h+='<tr><td colspan="8" class="l dim">None yet.</td></tr>';
   done.forEach(function(t){
     var s=t.state==='settled',d=s?t.endCents-t.aloneCents:null;
-    h+='<tr><td>'+esc(t.id)+'</td><td class="l">'+esc(t.team)+' <span class="dim">'+esc(t.game)+'</span></td><td>'+usd(t.costCents)+'</td><td>'+usd(t.backCents)+'</td><td>'+(s?esc(t.result):'waiting')+'</td><td>'+(s?usd(t.endCents):'')+'</td><td>'+(s?usd(t.aloneCents):'')+'</td><td class="'+(d==null?'':d>=0?'up':'down')+'">'+(s?usd(d):'')+'</td></tr>';
+    h+='<tr><td>'+esc(t.id)+'</td><td class="l">'+esc(t.title)+(t.kind==='game'?' <span class="dim">'+esc(t.game)+'</span>':t.kind==='combo'?' <span class="dim">'+esc(t.game)+'</span>':'')+'</td><td>'+usd(t.costCents)+'</td><td>'+usd(t.backCents)+'</td><td>'+(s?esc(t.result):'waiting')+'</td><td>'+(s?usd(t.endCents):'')+'</td><td>'+(s?usd(t.aloneCents):'')+'</td><td class="'+(d==null?'':d>=0?'up':'down')+'">'+(s?usd(d):'')+'</td></tr>';
   });
   h+='</table></div></div>';
   var kinds={buy:'bought',lock:'lock by hand',stake_back:'stake back',stop_loss:'stop loss'};
   h+='<div class="card"><h3>Every fill</h3><div class="scroll"><table><tr><th class="l">When</th><th>Ticket</th><th class="l">What</th><th>Contracts</th><th>Price</th><th>Fee</th><th>To the balance</th><th>Rule level</th><th>Price it fired on</th><th>Filled after</th></tr>';
   if(!S.fills.length)h+='<tr><td colspan="10" class="l dim">None yet.</td></tr>';
   S.fills.forEach(function(f){
-    h+='<tr><td class="l">'+esc(when(f.at))+'</td><td>'+esc(f.ticket)+'</td><td class="l">'+esc(kinds[f.kind]||f.kind)+(f.option?' ('+esc(f.option)+')':'')+'</td><td>'+num(f.contracts)+'</td><td>'+px(f.priceCents)+'</td><td>'+usd(f.feeCents)+'</td><td class="'+(f.cashCents>=0?'up':'')+'">'+usd(f.cashCents)+'</td><td>'+(f.levelCents?px(f.levelCents):'')+'</td><td>'+(f.seenCents?px(f.seenCents):'')+'</td><td>'+(f.waitMs==null?'':f.waitMs+' ms')+'</td></tr>';
+    h+='<tr><td class="l">'+esc(when(f.at))+'</td><td>'+esc(f.ticket)+'</td><td class="l">'+esc(kinds[f.kind]||f.kind)+(f.option?' ('+esc(f.option)+')':'')+(f.heldCents?' <span class="dim">last leg: locked '+usd(f.lockedCents)+', '+usd(f.heldCents)+' back at the result</span>':'')+'</td><td>'+num(f.contracts)+'</td><td>'+px(f.priceCents)+'</td><td>'+usd(f.feeCents)+'</td><td class="'+(f.cashCents>=0?'up':'')+'">'+usd(f.cashCents)+'</td><td>'+(f.levelCents?px(f.levelCents):'')+'</td><td>'+(f.seenCents?px(f.seenCents):'')+'</td><td>'+(f.waitMs==null?'':f.waitMs+' ms')+'</td></tr>';
   });
   h+='</table></div></div>';
   put(box,h);
@@ -298,7 +337,8 @@ function data(){
   }
   h+='</div>';
   h+='<div class="card"><h3>What is real here and what is paper</h3><p class="small">Real: the games, the order book and its sizes, Kalshi\'s fee, the scheduled start, the result. Paper: the balance and the fill. No order is sent to Kalshi. Each fill is taken from the book as it stood on a second read, a moment after the decision. A real order would arrive a little later than that, behind any order that got there first.</p>'
-    +'<p class="small">Limits: '+usd(S.limits.maxStakeCents)+' a ticket, '+S.limits.maxOpen+' tickets open at once, prices read every '+S.limits.everySec+'s. Leagues listed: '+esc(S.limits.series.join(', '))+'.</p></div>';
+    +'<p class="small">Limits: '+usd(S.limits.maxStakeCents)+' a ticket, '+S.limits.maxOpen+' tickets open at once, prices read every '+S.limits.everySec+'s. Listed: '+esc(S.limits.series.concat(S.limits.crypto).join(', '))+'.</p>'
+    +'<p class="small">Combos: '+S.limits.comboPicks.from+' to '+S.limits.comboPicks.to+' game winners in different games. Kalshi has no order book for a combo, so its price here is an estimate (the picks\' offers multiplied together, times '+S.limits.comboMarkup+') and it cannot be locked until its last leg. On the last leg the lock is made in the last game\'s market, on the other side of the last pick, with that market\'s real book and fee. The amount locked is paid at the result, and the balance sets aside what the lock costs until then.</p></div>';
   h+='<div class="card"><h3>The feed</h3><pre>'+esc(JSON.stringify(S.feed,null,1))+'</pre></div>';
   h+='<div class="card"><h3>Start over</h3><p class="small">A new paper account at '+usd(S.account.startCents)+'. The account as it stands is kept in a file on the service, and the logs stay.</p><div class="form"><input type="text" id="sure" placeholder="type: start over"><button class="b bad" data-act="reset">Start over</button></div></div>';
   put(box,h);
@@ -322,6 +362,27 @@ document.addEventListener('click',function(e){
   var a=el.getAttribute('data-act'),id=el.getAttribute('data-t');
   if(a==='tab')return show(el.getAttribute('data-n'));
   if(a==='league'){league=el.getAttribute('data-l');return games()}
+  if(a==='slip'){slip=slip?null:{picks:[],dollars:'50',quote:null,error:null};buy=null;return games()}
+  if(a==='pick'&&slip){
+    var c=el.getAttribute('data-c'),ev=el.getAttribute('data-e'),had=slip.picks.some(function(p){return p.contract===c});
+    slip.picks=slip.picks.filter(function(p){return p.event!==ev});
+    if(!had){
+      if(slip.picks.length>=S.limits.comboPicks.to){toast('A combo here takes '+S.limits.comboPicks.to+' picks at most.',true);return}
+      slip.picks.push({contract:c,event:ev,team:el.getAttribute('data-team'),game:el.getAttribute('data-game')});
+    }
+    slip.quote=null;slip.error=null;return games();
+  }
+  if(a==='slipquote')return act(function(){
+    slip.dollars=$('slipusd').value;slip.quote=null;slip.error=null;
+    return api('/api/lab/combo/quote',{picks:slip.picks.map(function(p){return p.contract}),dollars:Number(slip.dollars)}).then(function(j){if(!slip)return;if(j.ok)slip.quote=j.quote;else slip.error=j.error;document.activeElement&&document.activeElement.blur();games()});
+  });
+  if(a==='slipbuy')return act(function(){
+    return api('/api/lab/combo',{picks:slip.picks.map(function(p){return p.contract}),dollars:Number(slip.dollars),expect:slip.quote.expect}).then(function(j){
+      if(j.ok){toast('Bought on paper: a combo of '+slip.picks.length+' picks.');slip=null;return load().then(function(){show('tickets')})}
+      if(j.moved&&j.quote){slip.quote=j.quote;slip.error=j.error}else{slip.error=j.error;slip.quote=null}
+      games();
+    });
+  });
   if(a==='pick'){buy={contract:el.getAttribute('data-c'),team:el.getAttribute('data-team'),game:el.getAttribute('data-game'),dollars:buy?buy.dollars:'50',quote:null,error:null};return games()}
   if(a==='unpick'){buy=null;return games()}
   if(a==='quote')return act(function(){
@@ -330,7 +391,7 @@ document.addEventListener('click',function(e){
   });
   if(a==='buy')return act(function(){
     return api('/api/lab/buy',{contract:buy.contract,dollars:Number(buy.dollars),expect:buy.quote.expect}).then(function(j){
-      if(j.ok){toast('Bought on paper: '+buy.team+' to win.');buy=null;return load().then(function(){show('tickets')})}
+      if(j.ok){toast('Bought on paper: '+buy.team+'.');buy=null;return load().then(function(){show('tickets')})}
       if(j.moved&&j.quote){buy.quote=j.quote;buy.error=j.error}else{buy.error=j.error;buy.quote=null}
       games();
     });
@@ -349,7 +410,7 @@ document.addEventListener('click',function(e){
       armed=null;
       if(!shown){toast('That lock is not there at the price shown. Nothing was locked.',true);return tickets()}
       return api('/api/lab/lock',{ticket:id,option:o,expectCents:shown.takesCents}).then(function(j){
-        toast(j.ok?('Locked: '+usd(j.fill.cashCents)+' is in the paper balance.'):j.error,!j.ok);return load();
+        toast(j.ok?(j.fill.heldCents?'Locked: '+usd(j.fill.lockedCents)+', paid at the result.':'Locked: '+usd(j.fill.cashCents)+' is in the paper balance.'):j.error,!j.ok);return load();
       });
     });
   }
@@ -361,7 +422,7 @@ document.addEventListener('click',function(e){
   if(a==='pause')return act(function(){return api('/api/lab/pause',{on:!S.account.paused}).then(function(j){if(!j.ok)toast(j.error,true);return load()})});
   if(a==='reset')return act(function(){
     return api('/api/lab/reset',{sure:$('sure').value.trim().toLowerCase()}).then(function(j){
-      if(j.ok){forms={};armed=null;buy=null;toast('A new paper account is started.');document.activeElement&&document.activeElement.blur();return load()}
+      if(j.ok){forms={};armed=null;buy=null;slip=null;toast('A new paper account is started.');document.activeElement&&document.activeElement.blur();return load()}
       toast('Type the words start over in the box, then press the button.',true);
     });
   });
@@ -414,7 +475,7 @@ export function renderLabHtml(): string {
 <main>
   <nav>
     <button id="tab-tickets" data-act="tab" data-n="tickets">Tickets</button>
-    <button id="tab-games" data-act="tab" data-n="games">Games</button>
+    <button id="tab-games" data-act="tab" data-n="games">Markets</button>
     <button id="tab-history" data-act="tab" data-n="history">History</button>
     <button id="tab-data" data-act="tab" data-n="data">Data</button>
   </nav>

@@ -69,6 +69,15 @@ export function parseBook(raw: unknown, t: number): Book {
   return { t, bids: side(fp?.yes_dollars, false), asks: side(fp?.no_dollars, true) };
 }
 
+/**
+ * The same book seen from the No side: a buyer of Yes at 59 cents is an offer of No at 41, and
+ * an offer of Yes at 60 is a buyer of No at 40. Sizes are the same orders, so they do not change.
+ */
+export function flipBook(b: Book): Book {
+  const flip = (levels: readonly Level[]): Level[] => levels.map((l) => ({ price: PRICE_ONE_DOLLAR - l.price, qty: l.qty }));
+  return { t: b.t, bids: flip(b.asks), asks: flip(b.bids) };
+}
+
 export interface Walk {
   /** hundredths of a contract filled */
   qty: number;
