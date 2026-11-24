@@ -657,7 +657,7 @@ test("lab combo: the account on disk carries a combo through a restart", async (
   assert.ok(csv[0].startsWith("ticket,kind,league,"));
   assert.ok(csv[1].startsWith("T1,combo,Combo,Philadelphia + Boston + Toronto,3 picks,"));
   const fills = again.fillsCsv().split("\n");
-  assert.ok(fills[0].includes("locked_usd,set_aside_back_at_result_usd"));
+  assert.ok(fills[0].includes("locked_usd,back_at_result_usd"));
   assert.ok(fills[2].includes(",-55.8194,50.0006,105.8200,"), fills[2]);
 });
 

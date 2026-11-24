@@ -277,7 +277,7 @@ export interface LabTicket {
   payout?: number;
   /** a crypto contract: when it closes */
   closeMs?: number;
-  /** a combo: its picks, and the $1 a contract its locks have set aside until the result */
+  /** a combo: its picks, and the $1 a contract its locks hold until the result (what was locked plus what the lock cost) */
   legs?: LabLeg[];
   held?: number;
 }
@@ -1506,7 +1506,7 @@ export class Lab {
   }
 
   fillsCsv(): string {
-    const cols = ["fill", "ticket", "at", "kind", "option", "contracts", "price_c", "worst_c", "gross_usd", "fee_usd", "cash_usd", "locked_usd", "set_aside_back_at_result_usd", "rule_level_c", "seen_bid_c", "seen_at", "least_price_c", "wait_ms"];
+    const cols = ["fill", "ticket", "at", "kind", "option", "contracts", "price_c", "worst_c", "gross_usd", "fee_usd", "cash_usd", "locked_usd", "back_at_result_usd", "rule_level_c", "seen_bid_c", "seen_at", "least_price_c", "wait_ms"];
     const usd = (micro: number): string => (micro / MICRO_PER_DOLLAR).toFixed(4);
     const rows = this.state.fills.map((f) => [f.id, f.ticket, new Date(f.t).toISOString(), f.kind, f.option ?? "", f.qty / 100, f.price / 100, f.worst / 100, usd(f.gross), usd(f.fee), usd(f.cash), f.held ? usd(f.locked ?? 0) : "", f.held ? usd(f.held) : "", f.level ? f.level / 100 : "", f.seen ? f.seen.bid / 100 : "", f.seen ? new Date(f.seen.t).toISOString() : "", f.minPrice ? f.minPrice / 100 : "", f.waitMs ?? ""]);
     return csv(cols, rows);

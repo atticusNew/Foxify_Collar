@@ -94,7 +94,7 @@ function top(){
   if(signedOut){$('feed').innerHTML='<span class="down">Signed out.</span> <a href="/lab">Sign in again</a>';return}
   if(!S)return;
   $('cash').textContent=usd(S.account.balanceCents);
-  $('cashnote').textContent='paper balance, started at '+usd(S.account.startCents)+(S.account.heldCents?', '+usd(S.account.heldCents)+' set aside until results':'');
+  $('cashnote').textContent='paper balance, started at '+usd(S.account.startCents)+(S.account.heldCents?', '+usd(S.account.heldCents)+' due back at combo results':'');
   var f=S.feed,age=f.lastBooksAt?Math.round((Date.now()-new Date(f.lastBooksAt).getTime())/1000):null;
   var txt=!f.watching?'no open ticket has a price to read: nothing is being read':age==null?'reading the first prices':('prices read '+ago(f.lastBooksAt)+', every '+f.everySec+'s');
   var stale=f.watching&&age!=null&&age>20;
@@ -210,9 +210,9 @@ function ticketHtml(t){
     +'<div><span>Contracts held</span><b>'+num(t.contracts)+'</b>'+(t.contracts!==t.contractsBought?' <span style="display:inline">of '+num(t.contractsBought)+'</span>':'')+'</div>'
     +'<div><span>'+(t.kind==='combo'?'Paid (an estimate)':'Paid')+'</span><b>'+px(t.priceCents)+'</b></div>'
     +'<div><span>Cost with the fee</span><b>'+usd(t.costCents)+'</b></div>'
-    +'<div><span>Taken out so far</span><b>'+usd(t.backCents)+'</b></div>'
+    +'<div><span>'+(combo?'Locked so far':'Taken out so far')+'</span><b>'+usd(t.backCents)+'</b></div>'
     +'<div><span>Still at risk</span><b>'+usd(t.atRiskCents)+'</b></div>';
-  if(combo&&t.heldCents)h+='<div><span>Set aside until the result</span><b>'+usd(t.heldCents)+'</b></div>';
+  if(combo&&t.heldCents)h+='<div><span>Due back at the result, either way</span><b>'+usd(t.heldCents)+'</b></div>';
   if(live&&t.contract)h+='<div><span>'+(combo?'Last pick\'s price':'Price to lock at')+'</span><b>'+px(t.bidCents)+'</b></div>'
     +'<div><span>'+(combo?'Worth if locked whole':'Worth if cashed out')+'</span><b>'+(t.worthCents==null?'':usd(t.worthCents))+'</b></div>';
   if(live)h+='<div><span>'+esc(t.win)+'</span><b>'+usd(t.ifWinCents)+'</b></div>';
