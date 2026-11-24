@@ -1,0 +1,1043 @@
+/**
+ * THE PRIVATE TEST VERSION (src/eventCollar/lab): the paper account, its fills and its rules,
+ * on a venue this test controls. Every expected figure below is worked out here by plain
+ * arithmetic from the book given, not by the functions under test.
+ *
+ * Units, as in sportsVenues/lockMath.ts: a quantity is hundredths of a contract, a price is
+ * hundredths of a cent, money is micro-dollars. Kalshi's fee on an order is
+ * 0.07 x contracts x price x (1 - price), up to $0.000001, and the balance moves by whole
+ * $0.0001 steps, rounded against the member.
+ */
+
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createServer } from "node:http";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { AddressInfo } from "node:net";
+import { Lab, atRisk, effectivePaid, labConfigFromEnv, lockOptions, type LabConfig, type LabState } from "../src/eventCollar/lab/lab";
+import { buyForBudget, fewestToReturn, orderFee, parseBook, settleOrder, walkAsks, walkBids, type Book, type Level } from "../src/eventCollar/lab/labBook";
+import { HOLD_OFF_FIRST_MS, HOLD_OFF_MAX_MS, CONTRACT_NAME, KalshiLabVenue, gamesOf, parseLabMarket, startOfMilestones, thetaOfSeries, type LabGame, type LabMarket, type LabVenue } from "../src/eventCollar/lab/labKalshi";
+import { handleLab, isLabPath } from "../src/eventCollar/lab/labRoutes";
+import { renderLabHtml } from "../src/eventCollar/lab/labHtml";
+
+const THETA = 0.07;
+const EVENT = "KXNBAGAME-26NOV23PORPHI";
+const PHI = `${EVENT}-PHI`;
+const POR = `${EVENT}-POR`;
+const T0 = Date.parse("2026-11-24T01:00:00Z");
+const START = Date.parse("2026-11-24T00:00:00Z");
+
+/** deep: a level nobody runs out of */
+const DEEP = 10_000_000;
+const lv = (cents: number, contracts = DEEP / 100): Level => ({ price: Math.round(cents * 100), qty: Math.round(contracts * 100) });
+
+// ---------------------------------------------------------------------------
+// the book arithmetic
+// ---------------------------------------------------------------------------
+
+test("lab book: Kalshi's two lists of buyers become one book, best first, sizes trusted down", () => {
+  const b = parseBook({ orderbook_fp: { yes_dollars: [["0.4900", "10.00"], ["0.5100", "2774.739"], ["0.5000", "5"]], no_dollars: [["0.4600", "7"], ["0.4800", "3.5"], ["bad", "1"], ["0.4700", "0"]] } }, 7);
+  assert.deepEqual(b.bids, [{ price: 5100, qty: 277_473 }, { price: 5000, qty: 500 }, { price: 4900, qty: 1000 }]);
+  // a buyer of No at 48 cents is an offer of Yes at 52
+  assert.deepEqual(b.asks, [{ price: 5200, qty: 350 }, { price: 5400, qty: 700 }]);
+  assert.equal(b.t, 7);
+  for (const junk of [null, undefined, {}, { orderbook_fp: null }, { orderbook_fp: { yes_dollars: "x" } }, "text", 4]) assert.deepEqual(parseBook(junk, 1), { t: 1, bids: [], asks: [] });
+});
+
+test("lab book: an order walks the levels in order and stops at its price", () => {
+  const bids = [lv(51, 10), lv(50, 5), lv(48, 100)];
+  assert.deepEqual(walkBids(bids, 1200, 4900), { qty: 1200, gross: 1000 * 5100 + 200 * 5000, levels: [{ price: 5100, qty: 1000 }, { price: 5000, qty: 200 }], worst: 5000 });
+  // 20 wanted, 15 there at 49 cents or better
+  assert.equal(walkBids(bids, 2000, 4900).qty, 1500);
+  assert.equal(walkBids(bids, 2000, 5200).qty, 0);
+  const asks = [lv(52, 1), lv(53, 1), lv(60, 50)];
+  assert.deepEqual(walkAsks(asks, 500, 5400).levels, [{ price: 5200, qty: 100 }, { price: 5300, qty: 100 }]);
+});
+
+test("lab book: the fee and the balance move as Kalshi rounds them", () => {
+  // 93.02 contracts at 52 cents: 0.07 x 93.02 x 0.52 x 0.48 = 1.62524544 -> $1.625246
+  const w = walkAsks([lv(52)], 9302, 5200);
+  assert.equal(w.gross, 48_370_400);
+  assert.equal(orderFee(THETA, w.levels), 1_625_246);
+  // 48.3704 + 1.625246 = 49.995646, and the balance gives up whole $0.0001 steps: $49.9957
+  assert.deepEqual(settleOrder(w, "buy", THETA), { change: -49_995_700, fee: 1_625_300 });
+  // the same contracts locked at 51 cents: 47.4402 - 0.07 x 93.02 x 0.51 x 0.49 (1.62720...) = 45.812996... -> $45.8129
+  const s = walkBids([lv(51)], 9302, 5100);
+  const fee = Math.ceil(0.07 * 93.02 * 0.51 * 0.49 * 1e6 - 1e-6);
+  assert.equal(orderFee(THETA, s.levels), fee);
+  assert.deepEqual(settleOrder(s, "sell", THETA), { change: Math.floor((47_440_200 - fee) / 100) * 100, fee: 47_440_200 - Math.floor((47_440_200 - fee) / 100) * 100 });
+  // an account held through a broker moves by whole cents
+  assert.equal(settleOrder(s, "sell", THETA, 10_000).change, 45_810_000);
+  // one fee for the whole order, not one rounding a level
+  const two = [{ price: 5100, qty: 1 }, { price: 5000, qty: 1 }];
+  assert.equal(orderFee(THETA, two), Math.ceil(0.07 * (0.01 * 0.51 * 0.49 + 0.01 * 0.5 * 0.5) * 1e6));
+  assert.equal(orderFee(0, two), 0);
+});
+
+test("lab book: money buys the most contracts it can, and no more", () => {
+  const w = buyForBudget([lv(52)], 50_000_000, 5400, THETA);
+  assert.equal(w.qty, 9302);
+  assert.ok(-settleOrder(w, "buy", THETA).change <= 50_000_000);
+  assert.ok(-settleOrder(walkAsks([lv(52)], 9303, 5400), "buy", THETA).change > 50_000_000, "one more hundredth costs more than the money given");
+  // a thin best offer: the rest is taken from the next, up to the price allowed
+  const thin = buyForBudget([lv(52, 10), lv(53, 10), lv(58, 1000)], 50_000_000, 5400, THETA);
+  assert.deepEqual(thin.levels, [{ price: 5200, qty: 1000 }, { price: 5300, qty: 1000 }]);
+  assert.equal(buyForBudget([lv(52)], 5_000, 5400, THETA).qty, 0, "half a cent buys nothing");
+  assert.equal(buyForBudget([], 50_000_000, 5400, THETA).qty, 0);
+});
+
+test("lab book: the fewest contracts that return an amount, or null when the book does not", () => {
+  // at 70 cents: 72.97 leave 51.0790 - 1.072659 = 50.006341 -> $50.0063; 72.96 leave $49.9994
+  const w = fewestToReturn([lv(70)], 50_000_000, 6800, 9302, THETA);
+  assert.equal(w?.qty, 7297);
+  assert.equal(settleOrder(w!, "sell", THETA).change, 50_006_300);
+  assert.equal(settleOrder(walkBids([lv(70)], 7296, 6800), "sell", THETA).change, 49_999_400);
+  assert.equal(fewestToReturn([lv(70)], 50_000_000, 6800, 7296, THETA), null, "not within the share allowed");
+  assert.equal(fewestToReturn([lv(70, 10), lv(60)], 50_000_000, 6800, 9302, THETA), null, "the buyers at the price are too few");
+  assert.equal(fewestToReturn([], 1, 500, 100, THETA), null);
+});
+
+// ---------------------------------------------------------------------------
+// Kalshi's answers
+// ---------------------------------------------------------------------------
+
+const market = (ticker: string, team: string, more: Record<string, unknown> = {}): Record<string, unknown> => ({
+  ticker,
+  event_ticker: ticker.slice(0, ticker.lastIndexOf("-")),
+  yes_sub_title: team,
+  status: "active",
+  result: "",
+  yes_bid_dollars: "0.5100",
+  yes_ask_dollars: "0.5200",
+  occurrence_datetime: "2026-11-24T03:00:00Z",
+  ...more,
+});
+
+test("lab venue: a market, a game, a start and a fee are read from Kalshi's answers", () => {
+  assert.ok(CONTRACT_NAME.test(PHI));
+  for (const bad of ["KXBTCD-26NOV23-T100", "../etc/passwd", "KXNBAGAME-x-PHI", "", `${PHI}?a=1`]) assert.equal(CONTRACT_NAME.test(bad), false, bad);
+  const m = parseLabMarket(market(PHI, "Philadelphia"));
+  assert.deepEqual(m, { contract: PHI, event: EVENT, team: "Philadelphia", status: "active", settle: null, bid: 5100, ask: 5200, aboutMs: Date.parse("2026-11-24T03:00:00Z") });
+  assert.equal(parseLabMarket(market(PHI, "Philadelphia", { status: "finalized", result: "yes", settlement_value_dollars: "1.0000" }))?.settle, 10_000);
+  assert.equal(parseLabMarket(market(PHI, "Philadelphia", { status: "finalized", result: "no", settlement_value_dollars: "0.0000" }))?.settle, 0);
+  assert.equal(parseLabMarket(market(PHI, "Philadelphia", { status: "finalized", result: "no" }))?.settle, 0);
+  assert.equal(parseLabMarket(market(PHI, "Philadelphia", { status: "finalized", result: "scalar", settlement_value_dollars: "0.5000" }))?.settle, 5_000, "a game that ended level");
+  assert.equal(parseLabMarket(market(PHI, "Philadelphia", { settlement_value_dollars: "0.0000" }))?.settle, null, "no result: not settled, whatever the value field says");
+  assert.equal(parseLabMarket({ ticker: "KXBTCD-26NOV23-T1", event_ticker: "KXBTCD-26NOV23" }), null);
+  assert.equal(parseLabMarket(null), null);
+
+  const starts = (e: string) => (e === EVENT ? { startMs: START, title: "POR Trail Blazers at PHI 76ers" } : null);
+  const games = gamesOf([market(PHI, "Philadelphia"), market(POR, "Portland", { yes_bid_dollars: "0.4800", yes_ask_dollars: "0.4900" }), market("KXNBAGAME-26NOV23AAABBB-AAA", "Alone")], starts);
+  assert.equal(games.length, 1, "an event with one market is not a game");
+  assert.deepEqual(games[0], { event: EVENT, series: "KXNBAGAME", league: "NBA", label: "POR Trail Blazers at PHI 76ers", startMs: START, aboutMs: Date.parse("2026-11-24T03:00:00Z"), sides: [{ contract: PHI, team: "Philadelphia", bid: 5100, ask: 5200 }, { contract: POR, team: "Portland", bid: 4800, ask: 4900 }] });
+  assert.equal(gamesOf([market(PHI, "Philadelphia"), market(POR, "Portland")], () => null)[0].startMs, null, "the market's own time is never given as the start");
+
+  const ms = { milestones: [{ type: "one_off_milestone", start_date: "2026-11-23T00:00:00Z", related_event_tickers: [EVENT] }, { type: "basketball_game", start_date: "2026-11-24T00:00:00Z", title: "POR Trail Blazers at PHI 76ers", related_event_tickers: [EVENT] }] };
+  assert.deepEqual(startOfMilestones(ms, EVENT), { startMs: START, title: "POR Trail Blazers at PHI 76ers" });
+  assert.equal(startOfMilestones(ms, "KXNBAGAME-OTHER"), null);
+  assert.equal(startOfMilestones({}, EVENT), null);
+
+  assert.equal(thetaOfSeries({ series: { fee_type: "quadratic_with_maker_fees", fee_multiplier: 1 } }), 0.07);
+  assert.equal(thetaOfSeries({ series: { fee_type: "quadratic", fee_multiplier: 0.5 } }), 0.035);
+  assert.equal(thetaOfSeries({ series: { fee_type: "flat", fee_multiplier: 1 } }), null);
+  assert.equal(thetaOfSeries({}), null);
+});
+
+test("lab venue: every read is a GET of public market data, and a failed read is counted, not thrown past the caller", async () => {
+  const asked: Array<{ url: string; method: string; headers: Record<string, string> }> = [];
+  let fail = false;
+  const fetchImpl = (async (url: string, init?: RequestInit) => {
+    asked.push({ url: String(url), method: init?.method ?? "GET", headers: (init?.headers ?? {}) as Record<string, string> });
+    if (fail) throw new Error("no route");
+    const u = new URL(String(url));
+    const body = u.pathname.endsWith("/markets/orderbooks")
+      ? { orderbooks: u.searchParams.getAll("tickers").map((ticker) => ({ ticker, orderbook_fp: { yes_dollars: [["0.5100", "10"]], no_dollars: [["0.4800", "10"]] } })) }
+      : u.pathname.endsWith("/orderbook")
+        ? { orderbook_fp: { yes_dollars: [["0.5000", "4"]], no_dollars: [] } }
+        : u.pathname.endsWith("/milestones")
+          ? { milestones: [{ type: "basketball_game", start_date: "2026-11-24T00:00:00Z", title: "POR at PHI", related_event_tickers: [EVENT] }] }
+          : u.pathname.includes("/series/")
+            ? { series: { fee_type: "quadratic_with_maker_fees", fee_multiplier: 1 } }
+            : { markets: [market(PHI, "Philadelphia"), market(POR, "Portland")] };
+    return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+  }) as unknown as typeof fetch;
+  const v = new KalshiLabVenue({ fetchImpl, base: "https://kalshi.test/trade-api/v2", now: () => T0 });
+
+  const books = await v.books([PHI, POR, PHI, "not a contract"]);
+  assert.deepEqual([...books.keys()], [PHI, POR]);
+  assert.equal(asked[0].url, `https://kalshi.test/trade-api/v2/markets/orderbooks?tickers=${PHI}&tickers=${POR}`, "one call, each contract named once");
+  assert.deepEqual((await v.book(PHI))?.bids, [{ price: 5000, qty: 400 }]);
+  assert.equal(await v.book("../../portfolio/orders"), null, "a name that is not a game's contract is never sent");
+  const games = await v.games(["KXNBAGAME", "portfolio/orders"]);
+  assert.equal(games.length, 1);
+  assert.equal(games[0].startMs, START, "the start is read from the schedule");
+  assert.equal(await v.theta("KXNBAGAME"), 0.07);
+  assert.equal((await v.markets([PHI])).get(PHI)?.status, "active");
+
+  assert.ok(asked.length >= 6);
+  for (const a of asked) {
+    assert.equal(a.method, "GET", a.url);
+    assert.ok(a.url.startsWith("https://kalshi.test/trade-api/v2/"), a.url);
+    assert.ok(!/portfolio|orders\b(?!$)|\/orders/.test(new URL(a.url).pathname.replace("/orderbooks", "").replace("/orderbook", "")), a.url);
+    assert.deepEqual(Object.keys(a.headers).map((h) => h.toLowerCase()).sort(), ["accept", "user-agent"], "no key and no signature is sent");
+  }
+
+  fail = true;
+  assert.equal(await v.book(PHI), null);
+  await assert.rejects(v.books([PHI]));
+  assert.equal(await v.theta("KXNHLGAME"), 0.07, "the standard fee when the series does not answer");
+  const h = v.health() as { failed: number; fees: Record<string, unknown>; lastError: string };
+  assert.ok(h.failed >= 3);
+  assert.match(String(h.fees.KXNHLGAME), /standard fee/);
+  assert.equal(h.fees.KXNBAGAME, 0.07);
+  assert.match(h.lastError, /no route/);
+});
+
+test("lab venue: when Kalshi says too many, nothing more is asked for a while", async () => {
+  let now = T0;
+  let status = 429;
+  let retryAfter: string | null = null;
+  const asked: string[] = [];
+  const fetchImpl = (async (url: string | URL) => {
+    asked.push(String(url));
+    if (status !== 200) return new Response("{}", { status, headers: retryAfter ? { "retry-after": retryAfter } : {} });
+    return new Response(JSON.stringify({ orderbooks: [] }), { status: 200, headers: { "content-type": "application/json" } });
+  }) as unknown as typeof fetch;
+  const v = new KalshiLabVenue({ fetchImpl, base: "https://kalshi.test/trade-api/v2", now: () => now });
+
+  await assert.rejects(v.books([PHI]), /HTTP 429/);
+  assert.equal(asked.length, 1);
+  // 5 seconds: the loop's next turns are not sent
+  now += 3000;
+  await assert.rejects(v.books([PHI]), /not asked: Kalshi said too many requests, holding off 2s more/);
+  assert.equal(await v.book(PHI), null);
+  assert.equal(asked.length, 1, "nothing was sent");
+  // still too many after the 5 seconds: 10 seconds this time, then 20, never more than a minute
+  now += 2000;
+  await assert.rejects(v.books([PHI]), /HTTP 429/);
+  assert.equal(asked.length, 2);
+  now += 9000;
+  await assert.rejects(v.books([PHI]), /holding off 1s more/);
+  assert.equal(asked.length, 2);
+  for (let i = 0; i < 6; i += 1) {
+    now += HOLD_OFF_MAX_MS;
+    await assert.rejects(v.books([PHI]), /HTTP 429/);
+  }
+  now += HOLD_OFF_MAX_MS - 1;
+  await assert.rejects(v.books([PHI]), /holding off 1s more/);
+  // the time Kalshi names is the one kept
+  now += 1;
+  retryAfter = "7";
+  await assert.rejects(v.books([PHI]), /HTTP 429/);
+  now += 6999;
+  await assert.rejects(v.books([PHI]), /not asked/);
+  now += 1;
+  // an answer ends it, and the next 429 starts from 5 seconds again
+  status = 200;
+  retryAfter = null;
+  await v.books([PHI]);
+  status = 429;
+  await assert.rejects(v.books([PHI]), /HTTP 429/);
+  now += HOLD_OFF_FIRST_MS - 1;
+  await assert.rejects(v.books([PHI]), /not asked/);
+  const h = v.health() as { tooManyAnswers: number; readsNotAsked: number; holdingOffUntil: string };
+  assert.equal(h.tooManyAnswers, 10);
+  assert.equal(h.readsNotAsked, 6);
+  assert.equal(h.holdingOffUntil, new Date(now + 1).toISOString());
+  // another error than "too many" holds nothing off
+  now += 1;
+  status = 500;
+  await assert.rejects(v.books([PHI]), /HTTP 500/);
+  await assert.rejects(v.books([PHI]), /HTTP 500/);
+});
+
+// ---------------------------------------------------------------------------
+// the account, on a venue the test controls
+// ---------------------------------------------------------------------------
+
+class FakeVenue implements LabVenue {
+  readonly name = "Kalshi";
+  now = T0;
+  startMs: number | null = START;
+  /** what the loop's one call for every book answers */
+  seen = new Map<string, Omit<Book, "t">>();
+  /** what a second read of one book answers; the loop's book when not set */
+  fresh = new Map<string, Omit<Book, "t"> | null>();
+  results = new Map<string, number>();
+  theta0 = THETA;
+  down = false;
+  calls = { books: 0, book: 0, markets: 0, games: 0 };
+
+  set(contract: string, bids: Level[], asks: Level[] = []): void {
+    this.seen.set(contract, { bids, asks });
+    this.fresh.delete(contract);
+  }
+  async games(): Promise<LabGame[]> {
+    this.calls.games += 1;
+    if (this.down) throw new Error("down");
+    return [{ event: EVENT, series: "KXNBAGAME", league: "NBA", label: "POR Trail Blazers at PHI 76ers", startMs: this.startMs, aboutMs: START + 3 * 3_600_000, sides: [{ contract: PHI, team: "Philadelphia", bid: 5100, ask: 5200 }, { contract: POR, team: "Portland", bid: 4800, ask: 4900 }] }];
+  }
+  async start(): Promise<{ startMs: number; title: string } | null> {
+    return this.startMs === null ? null : { startMs: this.startMs, title: "POR Trail Blazers at PHI 76ers" };
+  }
+  async books(contracts: readonly string[]): Promise<Map<string, Book>> {
+    this.calls.books += 1;
+    if (this.down) throw new Error("down");
+    const out = new Map<string, Book>();
+    for (const c of contracts) {
+      const b = this.seen.get(c);
+      if (b) out.set(c, { t: this.now, ...b });
+    }
+    return out;
+  }
+  async book(contract: string): Promise<Book | null> {
+    this.calls.book += 1;
+    if (this.down) return null;
+    const b = this.fresh.has(contract) ? this.fresh.get(contract) : this.seen.get(contract);
+    return b ? { t: this.now, ...b } : null;
+  }
+  async markets(contracts: readonly string[]): Promise<Map<string, LabMarket>> {
+    this.calls.markets += 1;
+    if (this.down) throw new Error("down");
+    return new Map(contracts.map((c) => [c, { contract: c, event: EVENT, team: c.endsWith("PHI") ? "Philadelphia" : "Portland", status: this.results.has(c) ? "finalized" : "active", settle: this.results.get(c) ?? null }]));
+  }
+  async theta(): Promise<number> {
+    return this.theta0;
+  }
+  health(): Record<string, unknown> {
+    return { venue: this.name };
+  }
+}
+
+function setUp(over: Partial<LabConfig> = {}): { lab: Lab; venue: FakeVenue; cfg: LabConfig; state: () => LabState; log: () => Array<Record<string, unknown>> } {
+  const dir = mkdtempSync(join(tmpdir(), "event-lab-"));
+  const cfg = { ...labConfigFromEnv({}, dir), ...over };
+  const venue = new FakeVenue();
+  venue.set(PHI, [lv(51)], [lv(52)]);
+  venue.set(POR, [lv(48)], [lv(49)]);
+  const lab = new Lab(cfg, { venue, now: () => venue.now });
+  const state = (): LabState => JSON.parse(readFileSync(join(cfg.dir, "state.json"), "utf8")) as LabState;
+  const log = (): Array<Record<string, unknown>> =>
+    readdirSync(cfg.dir)
+      .filter((n) => n.startsWith("log-"))
+      .sort()
+      .flatMap((n) => readFileSync(join(cfg.dir, n), "utf8").trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>));
+  return { lab, venue, cfg, state, log };
+}
+
+type View = { account: { balanceCents: number; paused: boolean }; tickets: Array<Record<string, any>>; fills: Array<Record<string, any>>; summary: Record<string, number> };
+const view = (lab: Lab): View => lab.view() as unknown as View;
+
+async function buy50(lab: Lab, contract = PHI): Promise<Record<string, any>> {
+  const q = await lab.quoteBuy({ contract, dollars: 50 });
+  assert.equal(q.status, 200, JSON.stringify(q.body));
+  const b = await lab.buy({ contract, dollars: 50, expect: (q.body.quote as { expect: number }).expect });
+  assert.equal(b.status, 201, JSON.stringify(b.body));
+  return b.body.ticket as Record<string, any>;
+}
+
+test("lab settings: the switch, the caps and the folder", () => {
+  const d = labConfigFromEnv({}, "/var/data/lab");
+  assert.deepEqual({ on: d.on, dir: d.dir, startCash: d.startCash, maxStake: d.maxStake, maxOpen: d.maxOpen, everyMs: d.everyMs, series: d.series }, { on: true, dir: "/var/data/lab", startCash: 1_000_000_000, maxStake: 500_000_000, maxOpen: 20, everyMs: 3000, series: ["KXNFLGAME", "KXNBAGAME", "KXNHLGAME", "KXMLBGAME"] });
+  for (const off of ["off", "0", "false", "no", " OFF "]) assert.equal(labConfigFromEnv({ EVENT_X_LAB: off }, "/x").on, false, off);
+  for (const on of ["", "1", "on", "true"]) assert.equal(labConfigFromEnv({ EVENT_X_LAB: on }, "/x").on, true, on);
+  const set = labConfigFromEnv({ EVENT_X_LAB_DIR: "/data/elsewhere", EVENT_X_LAB_CASH: "250", EVENT_X_LAB_MAX_STAKE: "25", EVENT_X_LAB_MAX_OPEN: "999", EVENT_X_LAB_EVERY_SEC: "0.1", EVENT_X_LAB_SERIES: "kxnbagame, portfolio/orders ,KXNCAAFGAME,KXNBAGAME" }, "/x");
+  assert.deepEqual({ dir: set.dir, startCash: set.startCash, maxStake: set.maxStake, maxOpen: set.maxOpen, everyMs: set.everyMs, series: set.series }, { dir: "/data/elsewhere", startCash: 250_000_000, maxStake: 25_000_000, maxOpen: 50, everyMs: 1000, series: ["KXNBAGAME", "KXNCAAFGAME"] });
+  assert.equal(labConfigFromEnv({ EVENT_X_LAB_CASH: "lots" }, "/x").startCash, 1_000_000_000, "a value that does not read is the default");
+});
+
+test("lab: nothing is read from the venue and nothing is written until something is asked for", async () => {
+  const { lab, venue, cfg } = setUp();
+  assert.deepEqual(readdirSync(cfg.dir), []);
+  await lab.pass();
+  await lab.pass();
+  assert.deepEqual(venue.calls, { books: 0, book: 0, markets: 0, games: 0 }, "no ticket open: no read");
+  assert.deepEqual(readdirSync(cfg.dir), [], "and no file");
+});
+
+test("lab: a ticket is bought from the offers as they stand, for the money given or less", async () => {
+  const { lab, venue, state, log } = setUp();
+  const q = await lab.quoteBuy({ contract: PHI, dollars: 50 });
+  assert.deepEqual(q.body.quote, { team: "Philadelphia", game: "POR Trail Blazers at PHI 76ers", contracts: 93.02, expect: 9302, avgPriceCents: 52, costCents: 5000, feeCents: 162.53, paysCents: 9302, askCents: 52, readAt: new Date(T0).toISOString() });
+  assert.equal(view(lab).tickets.length, 0, "a quote changes nothing");
+
+  const tk = await buy50(lab);
+  assert.deepEqual(
+    { id: tk.id, team: tk.team, contracts: tk.contracts, priceCents: tk.priceCents, costCents: tk.costCents, atRiskCents: tk.atRiskCents, ifWinCents: tk.ifWinCents, inPlay: tk.inPlay, startsAt: tk.startsAt, state: tk.state },
+    { id: "T1", team: "Philadelphia", contracts: 93.02, priceCents: 52, costCents: 5000, atRiskCents: 5000, ifWinCents: 9302, inPlay: true, startsAt: new Date(START).toISOString(), state: "open" },
+  );
+  const s = state();
+  assert.equal(s.cash, 1_000_000_000 - 49_995_700);
+  assert.equal(s.tickets[0].cost, 49_995_700);
+  assert.deepEqual(s.fills.map((f) => [f.kind, f.qty, f.price, f.fee, f.cash]), [["buy", 9302, 5200, 1_625_300, -49_995_700]]);
+  assert.equal(view(lab).account.balanceCents, 95_000, "a balance is shown down to the cent");
+  assert.equal(log()[0].kind, "buy");
+
+  // the offers moved up between the quote and the tap: fewer contracts than shown, so nothing is bought
+  venue.set(PHI, [lv(52)], [lv(53)]);
+  const moved = await lab.buy({ contract: PHI, dollars: 50, expect: 9302 });
+  assert.equal(moved.status, 409);
+  assert.equal(moved.body.moved, true);
+  assert.match(String(moved.body.error), /price moved; nothing was bought/);
+  assert.equal((moved.body.quote as { expect: number }).expect < 9302, true);
+  assert.equal(state().tickets.length, 1);
+  // a thin best offer is filled on into the next, up to 2 cents over it and no further
+  venue.set(PHI, [lv(51)], [lv(52, 10), lv(54, 10), lv(55)]);
+  const thin = await lab.quoteBuy({ contract: PHI, dollars: 50 });
+  assert.equal((thin.body.quote as { contracts: number }).contracts, 20);
+
+  for (const [body, status, says] of [
+    [{ contract: PHI, dollars: 0.5 }, 400, /\$1 or more/],
+    [{ contract: PHI, dollars: 501 }, 400, /most one ticket may cost here is \$500\.00/],
+    [{ contract: "KXBTCD-26NOV23-T1", dollars: 50 }, 400, /contract/],
+    [{ contract: "KXNBAGAME-26NOV23AAABBB-AAA", dollars: 50 }, 404, /not on the board/],
+    [{ contract: PHI, dollars: "lots" }, 400, /dollars/],
+  ] as Array<[Record<string, unknown>, number, RegExp]>) {
+    const r = await lab.quoteBuy(body);
+    assert.equal(r.status, status, JSON.stringify(body));
+    assert.match(String(r.body.error), says);
+  }
+  venue.set(PHI, [lv(51)], []);
+  assert.equal((await lab.quoteBuy({ contract: PHI, dollars: 50 })).status, 409, "no offer: no quote");
+  venue.down = true;
+  assert.equal((await lab.buy({ contract: PHI, dollars: 50, expect: 1 })).status, 502, "the book did not answer: nothing is bought");
+  assert.equal(state().tickets.length, 1);
+});
+
+test("lab: the caps hold: tickets open at once, and the paper balance", async () => {
+  const { lab, state } = setUp({ maxOpen: 2, startCash: 120_000_000 });
+  await buy50(lab);
+  await buy50(lab, POR);
+  const third = await lab.buy({ contract: PHI, dollars: 10, expect: 1 });
+  assert.equal(third.status, 409);
+  assert.match(String(third.body.error), /2 tickets are open already/);
+
+  const poor = setUp({ startCash: 60_000_000 });
+  await buy50(poor.lab);
+  const broke = await poor.lab.buy({ contract: POR, dollars: 50, expect: 1 });
+  assert.equal(broke.status, 409);
+  assert.match(String(broke.body.error), /paper balance is \$10\.00: not enough/);
+  assert.equal(state().tickets.length, 2);
+});
+
+test("lab: a lock by hand takes what the book returns for the size shown, or nothing", async () => {
+  const { lab, venue, state } = setUp();
+  const tk = await buy50(lab);
+  // 60% of 93.02 is 55.81 (down to the hundredth). At 51 cents: 28.4631 - 0.07 x 55.81 x 0.51 x 0.49 (0.976285) = 27.486815 -> $27.4868
+  const balanced = tk.locks.find((o: { id: string }) => o.id === "balanced");
+  assert.deepEqual(balanced, { id: "balanced", name: "Balanced", share: 60, contracts: 55.81, rides: 37.21, takesCents: 2748, feeCents: 97.63, ifLoseCents: 2748, ifWinCents: 2748 + 3721 });
+  assert.deepEqual(tk.locks.map((o: { id: string }) => o.id), ["wide", "balanced", "tight", "all"], "at 51 cents no part of the ticket returns the $50.00 it cost");
+
+  // the price falls a cent before the tap: less than was shown, so nothing is locked
+  venue.set(PHI, [lv(50)], [lv(51)]);
+  const moved = await lab.lock({ ticket: "T1", option: "balanced", expectCents: 2748 });
+  assert.equal(moved.status, 409);
+  assert.match(String(moved.body.error), /price moved; nothing was locked/);
+  assert.equal(state().tickets[0].qty, 9302);
+
+  // back at 51 with a thin top: 20 there, the rest from 49.5, inside 2 cents of the best
+  venue.set(PHI, [lv(51, 20), lv(49.5)], [lv(52)]);
+  const now = view(lab).tickets[0];
+  assert.equal(now.bidCents, 50, "the page still shows the last book read");
+  // 10.20 + 17.72595 less the fee (0.9766) is $26.9493: a tap that was shown $27.00 gets nothing, one shown $26.94 is filled
+  assert.equal((await lab.lock({ ticket: "T1", option: "balanced", expectCents: 2700 })).status, 409);
+  const again = await lab.lock({ ticket: "T1", option: "balanced", expectCents: 2694 });
+  assert.equal(again.status, 200, JSON.stringify(again.body));
+  const gross = 2000 * 5100 + 3581 * 4950;
+  const fee = Math.ceil(0.07 * (2000 * 5100 * 4900 + 3581 * 4950 * 5050) / 10_000 - 1e-6);
+  const cash = Math.floor((gross - fee) / 100) * 100;
+  const s = state();
+  assert.deepEqual([s.tickets[0].qty, s.tickets[0].back, s.cash], [9302 - 5581, cash, 1_000_000_000 - 49_995_700 + cash]);
+  const f = s.fills[1];
+  assert.deepEqual([f.kind, f.option, f.qty, f.worst, f.cash, f.levels], ["lock", "balanced", 5581, 4950, cash, [{ price: 5100, qty: 2000 }, { price: 4950, qty: 3581 }]]);
+  assert.equal(atRisk(s.tickets[0]), 49_995_700 - cash);
+
+  // outside 5 to 95 cents no lock is offered, and a tap is refused
+  venue.set(PHI, [lv(96)], [lv(97)]);
+  const high = await lab.lock({ ticket: "T1", option: "all", expectCents: 0 });
+  assert.equal(high.status, 409);
+  assert.match(String(high.body.error), /Outside 5¢ to 95¢/);
+  assert.deepEqual(lockOptions(s.tickets[0], { t: 1, bids: [], asks: [] }).options, []);
+  assert.deepEqual(lockOptions(s.tickets[0], null).options, []);
+  assert.equal((await lab.lock({ ticket: "T9", option: "all", expectCents: 0 })).status, 404);
+  assert.equal((await lab.lock({ ticket: "T1", option: "all" })).status, 400, "what the page showed must be said");
+
+  // everything: the ticket is closed and waits for the result
+  venue.set(PHI, [lv(60)], [lv(61)]);
+  const all = await lab.lock({ ticket: "T1", option: "all", expectCents: 0 });
+  assert.equal(all.status, 200);
+  assert.equal(state().tickets[0].state, "closed");
+  assert.equal((await lab.lock({ ticket: "T1", option: "all", expectCents: 0 })).status, 404, "nothing left to lock");
+});
+
+test("lab: stake back fills all at once when the book returns what is at risk, and waits when it does not", async () => {
+  const { lab, venue, state, log } = setUp();
+  await buy50(lab);
+  const set = await lab.setRule({ ticket: "T1", stakeBack: true, holdSec: 0 });
+  assert.equal(set.status, 201, JSON.stringify(set.body));
+  const rule = (set.body.ticket as Record<string, any>).rule;
+  // the engine's own level for 93.02 contracts bought at 52 cents: 69 cents, about 74.08 contracts
+  assert.deepEqual(rule.stakeBack, { atCents: 69, contracts: 74.08, takesCents: 5000, rides: 18.94 });
+  assert.equal(rule.stopLoss, null);
+  assert.match(rule.words[0], /^Stake back: when the price reaches 69¢, about 74\.08 contracts are locked and \$50\.00 lands in your balance when the lock fills\./);
+
+  // 68 cents is not there yet
+  venue.now += 3000;
+  venue.set(PHI, [lv(68)], [lv(69)]);
+  await lab.pass();
+  assert.equal(state().fills.length, 1);
+
+  // 70 cents shows, but by the second read only 10 contracts are left there and the next buyer is at 60
+  venue.now += 3000;
+  venue.set(PHI, [lv(70)], [lv(71)]);
+  venue.fresh.set(PHI, { bids: [lv(70, 10), lv(60)], asks: [lv(71)] });
+  await lab.pass();
+  let s = state();
+  assert.equal(s.fills.length, 1, "all or none: nothing filled");
+  assert.equal(s.tickets[0].rule?.state, "watching");
+  assert.equal(s.tickets[0].rule?.misses, 1);
+  assert.deepEqual(log().filter((l) => l.kind === "rule_fired" || l.kind === "rule_miss").map((l) => [l.kind, l.rule, l.minPrice]), [["rule_fired", "stake_back", 6800], ["rule_miss", "stake_back", 6800]]);
+
+  // the next reading holds: 72.97 contracts at 70 cents leave $50.0063 (worked out above), the fewest that return the $50.00 at risk
+  venue.now += 3000;
+  venue.set(PHI, [lv(70)], [lv(71)]);
+  await lab.pass();
+  s = state();
+  const f = s.fills[1];
+  assert.deepEqual([f.kind, f.qty, f.price, f.cash, f.level, f.minPrice, f.seen?.bid, f.waitMs], ["stake_back", 7297, 7000, 50_006_300, 6900, 6800, 7000, 0]);
+  assert.deepEqual([s.tickets[0].qty, s.tickets[0].back, s.tickets[0].state], [2005, 50_006_300, "open"]);
+  assert.equal(atRisk(s.tickets[0]), 0, "what it cost is back");
+  assert.deepEqual([s.tickets[0].rule?.state, s.tickets[0].rule?.why], ["done", "the stake came back"]);
+  assert.equal(s.cash, 1_000_000_000 - 49_995_700 + 50_006_300);
+  const t = view(lab).tickets[0];
+  assert.deepEqual([t.contracts, t.backCents, t.atRiskCents, t.ifWinCents], [20.05, 5000, 0, 5000 + 2005]);
+
+  // a stake back asked for when the price is already there says so before it is set, and then locks on the next reading
+  const there = setUp();
+  await buy50(there.lab);
+  there.venue.now += 3000;
+  there.venue.set(PHI, [lv(72)], [lv(73)]);
+  await there.lab.pass();
+  assert.deepEqual((there.lab.previewRule({ ticket: "T1", stakeBack: true }).body.rule as Record<string, any>).notes, ["The price now, 72¢, is already at the stake back level, 69¢: this locks on the next reading of the book, a few seconds after it is set."]);
+  assert.deepEqual(rule.notes, [], "and says nothing when it is not");
+  await there.lab.setRule({ ticket: "T1", stakeBack: true });
+  there.venue.now += 3000;
+  await there.lab.pass();
+  assert.deepEqual(there.state().fills.map((x) => x.kind), ["buy", "stake_back"]);
+
+  // nothing more happens on it, and no rule can be set where nothing is at risk
+  venue.now += 3000;
+  venue.set(PHI, [lv(80)], [lv(81)]);
+  await lab.pass();
+  assert.equal(state().fills.length, 2);
+  const none = await lab.setRule({ ticket: "T1", stakeBack: true });
+  assert.equal(none.status, 409);
+  assert.match(String(none.body.error), /Nothing is at risk/);
+
+  // the game is lost: the ticket ends with its stake back, where left alone it returned nothing
+  venue.results.set(PHI, 0);
+  venue.now += 60_000;
+  await lab.pass();
+  const done = view(lab);
+  assert.deepEqual([done.tickets[0].state, done.tickets[0].result, done.tickets[0].endCents, done.tickets[0].aloneCents, done.tickets[0].payoutCents], ["settled", "lost", 5000, 0, 0]);
+  assert.deepEqual([done.summary.settled, done.summary.lost, done.summary.lostWithNothing, done.summary.stakeBackFills, done.summary.stakeBackThenLost, done.summary.misses], [1, 1, 0, 1, 1, 1]);
+  assert.equal(state().cash, 1_000_000_000 - 49_995_700 + 50_006_300);
+});
+
+test("lab: a stop loss waits out its time, fills what the buyers take, and goes on with the rest", async () => {
+  const { lab, venue, state, log } = setUp();
+  await buy50(lab);
+  const set = await lab.setRule({ ticket: "T1", stopLoss: 50, holdSec: 30 });
+  assert.equal(set.status, 201, JSON.stringify(set.body));
+  const rule = (set.body.ticket as Record<string, any>).rule;
+  // half of the $50.00 at risk: the highest whole-cent price that leaves $25.00 or less is 28 cents (93.02 x (0.28 - 0.014112) = $24.73)
+  assert.deepEqual(rule.stopLoss, { percent: 50, atCents: 28, keepsCents: 2472, holdSec: 30 });
+  assert.match(rule.words[0], /^Stop loss: when the price falls to 28¢ and stays there for 30 seconds, the whole ticket is cashed out for about \$24\.72\./);
+
+  const at = async (cents: number, afterMs: number, fresh?: Level[]): Promise<LabState> => {
+    venue.now += afterMs;
+    venue.set(PHI, [lv(cents)], [lv(cents + 1)]);
+    if (fresh) venue.fresh.set(PHI, { bids: fresh, asks: [lv(cents + 1)] });
+    await lab.pass();
+    return state();
+  };
+  assert.equal((await at(29, 3000)).tickets[0].rule?.ins.underSinceMs, null, "29 cents is over the level");
+  const under = venue.now + 3000;
+  assert.equal((await at(28, 3000)).tickets[0].rule?.ins.underSinceMs, under, "the wait starts");
+  assert.equal((await at(27, 15_000)).fills.length, 1, "15 seconds in: not yet");
+  // a bounce over the level starts the wait again
+  assert.equal((await at(30, 3000)).tickets[0].rule?.ins.underSinceMs, null);
+  const again = venue.now + 3000;
+  assert.equal((await at(28, 3000)).tickets[0].rule?.ins.underSinceMs, again);
+  await at(28, 14_500);
+  assert.equal((await at(28, 14_500)).fills.length, 1, "29 seconds: not yet");
+
+  // 30 seconds: it fires at 28. By the second read 50 contracts are wanted at 27, 20 at 26, and the next buyer is at 20
+  let s = await at(28, 1000, [lv(27, 50), lv(26, 20), lv(20)]);
+  const gross = 5000 * 2700 + 2000 * 2600;
+  const fee = Math.ceil(0.07 * (5000 * 2700 * 7300 + 2000 * 2600 * 7400) / 10_000 - 1e-6);
+  const first = Math.floor((gross - fee) / 100) * 100;
+  assert.deepEqual([s.fills[1].kind, s.fills[1].qty, s.fills[1].worst, s.fills[1].cash, s.fills[1].level, s.fills[1].minPrice, s.fills[1].seen?.bid], ["stop_loss", 7000, 2600, first, 2800, 2600, 2800]);
+  assert.deepEqual([s.tickets[0].qty, s.tickets[0].state, s.tickets[0].rule?.state], [2302, "open", "watching"], "70 of 93.02 filled; the rule goes on with the rest");
+  assert.equal(s.tickets[0].rule?.ins.qty, 2302);
+
+  // the next reading: the rest goes at once, with no second wait
+  s = await at(25, 3000);
+  const rest = Math.floor((2302 * 2500 - Math.ceil(0.07 * (2302 * 2500 * 7500) / 10_000 - 1e-6)) / 100) * 100;
+  assert.deepEqual([s.fills[2].kind, s.fills[2].qty, s.fills[2].price, s.fills[2].cash], ["stop_loss", 2302, 2500, rest]);
+  assert.deepEqual([s.tickets[0].qty, s.tickets[0].state, s.tickets[0].rule?.state, s.tickets[0].rule?.why], [0, "closed", "done", "cashed out at the stop loss"]);
+  assert.equal(s.cash, 1_000_000_000 - 49_995_700 + first + rest);
+  assert.deepEqual(log().filter((l) => String(l.kind).startsWith("rule_")).map((l) => l.kind), ["rule_set", "rule_fired", "rule_fired", "rule_end"]);
+
+  // the team comes back and wins: the stop loss cost the ticket its win, and the record says so
+  venue.results.set(PHI, 10_000);
+  venue.now += 60_000;
+  await lab.pass();
+  const v = view(lab);
+  const back = Math.floor((first + rest) / 10_000);
+  assert.deepEqual([v.tickets[0].result, v.tickets[0].endCents, v.tickets[0].aloneCents, v.summary.stopLossFills, v.summary.stopLossThenWon], ["won", back, 9302, 2, 1]);
+  assert.equal(state().cash, 1_000_000_000 - 49_995_700 + first + rest, "nothing was held at the end, so nothing more is paid");
+});
+
+test("lab: a stop loss's wait counts only readings that followed one another", async () => {
+  const { lab, venue, state, log } = setUp();
+  await buy50(lab);
+  await lab.setRule({ ticket: "T1", stopLoss: 50, holdSec: 30 });
+  venue.now += 3000;
+  venue.set(PHI, [lv(28)], [lv(29)]);
+  await lab.pass();
+  const since = venue.now;
+  assert.equal(state().tickets[0].rule?.ins.underSinceMs, since);
+
+  // Kalshi does not answer for 40 seconds: when it does the price is still at 28, but nobody saw it stay there
+  venue.down = true;
+  for (let i = 0; i < 13; i += 1) {
+    venue.now += 3000;
+    await lab.pass();
+  }
+  venue.down = false;
+  venue.now += 1000;
+  venue.set(PHI, [lv(28)], [lv(29)]);
+  await lab.pass();
+  let s = state();
+  assert.equal(s.fills.length, 1, "40 seconds on, and no cash out");
+  assert.equal(s.tickets[0].rule?.ins.underSinceMs, venue.now, "the wait starts again from this reading");
+  assert.deepEqual(log().filter((l) => l.kind === "rule_wait_again").map((l) => [l.ticket, l.underSince, l.readBefore, l.read]), [["T1", since, since, venue.now]]);
+
+  // 30 seconds of readings that follow one another, and it fires
+  for (let i = 0; i < 9; i += 1) {
+    venue.now += 3000;
+    venue.set(PHI, [lv(28)], [lv(29)]);
+    await lab.pass();
+  }
+  assert.equal(state().fills.length, 1, "27 seconds");
+  venue.now += 3000;
+  venue.set(PHI, [lv(28)], [lv(29)]);
+  await lab.pass();
+  s = state();
+  assert.equal(s.fills[1]?.kind, "stop_loss");
+  assert.equal(s.fills[1]?.seen?.t, venue.now);
+});
+
+test("lab: a stop loss that fires into an empty book fills nothing and tries again", async () => {
+  const { lab, venue, state } = setUp();
+  await buy50(lab);
+  await lab.setRule({ ticket: "T1", stopLoss: 50, holdSec: 0 });
+  venue.now += 3000;
+  venue.set(PHI, [lv(28)], [lv(29)]);
+  venue.fresh.set(PHI, { bids: [lv(20)], asks: [lv(29)] });
+  await lab.pass();
+  assert.deepEqual([state().fills.length, state().tickets[0].rule?.misses, state().tickets[0].rule?.state], [1, 1, "watching"], "the price jumped past 2 cents under the one seen");
+  venue.now += 3000;
+  venue.set(PHI, [lv(20)], [lv(21)]);
+  await lab.pass();
+  const s = state();
+  assert.deepEqual([s.fills[1].kind, s.fills[1].qty, s.fills[1].price], ["stop_loss", 9302, 2000], "filled on the next reading, at the price that was there: well under the level");
+  // under 5 cents the engine does not act: the result is all but known
+  const low = setUp();
+  await buy50(low.lab);
+  await low.lab.setRule({ ticket: "T1", stopLoss: 50, holdSec: 0 });
+  low.venue.now += 3000;
+  low.venue.set(PHI, [lv(4)], [lv(5)]);
+  await low.lab.pass();
+  assert.equal(low.state().fills.length, 1);
+});
+
+test("lab: both rules on one ticket: whichever comes first ends it", async () => {
+  const { lab, venue, state } = setUp();
+  await buy50(lab);
+  const set = await lab.setRule({ ticket: "T1", stakeBack: true, stopLoss: 67, holdSec: 0 });
+  const rule = (set.body.ticket as Record<string, any>).rule;
+  assert.deepEqual([rule.stakeBack.atCents, rule.stopLoss.atCents, rule.words.length], [69, 37, 3]);
+  venue.now += 3000;
+  venue.set(PHI, [lv(37)], [lv(38)]);
+  await lab.pass();
+  const s = state();
+  assert.deepEqual([s.fills[1].kind, s.fills[1].qty, s.tickets[0].rule?.state], ["stop_loss", 9302, "done"]);
+  venue.now += 3000;
+  venue.set(PHI, [lv(75)], [lv(76)]);
+  await lab.pass();
+  assert.equal(state().fills.length, 2, "stake back went with it");
+});
+
+test("lab: the choice left to the ticket, and the most to lose named in dollars", async () => {
+  const { lab, venue } = setUp();
+  await buy50(lab);
+  const picked = lab.previewRule({ ticket: "T1", choose: true, holdSec: 0 });
+  assert.equal(picked.status, 200, JSON.stringify(picked.body));
+  const r = picked.body.rule as Record<string, any>;
+  assert.deepEqual([r.stakeBack.atCents, r.stopLoss.atCents, r.stopLoss.percent], [69, 28, 50]);
+  assert.match(r.picked, /^Stake back and a stop loss at half of what was paid/);
+  assert.ok(!/loss limit|customer/i.test(JSON.stringify(picked.body)), "the engine's words are given as the page's");
+
+  // lose no more than $10.00 of the $50.00: the lowest whole-cent price that leaves $40.00 or more is 45 cents
+  const most = lab.previewRule({ ticket: "T1", maxLossCents: 1000, holdSec: 15 });
+  assert.deepEqual((most.body.rule as Record<string, any>).stopLoss, { percent: 80.5, atCents: 45, keepsCents: 4024, holdSec: 15, maxLossCents: 1000 });
+  // the edges of the range are the account's: 10% and 90% of the $50.00 at risk, though the engine, counting the fee a contract at a time, reads $50.01
+  // (with the price up at 60 cents, so that losing $5.00 is a level under the price and not the price itself)
+  const edges = setUp();
+  await buy50(edges.lab);
+  edges.venue.now += 3000;
+  edges.venue.set(PHI, [lv(60)], [lv(61)]);
+  await edges.lab.pass();
+  for (const edge of [500, 4500]) {
+    const at = edges.lab.previewRule({ ticket: "T1", maxLossCents: edge });
+    assert.equal(at.status, 200, `${edge}: ${JSON.stringify(at.body)}`);
+    assert.equal((at.body.rule as Record<string, any>).stopLoss.maxLossCents, edge);
+  }
+  // at the price it was bought at, losing $5.00 is where the ticket already stands once the fee to open and to close is counted: said, not set
+  assert.match(String(lab.previewRule({ ticket: "T1", maxLossCents: 500 }).body.error), /The stop loss is not set: the price now, 51¢, is already at or under its level, 51¢/);
+  for (const [body, status, says] of [
+    [{ ticket: "T1", maxLossCents: 100 }, 409, /from \$5\.00 to \$45\.00: 10% to 90% of the \$50\.00 at risk/],
+    [{ ticket: "T1", maxLossCents: 4600 }, 409, /from \$5\.00 to \$45\.00/],
+    [{ ticket: "T1", stopLoss: 40 }, 400, /one of 33, 50, 67/],
+    [{ ticket: "T1", stopLoss: 50, maxLossCents: 1000 }, 400, /not both/],
+    [{ ticket: "T1" }, 400, /Choose stake back, a stop loss, or both/],
+    [{ ticket: "T1", stakeBack: true, holdSec: 7 }, 400, /holdSec/],
+    [{ ticket: "T1", choose: true, stakeBack: true }, 400, /leave stake back and the level out/],
+    [{ ticket: "T7", stakeBack: true }, 404, /No open ticket/],
+  ] as Array<[Record<string, unknown>, number, RegExp]>) {
+    const p = lab.previewRule(body);
+    assert.equal(p.status, status, JSON.stringify(body));
+    assert.match(String(p.body.error), says);
+    assert.equal((await lab.setRule(body)).status, status, "set refuses what a preview refuses");
+  }
+  assert.equal(view(lab).tickets[0].rule, null, "a preview and a refusal set nothing");
+
+  // a level the price is already under is not set: it would cash the ticket out at once
+  venue.now += 3000;
+  venue.set(PHI, [lv(27)], [lv(28)]);
+  await lab.pass();
+  const met = lab.previewRule({ ticket: "T1", stopLoss: 50 });
+  assert.equal(met.status, 409);
+  assert.match(String(met.body.error), /The stop loss is not set: the price now, 27¢, is already at or under its level, 28¢/);
+  // a ticket bought high cannot have its stake back with a fifth left riding: said, and the stop loss is still set
+  const high = setUp();
+  high.venue.set(PHI, [lv(84)], [lv(85)]);
+  await buy50(high.lab);
+  const part = high.lab.previewRule({ ticket: "T1", stakeBack: true, stopLoss: 50 });
+  assert.equal(part.status, 200, JSON.stringify(part.body));
+  assert.equal((part.body.rule as Record<string, any>).stakeBack, null);
+  assert.match((part.body.rule as Record<string, any>).notes[0], /^Stake back is not set/);
+});
+
+test("lab: a rule is set on what is still at risk after a lock, changed, cancelled, and ended by a lock by hand", async () => {
+  const { lab, venue, state, log } = setUp();
+  await buy50(lab);
+  await lab.setRule({ ticket: "T1", stakeBack: true, stopLoss: 50, holdSec: 30 });
+  // changed: the one being watched is ended and kept
+  const changed = await lab.setRule({ ticket: "T1", stopLoss: 67, holdSec: 0 });
+  assert.equal(changed.status, 201);
+  let s = state();
+  assert.deepEqual([s.tickets[0].past.length, s.tickets[0].past[0].state, s.tickets[0].past[0].why, s.tickets[0].rule?.ins.back, s.tickets[0].rule?.ins.limit?.atBid], [1, "ended", "set again", null, 3700]);
+  const cancelled = await lab.cancelRule({ ticket: "T1" });
+  assert.equal(cancelled.status, 200);
+  assert.deepEqual([(cancelled.body.ticket as Record<string, any>).rule.state, (cancelled.body.ticket as Record<string, any>).rule.why], ["ended", "cancelled"]);
+  assert.equal((await lab.cancelRule({ ticket: "T1" })).status, 409, "nothing to cancel");
+  venue.now += 3000;
+  venue.set(PHI, [lv(20)], [lv(21)]);
+  await lab.pass();
+  assert.equal(state().fills.length, 1, "a cancelled rule does nothing");
+
+  // lock 40% by hand at 51 cents, then ask for stake back on what is left
+  venue.set(PHI, [lv(51)], [lv(52)]);
+  await lab.setRule({ ticket: "T1", stopLoss: 33, holdSec: 0 });
+  const locked = await lab.lock({ ticket: "T1", option: "wide", expectCents: 0 });
+  assert.equal(locked.status, 200);
+  s = state();
+  assert.deepEqual([s.tickets[0].rule?.state, s.tickets[0].rule?.why], ["ended", "locked by hand: set it again on what is left"]);
+  const tk = s.tickets[0];
+  const risk = tk.cost - tk.back;
+  // 37.20 contracts at 51 cents: 18.972 - 0.07 x 37.20 x 0.51 x 0.49 (0.650740) = 18.32126 -> $18.3212
+  assert.deepEqual([tk.qty, risk], [9302 - 3720, 49_995_700 - 18_321_200]);
+  // told to the engine as the price that makes the contracts held cost what is at risk: 31.6723 / 55.82 with the fee to open
+  const paid = effectivePaid(tk);
+  const costs = (p: number): number => tk.qty * (p + Math.ceil(0.07 * p * (10_000 - p) / 10_000 - 1e-9));
+  assert.ok(costs(paid) >= risk && costs(paid - 1) < risk, `${paid}`);
+  const set = await lab.setRule({ ticket: "T1", stakeBack: true, stopLoss: 50, holdSec: 0 });
+  assert.equal(set.status, 201, JSON.stringify(set.body));
+  const rule = (set.body.ticket as Record<string, any>).rule;
+  assert.equal(rule.stakeBack.takesCents, Math.ceil(risk / 10_000), "stake back returns what is still at risk, not what the ticket first cost");
+  assert.ok(rule.stopLoss.keepsCents <= Math.ceil(risk / 20_000) && rule.stopLoss.keepsCents > Math.ceil(risk / 20_000) - 60, "and the stop loss is at half of it");
+  assert.equal(log().filter((l) => l.kind === "rule_set").length, 4);
+
+  // stake back fires on the smaller amount: the fewest contracts that return it at the price there
+  venue.now += 3000;
+  venue.set(PHI, [lv(rule.stakeBack.atCents + 1)], [lv(rule.stakeBack.atCents + 2)]);
+  await lab.pass();
+  s = state();
+  const f = s.fills[s.fills.length - 1];
+  assert.equal(f.kind, "stake_back");
+  assert.ok(f.cash >= Math.ceil(risk / 10_000) * 10_000 && f.cash < Math.ceil(risk / 10_000) * 10_000 + 10_000, "what was at risk, to the cent, and not a cent more than one contract's worth");
+  assert.equal(atRisk(s.tickets[0]), 0);
+  assert.ok(s.tickets[0].qty >= Math.floor((9302 - 3720) / 5), "a fifth or more is left riding");
+});
+
+test("lab: a rule set before the game counts prices from the scheduled start", async () => {
+  const { lab, venue, state } = setUp();
+  venue.startMs = T0 + 3_600_000;
+  const tk = await buy50(lab);
+  assert.equal(tk.inPlay, false);
+  const set = await lab.setRule({ ticket: "T1", stopLoss: 50, holdSec: 0 });
+  assert.equal((set.body.ticket as Record<string, any>).rule.countsFrom, new Date(T0 + 3_600_000).toISOString());
+  venue.now += 60_000;
+  venue.set(PHI, [lv(20)], [lv(21)]);
+  await lab.pass();
+  assert.equal(state().fills.length, 1, "before the start a price does not count");
+  venue.now = T0 + 3_600_000 + 1000;
+  await lab.pass();
+  assert.equal(state().fills[1]?.kind, "stop_loss");
+
+  // a game Kalshi lists no start for: said on the ticket, and the rule counts from when it was set
+  const none = setUp();
+  none.venue.startMs = null;
+  const t = await buy50(none.lab);
+  assert.deepEqual([t.startsAt, t.inPlay], [null, false]);
+  const r = await none.lab.setRule({ ticket: "T1", stopLoss: 50, holdSec: 0 });
+  assert.equal((r.body.ticket as Record<string, any>).rule.countsFrom, undefined);
+  none.venue.now += 3000;
+  none.venue.set(PHI, [lv(20)], [lv(21)]);
+  await none.lab.pass();
+  assert.equal(none.state().fills[1]?.kind, "stop_loss");
+});
+
+test("lab: paused, no rule acts; a lock by hand still does", async () => {
+  const { lab, venue, state, log } = setUp();
+  await buy50(lab);
+  await buy50(lab, POR);
+  assert.equal((await lab.setRule({ ticket: "T1", stopLoss: 50, holdSec: 15 })).status, 201);
+  venue.now += 3000;
+  venue.set(PHI, [lv(28)], [lv(29)]);
+  await lab.pass();
+  assert.equal(state().tickets[0].rule?.ins.underSinceMs, venue.now);
+  assert.equal((await lab.pause({ on: "yes" })).status, 400);
+  assert.deepEqual((await lab.pause({ on: true })).body, { ok: true, paused: true });
+  venue.now += 60_000;
+  venue.set(PHI, [lv(10)], [lv(11)]);
+  await lab.pass();
+  let s = state();
+  assert.deepEqual([s.paused, s.fills.length, s.tickets[0].rule?.state, s.tickets[0].rule?.ins.underSinceMs], [true, 2, "watching", null], "under the level for a minute, and nothing acted");
+  const locked = await lab.lock({ ticket: "T2", option: "wide", expectCents: 0 });
+  assert.equal(locked.status, 200, "a lock by hand works while the rules are paused");
+
+  assert.deepEqual((await lab.pause({ on: false })).body, { ok: true, paused: false });
+  venue.now += 3000;
+  await lab.pass();
+  s = state();
+  assert.equal(s.fills.length, 3, "let run again, the wait starts from the first reading after: what the price did while paused does not count");
+  assert.equal(s.tickets[0].rule?.ins.underSinceMs, venue.now);
+  venue.now += 15_000;
+  await lab.pass();
+  assert.equal(state().fills[3]?.kind, "stop_loss");
+  assert.deepEqual(log().filter((l) => l.kind === "pause").map((l) => l.on), [true, false]);
+});
+
+test("lab: the result settles what is still held, won, lost or level, and the feed going quiet changes nothing", async () => {
+  const { lab, venue, state } = setUp();
+  await buy50(lab);
+  await buy50(lab, POR);
+  venue.down = true;
+  venue.now += 60_000;
+  await lab.pass();
+  await lab.pass();
+  assert.deepEqual(state().tickets.map((t) => t.state), ["open", "open"]);
+  assert.equal((lab.health() as { missedReads: number }).missedReads >= 2, true);
+  venue.down = false;
+
+  venue.results.set(PHI, 10_000);
+  venue.results.set(POR, 0);
+  venue.now += 60_000;
+  await lab.pass();
+  const s = state();
+  const por = s.tickets[1];
+  assert.deepEqual(s.tickets.map((t) => [t.state, t.settle, t.payout]), [["settled", 10_000, 9302 * 10_000], ["settled", 0, 0]]);
+  assert.equal(s.cash, 1_000_000_000 - 49_995_700 - por.cost + 93_020_000);
+  const v = view(lab);
+  assert.deepEqual(v.tickets.map((t) => [t.id, t.result, t.endCents, t.aloneCents]).sort(), [["T1", "won", 9302, 9302], ["T2", "lost", 0, 0]]);
+  assert.deepEqual([v.summary.settled, v.summary.lost, v.summary.lostWithNothing, v.summary.settledEndCents, v.summary.settledAloneCents], [2, 1, 1, 9302, 9302]);
+
+  const level = setUp();
+  await buy50(level.lab);
+  level.venue.results.set(PHI, 5_000);
+  level.venue.now += 60_000;
+  await level.lab.pass();
+  assert.deepEqual([view(level.lab).tickets[0].result, view(level.lab).tickets[0].endCents], ["level", 4651]);
+});
+
+test("lab: the account is on disk: a restart reads it back, and starting over keeps the old one", async () => {
+  const { lab, venue, cfg, state, log } = setUp();
+  await buy50(lab);
+  await lab.setRule({ ticket: "T1", stopLoss: 50, holdSec: 30 });
+  venue.now += 3000;
+  venue.set(PHI, [lv(28)], [lv(29)]);
+  await lab.pass();
+  assert.notEqual(state().tickets[0].rule?.ins.underSinceMs, null);
+  const prices = readFileSync(join(cfg.dir, `prices-${new Date(venue.now).toISOString().slice(0, 10)}.jsonl`), "utf8").trim().split("\n").map((l) => JSON.parse(l) as number[]);
+  assert.deepEqual(prices[prices.length - 1], [venue.now, PHI, 2800, DEEP, 2900, DEEP]);
+
+  // the service restarts
+  const again = new Lab(cfg, { venue, now: () => venue.now });
+  const v = view(again);
+  assert.deepEqual([v.tickets.length, v.tickets[0].id, v.tickets[0].rule.state, v.account.balanceCents], [1, "T1", "watching", 95_000]);
+  assert.equal(v.tickets[0].rule.underSince, null, "the wait starts again: what the price did while the service was down was not seen");
+  venue.now += 29_000;
+  await again.pass();
+  assert.equal(state().fills.length, 1);
+  venue.now += 15_000;
+  await again.pass();
+  assert.equal(state().fills.length, 1, "15 seconds of the 30");
+  venue.now += 15_000;
+  await again.pass();
+  assert.equal(state().fills[1]?.kind, "stop_loss");
+
+  assert.equal((await again.reset({ sure: "yes" })).status, 400);
+  assert.equal(state().fills.length, 2);
+  const reset = await again.reset({ sure: "start over" });
+  assert.equal(reset.status, 200);
+  const fresh = state();
+  assert.deepEqual([fresh.cash, fresh.tickets.length, fresh.fills.length, fresh.seq], [1_000_000_000, 0, 0, 0]);
+  const kept = readdirSync(cfg.dir).filter((n) => /^state-\d{8}T\d{6}Z\.json$/.test(n));
+  assert.equal(kept.length, 1);
+  assert.equal((JSON.parse(readFileSync(join(cfg.dir, kept[0]), "utf8")) as LabState).fills.length, 2, "the account as it stood is kept");
+  assert.equal(log()[log().length - 1].kind, "reset");
+
+  // a state file that does not read is put aside, not written over
+  const broken = setUp();
+  writeFileSync(join(broken.cfg.dir, "state.json"), "{ not json");
+  assert.equal(view(broken.lab).tickets.length, 0);
+  assert.match(String((broken.lab.health() as { lastProblem?: string }).lastProblem), /start-up/);
+  const odd = setUp();
+  writeFileSync(join(odd.cfg.dir, "state.json"), JSON.stringify({ v: 2, tickets: "x" }));
+  assert.equal(view(odd.lab).account.balanceCents, 100_000);
+  assert.equal(readdirSync(odd.cfg.dir).filter((n) => n.startsWith("state-unread-")).length, 1);
+});
+
+test("lab: old price files are let go, by age and by room; the account and the logs are not", async () => {
+  const { lab, cfg, venue } = setUp({ keepDays: 30, budgetBytes: 5_000 });
+  await buy50(lab);
+  const day = (ago: number): string => new Date(venue.now - ago * 86_400_000).toISOString().slice(0, 10);
+  for (const ago of [40, 31, 3, 2, 1]) writeFileSync(join(cfg.dir, `prices-${day(ago)}.jsonl`), "x".repeat(2_000));
+  writeFileSync(join(cfg.dir, `log-${day(40)}.jsonl`), "{}\n");
+  lab.prune();
+  const left = readdirSync(cfg.dir).sort();
+  assert.ok(!left.includes(`prices-${day(40)}.jsonl`) && !left.includes(`prices-${day(31)}.jsonl`), "past the days kept");
+  assert.ok(!left.includes(`prices-${day(3)}.jsonl`), "and the oldest of the rest, to stay within the room given");
+  assert.ok(left.includes(`prices-${day(1)}.jsonl`));
+  assert.ok(left.includes(`log-${day(40)}.jsonl`) && left.includes("state.json"));
+});
+
+// ---------------------------------------------------------------------------
+// the addresses and the page
+// ---------------------------------------------------------------------------
+
+test("lab routes: the page, the JSON, the files, and what is refused", async () => {
+  const { lab, venue, cfg } = setUp();
+  const server = createServer((req, res) => {
+    void handleLab(lab, req, res, new URL(req.url ?? "/", "http://lab.test"));
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+  const at = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const post = (path: string, body: unknown, headers: Record<string, string> = { "content-type": "application/json" }): Promise<Response> => fetch(`${at}${path}`, { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body) });
+  try {
+    for (const p of ["/lab", "/api/lab/state", "/api/lab/export/fills.csv"]) assert.equal(isLabPath(p), true, p);
+    for (const p of ["/", "/laboratory", "/lab/", "/api/labs", "/api/admin/lab"]) assert.equal(isLabPath(p), false, p);
+
+    const page = await fetch(`${at}/lab`);
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get("content-type") ?? "", /text\/html/);
+    assert.equal(page.headers.get("cache-control"), "no-store");
+    assert.match(page.headers.get("x-robots-tag") ?? "", /noindex/);
+    const html = await page.text();
+    assert.match(html, /<meta name="robots" content="noindex, nofollow">/);
+    assert.match(html, /Private test version/);
+    assert.match(html, /paper account: no order is sent/);
+    assert.ok(!/https?:\/\//.test(html), "nothing is loaded from elsewhere");
+
+    const games = (await (await fetch(`${at}/api/lab/games`)).json()) as { ok: boolean; games: Array<Record<string, any>> };
+    assert.deepEqual(games.games[0], { event: EVENT, league: "NBA", game: "POR Trail Blazers at PHI 76ers", startsAt: new Date(START).toISOString(), sides: [{ contract: PHI, team: "Philadelphia", bidCents: 51, askCents: 52 }, { contract: POR, team: "Portland", bidCents: 48, askCents: 49 }] });
+
+    const quote = (await (await post("/api/lab/buy/quote", { contract: PHI, dollars: 50 })).json()) as { quote: { expect: number } };
+    const bought = await post("/api/lab/buy", { contract: PHI, dollars: 50, expect: quote.quote.expect });
+    assert.equal(bought.status, 201);
+    assert.equal((await post("/api/lab/rule/preview", { ticket: "T1", stakeBack: true })).status, 200);
+    assert.equal((await post("/api/lab/rule", { ticket: "T1", stakeBack: true, stopLoss: 50, holdSec: 30 })).status, 201);
+    assert.equal((await post("/api/lab/lock", { ticket: "T1", option: "wide", expectCents: 1832 })).status, 200);
+    assert.equal((await post("/api/lab/rule/cancel", { ticket: "T1" })).status, 409, "the lock by hand ended it");
+    assert.equal((await post("/api/lab/pause", { on: true })).status, 200);
+    const state = (await (await fetch(`${at}/api/lab/state`)).json()) as View & { ok: boolean; mode: string; venue: string };
+    assert.deepEqual([state.ok, state.mode, state.venue, state.account.paused, state.tickets.length, state.fills.length], [true, "paper", "Kalshi", true, 1, 2]);
+    assert.equal(((await (await fetch(`${at}/api/lab/health`)).json()) as { watching: number }).watching, 1);
+
+    const tickets = await fetch(`${at}/api/lab/export/tickets.csv`);
+    assert.match(tickets.headers.get("content-disposition") ?? "", /attachment; filename="lab-tickets\.csv"/);
+    const rows = (await tickets.text()).trim().split("\n");
+    assert.equal(rows.length, 2);
+    assert.match(rows[0], /^ticket,league,game,team,contract,bought_at,/);
+    assert.match(rows[1], /^T1,NBA,POR Trail Blazers at PHI 76ers,Philadelphia,KXNBAGAME-26NOV23PORPHI-PHI,/);
+    const fills = (await (await fetch(`${at}/api/lab/export/fills.csv`)).text()).trim().split("\n");
+    assert.deepEqual(fills.slice(1).map((r) => r.split(",").slice(0, 2).concat(r.split(",")[3])), [["F1", "T1", "buy"], ["F2", "T1", "lock"]]);
+    assert.match(fills[1], /,93\.02,52,52,48\.3704,1\.6253,-49\.9957,/);
+
+    const day = new Date(venue.now).toISOString().slice(0, 10);
+    assert.deepEqual((await (await fetch(`${at}/api/lab/export/days`)).json()) as unknown, { ok: true, log: [day], prices: [] });
+    const logFile = await fetch(`${at}/api/lab/export/log.jsonl?day=${day}`);
+    assert.equal(logFile.status, 200);
+    assert.deepEqual((await logFile.text()).trim().split("\n").map((l) => (JSON.parse(l) as { kind: string }).kind), ["buy", "rule_set", "lock", "rule_end", "pause"]);
+    writeFileSync(join(cfg.dir, "..", "outside.jsonl"), "secret\n");
+    for (const bad of ["", "2026-11-23", "../outside", "..%2Foutside", "2026-11-24/../../x", "state"]) assert.equal((await fetch(`${at}/api/lab/export/log.jsonl?day=${bad}`)).status, 404, bad);
+    assert.equal((await fetch(`${at}/api/lab/export/prices.jsonl?day=${day}`)).status, 404, "no ticket's price has been read by the loop yet");
+
+    assert.equal((await post("/api/lab/buy", { contract: PHI, dollars: 50, expect: 1 }, { "content-type": "text/plain" })).status, 415, "a form or plain post from another page is not read");
+    assert.equal((await post("/api/lab/buy", { contract: PHI, dollars: 50, expect: 1 }, { "content-type": "application/x-www-form-urlencoded" })).status, 415);
+    assert.equal((await post("/api/lab/buy", "{ not json")).status, 400);
+    assert.equal((await post("/api/lab/buy", "[1]")).status, 400);
+    assert.equal((await post("/api/lab/buy", { pad: "x".repeat(5000) })).status, 413);
+    assert.equal((await post("/api/lab/nothing", {})).status, 404);
+    assert.equal((await fetch(`${at}/api/lab/nothing`)).status, 404);
+    assert.equal((await fetch(`${at}/api/lab/buy`)).status, 404, "a read never buys");
+    assert.equal((await fetch(`${at}/api/lab/reset`, { method: "DELETE" })).status, 405);
+    assert.equal((await post("/api/lab/reset", { sure: "start over" })).status, 200);
+    assert.equal(existsSync(join(cfg.dir, "state.json")), true);
+
+    venue.down = true;
+    const noGames = await fetch(`${at}/api/lab/games`);
+    assert.equal(noGames.status === 200 || noGames.status === 502, true, "the list read a moment ago, or a plain refusal");
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
+
+test("lab page: it carries no figure of its own and no way out", () => {
+  const html = renderLabHtml();
+  assert.ok(html.length > 5_000);
+  assert.ok(!/\$\d/.test(html.replace(/<script>[\s\S]*<\/script>/, "")), "no amount is written into the page: every one comes from the service");
+  assert.ok(!/<script[^>]+src=|<link[^>]+href=|@import|url\(/i.test(html), "no script, style or font from elsewhere");
+  // the script's strings are single-quoted and the page is one template: a backtick or a dollar-brace would mean a figure built here
+  const script = /<script>([\s\S]*)<\/script>/.exec(html)?.[1] ?? "";
+  assert.ok(script.length > 3_000);
+  assert.ok(!script.includes("`") && !script.includes("${"));
+  for (const path of script.match(/\/api\/lab\/[a-z/.]+/g) ?? []) assert.equal(isLabPath(path), true, path);
+  assert.doesNotThrow(() => new Function(script), "the script parses");
+});

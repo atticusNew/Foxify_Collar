@@ -83,12 +83,19 @@
  *      asked for. /healthz, the operator's sign-in and the operator's own routes are not asked.
  *      `name:code, name:code`; a bare code is allowed; 8+ characters, no comma or colon.
  *      crossVenue/accessGate.ts.)
+ *      EVENT_X_LAB (on by default; off, 0 or false takes it away. THE PRIVATE TEST VERSION at /lab,
+ *      for the operator only: every feature of Lock in on live Kalshi prices with a paper account
+ *      and no order sent. Its files sit in EVENT_X_LAB_DIR, default a "lab" folder beside the
+ *      ledger. Not on /healthz, not linked from any public page. The rest of its settings and
+ *      what it does: src/eventCollar/lab/lab.ts.)
  */
 
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { Lab, labConfigFromEnv } from "../src/eventCollar/lab/lab";
+import { handleLab, isLabPath, LAB_PAGE_PATH } from "../src/eventCollar/lab/labRoutes";
 import { fileURLToPath } from "node:url";
 import { refuseBadAddress, requestUrl } from "../src/eventCollar/requestUrl";
 import { accessGateFromEnv, accessGranted, answerAccessRequired, handleAccessForm, readMark, type AccessDeps } from "../src/eventCollar/crossVenue/accessGate";
@@ -469,7 +476,16 @@ const adminAuth = parseAdminAuthFromEnv(process.env);
 const OP_SESSION = operatorSessionConfigFromEnv(process.env);
 const signInAttempts = tokenBucketLimiter(8, 60_000);
 const signInAttemptsAll = tokenBucketLimiter(120, 60_000);
-const isOperatorOnlyPath = (pathname: string): boolean => pathname.startsWith("/api/admin/") || pathname === "/admin/funnel";
+/**
+ * THE PRIVATE TEST VERSION (src/eventCollar/lab). Made here and started only when this service
+ * listens: the shadow worker imports this file, and must not run a second copy of the loop.
+ * Until it is started or asked for, it reads nothing and writes nothing.
+ */
+const LAB = new Lab(labConfigFromEnv(process.env, join(dirname(LEDGER_PATH), "lab")), {
+  // eslint-disable-next-line no-console
+  log: (line) => console.warn(line),
+});
+const isOperatorOnlyPath = (pathname: string): boolean => pathname.startsWith("/api/admin/") || pathname === "/admin/funnel" || isLabPath(pathname);
 const operatorOf = (req: IncomingMessage, url: URL): OperatorCheck =>
   operatorCheck({ auth: adminAuth, cfg: OP_SESSION, headers: req.headers, method: req.method ?? "GET", url, operatorOnlyPath: isOperatorOnlyPath(url.pathname), nowMs: Date.now() });
 const SIGN_IN_DEPS: SignInDeps = {
@@ -479,6 +495,7 @@ const SIGN_IN_DEPS: SignInDeps = {
   links: [
     { href: "/admin/funnel", label: "Funnel" },
     { href: "/partner?as=operator", label: "Partner console" },
+    ...(LAB.cfg.on ? [{ href: LAB_PAGE_PATH, label: "Private test version" }] : []),
   ],
   // per caller, and across all callers: the caller's address is read from a header a caller can write
   allowAttempt: (who, nowMs) => signInAttempts.allow(who, nowMs) && signInAttemptsAll.allow("all", nowMs),
@@ -2181,6 +2198,25 @@ async function handleCloseQuote(req: IncomingMessage, res: ServerResponse, url: 
   });
 }
 
+/** An operator's address asked for by someone who is not signed in as the operator. */
+function answerNotOperator(req: IncomingMessage, res: ServerResponse, url: URL, opCheck: OperatorCheck): void {
+  // a browser asking for an operator page is sent to the sign-in and back; a script gets the 403 it always got
+  if (adminAuth.enabled && req.method === "GET" && wantsHtml(req.headers) && isPagePath(url.pathname) && !(OP_SESSION.queryToken && url.searchParams.has("token"))) {
+    res.writeHead(303, { location: signInLocation(url), "cache-control": "no-store" });
+    res.end();
+    return;
+  }
+  sendJson(res, 403, {
+    ok: false,
+    error: "admin_required",
+    message: !adminAuth.enabled
+      ? "admin surfaces disabled: set EVENT_X_ADMIN_TOKEN"
+      : opCheck.cookieIgnored === "cross_site"
+        ? "The sign-in on this browser does not cover an address that changes something when that address is typed, opened from a link elsewhere, or sent from another site. Open it from the box on /operator on this service, or send the token in the x-admin-token header."
+        : "bad admin token",
+  });
+}
+
 const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
   // an address that is not a path is refused here; read loosely it threw, and that ended the process
   const url = requestUrl(req.url, PORT);
@@ -2209,6 +2245,20 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
         answerAccessRequired(req, res, url, ACCESS_DEPS, isPagePath(url.pathname));
         return;
       }
+    }
+    // THE PRIVATE TEST VERSION: the operator's, and nobody else's. Switched off it is not there at all.
+    if (isLabPath(url.pathname)) {
+      if (!LAB.cfg.on) {
+        sendJson(res, 404, { ok: false, error: "not found" });
+        return;
+      }
+      const opCheck = operatorOf(req, url);
+      if (!opCheck.operator) {
+        answerNotOperator(req, res, url, opCheck);
+        return;
+      }
+      await handleLab(LAB, req, res, url);
+      return;
     }
     if (await ONCHAIN_DEMO.handle(req, res, url.pathname)) return;
     if (serveMedia(req, res, url.pathname, MEDIA_DIR)) return;
@@ -2315,21 +2365,7 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
     if (url.pathname.startsWith("/api/admin/") || url.pathname === "/admin/funnel" || url.pathname === "/partner") {
       const opCheck = operatorOf(req, url);
       if (!opCheck.operator) {
-        // a browser asking for an operator page is sent to the sign-in and back; a script gets the 403 it always got
-        if (adminAuth.enabled && req.method === "GET" && wantsHtml(req.headers) && isPagePath(url.pathname) && !(OP_SESSION.queryToken && url.searchParams.has("token"))) {
-          res.writeHead(303, { location: signInLocation(url), "cache-control": "no-store" });
-          res.end();
-          return;
-        }
-        sendJson(res, 403, {
-          ok: false,
-          error: "admin_required",
-          message: !adminAuth.enabled
-            ? "admin surfaces disabled: set EVENT_X_ADMIN_TOKEN"
-            : opCheck.cookieIgnored === "cross_site"
-              ? "The sign-in on this browser does not cover an address that changes something when that address is typed, opened from a link elsewhere, or sent from another site. Open it from the box on /operator on this service, or send the token in the x-admin-token header."
-              : "bad admin token",
-        });
+        answerNotOperator(req, res, url, opCheck);
         return;
       }
       if (url.pathname === "/partner" && req.method === "GET") {
@@ -2457,6 +2493,8 @@ if (process.env.NODE_ENV !== "test" && process.env.EVENT_X_EMBED !== "1") {
     // keep the scan warm on a timer; a refresh already running is left alone (refreshInBackground)
     if (KEEP_WARM_MS > 0) setInterval(refreshInBackground, KEEP_WARM_MS).unref();
     setInterval(flushFunnel, 60_000).unref();
+    // the private test version's loop: the books of the paper tickets open, and nothing when there are none
+    LAB.start();
   });
   // Best-effort flush on shutdown so a deploy does not drop the last minute of counters.
   for (const sig of ["SIGTERM", "SIGINT"] as const) {
@@ -2467,4 +2505,4 @@ if (process.env.NODE_ENV !== "test" && process.env.EVENT_X_EMBED !== "1") {
   }
 }
 
-export { server, buildPayload, buildScan, flushFunnel };
+export { server, buildPayload, buildScan, flushFunnel, LAB };

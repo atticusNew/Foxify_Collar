@@ -82,6 +82,20 @@
 #                                   a read key for the Novig book; nothing
 #                                   that sends an order.
 #
+#   (no service) /lab on            THE PRIVATE TEST VERSION, for the operator
+#   atticus-event-demo-cross-venue  only (the same sign-in as /admin/funnel):
+#                                   every feature of Lock in on live Kalshi
+#                                   game prices, with a paper balance. Buy a
+#                                   ticket, lock by hand, stake back, a stop
+#                                   loss, both, change or cancel, history and
+#                                   files to take away. Public market data
+#                                   only: no key, no order sent. Its files sit
+#                                   in a "lab" folder beside the ledger on this
+#                                   service's disk. Nothing to set: on by
+#                                   default, EVENT_X_LAB=off takes it away.
+#                                   Not on /healthz, not linked from any public
+#                                   page. docs/event-private-test-version.md
+#
 #   atticus-event-shadow            The shadow run: the cross-venue router
 #                                   quoted continuously, every position marked
 #                                   against official results as events settle,
@@ -201,6 +215,7 @@ services:
         - services/api/src/eventCollar/crossVenue/**
         - services/api/scripts/btc*.ts
         - services/api/scripts/sportsVenuesReportService.ts
+        - services/api/src/eventCollar/lab/**
         - services/api/scripts/eventShadow*.ts
         - services/api/scripts/eventProtectX*.ts
         - services/api/scripts/eventProtectEmbedHtml.ts
@@ -232,6 +247,7 @@ services:
         - services/api/scripts/event*.ts
         - services/api/scripts/memberApp*.ts
         - services/api/scripts/sportsVenuesReportService.ts
+        - services/api/src/eventCollar/lab/**
         - services/api/src/onchainVenues/**
         - services/api/scripts/onchainVenuesService.ts
         - render-onchain.yaml
@@ -432,7 +448,32 @@ services:
         - .github/**
         - demo/**
         - services/api/src/btcCurve/**
-        - services/api/src/sportsVenues/**
+        # The sports lane, all but the six files of the rule itself (types, analytics,
+        # lockMath, tapeReplay, lockNow, standing): the private test version at /lab
+        # runs stake back and the stop loss from them (src/eventCollar/lab). A new
+        # sports file under a name not listed here redeploys this service until it is.
+        - services/api/src/sportsVenues/*Seed/**
+        - services/api/src/sportsVenues/*Html.ts
+        - services/api/src/sportsVenues/*Record.ts
+        - services/api/src/sportsVenues/combos*.ts
+        - services/api/src/sportsVenues/cryptocom*.ts
+        - services/api/src/sportsVenues/dkex*.ts
+        - services/api/src/sportsVenues/kalshi*.ts
+        - services/api/src/sportsVenues/novig*.ts
+        - services/api/src/sportsVenues/report*.ts
+        - services/api/src/sportsVenues/rothera*.ts
+        - services/api/src/sportsVenues/underdog*.ts
+        - services/api/src/sportsVenues/audiences.ts
+        - services/api/src/sportsVenues/bookWatch.ts
+        - services/api/src/sportsVenues/brief.ts
+        - services/api/src/sportsVenues/collector.ts
+        - services/api/src/sportsVenues/holder.ts
+        - services/api/src/sportsVenues/prophetx.ts
+        - services/api/src/sportsVenues/readers.ts
+        - services/api/src/sportsVenues/standingEngine.ts
+        - services/api/src/sportsVenues/standingRun.ts
+        - services/api/src/sportsVenues/store.ts
+        - services/api/src/sportsVenues/tape.ts
         - services/api/scripts/btc*.ts
         - services/api/scripts/sportsVenuesReportService.ts
         - services/api/scripts/eventShadow*.ts
@@ -576,7 +617,32 @@ services:
         - .github/**
         - demo/**
         - services/api/src/btcCurve/**
-        - services/api/src/sportsVenues/**
+        # The sports lane, all but the six files of the rule itself (types, analytics,
+        # lockMath, tapeReplay, lockNow, standing): the private test version at /lab
+        # runs stake back and the stop loss from them (src/eventCollar/lab). A new
+        # sports file under a name not listed here redeploys this service until it is.
+        - services/api/src/sportsVenues/*Seed/**
+        - services/api/src/sportsVenues/*Html.ts
+        - services/api/src/sportsVenues/*Record.ts
+        - services/api/src/sportsVenues/combos*.ts
+        - services/api/src/sportsVenues/cryptocom*.ts
+        - services/api/src/sportsVenues/dkex*.ts
+        - services/api/src/sportsVenues/kalshi*.ts
+        - services/api/src/sportsVenues/novig*.ts
+        - services/api/src/sportsVenues/report*.ts
+        - services/api/src/sportsVenues/rothera*.ts
+        - services/api/src/sportsVenues/underdog*.ts
+        - services/api/src/sportsVenues/audiences.ts
+        - services/api/src/sportsVenues/bookWatch.ts
+        - services/api/src/sportsVenues/brief.ts
+        - services/api/src/sportsVenues/collector.ts
+        - services/api/src/sportsVenues/holder.ts
+        - services/api/src/sportsVenues/prophetx.ts
+        - services/api/src/sportsVenues/readers.ts
+        - services/api/src/sportsVenues/standingEngine.ts
+        - services/api/src/sportsVenues/standingRun.ts
+        - services/api/src/sportsVenues/store.ts
+        - services/api/src/sportsVenues/tape.ts
         - services/api/scripts/btc*.ts
         - services/api/scripts/sportsVenuesReportService.ts
         - services/api/src/onchainVenues/**

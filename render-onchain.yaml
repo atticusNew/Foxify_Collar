@@ -89,6 +89,7 @@ services:
         - services/api/scripts/event*.ts
         - services/api/scripts/memberApp*.ts
         - services/api/scripts/sportsVenuesReportService.ts
+        - services/api/src/eventCollar/lab/**
         - render-event-demos.yaml
     envVars:
       - key: NODE_ENV
