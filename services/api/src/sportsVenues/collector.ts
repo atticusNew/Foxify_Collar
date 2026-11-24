@@ -9,8 +9,10 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { maintainLines, parseBudgetMb, parseRetention, type Budget, type Retention } from "../btcCurve/dayFiles";
+import { maintainLines, parseBudgetMb, parseRetention, utcDay, type Budget, type Retention } from "../btcCurve/dayFiles";
 import type { PageLink } from "../btcCurve/pageLinks";
+import { ReplayRefused, firstDayOf } from "../btcCurve/pairsReplayLoader";
+import { crossReplayDays, crossRequestFrom } from "./crossReplayLoader";
 import { assembleGames, readKalshiGames, readNovigListings, readPolyUsListings, type KalshiGame } from "./readers";
 import { readProphetXListings } from "./prophetx";
 import { cryptocomFeeFromEnv, newCryptocomCache, readCryptocomListings, type CryptocomFee } from "./cryptocom";
@@ -93,6 +95,16 @@ export interface SportsCollectorOptions {
    */
   standing?: { partners?: PartnerConfig[]; off?: string; pollSec?: number; fine?: boolean; fineKeepDays?: number; source?: PriceSource | null; pairs?: Map<string, Record<Side, string>> };
 }
+
+/**
+ * What one /api/crossings request may ask of the running collector. A stored snapshot is the
+ * whole board (about 80 KB), so a day is about 1,440 lines and 115 MB of JSON to read; the
+ * read gives the loop back every few lines, but it is still this process's time. Past a cap
+ * the request is refused in words; the command-line replay has no such caps.
+ */
+export const CROSSINGS_CAPS = { maxDays: 7, maxLags: 4, maxLagSec: 3600, maxLines: 12_000, maxMs: 60_000, tradesListed: 20 } as const;
+const CROSSINGS_PARAMS = new Set(["edge", "size", "trade", "lag", "span", "phase", "tolerance", "days", "k"]);
+export const CROSSINGS_LABEL = "paper only: what the stored public books showed, after fees, no orders placed; see assumptions in each result";
 
 /** where a partner's system talks to the standing engine */
 export const STANDING_BASE = "/standing/v1";
@@ -180,6 +192,8 @@ export class SportsCollector {
   private timer: NodeJS.Timeout | null = null;
   private setOpens: { stamp: string; on: { event: string; side: "away" | "home" } | null } | null = null;
   private stopped = false;
+  /** one crossings replay at a time: a second request is told to wait, not queued */
+  private crossingsRunning = false;
 
   constructor(opts: SportsCollectorOptions) {
     this.dataDir = opts.dataDir;
@@ -473,8 +487,41 @@ export class SportsCollector {
   }
 
   /**
+   * The crossings replay over the stored snapshots for a small request (`edge`, `size`,
+   * `trade`, `lag`, `span`, `phase`, `tolerance`, `days`): the last `days` UTC days, one
+   * result per lag. Read-only. Anything over CROSSINGS_CAPS, a parameter that cannot be read,
+   * a parameter this route does not know, or a second request while one runs is refused in
+   * plain words.
+   */
+  async crossings(params: URLSearchParams, nowMs = Date.now()): Promise<{ status: number; body: Record<string, unknown> }> {
+    const caps = CROSSINGS_CAPS;
+    const refuse = (status: number, error: string) => ({ status, body: { ok: false, refused: true, error, caps } });
+    const unknown = [...params.keys()].filter((k) => !CROSSINGS_PARAMS.has(k));
+    if (unknown.length) return refuse(400, `This replay does not know "${unknown[0]}". It takes edge, size, trade, lag, span, phase, tolerance and days.`);
+    let req;
+    try {
+      req = crossRequestFrom((name) => params.get(name), caps);
+    } catch (err) {
+      if (err instanceof ReplayRefused) return refuse(400, err.message);
+      throw err;
+    }
+    if (this.crossingsRunning) return refuse(429, "A crossings replay is already running on this service. Ask again in a few seconds.");
+    this.crossingsRunning = true;
+    try {
+      const days = req.days ?? 1;
+      const run = await crossReplayDays({ dir: this.dataDir, fromDay: firstDayOf(days, nowMs), toDay: utcDay(nowMs), rules: req.rules, intervalSec: this.intervalSec, keepTrades: caps.tradesListed, maxLines: caps.maxLines, maxMs: caps.maxMs });
+      return { status: 200, body: { ok: true, label: CROSSINGS_LABEL, days, caps, ...run } };
+    } catch (err) {
+      if (err instanceof ReplayRefused) return refuse(400, err.message);
+      return { status: 500, body: { ok: false, error: `The replay stopped: ${(err as Error).message.slice(0, 160)}` } };
+    } finally {
+      this.crossingsRunning = false;
+    }
+  }
+
+  /**
    * Serve one request whose path is already relative to the mount (`/`, `/api/report`,
-   * `/api/latest`, `/replay`, `/api/replay`, `/lock`, `/api/lock`). Returns false when the path is not one of ours so the host can 404 it. The
+   * `/api/latest`, `/api/crossings`, `/replay`, `/api/replay`, `/lock`, `/api/lock`). Returns false when the path is not one of ours so the host can 404 it. The
    * host has already checked its access key.
    *
    * `lockPages: false` leaves the replay and the lock out: a host whose key is held by someone
@@ -512,6 +559,14 @@ export class SportsCollector {
     if (path === "/api/report") {
       const data = this.reportData();
       data ? json(200, data) : json(503, { ok: false, error: "warming up" });
+      return true;
+    }
+    if (path === "/api/crossings") {
+      // the board's own books replayed, not a Lock in page: served with the board
+      this.crossings(url.searchParams).then(
+        (r) => json(r.status, r.body),
+        (err) => json(500, { ok: false, error: `The replay stopped: ${String((err as Error)?.message ?? err).slice(0, 160)}` }),
+      );
       return true;
     }
     if (path === "/api/latest") {
