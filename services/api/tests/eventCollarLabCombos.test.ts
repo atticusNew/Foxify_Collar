@@ -381,7 +381,7 @@ test("lab combo: bought at the estimated price; what is not a combo here is refu
   assert.equal(cash(log), 1_000_000_000 - 49_999_600);
   assert.deepEqual(
     { kind: tk.kind, title: tk.title, game: tk.game, win: tk.win, lose: tk.lose, contracts: tk.contracts, priceCents: tk.priceCents, costCents: tk.costCents, ifWinCents: tk.ifWinCents, lastLeg: tk.lastLeg, bidCents: tk.bidCents, locks: tk.locks, lockNote: tk.lockNote },
-    { kind: "combo", title: "Combo: 3 picks", game: "Philadelphia + Boston + Toronto", win: "If every pick wins", lose: "If a pick loses", contracts: 299.59, priceCents: 15.76, costCents: 5000, ifWinCents: 29_959, lastLeg: null, bidCents: null, locks: [], lockNote: "Lock in opens on the last leg: when one pick is left and the others have won. 3 of 3 are still to play." },
+    { kind: "combo", title: "Combo: 3 picks", game: "Philadelphia + Boston + Toronto", win: "If every pick wins", lose: "If a pick loses", contracts: 299.59, priceCents: 15.76, costCents: 5000, ifWinCents: 29_959, lastLeg: null, bidCents: null, locks: [], lockNote: "Lock in opens on the last leg: when one pick is left and the others have won. 3 of 3 have no result yet." },
   );
   assert.deepEqual(tk.picks.map((p: { team: string; state: string }) => [p.team, p.state]), [["Philadelphia", "open"], ["Boston", "open"], ["Toronto", "open"]]);
   const bought = log().find((l) => l.kind === "buy")!;
@@ -432,7 +432,7 @@ test("lab combo: on the last leg it locks through the last game: the cash is set
   let tk = ticket(lab, "T1");
   assert.deepEqual(tk.picks.map((p: { state: string }) => p.state), ["won", "open", "open"]);
   assert.equal(tk.lastLeg, null);
-  assert.match(tk.lockNote, /2 of 3 are still to play/);
+  assert.match(tk.lockNote, /2 of 3 have no result yet/);
 
   // the second in: Toronto is the last leg, before its game has started
   venue.results.set(BOS, 10_000);

@@ -1136,7 +1136,7 @@ export class Lab {
     const legs = tk.legs ?? [];
     const open = legs.filter((l) => l.state === "open").length;
     if (legs.some((l) => l.state === "part")) return "One pick was settled in part, so this combo has no single game left to lock in. It is paid at the results.";
-    return `Lock in opens on the last leg: when one pick is left and the others have won. ${open} of ${legs.length} are still to play.`;
+    return `Lock in opens on the last leg: when one pick is left and the others have won. ${open} of ${legs.length} have no result yet.`;
   }
 
   // -------------------------------------------------------------------------
