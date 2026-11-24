@@ -439,6 +439,7 @@ test("copy rules, served: every page of the shadow record service, the demo serv
     ["demo GET /partner (visitor, eventProtectEmbedHtml.ts)", `${bases.demo}/partner`],
     ["demo GET /partner (operator, eventProtectEmbedHtml.ts)", `${bases.demo}/partner?${t}`],
     ["demo GET /admin/funnel (operator, eventProtectXAppHtml.ts)", `${bases.demo}/admin/funnel?${t}`],
+    ["demo GET /lab (operator, lab/labHtml.ts)", `${bases.demo}/lab?${t}`],
     ["btc demo GET / (eventProtectAppHtml.ts)", `${bases.btc}/`],
   ];
   const hits: Hit[] = [];
@@ -460,6 +461,7 @@ test("copy rules, served: every page of the shadow record service, the demo serv
   const embed = await import("../scripts/eventProtectEmbedHtml");
   const member = await import("../scripts/memberAppHtml");
   const gate = await import("../src/eventCollar/crossVenue/accessGate");
+  const labPage = await import("../src/eventCollar/lab/labHtml");
   const rendered: Array<[label: string, html: string]> = [
     ["render renderEventEmbedHtml, venues named (eventProtectEmbedHtml.ts)", embed.renderEventEmbedHtml({ brand: "DraftKings", nameVenues: true, trackRecordUrl: "https://shadow.example", recordIsSlate: true })],
     ["render renderEventEmbedHtml, light skin, sports only, no video (eventProtectEmbedHtml.ts)", embed.renderEventEmbedHtml({ brand: "Kalshi", skin: "light", sportsOnly: true, liveVideo: null })],
@@ -467,6 +469,8 @@ test("copy rules, served: every page of the shadow record service, the demo serv
     ["render memberAppHtml, with the venue link (memberAppHtml.ts)", member.memberAppHtml({ venueName: "STX", configured: true, recordUrl: "https://shadow.example", venueUrl: "https://venue.example" })],
     ["render memberPrivacyHtml, with a contact (memberAppHtml.ts)", member.memberPrivacyHtml({ venueName: "STX", recordUrl: "https://shadow.example", appUrl: "/app", contact: "privacy@example.com" })],
     ["render memberPrivacyHtml, behind an access code (memberAppHtml.ts)", member.memberPrivacyHtml({ venueName: "STX", recordUrl: "https://shadow.example", appUrl: "/app", accessDays: 30 })],
+    // the operator's own page, read as strictly as a public one: its wording is what a member would be shown
+    ["render renderLabHtml (lab/labHtml.ts)", labPage.renderLabHtml()],
     ["render renderAccessGateHtml (crossVenue/accessGate.ts)", gate.renderAccessGateHtml({ product: "Lock in", action: "/app/access", next: "/app", contact: "michael@atticustrade.com", mark: "" })],
     ["render renderAccessGateHtml, a code refused (crossVenue/accessGate.ts)", gate.renderAccessGateHtml({ product: "Lock in", action: "/access", next: "/", problem: "bad", contact: "michael@atticustrade.com", mark: "" })],
     ["render renderAccessGateHtml, too many attempts (crossVenue/accessGate.ts)", gate.renderAccessGateHtml({ product: "Lock in", action: "/access", next: "/", problem: "wait", contact: "michael@atticustrade.com", mark: "" })],
