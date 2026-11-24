@@ -70,7 +70,7 @@ On the Markets tab, "Build a combo", tap a team in 2 to 5 different games, then 
 
 **The price is an estimate.** Kalshi trades combos by quote and has no order book for them, so there is nothing to fill against. The price here is the picks' best offers multiplied together, times 1.01. That 1.01 is measured: on Kalshi's combos across different games on 15 November 2026, the middle one of 189,282 was bought at 1.010 times that product, and half of them between 0.986 and 1.069 (`services/api/src/sportsVenues/kalshiCombosSeed/record.json`). The fee is the combo series' own. The record marks every combo purchase as an estimate.
 
-**Lock in is on the last leg**, as in the original demo. While more than one pick is still to play there is no market to lock in, and none is offered. When one pick is left and the others have won:
+**Lock in is on the last leg**, as in the original demo. While more than one pick has no result yet there is no market to lock in, and none is offered. When one pick is left and the others have won:
 
 - The ticket is read on that pick's market, in play or before its game starts.
 - A lock is made in that market, on the other side of the last pick. One contract of the combo and one of the other side pay $1 between them whichever way the game goes. This is the real book and the real fee of that market.

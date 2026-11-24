@@ -201,7 +201,7 @@ function ticketHtml(t){
     :esc(t.league)+' \u00b7 '+esc(t.game)+' \u00b7 '+(t.inPlay?'<span class="up">in play</span>':t.startsAt?'starts '+esc(when(t.startsAt)):'start time not listed by Kalshi');
   var h='<div class="card"><h3>'+esc(t.title)+'</h3><div class="dim small">'+sub+' \u00b7 '+esc(t.id)+'</div>';
   if(combo){
-    var words={open:'to play',won:'won',lost:'lost',part:'settled in part'};
+    var words={open:'no result yet',won:'won',lost:'lost',part:'settled in part'};
     h+='<div class="picks">';
     t.picks.forEach(function(p){h+='<div class="small"><span class="'+(p.state==='won'?'up':p.state==='lost'?'down':'dim')+'">'+words[p.state]+'</span> \u00b7 <b>'+esc(p.team)+'</b> <span class="dim">'+esc(p.game)+(p.state==='open'&&p.startsAt?', '+esc(when(p.startsAt)):'')+', '+px(p.askCents)+' when bought</span></div>'});
     h+='</div>';
