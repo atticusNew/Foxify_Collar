@@ -489,6 +489,17 @@ What the key does: with it, each game's book comes off the venue's live stream. 
 
 **[after #403]** Changes to documents, tests and workflows no longer restart the services. Tests run on every pull request to the event branch.
 
+## 12. The private test version
+
+**[after the pull request that adds it is merged]** A paper account on live Kalshi game prices, on the demo service at `/lab`. It sends no order and holds no key. Full description: `docs/event-private-test-version.md`.
+
+- **Open it.** Sign in at `https://event.earnandprotect.xyz/operator` with the demo service's operator token, then open "Private test version".
+- **Stop the rules.** The Pause button on the page. Prices are still read and locks by hand still work.
+- **Take it away.** Set `EVENT_X_LAB=off` on `atticus-event-demo-cross-venue` and save. Every address under `/lab` and `/api/lab` then answers 404. Its files stay on the disk.
+- **Check it.** `/api/lab/health` (signed in) says when the books were last read, how many reads failed and the last error. With no ticket open nothing is read, so an old time there is normal.
+- **Its files.** `/var/data/lab` on the demo service's disk. They are not in the nightly backup, which copies the shadow service's ledgers. Download what matters from the Data tab.
+- **Merging.** A change to `types.ts`, `analytics.ts`, `lockMath.ts`, `tapeReplay.ts`, `lockNow.ts` or `standing.ts` in `services/api/src/sportsVenues` now restarts the demo service and the shadow service. Merge those when no real-money lock is in progress.
+
 ## Blanks for the founder
 
 - [founder to confirm on screen] the Render button names for saving a setting and suspending a service (sections 3 and 7).
@@ -523,3 +534,4 @@ All paths are in this repo. "PR branch" means `cursor/event-stx-combo-rfq-defaul
 - Export routes: `/api/shadow/export` and `/api/shadow/export/files` in `eventShadowWorker.ts`; the list of kept files: `src/eventCollar/crossVenue/keptFiles.ts`. Disk names of the lock ledgers: `lockLedgerPathFor`, in the worker. Nightly backup, its secret, what it does not copy and the default-branch caveat: `.github/workflows/event-ledger-backup.yml` (PR branch, #404). Hourly check: `.github/workflows/event-uptime.yml` (same branch).
 - Polymarket US key, where it goes and what it does: `render-event-demos.yaml` (PR branch, #401); the check route and its `say` line in `eventShadowWorker.ts` (PR branch); "Not verified against the venue" from the commit message of #401.
 - Build filters and tests on pull requests: `render-event-demos.yaml` and `.github/workflows/event-tests.yml` (PR branch, #403).
+- The private test version: `services/api/src/eventCollar/lab/lab.ts` (its opening comment and `labConfigFromEnv`), the gate in `services/api/scripts/eventProtectXDemoService.ts`, the build filters in `render-event-demos.yaml`.
