@@ -46,7 +46,7 @@
  *   state.json               the account, the tickets and the fills
  *   log-<day>.jsonl          a line for everything that happened, with the readings behind it. Kinds:
  *                            buy, lock, stake_back, stop_loss (the fills), rule_set, rule_fired,
- *                            rule_miss, rule_end, settle, pause, reset
+ *                            rule_miss, rule_wait_again, rule_end, settle, pause, reset
  *   prices-<day>.jsonl       the best buyer and offer of every contract held, as they changed:
  *                            [ms, contract, bid, bidQty, ask, askQty]
  *   state-<when>.json        the account as it stood before each "start over"
@@ -70,6 +70,8 @@ export const RESULTS_EVERY_MS = 30_000;
 export const GAMES_KEPT_MS = 20_000;
 export const PRICE_LINE_EVERY_MS = 60_000;
 export const HOLD_SECONDS: readonly number[] = [0, 15, 30, 60, 120, 300];
+/** a stop loss's wait counts readings no further apart than this (or four turns of the loop, when that is longer) */
+export const WAIT_GAP_MS = 15_000;
 const FILLS_KEPT = 20_000;
 const TICKETS_KEPT = 3_000;
 const ARCHIVES_KEPT = 10;
@@ -482,13 +484,14 @@ export class Lab {
         }
         if (books) {
           this.lastBooksMs = this.now();
+          const before = new Map([...this.books].map(([c, b]) => [c, b.t]));
           for (const [contract, book] of books) {
             this.books.set(contract, book);
             this.priceLine(contract, book);
           }
           for (const tk of open) {
             try {
-              await this.runRule(tk, books.get(tk.contract));
+              await this.runRule(tk, books.get(tk.contract), before.get(tk.contract));
             } catch (err) {
               this.fail(`rule on ${tk.id}`, err);
             }
@@ -522,7 +525,7 @@ export class Lab {
     this.dirty = true;
   }
 
-  private async runRule(tk: LabTicket, book: Book | undefined): Promise<void> {
+  private async runRule(tk: LabTicket, book: Book | undefined, readBefore: number | undefined): Promise<void> {
     const rule = tk.rule;
     if (!rule || rule.state !== "watching" || !book) return;
     const ins = rule.ins;
@@ -534,6 +537,13 @@ export class Lab {
         this.dirty = true;
       }
       return;
+    }
+    // "Stayed there" is said of readings that followed one another. After a stretch with none
+    // (Kalshi not answering, a restart) the wait starts again from this reading.
+    if (ins.underSinceMs !== null && (readBefore === undefined || book.t - readBefore > Math.max(WAIT_GAP_MS, 4 * this.cfg.everyMs))) {
+      this.note("rule_wait_again", { ticket: tk.id, underSince: ins.underSinceMs, readBefore: readBefore ?? null, read: book.t });
+      ins.underSinceMs = null;
+      this.dirty = true;
     }
     const top = book.bids[0];
     const tick = { t: book.t, bid: top?.price ?? 0, bidQty: top?.qty ?? 0 };
@@ -835,7 +845,12 @@ export class Lab {
     };
     const made = newInstruction(engineAsk, { id: `${tk.id}.${tk.past.length + 1}`, partner: "lab", nowMs: now, fee, startMs: tk.startMs, holdMs: ask.holdSec * 1000, backMode: "signal", bidNow });
     if ("error" in made) return { error: pageWords(made.error) };
-    return { ins: made.instruction, ask, ...(made.picked ? { picked: { ...made.picked, why: pageWords(made.picked.why) } } : {}), notes: made.notes.map(pageWords), state: "watching", misses: 0 };
+    const notes = made.notes.map(pageWords);
+    // The engine refuses a stop loss the price is already under. A stake back the price is
+    // already at is allowed, and acts on the next reading: said before it is set, not after.
+    const back = made.instruction.back;
+    if (back && bidNow !== null && bidNow >= back.atBid) notes.push(`The price now, ${Math.floor(bidNow / 100)}¢, is already at the stake back level, ${Math.ceil(back.atBid / 100)}¢: this locks on the next reading of the book, a few seconds after it is set.`);
+    return { ins: made.instruction, ask, ...(made.picked ? { picked: { ...made.picked, why: pageWords(made.picked.why) } } : {}), notes, state: "watching", misses: 0 };
   }
 
   /** What a rule would be on the ticket as it stands. Nothing is changed. */

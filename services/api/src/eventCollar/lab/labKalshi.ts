@@ -149,6 +149,9 @@ export interface KalshiLabOptions {
   timeoutMs?: number;
 }
 
+export const HOLD_OFF_FIRST_MS = 5_000;
+export const HOLD_OFF_MAX_MS = 60_000;
+
 export class KalshiLabVenue implements LabVenue {
   readonly name = "Kalshi";
   private readonly fetchImpl: typeof fetch;
@@ -161,6 +164,10 @@ export class KalshiLabVenue implements LabVenue {
   private failed = 0;
   private lastOkMs = 0;
   private lastError = "";
+  private tooMany = 0;
+  private heldOff = 0;
+  private holdMs = 0;
+  private holdUntilMs = 0;
 
   constructor(opts: KalshiLabOptions = {}) {
     this.fetchImpl = opts.fetchImpl ?? fetch;
@@ -169,13 +176,30 @@ export class KalshiLabVenue implements LabVenue {
     this.timeoutMs = opts.timeoutMs ?? 6_000;
   }
 
+  /**
+   * One attempt, no second try: the loop comes round again in a few seconds. When Kalshi says
+   * "too many" (429) nothing more is asked of it for a while: the time it names, or 5 seconds
+   * doubling to a minute while it keeps saying so. The hold-off ends on the first answer.
+   */
   private async read(path: string): Promise<unknown> {
+    const wait = this.holdUntilMs - this.now();
+    if (wait > 0) {
+      this.heldOff += 1;
+      throw new Error(`not asked: Kalshi said too many requests, holding off ${Math.ceil(wait / 1000)}s more`);
+    }
     this.reads += 1;
     try {
       const res = await this.fetchImpl(`${this.base}${path}`, { headers: { accept: "application/json", "user-agent": "atticus-event-demo" }, signal: AbortSignal.timeout(this.timeoutMs) });
+      if (res.status === 429) {
+        const named = Number(res.headers?.get?.("retry-after"));
+        this.holdMs = Math.min(HOLD_OFF_MAX_MS, this.holdMs ? this.holdMs * 2 : HOLD_OFF_FIRST_MS);
+        this.holdUntilMs = this.now() + (Number.isFinite(named) && named > 0 ? Math.min(HOLD_OFF_MAX_MS, named * 1000) : this.holdMs);
+        this.tooMany += 1;
+      }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const body = await res.json();
       this.lastOkMs = this.now();
+      this.holdMs = 0;
       return body;
     } catch (err) {
       this.failed += 1;
@@ -294,6 +318,7 @@ export class KalshiLabVenue implements LabVenue {
       lastAnswerAt: this.lastOkMs ? new Date(this.lastOkMs).toISOString() : null,
       fees: Object.fromEntries([...this.fees].map(([s, f]) => [s, f.read ? f.theta : `${f.theta} (the standard fee: the series did not answer)`])),
       ...(this.lastError ? { lastError: this.lastError } : {}),
+      ...(this.tooMany ? { tooManyAnswers: this.tooMany, readsNotAsked: this.heldOff, holdingOffUntil: this.holdUntilMs > this.now() ? new Date(this.holdUntilMs).toISOString() : null } : {}),
     };
   }
 }

@@ -18,7 +18,7 @@ import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { Lab, atRisk, effectivePaid, labConfigFromEnv, lockOptions, type LabConfig, type LabState } from "../src/eventCollar/lab/lab";
 import { buyForBudget, fewestToReturn, orderFee, parseBook, settleOrder, walkAsks, walkBids, type Book, type Level } from "../src/eventCollar/lab/labBook";
-import { CONTRACT_NAME, KalshiLabVenue, gamesOf, parseLabMarket, startOfMilestones, thetaOfSeries, type LabGame, type LabMarket, type LabVenue } from "../src/eventCollar/lab/labKalshi";
+import { HOLD_OFF_FIRST_MS, HOLD_OFF_MAX_MS, CONTRACT_NAME, KalshiLabVenue, gamesOf, parseLabMarket, startOfMilestones, thetaOfSeries, type LabGame, type LabMarket, type LabVenue } from "../src/eventCollar/lab/labKalshi";
 import { handleLab, isLabPath } from "../src/eventCollar/lab/labRoutes";
 import { renderLabHtml } from "../src/eventCollar/lab/labHtml";
 
@@ -193,6 +193,64 @@ test("lab venue: every read is a GET of public market data, and a failed read is
   assert.match(String(h.fees.KXNHLGAME), /standard fee/);
   assert.equal(h.fees.KXNBAGAME, 0.07);
   assert.match(h.lastError, /no route/);
+});
+
+test("lab venue: when Kalshi says too many, nothing more is asked for a while", async () => {
+  let now = T0;
+  let status = 429;
+  let retryAfter: string | null = null;
+  const asked: string[] = [];
+  const fetchImpl = (async (url: string | URL) => {
+    asked.push(String(url));
+    if (status !== 200) return new Response("{}", { status, headers: retryAfter ? { "retry-after": retryAfter } : {} });
+    return new Response(JSON.stringify({ orderbooks: [] }), { status: 200, headers: { "content-type": "application/json" } });
+  }) as unknown as typeof fetch;
+  const v = new KalshiLabVenue({ fetchImpl, base: "https://kalshi.test/trade-api/v2", now: () => now });
+
+  await assert.rejects(v.books([PHI]), /HTTP 429/);
+  assert.equal(asked.length, 1);
+  // 5 seconds: the loop's next turns are not sent
+  now += 3000;
+  await assert.rejects(v.books([PHI]), /not asked: Kalshi said too many requests, holding off 2s more/);
+  assert.equal(await v.book(PHI), null);
+  assert.equal(asked.length, 1, "nothing was sent");
+  // still too many after the 5 seconds: 10 seconds this time, then 20, never more than a minute
+  now += 2000;
+  await assert.rejects(v.books([PHI]), /HTTP 429/);
+  assert.equal(asked.length, 2);
+  now += 9000;
+  await assert.rejects(v.books([PHI]), /holding off 1s more/);
+  assert.equal(asked.length, 2);
+  for (let i = 0; i < 6; i += 1) {
+    now += HOLD_OFF_MAX_MS;
+    await assert.rejects(v.books([PHI]), /HTTP 429/);
+  }
+  now += HOLD_OFF_MAX_MS - 1;
+  await assert.rejects(v.books([PHI]), /holding off 1s more/);
+  // the time Kalshi names is the one kept
+  now += 1;
+  retryAfter = "7";
+  await assert.rejects(v.books([PHI]), /HTTP 429/);
+  now += 6999;
+  await assert.rejects(v.books([PHI]), /not asked/);
+  now += 1;
+  // an answer ends it, and the next 429 starts from 5 seconds again
+  status = 200;
+  retryAfter = null;
+  await v.books([PHI]);
+  status = 429;
+  await assert.rejects(v.books([PHI]), /HTTP 429/);
+  now += HOLD_OFF_FIRST_MS - 1;
+  await assert.rejects(v.books([PHI]), /not asked/);
+  const h = v.health() as { tooManyAnswers: number; readsNotAsked: number; holdingOffUntil: string };
+  assert.equal(h.tooManyAnswers, 10);
+  assert.equal(h.readsNotAsked, 6);
+  assert.equal(h.holdingOffUntil, new Date(now + 1).toISOString());
+  // another error than "too many" holds nothing off
+  now += 1;
+  status = 500;
+  await assert.rejects(v.books([PHI]), /HTTP 500/);
+  await assert.rejects(v.books([PHI]), /HTTP 500/);
 });
 
 // ---------------------------------------------------------------------------
@@ -456,6 +514,19 @@ test("lab: stake back fills all at once when the book returns what is at risk, a
   const t = view(lab).tickets[0];
   assert.deepEqual([t.contracts, t.backCents, t.atRiskCents, t.ifWinCents], [20.05, 5000, 0, 5000 + 2005]);
 
+  // a stake back asked for when the price is already there says so before it is set, and then locks on the next reading
+  const there = setUp();
+  await buy50(there.lab);
+  there.venue.now += 3000;
+  there.venue.set(PHI, [lv(72)], [lv(73)]);
+  await there.lab.pass();
+  assert.deepEqual((there.lab.previewRule({ ticket: "T1", stakeBack: true }).body.rule as Record<string, any>).notes, ["The price now, 72¢, is already at the stake back level, 69¢: this locks on the next reading of the book, a few seconds after it is set."]);
+  assert.deepEqual(rule.notes, [], "and says nothing when it is not");
+  await there.lab.setRule({ ticket: "T1", stakeBack: true });
+  there.venue.now += 3000;
+  await there.lab.pass();
+  assert.deepEqual(there.state().fills.map((x) => x.kind), ["buy", "stake_back"]);
+
   // nothing more happens on it, and no rule can be set where nothing is at risk
   venue.now += 3000;
   venue.set(PHI, [lv(80)], [lv(81)]);
@@ -500,7 +571,8 @@ test("lab: a stop loss waits out its time, fills what the buyers take, and goes 
   assert.equal((await at(30, 3000)).tickets[0].rule?.ins.underSinceMs, null);
   const again = venue.now + 3000;
   assert.equal((await at(28, 3000)).tickets[0].rule?.ins.underSinceMs, again);
-  assert.equal((await at(28, 29_000)).fills.length, 1, "29 seconds: not yet");
+  await at(28, 14_500);
+  assert.equal((await at(28, 14_500)).fills.length, 1, "29 seconds: not yet");
 
   // 30 seconds: it fires at 28. By the second read 50 contracts are wanted at 27, 20 at 26, and the next buyer is at 20
   let s = await at(28, 1000, [lv(27, 50), lv(26, 20), lv(20)]);
@@ -527,6 +599,46 @@ test("lab: a stop loss waits out its time, fills what the buyers take, and goes 
   const back = Math.floor((first + rest) / 10_000);
   assert.deepEqual([v.tickets[0].result, v.tickets[0].endCents, v.tickets[0].aloneCents, v.summary.stopLossFills, v.summary.stopLossThenWon], ["won", back, 9302, 2, 1]);
   assert.equal(state().cash, 1_000_000_000 - 49_995_700 + first + rest, "nothing was held at the end, so nothing more is paid");
+});
+
+test("lab: a stop loss's wait counts only readings that followed one another", async () => {
+  const { lab, venue, state, log } = setUp();
+  await buy50(lab);
+  await lab.setRule({ ticket: "T1", stopLoss: 50, holdSec: 30 });
+  venue.now += 3000;
+  venue.set(PHI, [lv(28)], [lv(29)]);
+  await lab.pass();
+  const since = venue.now;
+  assert.equal(state().tickets[0].rule?.ins.underSinceMs, since);
+
+  // Kalshi does not answer for 40 seconds: when it does the price is still at 28, but nobody saw it stay there
+  venue.down = true;
+  for (let i = 0; i < 13; i += 1) {
+    venue.now += 3000;
+    await lab.pass();
+  }
+  venue.down = false;
+  venue.now += 1000;
+  venue.set(PHI, [lv(28)], [lv(29)]);
+  await lab.pass();
+  let s = state();
+  assert.equal(s.fills.length, 1, "40 seconds on, and no cash out");
+  assert.equal(s.tickets[0].rule?.ins.underSinceMs, venue.now, "the wait starts again from this reading");
+  assert.deepEqual(log().filter((l) => l.kind === "rule_wait_again").map((l) => [l.ticket, l.underSince, l.readBefore, l.read]), [["T1", since, since, venue.now]]);
+
+  // 30 seconds of readings that follow one another, and it fires
+  for (let i = 0; i < 9; i += 1) {
+    venue.now += 3000;
+    venue.set(PHI, [lv(28)], [lv(29)]);
+    await lab.pass();
+  }
+  assert.equal(state().fills.length, 1, "27 seconds");
+  venue.now += 3000;
+  venue.set(PHI, [lv(28)], [lv(29)]);
+  await lab.pass();
+  s = state();
+  assert.equal(s.fills[1]?.kind, "stop_loss");
+  assert.equal(s.fills[1]?.seen?.t, venue.now);
 });
 
 test("lab: a stop loss that fires into an empty book fills nothing and tries again", async () => {
@@ -793,7 +905,10 @@ test("lab: the account is on disk: a restart reads it back, and starting over ke
   venue.now += 29_000;
   await again.pass();
   assert.equal(state().fills.length, 1);
-  venue.now += 31_000;
+  venue.now += 15_000;
+  await again.pass();
+  assert.equal(state().fills.length, 1, "15 seconds of the 30");
+  venue.now += 15_000;
   await again.pass();
   assert.equal(state().fills[1]?.kind, "stop_loss");
 
