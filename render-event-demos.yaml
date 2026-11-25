@@ -339,6 +339,11 @@ services:
       # under sports on /healthz; the BTC pages do not depend on it.
       # - key: BTC_CURVE_SPORTS
       #   value: "off"
+      # The edge scorecard at /scorecard runs inside this process, behind the same key: the
+      # pairs replay and the sports crossings replay over the day files already on the disk.
+      # It reads, calls no venue and writes nothing (BTC_CURVE_SCORECARD=off turns it off).
+      # - key: BTC_CURVE_SCORECARD
+      #   value: "off"
       # The page made for one reader at /prospect (Lock in replayed on Crypto.com's real trades:
       # results only, one address). Its own key, which opens nothing else on this
       # service; BTC_CURVE_TOKEN does not open it. Unset, shorter than 16 characters, or equal

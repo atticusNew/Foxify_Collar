@@ -191,6 +191,93 @@ room is the most it can add, to be split between the holder and whoever makes th
 the start and in play are split by the venue-published start; a game with only a date counts as
 before the start.
 
+## The crossings replay
+
+The question it answers from the stored snapshots: when one team on one venue and the other
+team on another cost less than $1 a pair after both fees, how much of that is still there for
+someone who arrives N seconds later? Paper only: it reads the day files and calls no venue. The
+exact semantics are in the header of `services/api/src/sportsVenues/crossReplay.ts`, and
+`services/api/tests/sportsCrossReplay.test.ts` works each case by hand. It is the sports twin
+of the BTC pairs replay (`docs/btc-pairs.md`, "The replay") and uses the same words.
+
+**The rule.** `edge`: the least cross that is a signal, cents under $1 a pair after both
+venues' fees at the size traded (default 1). `size`: the least size at the best level of both
+asks (default 10). `trade`: the size traded (default: the same). `lag`: seconds from signal to
+fill, a list (default 60). `span`: the two books of a cross may be read no further apart than
+this, seconds (default 15). `phase`: `before`, `live` (default both). `tolerance`: how late past
+one interval the fill snapshot may be (default 30).
+
+**The trade.** The away side at one venue's best ask and the home side at another venue's best
+ask, the same arithmetic as the page's crosses, with each leg's fee for the whole order rounded
+up to the next whole cent: `c·p·(1−p)` a contract (Kalshi, Polymarket US, Novig in play), a
+share of the winnings counted in full as if that leg wins (ProphetX), or a fixed amount a
+contract (Crypto.com). Money is integer milli-cents; every rounding goes against the trader, so
+the replay's edge is never above the board's.
+
+**Signal.** The first stored snapshot at which the rule holds for a game, on that snapshot's
+reads alone: both venues answered, their reads no further apart than `span`, the size on both
+asks, the edge at the size traded at least `edge`, the game in a phase the rule names. Kalshi
+is read first and the other venues together after it, so a cross with Kalshi is as far apart
+as Kalshi's read time plus the other venue's, and a cross between two other venues as far apart
+as the slower of the two.
+
+**Fill.** The first stored snapshot at or after signal time plus lag. Lag 0 is the signal
+snapshot itself: an upper bound nobody achieves. Then, on the same two venues the same way
+round:
+
+| At the fill snapshot | Outcome |
+| --- | --- |
+| no stored snapshot within lag plus one interval plus the tolerance (a gap, or the data ends) | `unknown` |
+| a venue did not answer, the game or a leg is not there, or the two reads are too far apart | `unknown` |
+| the best level holds less than the size traded | `gone` (size); no "sent anyway" figure, the depth below is not stored |
+| edge at the size traded is zero or more | `captured`, at the fill snapshot's edge |
+| edge below zero | `gone` (edge), nothing captured; "sent anyway" carries the negative edge |
+
+`unknown` is never counted as captured, as gone, or as zero.
+
+**One trade per game at a time**, on the widest cross that meets the rule. After a signal there
+is no new one on that game until a stored snapshot that can be judged shows no such cross, or
+the game is no longer on the board. A venue that did not answer and a stretch with no stored
+snapshot do not re-arm it.
+
+**What comes back**, per lag, for all games and split by phase, league and venue pair: signals,
+captured, gone (edge, size), unknown (no snapshot, no read, slow read), captured total, median
+and worst captured edge, sent anyway, the share of known outcomes that survived the lag, the
+seconds from signal to fill, and the captured trades priced again at the whole of the thinner
+best level ("at the size on the book", with the largest single trade and the money paid for
+both legs); days covered, snapshots replayed, lines skipped; a row per day; the rule; and
+`assumptions`.
+
+**What it does not model**, and says so in `assumptions`: both legs are assumed to fill
+together; a snapshot is stored about once a minute, so a lag is resolved only to the next
+stored snapshot and a cross that opens and closes between two is never seen; the Polymarket US
+public book is a cached copy up to about 30 seconds old and its age is not stored with a
+sports snapshot; nothing below the best level; the money for both legs stays put on two venues
+until the game settles and that cost is not priced; whether one trader can hold an account on
+both venues is not checked; and a cross locks only if both venues settle the game the same way
+(postponed, cut short, tied), which is not compared.
+
+**Command line**, no caps, plain or gzipped days:
+
+```
+npx tsx services/api/scripts/sportsCrossReplay.ts --dir /var/data/btc-curve \
+  --from 2026-11-18 --to 2026-11-24 --edge 1 --size 10 --lag 0,60,120,300
+```
+
+`--dir` may be the sports snapshot dir or the curve data dir that holds `sports/`. `--json`
+prints the same as JSON, `--trades 20` lists the first trades per lag, `--days 7` takes the
+last seven UTC days, `--interval` is the collector's interval if it was not 60. A request it
+cannot read is refused with exit code 2.
+
+**Route.** `GET /api/crossings` (on the curve service `/sports/api/crossings`) takes the same
+names as query parameters plus `days` (default 1: today, UTC). One request reads at most 7
+days, 4 lags, lags up to 3600 seconds and 12,000 stored snapshots, takes at most 60 seconds,
+and runs one at a time; over a cap, or with a parameter it cannot read or does not know, it
+answers 400 with `{ ok: false, refused: true, error }` in plain words (429 while another
+replay runs). It is read-only and gives the event loop back every 8 lines. A day of snapshots
+is about 115 MB before gzip; seven such days replayed at four lags took 8.4 seconds and 26 MB
+on a development machine (25 November 2026, files of 1,372 snapshots of 58 games each).
+
 ## Lock in on the trade tape
 
 Crypto.com's exchange publishes every trade on a contract: the time, the size, the price, and
@@ -1412,7 +1499,7 @@ set, how full the budget is and a warning past 80%. The budget deletes nothing. 
 keeps the BTC curve's files; `docs/btc-curve-report.md` has the detail.
 
 Endpoints: `/` (page, auto-refresh at the interval), `/api/report` (the page's data), `/api/latest`
-(the raw snapshot), `/replay` and `/api/replay`, `/lock` and `/api/lock` (`game=<key>|away` or
+(the raw snapshot), `/api/crossings` (see "The crossings replay"), `/replay` and `/api/replay`, `/lock` and `/api/lock` (`game=<key>|away` or
 `|home`, `n=` contracts, `paid=` cents), `/healthz` (no token). With `SPORTS_VENUES_TOKEN` set, the page and JSON need
 `?k=<token>`. `/prospect` needs `?k=<PROSPECT_PAGE_KEY>`; `/draftkings` needs `?k=<DRAFTKINGS_PAGE_KEY>`; `/novig` needs `?k=<NOVIG_PAGE_KEY>`; `/robinhood` needs `?k=<ROBINHOOD_PAGE_KEY>`; `/underdog` needs `?k=<UNDERDOG_PAGE_KEY>`; `/first/novig`, `/first/draftkings`, `/first/cryptocom`, `/first/robinhood`, `/first/kalshi` and `/first/underdog` (and `/card` under each) need their own `?k=<NOVIG_FIRST_KEY>`, `<DRAFTKINGS_FIRST_KEY>`, `<CRYPTOCOM_FIRST_KEY>`, `<ROBINHOOD_FIRST_KEY>`, `<KALSHI_FIRST_KEY>`, `<UNDERDOG_FIRST_KEY>`; `/lockin`, `/lockin/lock` and `/lockin/api` need `?k=<LOCK_IN_INTERNAL_KEY>`
 (`game=past:<event>|away` or `|home` with `at=<ms>` for a finished game); `/lockin/engine` the same key. `/standing/v1/...` needs a partner's key in a header (see "The standing engine").
@@ -1433,8 +1520,11 @@ snapshot and served from that until the next.
 
 Production serves this page from the BTC curve service, at `/sports`, with its JSON at
 `/sports/api/report` and `/sports/api/latest`, behind `BTC_CURVE_TOKEN` (`?k=<token>`), with a
-line of links to the BTC curve and BTC pairs pages. The replay and the lock are not served under
-that key and the board does not link to them: whoever holds the curve key sees the board only.
+line of links to the BTC curve and BTC pairs pages. The crossings replay is at
+`/sports/api/crossings` under the same key, and the edge scorecard at `/scorecard` runs it over
+the last 7 days (`docs/btc-curve-report.md`, "The edge scorecard"). The Lock in replay and the
+lock are not served under that key and the board does not link to them: whoever holds the curve
+key sees the board and the crossings only.
 The reader's page is at `/prospect` under `PROSPECT_PAGE_KEY` and the full tables at `/lockin`
 under `LOCK_IN_INTERNAL_KEY`, on the same service ("Pages with a key of their own"
 above). It is on by default; `BTC_CURVE_SPORTS=off`

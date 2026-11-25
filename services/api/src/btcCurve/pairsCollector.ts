@@ -116,7 +116,8 @@ export class PairsCollector {
   readonly urls: VenueUrls;
   readonly launchUrl: string;
   readonly launchMode: LaunchMode;
-  private readonly dataDir: string;
+  /** where the cycle and episode day files are written; the scorecard reads the cycles back from it */
+  readonly dataDir: string;
   private readonly keeper: DayKeeper;
   /** cycles between maintenance passes over the day files: about an hour */
   private readonly maintainEvery: number;

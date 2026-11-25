@@ -61,6 +61,12 @@
  * intervals; here one cycle is a signal, because the question is what a rule acting on each
  * cycle would have done.
  *
+ * AT THE SIZE ON THE BOOK. Beside the fixed size, each captured trade is priced again at the
+ * whole of the thinner top level at its fill cycle, in whole contracts, with the fees for that
+ * order (`capturedAtBookMc`), and each signal the same way at its signal cycle
+ * (`shownAtBookMc`). The outcomes do not change: they are judged at the size traded. One large
+ * resting order can make most of the figure, so the largest single trade is given beside it.
+ *
  * WHAT IS NOT MODELLED is in `ASSUMPTIONS`, printed with every result.
  */
 
@@ -97,6 +103,7 @@ export const ASSUMPTIONS: readonly string[] = [
   "A fill whose edge is below zero counts as gone and captures nothing (a limit at break even). Sent anyway is the same trades sent at market, so it includes the negative fills; fills where the size was not on the book are left out of it and counted as not priced.",
   "Unknown is never counted as captured, as gone, or as zero: no stored cycle in time, or a fill read that was stale, too old, missing, or not taken after the signal (the same cached copy the signal was read from, only older).",
   "One trade per episode: after a signal on a pair one way round, no new signal on it until a stored cycle with reads that can be acted on shows the lock gone, or the pair is no longer listed. A stale or failed read does not start a new episode.",
+  "At the size on the book is each captured trade priced again at the whole of the thinner top level at its fill cycle, in whole contracts. The outcomes are still judged at the size traded. One large resting order can make most of that figure; the largest single trade is given beside it.",
 ];
 
 export const UNITS = "Fields ending in Mc are integer milli-cents: 1000 is 1 cent, 100000 is $1. Edges are per $1 pair; totals are for the size traded.";
@@ -228,6 +235,8 @@ export interface ReplayTrade {
   fillEdgeMc: number | null;
   /** what was captured for the size traded; 0 unless captured */
   capturedMc: number;
+  /** what the same trade captured at the whole of the thinner top level at the fill cycle; 0 unless captured */
+  capturedAtBookMc: number;
 }
 
 export interface ReplaySummary {
@@ -252,6 +261,14 @@ export interface ReplaySummary {
   survivedShare: number | null;
   /** seconds from signal to fill over the trades that reached a fill cycle; null with none */
   fillDelaySec: { median: number; max: number } | null;
+  /** the captured trades again, each at the whole of the thinner top level at its fill cycle, whole contracts */
+  capturedAtBookMc: number;
+  /** the contracts those trades came to */
+  capturedAtBookContracts: number;
+  /** the largest single trade inside capturedAtBookMc; null with none */
+  largestAtBookMc: number | null;
+  /** what the signal cycles showed at the whole of the thinner top level, all signals */
+  shownAtBookMc: number;
 }
 
 export interface ReplayDay {
@@ -310,11 +327,15 @@ interface Tally {
   sentAnywayMc: number;
   sentAnywayNotPriced: number;
   shownAtSignalMc: number;
+  capturedAtBookMc: number;
+  capturedAtBookContracts: number;
+  largestAtBookMc: number | null;
+  shownAtBookMc: number;
   edgesMc: number[];
   delaysMs: number[];
 }
 
-const emptyTally = (): Tally => ({ signals: 0, captured: 0, goneEdge: 0, goneSize: 0, noCycle: 0, noRead: 0, staleRead: 0, oldRead: 0, sameRead: 0, capturedMc: 0, sentAnywayMc: 0, sentAnywayNotPriced: 0, shownAtSignalMc: 0, edgesMc: [], delaysMs: [] });
+const emptyTally = (): Tally => ({ signals: 0, captured: 0, goneEdge: 0, goneSize: 0, noCycle: 0, noRead: 0, staleRead: 0, oldRead: 0, sameRead: 0, capturedMc: 0, sentAnywayMc: 0, sentAnywayNotPriced: 0, shownAtSignalMc: 0, capturedAtBookMc: 0, capturedAtBookContracts: 0, largestAtBookMc: null, shownAtBookMc: 0, edgesMc: [], delaysMs: [] });
 
 /** The lower middle of an even count: of two middle edges the smaller is reported. */
 function lowerMedian(xs: number[]): number | null {
@@ -341,6 +362,10 @@ function summaryOf(t: Tally): ReplaySummary {
     shownAtSignalMc: t.shownAtSignalMc,
     survivedShare: known ? Math.round((t.captured / known) * 10_000) / 10_000 : null,
     fillDelaySec: medianDelay === null ? null : { median: medianDelay / 1000, max: Math.max(...t.delaysMs) / 1000 },
+    capturedAtBookMc: t.capturedAtBookMc,
+    capturedAtBookContracts: t.capturedAtBookContracts,
+    largestAtBookMc: t.largestAtBookMc,
+    shownAtBookMc: t.shownAtBookMc,
   };
 }
 
@@ -424,13 +449,14 @@ export function createReplay(rule: ReplayRule, opts: { keepTrades?: number } = {
   };
   const tallies = (h: Horizon): Tally[] => [total, byHorizon.get(h) as Tally];
 
-  const settle = (p: Pending, outcome: Outcome, why: OutcomeWhy, fillMs: number | null, fill: PricedLock | null): void => {
+  const settle = (p: Pending, outcome: Outcome, why: OutcomeWhy, fillMs: number | null, fill: PricedLock | null, atBook: PricedLock | null = null): void => {
     const t = p.trade;
     t.outcome = outcome;
     t.why = why;
     t.fillAt = fillMs === null ? null : new Date(fillMs).toISOString();
     t.fillEdgeMc = fill ? fill.edgeMc : null;
     t.capturedMc = outcome === "captured" && fill ? fill.netMc : 0;
+    t.capturedAtBookMc = outcome === "captured" && atBook ? atBook.netMc : 0;
     const day = dayOf(p.day);
     for (const tally of tallies(t.horizon)) {
       if (fillMs !== null) tally.delaysMs.push(fillMs - p.signalMs);
@@ -439,6 +465,11 @@ export function createReplay(rule: ReplayRule, opts: { keepTrades?: number } = {
         tally.capturedMc += fill.netMc;
         tally.sentAnywayMc += fill.netMc;
         tally.edgesMc.push(fill.edgeMc);
+        if (atBook) {
+          tally.capturedAtBookMc += atBook.netMc;
+          tally.capturedAtBookContracts += Math.floor(fill.qty);
+          if (tally.largestAtBookMc === null || atBook.netMc > tally.largestAtBookMc) tally.largestAtBookMc = atBook.netMc;
+        }
       } else if (outcome === "gone") {
         if (why === "edge" && fill) {
           tally.goneEdge += 1;
@@ -483,7 +514,7 @@ export function createReplay(rule: ReplayRule, opts: { keepTrades?: number } = {
     }
     const lock = priced(pair, t.yesOn, size);
     if (!lock || lock.qty < size) settle(p, "gone", "size", cycleMs, null);
-    else if (lock.netMc >= 0) settle(p, "captured", null, cycleMs, lock);
+    else if (lock.netMc >= 0) settle(p, "captured", null, cycleMs, lock, priced(pair, t.yesOn, Math.floor(lock.qty)));
     else settle(p, "gone", "edge", cycleMs, lock);
     return true;
   };
@@ -534,12 +565,15 @@ export function createReplay(rule: ReplayRule, opts: { keepTrades?: number } = {
           fillAt: null,
           fillEdgeMc: null,
           capturedMc: 0,
+          capturedAtBookMc: 0,
         };
         tradeCount += 1;
         if (trades.length < keepTrades) trades.push(trade);
+        const atBook = priced(p, yesOn, Math.floor(lock.qty));
         for (const tally of tallies(p.horizon)) {
           tally.signals += 1;
           tally.shownAtSignalMc += lock.netMc;
+          if (atBook) tally.shownAtBookMc += atBook.netMc;
         }
         day.signals += 1;
         pending.push({ trade, signalMs: t, dueMs: t + lagMs, lastMs: t + lagMs + Math.round(c.intervalSec * 1000) + toleranceMs, day: utcDay(c.at), sameReadMs: null });

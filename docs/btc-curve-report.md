@@ -169,8 +169,8 @@ Nothing frees that room by itself; raise the disk or set a window.
 
 Endpoints: `/` (page, auto-refresh), `/api/report` (the page's data), `/api/latest` (full
 snapshot), `/api/replays`, `/healthz`. With `BTC_CURVE_TOKEN` set, everything but `/healthz`
-needs `?k=<token>`. Without it, or with a token that was changed since, the report, `/pairs` and
-`/sports` answer a short Atticus page ("Access link expired", with the contact address) and their
+needs `?k=<token>`. Without it, or with a token that was changed since, the report, `/pairs`,
+`/sports` and `/scorecard` answer a short Atticus page ("Access link expired", with the contact address) and their
 JSON paths the same sentence in JSON, both with status 401 and nothing of the data
 (`src/btcCurve/accessPage.ts`). Every other path stays a plain 404.
 
@@ -188,6 +188,31 @@ BTC_CURVE_PORT=8860 BTC_CURVE_DATA_DIR=/tmp/btc-curve npx tsx scripts/btcCurveRe
 and a `sports` block. The sports part runs behind a boundary: if it cannot start or a sports
 request fails, `sports.mountError` on `/healthz` says so and the curve and pairs pages are not
 affected. It reloads after the curve's own reload, never beside it.
+
+**The edge scorecard.** `/scorecard` puts the two replays this service can run on one page
+(`src/btcCurve/scorecard.ts`, `scorecardHtml.ts`): the BTC pairs replay over the stored cycles
+(`docs/btc-pairs.md`, "The replay") and the sports crossings replay over the stored snapshots
+(`docs/sports-venues-report.md`, "The crossings replay"). Each runs at its default rule over the
+last 7 UTC days (`?days=` from 1 to 14), the pairs at lags of 0, 10, 30 and 60 seconds and the
+crossings at 0, 60, 120 and 300, because the cycles are 10 seconds apart and the snapshots a
+minute. For each path the page gives the signals and the hours of stored books they came from,
+a rate a day once there is an hour or more, and per lag: how many were still there, gone and not
+known, the share still there of those known, dollars at the fixed size, dollars at the size on
+the book with the largest single trade in that, and the same orders sent anyway. Below them it
+gives the sports board's own tally of how often a venue other than Kalshi had the cheapest
+price for one side (one order, so no delay is replayed), and a list of the paths that have no
+replay behind them, which carry no figure. It adds no measurement of its own and nothing on it
+is an estimate: a path that cannot be read is named with the reason and no number.
+
+It is paper only. It reads the day files, calls no venue, loads no credential and sends no
+order. The card is built off the request: the first view starts the read and gets a page that
+says how far it is and reloads itself, the card is kept 15 minutes, and a later view is served
+the kept card while a new one is read. One read runs at a time, and a read that fails is not
+started again for a minute. `/api/scorecard` is the same as JSON: 200 with the card, 202 while
+it is being read, 400 for days it cannot read. It opens under `BTC_CURVE_TOKEN` only: no
+reader's key and no brand key opens it, and the pages under another firm's name do not link to
+it. `BTC_CURVE_SCORECARD=off` (or `0`) turns it off; it is also off when both `/pairs` and
+`/sports` are. `/healthz` says `scorecard: "on"` or `"off"`.
 
 Memory with all three, measured 11 November 2026 in a 512 MB, half CPU group (full curve window
 of 3,518 points, 24 hours of sports snapshots for 43 games reloaded from three gzipped days plus
