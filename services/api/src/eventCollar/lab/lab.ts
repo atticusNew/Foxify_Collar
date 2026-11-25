@@ -382,6 +382,12 @@ export function comboPrice(asks: readonly number[]): number {
 const setAside = (tk: Pick<LabTicket, "kind">, o: { qty: number; cash: number }): number => (tk.kind === "combo" ? o.qty * PAYOUT - o.cash : 0);
 
 /** How a ticket's rule ended when its result came. */
+/** Why a rule ended, where the history reads it back. */
+const WHY_SET_AGAIN = "set again";
+const WHY_CANCELLED = "cancelled";
+const WHY_LOCKED_BY_HAND = "locked by hand";
+const WHY_NOT_ON_LAST_PICK = "it could not be set on the last pick";
+
 const overWords = (tk: Pick<LabTicket, "kind">): string => (tk.kind === "crypto" ? "the contract has closed" : tk.kind === "combo" ? "the combo is settled" : "the game is over");
 
 /** The engine's words, in the page's: its loss limit is the stop loss here. */
@@ -814,7 +820,7 @@ export class Lab {
     if (!rule || rule.state !== "watching") return;
     // the rule that waited is set now, on this pick's price and its fee
     const made = this.makeRule(tk, rule.ask, this.now());
-    if ("error" in made) return this.endRule(tk, "ended", `it could not be set on the last pick: ${made.error}`);
+    if ("error" in made) return this.endRule(tk, "ended", `${WHY_NOT_ON_LAST_PICK}: ${made.error}`);
     tk.rule = { ...made, misses: rule.misses };
     this.note("rule_set", { ticket: tk.id, ask: made.ask, onLastLeg: true, atRisk: atRisk(tk), paidAsTold: made.ins.price, back: made.ins.back, limit: made.ins.limit, holdMs: made.ins.holdMs, fromMs: made.ins.fromMs, untilMs: made.ins.untilMs, notes: made.notes });
   }
@@ -1125,7 +1131,7 @@ export class Lab {
       const aside = setAside(tk, o);
       if (aside > this.state.cash) return refuse(409, `This lock sets aside ${dollars(aside)} until the result, and the paper balance is ${dollars(this.state.cash)}. Nothing was locked. A smaller lock needs less.`, { ticket: this.ticketView(tk, now) });
       const f = this.fill(tk, o.walk, "lock", { option: o.id });
-      this.endRule(tk, "ended", "locked by hand: set it again on what is left");
+      this.endRule(tk, "ended", `${WHY_LOCKED_BY_HAND}: set it again on what is left`);
       this.save();
       return { status: 200, body: { ok: true, fill: this.fillView(f), ticket: this.ticketView(tk, now) } };
     });
@@ -1223,7 +1229,7 @@ export class Lab {
       const now = this.now();
       const rule = this.makeRule(tk, ask, now);
       if ("error" in rule) return refuse(409, rule.error);
-      this.endRule(tk, "ended", "set again");
+      this.endRule(tk, "ended", WHY_SET_AGAIN);
       if (tk.rule) tk.past.push(tk.rule);
       tk.rule = rule;
       this.note("rule_set", { ticket: tk.id, ask, atRisk: atRisk(tk), paidAsTold: rule.ins.price, back: rule.ins.back, limit: rule.ins.limit, holdMs: rule.ins.holdMs, fromMs: rule.ins.fromMs, untilMs: rule.ins.untilMs, notes: rule.notes });
@@ -1237,7 +1243,7 @@ export class Lab {
       const tk = this.open(body.ticket);
       if (!tk) return refuse(404, "No open ticket by that name.");
       if (tk.rule?.state !== "watching") return refuse(409, "No rule is being watched on this ticket.");
-      this.endRule(tk, "ended", "cancelled");
+      this.endRule(tk, "ended", WHY_CANCELLED);
       this.save();
       return { status: 200, body: { ok: true, ticket: this.ticketView(tk, this.now()) } };
     });
@@ -1324,6 +1330,41 @@ export class Lab {
     };
   }
 
+  /**
+   * The rules a ticket had, in one line: what each watched for and how it ended. A rule that
+   * was replaced before it filled anything is left out. A fill belongs to the rule that was
+   * being watched when it happened.
+   */
+  private rulesLine(tk: LabTicket): string {
+    const fills = this.state.fills.filter((f) => f.ticket === tk.id && (f.kind === "stake_back" || f.kind === "stop_loss"));
+    // a combo that never came to its last pick: the rule waited, and its levels were never set on a price
+    const waited = tk.kind === "combo" && !tk.contract;
+    const lines: string[] = [];
+    for (const r of [...tk.past, ...(tk.rule ? [tk.rule] : [])]) {
+      const mine = fills.filter((f) => f.t >= r.ins.setMs && f.t <= (r.endedMs ?? Infinity));
+      if (r.why === WHY_SET_AGAIN && !mine.length) continue;
+      const { back, limit } = r.ins;
+      const wait = r.ins.holdMs ? ` for ${r.ins.holdMs / 1000} seconds` : "";
+      const what = [
+        ...(back ? [waited ? "stake back" : `stake back at ${back.atBid / 100}¢`] : []),
+        ...(limit ? [waited ? "stop loss" : `stop loss at ${limit.atBid / 100}¢${wait}`] : []),
+      ];
+      const both = what.length === 2;
+      let how: string;
+      if (mine.some((f) => f.kind === "stake_back")) how = both ? "stake back filled" : "filled";
+      else if (mine.length) how = `${both ? "stop loss filled" : "filled"}${r.state === "done" ? "" : " in part"}`;
+      else if (r.state === "watching") how = "watching";
+      else if (r.why === WHY_CANCELLED) how = "cancelled";
+      else if (r.why?.startsWith(WHY_LOCKED_BY_HAND)) how = "ended by a lock by hand";
+      else if (r.why?.startsWith(WHY_NOT_ON_LAST_PICK)) how = "could not be set on the last pick";
+      else if (r.misses) how = `fired ${r.misses} time${r.misses === 1 ? "" : "s"}, nothing filled`;
+      else how = waited ? "the last pick was not reached" : "not reached";
+      lines.push(`${what.join(" or ") || "a rule"}${waited ? " on the last pick" : ""}: ${how}`);
+    }
+    const line = lines.join("; then ");
+    return line ? line.charAt(0).toUpperCase() + line.slice(1) : "None";
+  }
+
   private fillView(f: LabFill): Record<string, unknown> {
     return {
       id: f.id,
@@ -1404,6 +1445,7 @@ export class Lab {
       ...(locks.note ? { lockNote: locks.note } : {}),
       rule: tk.rule ? this.ruleView(tk, tk.rule) : null,
       pastRules: tk.past.map((r) => this.ruleView(tk, r)),
+      ruleHistory: this.rulesLine(tk),
       ...(tk.state === "settled"
         ? {
             settledAt: new Date(tk.settledMs ?? now).toISOString(),
@@ -1425,6 +1467,7 @@ export class Lab {
     const lost = settled.filter((t) => t.settle === 0);
     const stopped = new Set(by("stop_loss").map((f) => f.ticket));
     const backed = new Set(by("stake_back").map((f) => f.ticket));
+    const done = new Set(settled.map((t) => t.id));
     return {
       tickets: ts.length,
       open: ts.filter((t) => t.state === "open").length,
@@ -1434,6 +1477,8 @@ export class Lab {
       settledPaidCents: centsOf(sum(settled, (t) => t.cost), "up"),
       settledEndCents: centsOf(sum(settled, (t) => t.back + (t.payout ?? 0)), "down"),
       settledAloneCents: centsOf(sum(settled, (t) => t.qty0 * (t.settle ?? 0)), "down"),
+      // what taking cash out cost in fees, by a rule or by hand: at fair prices, about what the difference comes to on average
+      settledOutFeeCents: Math.round(this.state.fills.reduce((n, f) => n + (f.kind !== "buy" && done.has(f.ticket) ? f.fee : 0), 0) / MICRO_PER_CENT),
       lost: lost.length,
       lostWithNothing: lost.filter((t) => t.back === 0).length,
       lostEndCents: centsOf(sum(lost, (t) => t.back), "down"),

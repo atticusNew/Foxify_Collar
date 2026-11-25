@@ -889,6 +889,77 @@ test("lab: the result settles what is still held, won, lost or level, and the fe
   assert.deepEqual([view(level.lab).tickets[0].result, view(level.lab).tickets[0].endCents], ["level", 4651]);
 });
 
+test("lab: the history says which rule each ticket had, and what taking cash out cost in fees", async () => {
+  const { lab, venue, state } = setUp();
+  const line = (id: string): string => view(lab).tickets.find((t) => t.id === id)?.ruleHistory as string;
+  await buy50(lab); // T1 Philadelphia: no rule
+  await buy50(lab, POR); // T2 Portland: stake back the price never reaches
+  await lab.setRule({ ticket: "T2", stakeBack: true, holdSec: 0 });
+  await buy50(lab); // T3 Philadelphia: a rule replaced before it did anything, then stake back, which fills
+  await lab.setRule({ ticket: "T3", stakeBack: true, stopLoss: 50, holdSec: 30 });
+  await lab.setRule({ ticket: "T3", stakeBack: true, holdSec: 0 });
+  await buy50(lab); // T4 Philadelphia: stake back or a stop loss; the stop loss fills
+  await lab.setRule({ ticket: "T4", stakeBack: true, stopLoss: 50, holdSec: 0 });
+  await lab.cancelRule({ ticket: "T4" });
+  await lab.setRule({ ticket: "T4", stakeBack: true, stopLoss: 50, holdSec: 0 });
+  await buy50(lab, POR); // T5 Portland: a stop loss with a wait, cancelled
+  await lab.setRule({ ticket: "T5", stopLoss: 50, holdSec: 30 });
+  await lab.cancelRule({ ticket: "T5" });
+  await buy50(lab, POR); // T6 Portland: a stop loss ended by a lock by hand
+  await lab.setRule({ ticket: "T6", stopLoss: 50, holdSec: 0 });
+  assert.equal((await lab.lock({ ticket: "T6", option: "wide", expectCents: 0 })).status, 200);
+  assert.deepEqual(["T1", "T2", "T3", "T4"].map(line), ["None", "Stake back at 66¢: watching", "Stake back at 69¢: watching", "Stake back at 69¢ or stop loss at 28¢: cancelled; then stake back at 69¢ or stop loss at 28¢: watching"]);
+
+  // Philadelphia goes to 70 cents (T3 and T4's stake back level is 69), then to 28 (T4's stop loss would be there, but its rule is done)
+  venue.now += 3000;
+  venue.set(PHI, [lv(70)], [lv(71)]);
+  await lab.pass();
+  assert.deepEqual(["T3", "T4"].map(line), ["Stake back at 69¢: filled", "Stake back at 69¢ or stop loss at 28¢: cancelled; then stake back at 69¢ or stop loss at 28¢: stake back filled"]);
+  assert.equal(view(lab).summary.settledOutFeeCents, 0, "nothing is settled yet, so no fee is counted against the difference");
+
+  venue.results.set(PHI, 0);
+  venue.results.set(POR, 10_000);
+  venue.now += 60_000;
+  await lab.pass();
+  assert.deepEqual(["T1", "T2", "T3", "T5", "T6"].map(line), ["None", "Stake back at 66¢: not reached", "Stake back at 69¢: filled", "Stop loss at 26¢ for 30 seconds: cancelled", "Stop loss at 26¢: ended by a lock by hand"]);
+  // the fees of every fill that took cash out of a settled ticket, the lock by hand with them, and no buy
+  const s = state();
+  const out = s.fills.filter((f) => f.kind !== "buy");
+  assert.deepEqual(out.map((f) => f.kind).sort(), ["lock", "stake_back", "stake_back"]);
+  // each stake back: 72.97 contracts at 70 cents, 0.07 x 72.97 x 0.70 x 0.30 = $1.0727
+  assert.deepEqual(out.filter((f) => f.kind === "stake_back").map((f) => f.fee), [1_072_700, 1_072_700]);
+  const fees = out.reduce((n, f) => n + f.fee, 0);
+  const v = view(lab);
+  assert.equal(v.summary.settledOutFeeCents, Math.round(fees / 10_000));
+  assert.ok(v.summary.settledOutFeeCents > 214 && v.summary.settledOutFeeCents < 300, String(v.summary.settledOutFeeCents));
+
+  // a stop loss the buyers take only part of, and a stake back that fires into a thin book, each then left to the result
+  const part = setUp();
+  await buy50(part.lab);
+  await part.lab.setRule({ ticket: "T1", stopLoss: 50, holdSec: 0 });
+  await buy50(part.lab, POR);
+  await part.lab.setRule({ ticket: "T2", stakeBack: true, holdSec: 0 });
+  part.venue.now += 3000;
+  part.venue.set(PHI, [lv(28)], [lv(29)]);
+  part.venue.fresh.set(PHI, { bids: [lv(27, 50), lv(20)], asks: [lv(29)] });
+  part.venue.set(POR, [lv(70)], [lv(71)]);
+  part.venue.fresh.set(POR, { bids: [lv(70, 10), lv(60)], asks: [lv(71)] });
+  await part.lab.pass();
+  const now = (id: string): string => view(part.lab).tickets.find((t) => t.id === id)?.ruleHistory as string;
+  assert.deepEqual(["T1", "T2"].map(now), ["Stop loss at 28¢: filled in part", "Stake back at 66¢: watching"]);
+  // both prices move away again, so neither rule acts before the result
+  part.venue.set(PHI, [lv(40)], [lv(41)]);
+  part.venue.set(POR, [lv(50)], [lv(51)]);
+  part.venue.results.set(PHI, 10_000);
+  part.venue.results.set(POR, 0);
+  part.venue.now += 60_000;
+  await part.lab.pass();
+  assert.deepEqual(["T1", "T2"].map(now), ["Stop loss at 28¢: filled in part", "Stake back at 66¢: fired 1 time, nothing filled"]);
+
+  const page = renderLabHtml();
+  assert.ok(page.includes("t.ruleHistory") && page.includes("m.settledOutFeeCents"), "the History tab shows both");
+});
+
 test("lab: the account is on disk: a restart reads it back, and starting over keeps the old one", async () => {
   const { lab, venue, cfg, state, log } = setUp();
   await buy50(lab);

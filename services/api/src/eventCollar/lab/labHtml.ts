@@ -52,6 +52,7 @@ input[type=number]{width:110px}
 table{width:100%;border-collapse:collapse;font-size:13px}
 th,td{text-align:right;padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
 th:first-child,td:first-child,th.l,td.l{text-align:left}
+td.wrap{white-space:normal;min-width:190px}
 th{color:var(--dim);font-weight:500}
 .scroll{overflow-x:auto}
 .game{display:grid;grid-template-columns:1fr auto;gap:6px 12px;align-items:center}
@@ -301,6 +302,7 @@ function history(){
     +'<div><span>They returned</span><b>'+usd(m.settledEndCents)+'</b></div>'
     +'<div><span>Left alone they would have returned</span><b>'+usd(m.settledAloneCents)+'</b></div>'
     +'<div><span>Difference</span><b class="'+(diff>=0?'up':'down')+'">'+usd(diff)+'</b></div>'
+    +'<div><span>Fees paid to take cash out</span><b>'+usd(m.settledOutFeeCents)+'</b></div>'
     +'<div><span>Lost tickets</span><b>'+m.lost+'</b></div>'
     +'<div><span>Lost with nothing taken out</span><b>'+m.lostWithNothing+'</b></div>'
     +'<div><span>Lost tickets returned</span><b>'+usd(m.lostEndCents)+'</b></div>'
@@ -308,13 +310,13 @@ function history(){
     +'<div><span>Stake back fills (then lost)</span><b>'+m.stakeBackFills+' ('+m.stakeBackThenLost+')</b></div>'
     +'<div><span>Stop loss fills (then won)</span><b>'+m.stopLossFills+' ('+m.stopLossThenWon+')</b></div>'
     +'<div><span>Rules fired, nothing filled</span><b>'+m.misses+'</b></div>'
-    +'</div><p class="dim small">Measured on this paper account only, since '+esc(when(S.account.since))+'. A handful of tickets says little.</p></div>';
+    +'</div><p class="dim small">Measured on this paper account only, since '+esc(when(S.account.since))+'. A handful of tickets says little. Over many tickets, expect the difference to settle a little under zero, by the fees paid to take cash out or a little more: taking cash out at the going price spreads results differently, it does not add to them.</p></div>';
   var done=S.tickets.filter(function(t){return t.state!=='open'});
-  h+='<div class="card"><h3>Tickets that are closed</h3><div class="scroll"><table><tr><th>Ticket</th><th class="l">What</th><th>Cost</th><th>Taken out</th><th>Result</th><th>Returned</th><th>Left alone</th><th>Difference</th></tr>';
-  if(!done.length)h+='<tr><td colspan="8" class="l dim">None yet.</td></tr>';
+  h+='<div class="card"><h3>Tickets that are closed</h3><div class="scroll"><table><tr><th>Ticket</th><th class="l">What</th><th class="l">Rule</th><th>Cost</th><th>Taken out</th><th>Result</th><th>Returned</th><th>Left alone</th><th>Difference</th></tr>';
+  if(!done.length)h+='<tr><td colspan="9" class="l dim">None yet.</td></tr>';
   done.forEach(function(t){
     var s=t.state==='settled',d=s?t.endCents-t.aloneCents:null;
-    h+='<tr><td>'+esc(t.id)+'</td><td class="l">'+esc(t.title)+(t.kind==='game'?' <span class="dim">'+esc(t.game)+'</span>':t.kind==='combo'?' <span class="dim">'+esc(t.game)+'</span>':'')+'</td><td>'+usd(t.costCents)+'</td><td>'+usd(t.backCents)+'</td><td>'+(s?esc(t.result):'waiting')+'</td><td>'+(s?usd(t.endCents):'')+'</td><td>'+(s?usd(t.aloneCents):'')+'</td><td class="'+(d==null?'':d>=0?'up':'down')+'">'+(s?usd(d):'')+'</td></tr>';
+    h+='<tr><td>'+esc(t.id)+'</td><td class="l">'+esc(t.title)+(t.kind==='game'?' <span class="dim">'+esc(t.game)+'</span>':t.kind==='combo'?' <span class="dim">'+esc(t.game)+'</span>':'')+'</td><td class="l wrap">'+esc(t.ruleHistory||'')+'</td><td>'+usd(t.costCents)+'</td><td>'+usd(t.backCents)+'</td><td>'+(s?esc(t.result):'waiting')+'</td><td>'+(s?usd(t.endCents):'')+'</td><td>'+(s?usd(t.aloneCents):'')+'</td><td class="'+(d==null?'':d>=0?'up':'down')+'">'+(s?usd(d):'')+'</td></tr>';
   });
   h+='</table></div></div>';
   var kinds={buy:'bought',lock:'lock by hand',stake_back:'stake back',stop_loss:'stop loss'};

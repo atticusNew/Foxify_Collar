@@ -508,6 +508,7 @@ test("lab combo: a pick lost ends it there; a rule that waited ends with it", as
   const tk = ticket(lab, "T1");
   assert.deepEqual({ state: tk.state, result: tk.result, endCents: tk.endCents, rule: tk.rule.state, why: tk.rule.why }, { state: "settled", result: "lost", endCents: 0, rule: "ended", why: "the combo is settled" });
   assert.deepEqual(tk.picks.map((p: { state: string }) => p.state), ["open", "lost", "open"], "the other picks are not waited for");
+  assert.equal(tk.ruleHistory, "Stake back on the last pick: the last pick was not reached", "the history names no price the rule was never set on");
   assert.equal(cash(log), 1_000_000_000 - 49_999_600);
 });
 
@@ -533,6 +534,7 @@ test("lab combo: stake back set ahead acts on the last leg, the moment one pick 
   await turn(lab, venue, 3000);
   const tk = ticket(lab, "T1");
   assert.equal(tk.rule.state, "done");
+  assert.equal(tk.ruleHistory, `Stake back at ${armed.stakeBack.atCents}¢: filled`, "the level is the last pick's, not the one worked out before the last leg");
   const f = view(lab).fills[0];
   // the same 105.82 contracts as the lock by hand, through the last game
   assert.deepEqual({ kind: f.kind, contracts: f.contracts, priceCents: f.priceCents, lockedCents: f.lockedCents, heldCents: f.heldCents, cashCents: f.cashCents, seenCents: f.seenCents }, { kind: "stake_back", contracts: 105.82, priceCents: 49, lockedCents: 5000, heldCents: 10_582, cashCents: -5582, seenCents: 49 });
