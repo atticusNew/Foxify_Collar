@@ -38,6 +38,7 @@
  *                               KALSHI_URL; see scripts/btcPairsService.ts)
  *       BTC_CURVE_SPORTS        (off or 0 disables the sports venues page mounted at /sports;
  *                               default on)
+ *       BTC_CURVE_SCORECARD     (off or 0 disables the edge scorecard at /scorecard; default on)
  *       SPORTS_VENUES_*         (the sports collector: INTERVAL_SEC 60, WINDOW_HOURS 24 here,
  *                               DATA_DIR under the curve data dir, RETAIN_DAYS, HORIZON_DAYS;
  *                               see scripts/sportsVenuesReportService.ts)
@@ -89,6 +90,12 @@
  * tape is a page made for one reader, at /prospect under that reader's own key, and the full
  * tables at /lockin under an internal key (src/sportsVenues/audiences.ts); the request is
  * offered to those before this service's token is checked, and a wrong key there is a 404.
+ *
+ * /scorecard is the edge scorecard (src/btcCurve/scorecard.ts): the pairs replay and the sports
+ * crossings replay over the day files this process already writes, on one page, with its JSON
+ * at /api/scorecard. Under this service's token only: no reader's key and no brand key opens
+ * it. It reads the disk off the request, one read at a time, and adds no service and no call
+ * to any venue.
  */
 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -110,6 +117,8 @@ import { pageLinks } from "../src/btcCurve/pageLinks";
 import { accessAnswer } from "../src/btcCurve/accessPage";
 import { CERIOUS, brandFromEnv } from "../src/btcCurve/brand";
 import { serveBrand } from "../src/btcCurve/brandRoutes";
+import { Scorecard, daysProblem, routingFrom } from "../src/btcCurve/scorecard";
+import { renderScorecardHtml } from "../src/btcCurve/scorecardHtml";
 import { mountSports, sportsCollectorFromEnv, type SportsMount } from "../src/sportsVenues/collector";
 import type { IndexCandle, Ladder, OptionRow, Snapshot } from "../src/btcCurve/types";
 
@@ -136,7 +145,21 @@ export const sports: SportsMount | null = ["off", "0", "false", "no"].includes((
     );
 // the market pages under another firm's name, with a key of their own: on only when that key is set, long enough and no other key of this service
 const BRAND = brandFromEnv(CERIOUS);
-const LINKS = pageLinks(TOKEN || undefined, [...(pairs ? [{ label: "BTC pairs", base: PAIRS_BASE }] : []), ...(sports ? [{ label: "Sports", base: SPORTS_BASE }] : [])]);
+const SCORECARD_BASE = "/scorecard";
+// the replays of the pairs cycles and the sports snapshots on one page; off with nothing to replay
+const scorecard: Scorecard | null =
+  ["off", "0", "false", "no"].includes((process.env.BTC_CURVE_SCORECARD ?? "").trim().toLowerCase()) || (!pairs && !sports?.collector)
+    ? null
+    : new Scorecard({
+        pairs: pairs ? { dir: pairs.dataDir, intervalSec: pairs.intervalSec } : null,
+        sports: sports?.collector ? { dir: sports.collector.dataDir, intervalSec: sports.collector.intervalSec } : null,
+        routing: () => routingFrom(sports?.collector?.reportData()?.window, sports?.collector?.windowHours),
+      });
+const LINKS = pageLinks(TOKEN || undefined, [
+  ...(pairs ? [{ label: "BTC pairs", base: PAIRS_BASE }] : []),
+  ...(sports ? [{ label: "Sports", base: SPORTS_BASE }] : []),
+  ...(scorecard ? [{ label: "Scorecard", base: SCORECARD_BASE }] : []),
+]);
 
 const store = new SnapshotStore(DATA_DIR, { retention: RETENTION, budget: parseBudgetMb(process.env.BTC_CURVE_DISK_BUDGET_MB, "BTC_CURVE_DISK_BUDGET_MB") });
 const replay = new ReplayEngine(join(DATA_DIR, "replay-state.json"), join(DATA_DIR, "replays.jsonl"));
@@ -332,6 +355,7 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
       data: store.dataHealth(),
       pairs: pairs ? pairs.health() : undefined,
       sports: sports ? sports.health() : "off (BTC_CURVE_SPORTS)",
+      scorecard: scorecard ? "on" : "off",
       // without a name: /healthz needs no key
       brandPage: BRAND.key ? "on" : `off: ${BRAND.off}`,
     });
@@ -342,7 +366,7 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
   if (serveBrand(req, res, url, { brand: BRAND, pairs, sports, curve: buildReportData, refreshSec: INTERVAL_SEC })) return;
   if (!authorized(url)) {
     // the key was changed: on this service's own pages the holder of an old link is told so and who to write to, and is shown nothing else
-    const answer = accessAnswer(url.pathname, url.searchParams.has("k"), ["/", "/api", PAIRS_BASE, SPORTS_BASE]);
+    const answer = accessAnswer(url.pathname, url.searchParams.has("k"), ["/", "/api", PAIRS_BASE, SPORTS_BASE, SCORECARD_BASE]);
     if (answer) {
       res.writeHead(answer.status, { "content-type": `${answer.type}; charset=utf-8`, "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow" });
       res.end(answer.body);
@@ -360,6 +384,15 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
     const sub = url.pathname.slice(SPORTS_BASE.length).replace(/\/$/, "") || "/";
     // the board only: whoever holds this service's key is not shown the Lock in pages
     if (sports.handle(req, res, sub, url, { links: LINKS, lockPages: false })) return;
+  }
+  if (scorecard && (url.pathname === SCORECARD_BASE || url.pathname === "/api/scorecard")) {
+    const asked = daysProblem(url.searchParams.get("days"));
+    if ("error" in asked) return sendJson(res, 400, { ok: false, refused: true, error: asked.error });
+    const view = scorecard.view(asked.days);
+    if (url.pathname === "/api/scorecard") return sendJson(res, view.state === "ready" ? 200 : view.state === "reading" ? 202 : 500, { ok: view.state === "ready", ...view });
+    res.writeHead(view.state === "failed" ? 500 : 200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow" });
+    res.end(renderScorecardHtml(view, { links: LINKS }));
+    return;
   }
   if (url.pathname === "/api/report") {
     const data = buildReportData();
