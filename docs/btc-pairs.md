@@ -477,6 +477,16 @@ Polymarket US public book is an edge-cached copy up to about 30 seconds old (so 
 stale quote, which is why the read age is a rule input), no queue position, no partial fills,
 nothing below the top of book.
 
+**At the size on the book.** Beside the fixed size, each captured trade is priced once more at
+the whole of the thinner top level at its fill cycle, in whole contracts (80.6 on the book is
+80), with each leg's fee for that larger order rounded up to the cent. The result carries the
+sum (`capturedAtBookMc`), the contracts it is over (`capturedAtBookContracts`), the largest
+single trade in it (`largestAtBookMc`) and what the signal cycles showed at that size
+(`shownAtBookMc`). It changes no outcome: captured, gone and unknown are still judged at the
+size traded. One large resting order can make most of the figure, which is why the largest
+trade is given beside it, and nothing below the top level is stored, so this is the most the
+stored books can price, not what a larger order would fill.
+
 **Command line**, no caps, plain or gzipped days:
 
 ```
@@ -493,6 +503,10 @@ takes the last seven UTC days. A request it cannot read is refused with exit cod
 parameter it cannot read or does not know, it answers 400 with `{ ok: false, refused: true,
 error }` in plain words (429 while another replay runs). It is read-only, gives the event loop
 back every 250 lines, and sits behind the same token as the rest of `/pairs`.
+
+**On the scorecard.** `/scorecard` on the curve service runs this replay at the default rule
+and lags of 0, 10, 30 and 60 seconds over the last 7 UTC days, beside the sports crossings
+replay (`docs/btc-curve-report.md`, "The edge scorecard").
 
 ## What each cycle does
 
