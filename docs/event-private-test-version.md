@@ -1,6 +1,6 @@
 # Lock in: the private test version
 
-Built 24 November 2026. Crypto contracts and combos were added the same day. For the founder and whoever operates the event services. Not for partners.
+Built 24 November 2026. Crypto contracts and combos were added the same day, and the shadow run on 26 November. For the founder and whoever operates the event services. Not for partners.
 
 ## What it is
 
@@ -124,6 +124,55 @@ The summary on the History tab counts, on settled tickets: what they cost, what 
 
 Each closed ticket shows the rule it had and how the rule ended: filled, filled in part, not reached, fired with nothing filled, cancelled, or ended by a lock by hand. A ticket with no rule says None. A rule replaced before it filled anything is left out. A combo that lost before its last pick names no price, because the rule was never set on one.
 
+## The shadow run
+
+The test version buying on its own, to a plan fixed in advance, so that what stake back and a stop loss do is counted on every game and not on the ones somebody chose. It is at `/lab/shadow`, behind the same sign-in ("Shadow run" on the page you land on). It is not the shadow service (`atticus-event-shadow`), which keeps the cross-venue record.
+
+**The plan.** Every NFL, NBA, NHL and MLB game Kalshi lists with a scheduled start. Between 30 and 5 minutes before the start, the team whose price to buy is from 35¢ to 55¢ is bought three times, $25 each: the cheaper team when both are in that range, no ticket when neither is. One ticket has no rule. One has stake back. One has a stop loss at 50% of what is at risk, after 30 seconds at or under the level. Nothing is changed on a ticket afterwards. A game is decided once: bought, or not bought with the reason kept.
+
+**It has its own paper account**, in its own folder, so the tickets bought by hand on `/lab` and these never mix. The fills and the rules are the test version's, made the same way (see "How each order fills"). The rules count from the scheduled start, as they do on a ticket bought by hand before a game.
+
+**What the page shows**, counted only on games whose three tickets are all settled:
+
+- *What the venue sees*: for each kind of ticket, the contracts bought, the contracts traded on top of the buy when a rule takes cash out, and the fees on each, with both put per 100 contracts bought and per $100 paid so the three rows compare.
+- *What the ticket returned*: paid, returned, the same contracts left alone, the difference, and how many losing tickets ended with cash back.
+- *How the rules filled*: how often each rule filled, how often the team then went the other way, how far under its level a stop loss filled, and how many times a rule fired and the book filled nothing.
+- *The last games*, each with its three tickets side by side, and the games not bought with the reason.
+
+**How to read it.** The difference should settle a little under zero by the fees, as on the History tab: taking cash out at the going price spreads results differently, it does not add to them. The figures a venue would look at are the contracts and fees on top of the buy, and the share of losing tickets that end with cash back. Give it two to three weeks before reading any of them: on a few games they are the games, not the rules.
+
+**What it does not show.** The fills are paper: no order joins the book, so real fills can be worse, most of all on a stop loss in a fast market. It buys one team a game in one price range, which is a plan and not a venue's mix of tickets: because the cheaper team is taken when both are in the range, the team bought is in practice the lower priced one, where stake back has room to fill (a 41¢ ticket needs about 56¢; a favorite bought at 70¢ would need about 90¢). And it cannot show what a ticket holder does next, whether they stay longer or buy again. That is only seen with a venue.
+
+**What is counted as what.**
+
+| On the page | Meaning |
+| --- | --- |
+| Games bought | all three tickets bought and both rules set |
+| Not bought: no team in the price range | neither team was from 35¢ to 55¢ when the game was looked at |
+| Not bought: window missed | the game was first seen with under 5 minutes to its start (the service was restarting, or Kalshi listed it late) |
+| Set aside | a ticket could not be bought or a rule could not be set (Kalshi's book did not answer), or the service stopped while the three were being bought. Shown with the reason, never in the figures |
+| Older than the account keeps | the account holds 3,000 tickets, about 1,000 games; past that the oldest settled ones go. Take the files away before then |
+
+A game already inside its last 5 minutes when the run began is not part of it. A game Kalshi gives no scheduled start for is never bought.
+
+**Settings** on `atticus-event-demo-cross-venue`. Nothing has to be set.
+
+| Setting | What it does | Default |
+| --- | --- | --- |
+| `EVENT_X_LAB_SHADOW` | `off` takes the shadow run away: its addresses answer 404 and nothing is bought. It is also off whenever `EVENT_X_LAB` is | on |
+| `EVENT_X_LAB_SHADOW_STAKE` | dollars a ticket (1 to 500) | 25 |
+| `EVENT_X_LAB_SHADOW_PRICES` | the price range of the team bought, cents, `from-to` | `35-55` |
+| `EVENT_X_LAB_SHADOW_LEAD` | how long before the start a game is bought, minutes, `from-to` | `30-5` |
+| `EVENT_X_LAB_SHADOW_STOP` | the stop loss level: 33, 50 or 67 | 50 |
+| `EVENT_X_LAB_SHADOW_WAIT` | the stop loss's wait, seconds: 0, 15, 30, 60, 120 or 300 | 30 |
+| `EVENT_X_LAB_SHADOW_DIR` | where its files are kept | `lab-shadow` beside the ledger, `/var/data/lab-shadow` |
+
+**Changing the plan starts a new run.** When the service starts with another stake, price range, window, level or wait, the account and the games of the old run are put aside in dated files (`state-<when>.json`, `plan-<when>.json`) and the count starts again, so no figure mixes two plans. A deploy with the same plan carries on where it was.
+
+**What it keeps**, in `/var/data/lab-shadow`: the same files as the test version (`state.json`, `log-<day>.jsonl`, `prices-<day>.jsonl`), and `plan.json`, the plan and what was decided for each game. Each ticket carries a tag, `shadow:<event>:<none, back or stop>`, which is the last column of the tickets file. The page downloads the games (one row a game, its three tickets side by side), the tickets and the fills as CSV. Day files are kept 30 days and the folder is held under 100 MB.
+
+**What it asks of Kalshi.** One look at the board a minute (four reads, plus the scheduled starts it does not have yet), and the books of its open tickets every 3 seconds in one read. Public market data only, GET only, no key. Both paper accounts share one reader, so when Kalshi says "too many" both hold off.
+
 ## Where the code is
 
 | File | What |
@@ -132,14 +181,15 @@ Each closed ticket shows the rule it had and how the rule ended: filled, filled 
 | `services/api/src/eventCollar/lab/labKalshi.ts` | Kalshi's public market data, GET only: games, crypto contracts, the No side |
 | `services/api/src/eventCollar/lab/lab.ts` | the account, the fills, combos and the last leg, the rules loop, the files |
 | `services/api/src/eventCollar/lab/labRoutes.ts`, `labHtml.ts` | the addresses and the page |
+| `services/api/src/eventCollar/lab/labShadow.ts`, `labShadowHtml.ts` | the shadow run: the plan, the buyer, the figures, and its page |
 | `services/api/scripts/eventProtectXDemoService.ts` | where it is mounted and gated |
-| `services/api/tests/eventCollarLab.test.ts`, `eventCollarLabCombos.test.ts`, `eventCollarLabGate.test.ts` | the tests |
+| `services/api/tests/eventCollarLab.test.ts`, `eventCollarLabCombos.test.ts`, `eventCollarLabShadow.test.ts`, `eventCollarLabGate.test.ts` | the tests |
 
 ## Deploys
 
 The two event services (`atticus-event-demo-cross-venue` and `atticus-event-shadow`) now rebuild when one of six shared rule files changes: `types.ts`, `analytics.ts`, `lockMath.ts`, `tapeReplay.ts`, `lockNow.ts`, `standing.ts` in `services/api/src/sportsVenues`. Before, they ignored that whole folder. A rebuild restarts the shadow service, so a change to those files should be merged when no real-money lock is in progress.
 
-The loop runs on the demo service only. The shadow service loads the same file but does not start it.
+The loop runs on the demo service only, and so does the shadow run's buyer. The shadow service loads the same file but starts neither.
 
 ## Held for later
 

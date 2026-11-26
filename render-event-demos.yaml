@@ -96,6 +96,18 @@
 #                                   Not on /healthz, not linked from any public
 #                                   page. docs/event-private-test-version.md
 #
+#   (no service) /lab/shadow on     THE SHADOW RUN of the private test version,
+#   atticus-event-demo-cross-venue  for the operator only: every Kalshi game
+#                                   bought to a fixed plan in a paper account
+#                                   of its own, three tickets a game (no rule,
+#                                   stake back, a stop loss), with what each
+#                                   returned and what was traded on top of the
+#                                   buy. Public market data only: no key, no
+#                                   order sent. Its files sit in a "lab-shadow"
+#                                   folder beside the ledger. Nothing to set:
+#                                   on by default, EVENT_X_LAB_SHADOW=off takes
+#                                   it away. Not the service below.
+#
 #   atticus-event-shadow            The shadow run: the cross-venue router
 #                                   quoted continuously, every position marked
 #                                   against official results as events settle,
