@@ -7,7 +7,8 @@
  * file's own template literal never has to carry a backtick or a dollar-brace.
  */
 
-const CSS = `
+/** shared with the shadow run's page (labShadowHtml.ts) */
+export const LAB_CSS = `
 :root{color-scheme:dark;--bg:#0b0f14;--card:#121923;--line:#223042;--ink:#e8eef5;--dim:#8fa3b8;--go:#19c37d;--warn:#f5a524;--bad:#ef5350;--blue:#4aa3ff}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
@@ -462,7 +463,7 @@ export function renderLabHtml(): string {
 <meta name="robots" content="noindex, nofollow">
 <meta name="referrer" content="no-referrer">
 <title>Lock in: private test version</title>
-<style>${CSS}</style>
+<style>${LAB_CSS}</style>
 </head>
 <body>
 <header>

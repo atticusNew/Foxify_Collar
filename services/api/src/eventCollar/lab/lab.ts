@@ -280,6 +280,8 @@ export interface LabTicket {
   /** a combo: its picks, and the $1 a contract its locks hold until the result (what was locked plus what the lock cost) */
   legs?: LabLeg[];
   held?: number;
+  /** who bought it, when it was not a tap on the page: the shadow run names the game and which of its tickets this is (labShadow.ts) */
+  tag?: string;
 }
 
 export interface LabState {
@@ -933,7 +935,7 @@ export class Lab {
   }
 
   /** Buy the ticket, for no fewer contracts than the quote that was shown. */
-  buy(body: { contract?: unknown; dollars?: unknown; expect?: unknown }): Promise<Answer> {
+  buy(body: { contract?: unknown; dollars?: unknown; expect?: unknown }, tag?: string): Promise<Answer> {
     return this.serial(async () => {
       if (this.state.tickets.filter((t) => t.state === "open").length >= this.cfg.maxOpen) return refuse(409, `${this.cfg.maxOpen} tickets are open already: that is the most at once here.`);
       const q = await this.buyQuote(String(body.contract ?? ""), body.dollars);
@@ -965,6 +967,7 @@ export class Lab {
         state: "open",
         rule: null,
         past: [],
+        ...(tag ? { tag } : {}),
       };
       this.state.cash -= q.cost;
       this.keepTicket(tk);
@@ -1335,7 +1338,7 @@ export class Lab {
    * was replaced before it filled anything is left out. A fill belongs to the rule that was
    * being watched when it happened.
    */
-  private rulesLine(tk: LabTicket): string {
+  rulesLine(tk: LabTicket): string {
     const fills = this.state.fills.filter((f) => f.ticket === tk.id && (f.kind === "stake_back" || f.kind === "stop_loss"));
     // a combo that never came to its last pick: the rule waited, and its levels were never set on a price
     const waited = tk.kind === "combo" && !tk.contract;
@@ -1458,6 +1461,12 @@ export class Lab {
     };
   }
 
+  /** The account as it is kept, for reading only: every ticket and every fill, not the page's last few. */
+  record(): { createdMs: number; tickets: readonly LabTicket[]; fills: readonly LabFill[] } {
+    this.boot();
+    return { createdMs: this.state.createdMs, tickets: this.state.tickets, fills: this.state.fills };
+  }
+
   /** The account in figures: what was paid, what came back, and the same tickets left alone. */
   summary(): Record<string, unknown> {
     const ts = this.state.tickets;
@@ -1539,13 +1548,13 @@ export class Lab {
   // -------------------------------------------------------------------------
 
   ticketsCsv(): string {
-    const cols = ["ticket", "kind", "league", "game", "team", "contract", "bought_at", "starts_at", "contracts_bought", "contracts_held", "price_c", "cost_usd", "taken_out_usd", "state", "settled_at", "settle_c", "payout_usd", "end_usd", "left_alone_usd", "rule_state", "rule_why", "stake_back_at_c", "stop_loss_at_c", "stop_loss_wait_s"];
+    const cols = ["ticket", "kind", "league", "game", "team", "contract", "bought_at", "starts_at", "contracts_bought", "contracts_held", "price_c", "cost_usd", "taken_out_usd", "state", "settled_at", "settle_c", "payout_usd", "end_usd", "left_alone_usd", "rule_state", "rule_why", "stake_back_at_c", "stop_loss_at_c", "stop_loss_wait_s", "tag"];
     const usd = (micro: number): string => (micro / MICRO_PER_DOLLAR).toFixed(4);
     const iso = (ms: number | null | undefined): string => (ms ? new Date(ms).toISOString() : "");
     const rows = this.state.tickets.map((t) => {
       const r = t.rule ?? t.past[t.past.length - 1] ?? null;
       const done = t.state === "settled";
-      return [t.id, t.kind ?? "game", t.league, t.game, t.team, t.contract, iso(t.boughtMs), iso(t.startMs), t.qty0 / 100, t.qty / 100, t.price / 100, usd(t.cost), usd(t.back), t.state, iso(t.settledMs), done ? (t.settle ?? 0) / 100 : "", done ? usd(t.payout ?? 0) : "", done ? usd(t.back + (t.payout ?? 0)) : "", done ? usd(t.qty0 * (t.settle ?? 0)) : "", r?.state ?? "", r?.why ?? "", r?.ins.back ? r.ins.back.atBid / 100 : "", r?.ins.limit ? r.ins.limit.atBid / 100 : "", r?.ins.limit ? r.ins.holdMs / 1000 : ""];
+      return [t.id, t.kind ?? "game", t.league, t.game, t.team, t.contract, iso(t.boughtMs), iso(t.startMs), t.qty0 / 100, t.qty / 100, t.price / 100, usd(t.cost), usd(t.back), t.state, iso(t.settledMs), done ? (t.settle ?? 0) / 100 : "", done ? usd(t.payout ?? 0) : "", done ? usd(t.back + (t.payout ?? 0)) : "", done ? usd(t.qty0 * (t.settle ?? 0)) : "", r?.state ?? "", r?.why ?? "", r?.ins.back ? r.ins.back.atBid / 100 : "", r?.ins.limit ? r.ins.limit.atBid / 100 : "", r?.ins.limit ? r.ins.holdMs / 1000 : "", t.tag ?? ""];
     });
     return csv(cols, rows);
   }

@@ -21,14 +21,26 @@
  *   GET  /api/lab/export/log.jsonl?day=    one day's log
  *   GET  /api/lab/export/prices.jsonl?day= one day's prices
  *   GET  /api/lab/health                   the loop and the feed
+ *
+ * The shadow run (labShadow.ts), read only: it buys to its plan and takes no instruction.
+ *   GET  /lab/shadow                              the page
+ *   GET  /api/lab/shadow/state                    the plan, the games decided, the figures
+ *   GET  /api/lab/shadow/export/games.csv         every game decided, its three tickets side by side
+ *   GET  /api/lab/shadow/export/tickets.csv       its account's tickets, fills, days, log and prices,
+ *        fills.csv, days, log.jsonl, prices.jsonl as the test version's own above
  */
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Answer, Lab } from "./lab";
 import { renderLabHtml } from "./labHtml";
+import type { LabShadow } from "./labShadow";
+import { renderLabShadowHtml } from "./labShadowHtml";
 
 export const LAB_PAGE_PATH = "/lab";
-export const isLabPath = (pathname: string): boolean => pathname === LAB_PAGE_PATH || pathname.startsWith("/api/lab/");
+export const LAB_SHADOW_PAGE_PATH = "/lab/shadow";
+const SHADOW_API = "/api/lab/shadow/";
+export const isLabShadowPath = (pathname: string): boolean => pathname === LAB_SHADOW_PAGE_PATH || pathname.startsWith(SHADOW_API);
+export const isLabPath = (pathname: string): boolean => pathname === LAB_PAGE_PATH || pathname === LAB_SHADOW_PAGE_PATH || pathname.startsWith("/api/lab/");
 const BODY_LIMIT = 4_096;
 const GAMES_SHOWN = 400;
 
@@ -71,6 +83,45 @@ const download = (res: ServerResponse, type: string, name: string, body: string 
   res.end(body);
 };
 
+const page = (res: ServerResponse, method: string, html: () => string): void => {
+  res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex, nofollow", "referrer-policy": "no-referrer", "x-frame-options": "DENY" });
+  res.end(method === "HEAD" ? undefined : html());
+};
+
+/** The files of one paper account: the test version's own under /api/lab/export/, the shadow run's under /api/lab/shadow/export/. True when the address was one of them. */
+function exportFile(lab: Lab, res: ServerResponse, url: URL, under: string, name: string): boolean {
+  const path = url.pathname;
+  if (!path.startsWith(under)) return false;
+  const file = path.slice(under.length);
+  if (file === "tickets.csv") download(res, "text/csv; charset=utf-8", `${name}-tickets.csv`, lab.ticketsCsv());
+  else if (file === "fills.csv") download(res, "text/csv; charset=utf-8", `${name}-fills.csv`, lab.fillsCsv());
+  else if (file === "days") json(res, 200, { ok: true, ...lab.days() });
+  else if (file === "log.jsonl" || file === "prices.jsonl") {
+    const kind = file === "log.jsonl" ? "log" : "prices";
+    const day = url.searchParams.get("day") ?? "";
+    const body = lab.dayFile(kind, day);
+    if (!body) json(res, 404, { ok: false, error: `No file for that day. day=YYYY-MM-DD, one of the days ${under}days lists.` });
+    else download(res, "application/x-ndjson; charset=utf-8", `${name}-${kind}-${day}.jsonl`, body);
+  } else return false;
+  return true;
+}
+
+/** Answer one of the shadow run's addresses. Reads only: the run takes no instruction. The caller has already found the operator. */
+export function handleLabShadow(shadow: LabShadow, req: IncomingMessage, res: ServerResponse, url: URL): void {
+  const path = url.pathname;
+  const method = req.method ?? "GET";
+  if (method !== "GET" && method !== "HEAD") {
+    res.writeHead(405, { allow: "GET, HEAD", "cache-control": "no-store" });
+    res.end();
+    return;
+  }
+  if (path === LAB_SHADOW_PAGE_PATH) return page(res, method, renderLabShadowHtml);
+  if (path === `${SHADOW_API}state`) return json(res, 200, shadow.view());
+  if (path === `${SHADOW_API}export/games.csv`) return download(res, "text/csv; charset=utf-8", "lab-shadow-games.csv", shadow.gamesCsv());
+  if (exportFile(shadow.lab, res, url, `${SHADOW_API}export/`, "lab-shadow")) return;
+  return json(res, 404, { ok: false, error: "not found" });
+}
+
 /** Answer one of the test version's addresses. The caller has already found the operator. */
 export async function handleLab(lab: Lab, req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
   const path = url.pathname;
@@ -78,11 +129,7 @@ export async function handleLab(lab: Lab, req: IncomingMessage, res: ServerRespo
   const read = method === "GET" || method === "HEAD";
 
   if (read) {
-    if (path === LAB_PAGE_PATH) {
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex, nofollow", "referrer-policy": "no-referrer", "x-frame-options": "DENY" });
-      res.end(method === "HEAD" ? undefined : renderLabHtml());
-      return;
-    }
+    if (path === LAB_PAGE_PATH) return page(res, method, renderLabHtml);
     if (path === "/api/lab/state") return json(res, 200, lab.view());
     if (path === "/api/lab/health") return json(res, 200, { ok: true, ...lab.health() });
     if (path === "/api/lab/games") {
@@ -108,16 +155,7 @@ export async function handleLab(lab: Lab, req: IncomingMessage, res: ServerRespo
         return json(res, 502, { ok: false, error: "Kalshi's list of games did not answer. Try again." });
       }
     }
-    if (path === "/api/lab/export/tickets.csv") return download(res, "text/csv; charset=utf-8", "lab-tickets.csv", lab.ticketsCsv());
-    if (path === "/api/lab/export/fills.csv") return download(res, "text/csv; charset=utf-8", "lab-fills.csv", lab.fillsCsv());
-    if (path === "/api/lab/export/days") return json(res, 200, { ok: true, ...lab.days() });
-    if (path === "/api/lab/export/log.jsonl" || path === "/api/lab/export/prices.jsonl") {
-      const kind = path.endsWith("log.jsonl") ? "log" : "prices";
-      const day = url.searchParams.get("day") ?? "";
-      const body = lab.dayFile(kind, day);
-      if (!body) return json(res, 404, { ok: false, error: "No file for that day. day=YYYY-MM-DD, one of the days /api/lab/export/days lists." });
-      return download(res, "application/x-ndjson; charset=utf-8", `lab-${kind}-${day}.jsonl`, body);
-    }
+    if (exportFile(lab, res, url, "/api/lab/export/", "lab")) return;
     return json(res, 404, { ok: false, error: "not found" });
   }
 

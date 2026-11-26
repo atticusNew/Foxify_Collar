@@ -88,6 +88,12 @@
  *      and no order sent. Its files sit in EVENT_X_LAB_DIR, default a "lab" folder beside the
  *      ledger. Not on /healthz, not linked from any public page. The rest of its settings and
  *      what it does: src/eventCollar/lab/lab.ts.)
+ *      EVENT_X_LAB_SHADOW (on by default wherever the test version is; off, 0 or false takes it
+ *      away. THE SHADOW RUN at /lab/shadow, for the operator only: the test version buying every
+ *      game to a fixed plan, three tickets a game (no rule, stake back, a stop loss), in a paper
+ *      account of its own, with the figures of what each did. Its files sit in
+ *      EVENT_X_LAB_SHADOW_DIR, default a "lab-shadow" folder beside the ledger. The plan and its
+ *      settings: src/eventCollar/lab/labShadow.ts.)
  */
 
 import { timingSafeEqual } from "node:crypto";
@@ -95,7 +101,9 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Lab, labConfigFromEnv } from "../src/eventCollar/lab/lab";
-import { handleLab, isLabPath, LAB_PAGE_PATH } from "../src/eventCollar/lab/labRoutes";
+import { KalshiLabVenue } from "../src/eventCollar/lab/labKalshi";
+import { handleLab, handleLabShadow, isLabPath, isLabShadowPath, LAB_PAGE_PATH, LAB_SHADOW_PAGE_PATH } from "../src/eventCollar/lab/labRoutes";
+import { LabShadow, shadowConfigFromEnv } from "../src/eventCollar/lab/labShadow";
 import { fileURLToPath } from "node:url";
 import { refuseBadAddress, requestUrl } from "../src/eventCollar/requestUrl";
 import { accessGateFromEnv, accessGranted, answerAccessRequired, handleAccessForm, readMark, type AccessDeps } from "../src/eventCollar/crossVenue/accessGate";
@@ -481,7 +489,20 @@ const signInAttemptsAll = tokenBucketLimiter(120, 60_000);
  * listens: the shadow worker imports this file, and must not run a second copy of the loop.
  * Until it is started or asked for, it reads nothing and writes nothing.
  */
+// one reader of Kalshi for both paper accounts: what it has read is kept once, and when Kalshi says "too many" both hold off
+const LAB_VENUE = new KalshiLabVenue();
 const LAB = new Lab(labConfigFromEnv(process.env, join(dirname(LEDGER_PATH), "lab")), {
+  venue: LAB_VENUE,
+  // eslint-disable-next-line no-console
+  log: (line) => console.warn(line),
+});
+/**
+ * THE SHADOW RUN (src/eventCollar/lab/labShadow.ts): the test version buying to a fixed plan in
+ * a paper account of its own, in a "lab-shadow" folder beside the ledger. The operator's, like
+ * the test version, and there only while the test version is. Started with it, below.
+ */
+const LAB_SHADOW = new LabShadow(shadowConfigFromEnv(process.env, join(dirname(LEDGER_PATH), "lab-shadow"), LAB.cfg), {
+  venue: LAB_VENUE,
   // eslint-disable-next-line no-console
   log: (line) => console.warn(line),
 });
@@ -496,6 +517,7 @@ const SIGN_IN_DEPS: SignInDeps = {
     { href: "/admin/funnel", label: "Funnel" },
     { href: "/partner?as=operator", label: "Partner console" },
     ...(LAB.cfg.on ? [{ href: LAB_PAGE_PATH, label: "Private test version" }] : []),
+    ...(LAB_SHADOW.cfg.on ? [{ href: LAB_SHADOW_PAGE_PATH, label: "Shadow run" }] : []),
   ],
   // per caller, and across all callers: the caller's address is read from a header a caller can write
   allowAttempt: (who, nowMs) => signInAttempts.allow(who, nowMs) && signInAttemptsAll.allow("all", nowMs),
@@ -2257,6 +2279,11 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
         answerNotOperator(req, res, url, opCheck);
         return;
       }
+      if (isLabShadowPath(url.pathname)) {
+        if (!LAB_SHADOW.cfg.on) sendJson(res, 404, { ok: false, error: "not found" });
+        else handleLabShadow(LAB_SHADOW, req, res, url);
+        return;
+      }
       await handleLab(LAB, req, res, url);
       return;
     }
@@ -2495,6 +2522,8 @@ if (process.env.NODE_ENV !== "test" && process.env.EVENT_X_EMBED !== "1") {
     setInterval(flushFunnel, 60_000).unref();
     // the private test version's loop: the books of the paper tickets open, and nothing when there are none
     LAB.start();
+    // the shadow run: one look at the board a minute, and the same loop on its own paper tickets
+    LAB_SHADOW.start();
   });
   // Best-effort flush on shutdown so a deploy does not drop the last minute of counters.
   for (const sig of ["SIGTERM", "SIGINT"] as const) {
@@ -2505,4 +2534,4 @@ if (process.env.NODE_ENV !== "test" && process.env.EVENT_X_EMBED !== "1") {
   }
 }
 
-export { server, buildPayload, buildScan, flushFunnel, LAB };
+export { server, buildPayload, buildScan, flushFunnel, LAB, LAB_SHADOW };
