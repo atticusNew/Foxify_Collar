@@ -120,7 +120,9 @@ In `/var/data/lab` on the service's disk:
 
 Day files are kept 30 days and the folder is held under 150 MB. The Data tab downloads the tickets and the fills as CSV, and any day's log or prices.
 
-The summary on the History tab counts, on settled tickets: what they cost, what they ended at, what they would have ended at left alone, how many stake backs filled and then the ticket lost, how many stop losses filled and then the ticket won, and how many times a rule fired and the book did not fill it.
+The summary on the History tab counts, on settled tickets: what they cost, what they ended at, what they would have ended at left alone, how many stake backs filled and then the ticket lost, how many stop losses filled and then the ticket won, and how many times a rule fired and the book did not fill it. It also shows the fees paid to take cash out of those tickets, by a rule or by hand. Cash taken out at the going price changes how results are spread across tickets, not what they add up to, so over many tickets the difference should settle a little under zero, by those fees or a little more. A difference well away from that on a few tickets is the games, not the rules.
+
+Each closed ticket shows the rule it had and how the rule ended: filled, filled in part, not reached, fired with nothing filled, cancelled, or ended by a lock by hand. A ticket with no rule says None. A rule replaced before it filled anything is left out. A combo that lost before its last pick names no price, because the rule was never set on one.
 
 ## Where the code is
 
