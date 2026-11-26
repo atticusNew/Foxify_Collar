@@ -62,6 +62,8 @@ export const SHADOW_GAMES_SHOWN = 60;
 /** the shadow account: paper money enough that the balance never decides what is bought, and room for a full day's games */
 const SHADOW_CASH = 100_000 * MICRO_PER_DOLLAR;
 const SHADOW_MAX_OPEN = 400;
+/** a ticket that could not be bought is tried again after these waits: long enough to outlast Kalshi's first "too many" hold-off */
+export const BUY_AGAIN_MS: readonly number[] = [3_000, 8_000];
 
 export type Arm = "none" | "back" | "stop";
 export const ARMS: readonly Arm[] = ["none", "back", "stop"];
@@ -242,7 +244,9 @@ export interface ShadowView {
   feed: Record<string, unknown>;
   lastLookAt: string | null;
   lastBoughtAt: string | null;
+  /** the last thing that went wrong, and when: it stays after it has been put right (a game not bought on one look is bought on the next) */
   problem?: string;
+  problemAt?: string;
 }
 
 const cents = (micro: number): number => Math.round(micro / MICRO_PER_CENT) + 0;
@@ -251,11 +255,17 @@ const cents = (micro: number): number => Math.round(micro / MICRO_PER_CENT) + 0;
 // the run
 // ---------------------------------------------------------------------------
 
+export interface ShadowDeps extends LabDeps {
+  /** the pause between two tries at one ticket */
+  wait?: (ms: number) => Promise<void>;
+}
+
 export class LabShadow {
   readonly cfg: ShadowConfig;
   readonly lab: Lab;
   private readonly now: () => number;
   private readonly log: (line: string) => void;
+  private readonly wait: (ms: number) => Promise<void>;
   private state: ShadowState;
   private byEvent = new Map<string, ShadowGame>();
   private booted = false;
@@ -266,13 +276,15 @@ export class LabShadow {
   private lastLookMs = 0;
   private lastBoughtMs = 0;
   private lastError = "";
+  private lastErrorMs = 0;
   /** the game whose tickets are being bought this moment: not shown until it is done */
   private buying = "";
 
-  constructor(cfg: ShadowConfig, deps: LabDeps = {}) {
+  constructor(cfg: ShadowConfig, deps: ShadowDeps = {}) {
     this.cfg = cfg;
     this.now = deps.now ?? Date.now;
     this.log = deps.log ?? (() => {});
+    this.wait = deps.wait ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.lab = new Lab(cfg.lab, deps);
     this.state = this.fresh();
   }
@@ -283,6 +295,7 @@ export class LabShadow {
 
   private fail(what: string, err: unknown): void {
     this.lastError = `${what}: ${(err as Error)?.message?.slice(0, 160) ?? "failed"}`;
+    this.lastErrorMs = this.now();
     this.log(`[event-lab-shadow] ${this.lastError}`);
   }
 
@@ -438,8 +451,10 @@ export class LabShadow {
   /**
    * The three tickets of one game, one after another on the book as it stands. The game is
    * written down before anything is bought, so a restart in the middle never buys it twice.
-   * When nothing at all could be bought (Kalshi's book did not answer) it is forgotten, and
-   * tried again on the next look while its window lasts.
+   * A ticket that cannot be bought is tried again twice, a few seconds apart, and the first
+   * that still cannot ends the game there. When that was the first ticket, nothing was bought:
+   * the game is forgotten and tried again on the next look while its window lasts. When a
+   * ticket was already bought, the game is set aside.
    */
   private async buyGame(g: ShadowGame): Promise<void> {
     const { plan } = this.cfg;
@@ -467,11 +482,17 @@ export class LabShadow {
 
   private async buyArms(g: ShadowGame, plan: ShadowPlan, problems: string[]): Promise<void> {
     for (const arm of ARMS) {
-      const bought = await this.lab.buy({ contract: g.contract, dollars: plan.stake, expect: 1 }, shadowTag(g.event, arm));
-      const id = bought.status === 201 ? String((bought.body.ticket as { id?: unknown })?.id ?? "") : "";
+      let id = "";
+      let why = "";
+      for (let tried = 0; !id && tried <= BUY_AGAIN_MS.length; tried += 1) {
+        if (tried) await this.wait(BUY_AGAIN_MS[tried - 1]);
+        const bought = await this.lab.buy({ contract: g.contract, dollars: plan.stake, expect: 1 }, shadowTag(g.event, arm));
+        id = bought.status === 201 ? String((bought.body.ticket as { id?: unknown })?.id ?? "") : "";
+        why = String(bought.body.error ?? bought.status);
+      }
       if (!id) {
-        problems.push(`${ARM_NAME[arm]}: not bought: ${String(bought.body.error ?? bought.status)}`);
-        continue;
+        problems.push(`${ARM_NAME[arm]}: not bought: ${why}`);
+        return;
       }
       (g.tickets ??= {})[arm] = id;
       this.lastBoughtMs = this.now();
@@ -648,7 +669,7 @@ export class LabShadow {
       feed: this.lab.health(),
       lastLookAt: this.lastLookMs ? new Date(this.lastLookMs).toISOString() : null,
       lastBoughtAt: this.lastBoughtMs ? new Date(this.lastBoughtMs).toISOString() : null,
-      ...(this.lastError ? { problem: this.lastError } : {}),
+      ...(this.lastError ? { problem: this.lastError, problemAt: new Date(this.lastErrorMs).toISOString() } : {}),
     };
   }
 

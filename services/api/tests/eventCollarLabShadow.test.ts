@@ -20,7 +20,7 @@ import { labConfigFromEnv } from "../src/eventCollar/lab/lab";
 import type { Book, Level } from "../src/eventCollar/lab/labBook";
 import type { LabGame, LabMarket, LabVenue } from "../src/eventCollar/lab/labKalshi";
 import { handleLabShadow, isLabPath, isLabShadowPath } from "../src/eventCollar/lab/labRoutes";
-import { ARMS, LabShadow, pickSide, planWords, shadowConfigFromEnv, shadowTag, type ShadowConfig, type ShadowPlan, type ShadowView } from "../src/eventCollar/lab/labShadow";
+import { ARMS, BUY_AGAIN_MS, LabShadow, pickSide, planWords, shadowConfigFromEnv, shadowTag, type ShadowConfig, type ShadowPlan, type ShadowView } from "../src/eventCollar/lab/labShadow";
 import { renderLabShadowHtml } from "../src/eventCollar/lab/labShadowHtml";
 
 const MIN = 60_000;
@@ -129,9 +129,14 @@ class FakeVenue implements LabVenue {
   }
 }
 
-function setUp(env: Record<string, string> = {}, dir = mkdtempSync(join(tmpdir(), "event-lab-shadow-")), venue = new FakeVenue()): { shadow: LabShadow; venue: FakeVenue; cfg: ShadowConfig; dir: string } {
+function setUp(env: Record<string, string> = {}, dir = mkdtempSync(join(tmpdir(), "event-lab-shadow-")), venue = new FakeVenue()): { shadow: LabShadow; venue: FakeVenue; cfg: ShadowConfig; dir: string; waits: number[] } {
   const cfg = shadowConfigFromEnv(env, dir, labConfigFromEnv({}, join(dir, "hand")));
-  return { shadow: new LabShadow(cfg, { venue, now: () => venue.now }), venue, cfg, dir };
+  const waits: number[] = [];
+  // the pause between two tries at a ticket is noted, not slept
+  const wait = async (ms: number): Promise<void> => {
+    waits.push(ms);
+  };
+  return { shadow: new LabShadow(cfg, { venue, now: () => venue.now, wait }), venue, cfg, dir, waits };
 }
 const arm = (v: ShadowView, name: string) => v.arms.find((a) => a.arm === name)!;
 const game = (v: ShadowView, event: string) => v.recent.find((g) => g.event === event);
@@ -352,21 +357,33 @@ test("shadow figures: what each kind of ticket returned, what was traded on top 
   assert.ok(csv[2].endsWith(",shadow:KXNBAGAME-26NOV25PORPHI:back"));
 });
 
-test("shadow run: a game with a ticket missing is set aside, and one where nothing could be bought is tried again", async () => {
-  const { shadow, venue } = setUp();
+test("shadow run: a ticket not bought is tried again; a game left with a ticket missing is set aside, and one with nothing bought waits for the next look", async () => {
+  // Kalshi's book misses once on the second ticket and once on the third: each is bought on its second try, and the game is whole
+  const once = setUp();
+  once.venue.now = START - 25 * MIN;
+  once.venue.failing.set(POR, { skip: 1, fail: 1 });
+  once.venue.failing.set(CHI, { skip: 2, fail: 1 });
+  await once.shadow.turn();
+  assert.deepEqual([once.shadow.view().games.bought, once.shadow.view().games.setAside, once.shadow.lab.record().tickets.length], [2, 0, 6]);
+  assert.deepEqual(once.waits, [BUY_AGAIN_MS[0], BUY_AGAIN_MS[0]]);
+  assert.deepEqual(once.shadow.lab.record().tickets.map((t) => !!t.rule), [false, true, true, false, true, true], "and each ticket has its own rule");
+
+  const { shadow, venue, waits } = setUp();
   venue.now = START - 25 * MIN;
-  // Portland: Kalshi's book does not answer for any of the three. Chicago: it answers for the first ticket only
+  // Portland: Kalshi's book does not answer on any try at the first ticket. Chicago: it answers for the first ticket, then on no try at the second
   venue.failing.set(POR, { skip: 0, fail: 3 });
-  venue.failing.set(CHI, { skip: 1, fail: 2 });
+  venue.failing.set(CHI, { skip: 1, fail: 3 });
   await shadow.turn();
+  assert.deepEqual(waits, [...BUY_AGAIN_MS, ...BUY_AGAIN_MS], "three tries at a ticket, then the game ends there: no later ticket is bought for it");
   let v = shadow.view();
   assert.deepEqual([v.games.decided, v.games.bought, v.games.setAside, v.games.noTeamInRange], [2, 0, 1, 1]);
   assert.equal(game(v, "KXNBAGAME-26NOV25PORPHI"), undefined, "nothing bought: not decided, so the next look tries again");
   const aside = game(v, "KXNHLGAME-26NOV25DALCHI");
   assert.equal(aside?.state, "set aside");
-  assert.match(aside?.why ?? "", /Stake back: not bought: Kalshi's book did not answer.*Stop loss: not bought/);
+  assert.equal(aside?.why, "Stake back: not bought: Kalshi's book did not answer. Try again.");
   assert.deepEqual(aside?.arms?.map((a) => a.arm), ["none"]);
   assert.match(v.problem ?? "", /buying KXNHLGAME-26NOV25DALCHI/);
+  assert.equal(v.problemAt, new Date(venue.now).toISOString());
 
   venue.now += MIN;
   await shadow.turn();

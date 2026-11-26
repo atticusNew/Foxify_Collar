@@ -40,7 +40,7 @@ function top(){
   var f=S.feed,h='';
   if(!f.running)h='<span class="down">The run is not started on this service.</span>';
   else h='<span class="dim">board looked at '+esc(ago(S.lastLookAt))+(f.watching?', prices of '+f.watching+' open tickets read '+esc(ago(f.lastBooksAt)):', no open ticket')+'</span>';
-  if(S.problem)h+=' <span class="note">Last problem: '+esc(S.problem)+'</span>';
+  if(S.problem)h+=' <span class="note">Last problem, '+esc(ago(S.problemAt))+': '+esc(S.problem)+'</span>';
   put('feed',h);
 }
 

@@ -150,10 +150,10 @@ The test version buying on its own, to a plan fixed in advance, so that what sta
 | Games bought | all three tickets bought and both rules set |
 | Not bought: no team in the price range | neither team was from 35¢ to 55¢ when the game was looked at |
 | Not bought: window missed | the game was first seen with under 5 minutes to its start (the service was restarting, or Kalshi listed it late) |
-| Set aside | a ticket could not be bought or a rule could not be set (Kalshi's book did not answer), or the service stopped while the three were being bought. Shown with the reason, never in the figures |
+| Set aside | the first ticket was bought and a later one could not be, after three tries a few seconds apart (Kalshi's book did not answer), or a rule could not be set, or the service stopped while the three were being bought. Shown with the reason, never in the figures |
 | Older than the account keeps | the account holds 3,000 tickets, about 1,000 games; past that the oldest settled ones go. Take the files away before then |
 
-A game already inside its last 5 minutes when the run began is not part of it. A game Kalshi gives no scheduled start for is never bought.
+When the first ticket of a game cannot be bought, nothing is bought and the game is tried again on the next look, a minute later, for as long as its window lasts. A game already inside its last 5 minutes when the run began is not part of it. A game Kalshi gives no scheduled start for is never bought.
 
 **Settings** on `atticus-event-demo-cross-venue`. Nothing has to be set.
 
