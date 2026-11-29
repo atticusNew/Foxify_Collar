@@ -15,10 +15,10 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { black76Call, normCdf } from "../src/btcCurve/model";
 import { assetSpec, etToUtcMs } from "../src/btcCurve/macro/contracts";
 import { joinBrackets, laddersFromMarkets, rowFromMarket, type RawMacroMarket } from "../src/btcCurve/macro/kalshi";
-import { PriceBook, READER_NAME, cashIsLive, forwardAt, readPrice, referenceFor } from "../src/btcCurve/macro/prices";
-import { CLEAN_MIN_PICK, GRADE_MAX_OPTION_AGE_SEC, GRADE_MAX_PRICE_AGE_SEC, ROOM_MIN_CENTS, cleanScore, gradeLadder, kalshiMiddle, moneyRateOf, nearRows, quoteRoom, rowPayload, stepRuns, summariseEpisodes, type LadderView, type MacroReport, type OpenRun } from "../src/btcCurve/macro/report";
+import { PriceBook, READER_NAME, carriedClose, cashIsLive, forwardAt, readPrice, referenceFor } from "../src/btcCurve/macro/prices";
+import { CLEAN_MIN_PICK, GRADE_MAX_OPTION_AGE_SEC, GRADE_MAX_PRICE_AGE_SEC, ROOM_MIN_CENTS, cleanScore, gradeLadder, kalshiMiddle, moneyRateOf, nearRows, quoteRoom, rowPayload, stepRuns, summariseEpisodes, type AssetView, type LadderView, type MacroReport, type OpenRun, type RowView } from "../src/btcCurve/macro/report";
 import { MacroCollector, macroCollectorFromEnv, storedReading } from "../src/btcCurve/macro/collector";
-import { et as etWords, offsetWords, rankLadders, renderMacroBody, sizeWords, span, ungraded } from "../src/btcCurve/macro/html";
+import { et as etWords, offsetWords, openMarkets, rankLadders, renderMacroBody, sizeWords, span, ungraded } from "../src/btcCurve/macro/html";
 import { CERIOUS, brandState, type BrandState } from "../src/btcCurve/brand";
 import { serveBrand, type BrandHost } from "../src/btcCurve/brandRoutes";
 import { buildSmile, type OptionSource } from "../src/btcCurve/macro/options";
@@ -94,7 +94,10 @@ test("Kalshi listing: brackets written a cent apart are joined, so one ladder co
 
 const read = (symbol: string, price: number, atMs: number): PriceRead => ({ symbol, name: symbol, price, atMs, fetchedAtMs: atMs });
 
-function chartFetch(prices: Record<string, { price: number; atMs: number } | number>, asked: string[] = []): typeof fetch {
+/** A price as the source gives it: the price and its time, and where a test needs them the session's low and high and the last close. */
+type TestPrice = { price: number; atMs: number; lo?: number; hi?: number; last?: number };
+
+function chartFetch(prices: Record<string, TestPrice | number>, asked: string[] = []): typeof fetch {
   return (async (url: string, init?: RequestInit) => {
     const m = /\/v8\/finance\/chart\/([^?]+)/.exec(String(url));
     if (!m) throw new Error(`unexpected address ${url}`);
@@ -103,7 +106,7 @@ function chartFetch(prices: Record<string, { price: number; atMs: number } | num
     const p = prices[symbol];
     if (p === undefined) return new Response("{}", { status: 404 });
     if (typeof p === "number") return new Response("no", { status: p });
-    return new Response(JSON.stringify({ chart: { result: [{ meta: { regularMarketPrice: p.price, regularMarketTime: Math.round(p.atMs / 1000) } }] } }), { status: 200 });
+    return new Response(JSON.stringify({ chart: { result: [{ meta: { regularMarketPrice: p.price, regularMarketTime: Math.round(p.atMs / 1000), regularMarketDayLow: p.lo, regularMarketDayHigh: p.hi, chartPreviousClose: p.last } }] } }), { status: 200 });
   }) as unknown as typeof fetch;
 }
 
@@ -163,6 +166,77 @@ test("index price: the index itself while New York is open and it is printing, t
   assert.match(bad?.carryNote ?? "", /no carry is applied/);
   // no index and no future: nothing to set the ladders against
   assert.equal(await referenceFor(sp, null, new PriceBook({ fetchImpl: chartFetch({}) }), NOW), null);
+});
+
+test("price read: the last session's close under a fresh time is not taken for a trade", async () => {
+  // as the source gave them at the Sunday open on 29 November 2026, a quarter of an hour after the futures started
+  const es = { regularMarketPrice: 7308.25, regularMarketDayLow: 7309.5, regularMarketDayHigh: 7324.25, chartPreviousClose: 7308.25 };
+  const gold = { regularMarketPrice: 3668.5, regularMarketDayLow: 3675.699951171875, regularMarketDayHigh: 3694.2, chartPreviousClose: 3668.5 };
+  const oil = { regularMarketPrice: 83.08, regularMarketDayLow: 82.9, regularMarketDayHigh: 83.47, chartPreviousClose: 83.08 };
+  const SUN = et(2026, 11, 29, 18, 15);
+  assert.equal(carriedClose(es, SUN), "price 7308.25 is outside its session's range, 7309.5 to 7324.25: the last close, not a trade");
+  assert.match(carriedClose(gold, SUN) ?? "", /^price 3668\.5 is outside its session's range, 3675\.7 to 3694\.2/);
+  // oil's range took in Friday's close, so the range alone does not show it: the price is the last close to the cent while the session has traded at others
+  assert.equal(carriedClose(oil, SUN), "price 83.08 is the last close to the cent while the session has traded 82.9 to 83.47: not a trade yet");
+  // a trade is a trade
+  assert.equal(carriedClose({ ...es, regularMarketPrice: 7315.5 }, SUN), null);
+  assert.equal(carriedClose({ ...oil, regularMarketPrice: 83.09 }, SUN), null);
+  assert.equal(carriedClose({ regularMarketPrice: 7324.25, regularMarketDayLow: 7309.5, regularMarketDayHigh: 7324.25, chartPreviousClose: 7308.25 }, SUN), null, "at the session's high");
+  // the first trade of a session at the last close, the one price it has traded at
+  assert.equal(carriedClose({ regularMarketPrice: 83.08, regularMarketDayLow: 83.08, regularMarketDayHigh: 83.08, chartPreviousClose: 83.08 }, SUN), null);
+  // a market does trade back to its last close: past the start of the session that is taken for the trade it is
+  assert.equal(carriedClose(oil, et(2026, 11, 29, 18, 45)), null);
+  assert.equal(carriedClose(oil, NOW), null, "a Monday morning");
+  assert.equal(carriedClose(oil, et(2026, 11, 27, 18, 10)), null, "a Friday evening: the futures do not start");
+  assert.match(carriedClose(oil, et(2026, 12, 1, 18, 44)) ?? "", /not a trade yet/, "a weekday start");
+  // a price outside its own session's range is no trade at any hour
+  assert.match(carriedClose(es, NOW) ?? "", /outside its session's range/);
+  // a shut market: Friday's close inside Friday's range, set against Thursday's close, is what it says it is, and its time says how old
+  assert.equal(carriedClose({ regularMarketPrice: 7297.49, regularMarketDayLow: 7211.46, regularMarketDayHigh: 7304.1, chartPreviousClose: 7182.78 }, SUN), null);
+  // a source that gives no range or no last close is taken at its word
+  assert.equal(carriedClose({ regularMarketPrice: 7308.25 }, SUN), null);
+  assert.equal(carriedClose({ regularMarketPrice: 83.08, regularMarketDayLow: 82.9, regularMarketDayHigh: 83.47 }, SUN), null);
+  assert.equal(carriedClose({}, SUN), null);
+
+  const fresh = SUN - 600_000;
+  const FRI = et(2026, 11, 27, 13, 38);
+  const carried: Record<string, TestPrice> = {
+    "^GSPC": { price: 7297.49, atMs: FRI, lo: 7211.46, hi: 7304.1, last: 7182.78 },
+    "ESZ26.CME": { price: 7308.25, atMs: fresh, lo: 7309.5, hi: 7324.25, last: 7308.25 },
+    "ESH27.CME": { price: 7376, atMs: fresh, lo: 7378.5, hi: 7390.25, last: 7376 },
+    "GC=F": { price: 3668.5, atMs: fresh, lo: 3675.7, hi: 3694.2, last: 3668.5 },
+    "CLF27.NYM": { price: 83.08, atMs: fresh, lo: 82.9, hi: 83.47, last: 83.08 },
+  };
+  await assert.rejects(readPrice("ESZ26.CME", "E-mini", { fetchImpl: chartFetch(carried), base: "https://prices.test" }), /^Error: ESZ26\.CME: price 7308\.25 is outside its session's range, 7309\.5 to 7324\.25: the last close, not a trade$/);
+  // the S&P 500 falls back to the index's own last print, which says how old it is; gold and oil have nothing to be set against
+  const book = new PriceBook({ fetchImpl: chartFetch(carried) });
+  const sp = await referenceFor(assetSpec("sp500"), null, book, SUN);
+  assert.deepEqual([sp?.read.symbol, sp?.read.atMs, sp?.carryPerYear], ["^GSPC", FRI, 0]);
+  assert.equal(await referenceFor(assetSpec("gold"), null, book, SUN), null);
+  const oilBook = new PriceBook({ fetchImpl: chartFetch(carried), clock: () => SUN });
+  const oilRule = { rule: "If the daily settlement price for WTI crude oil(January 2027 contract) on November 30, 2026 is above 82.99 USD/Bbl, then the market resolves to Yes." } as MacroLadder;
+  assert.equal(await referenceFor(assetSpec("oil"), oilRule, oilBook, SUN), null);
+  assert.deepEqual(oilBook.failed, [{ symbol: "CLF27.NYM", detail: "CLF27.NYM: price 83.08 is the last close to the cent while the session has traded 82.9 to 83.47: not a trade yet" }]);
+  assert.deepEqual(book.failed.map((f) => f.symbol).sort(), ["ESH27.CME", "ESZ26.CME", "GC=F"]);
+  assert.match(book.failed.find((f) => f.symbol === "GC=F")?.detail ?? "", /^GC=F: price 3668\.5 is outside its session's range, 3675\.7 to 3694\.2: the last close, not a trade$/);
+
+  // a whole reading at that moment: nothing is graded against Friday's close, and the page says the prices are old, not that anything stands outside a band
+  const w = world();
+  w.prices = { ...carried };
+  const d = await collectorOf(w, { clock: () => SUN }).collectOnce();
+  assert.equal(d.standouts.length, 0);
+  assert.deepEqual(d.assets.filter((a) => a.ladders.length).map((a) => [a.id, a.reference?.read.symbol ?? null, a.ladders.every((l) => l.notGraded !== null || l.swingFrom === null)]), [["sp500", "^GSPC", true], ["gold", null, true]]);
+  assert.equal(ungraded(d), "price");
+  const t = text(renderMacroBody(d, { operator: false }));
+  assert.match(t, /The prices read are too old, so nothing is graded right now\./);
+  assert.match(t, /Prices not read on this reading: ESZ26\.CME, ESH27\.CME, GC=F\./);
+  assert.match(t, /Price not read the price source gave no trade price on this reading/);
+
+  // the next reading, with the first trades through: the same symbols are read and graded against
+  w.prices = { ...carried, "ESZ26.CME": { price: 7316.5, atMs: SUN + 60_000 - 600_000, lo: 7309.5, hi: 7324.25, last: 7308.25 }, "ESH27.CME": { price: 7384, atMs: SUN + 60_000 - 600_000, lo: 7378.5, hi: 7390.25, last: 7376 } };
+  const d2 = await collectorOf(w, { clock: () => SUN + 60_000 }).collectOnce();
+  assert.equal(d2.assets[0].reference?.read.symbol, "ESZ26.CME");
+  assert.equal(d2.assets[0].reference?.read.price, 7316.5);
 });
 
 test("gold and oil prices: gold against the active future, oil against the month its own rule names", async () => {
@@ -592,7 +666,7 @@ test("runs: one contract outside its band on one side, reading after reading; a 
 interface World {
   markets: Record<string, RawMacroMarket[]>;
   books: Record<string, { yes: Array<[string, string]>; no: Array<[string, string]> }>;
-  prices: Record<string, { price: number; atMs: number } | number>;
+  prices: Record<string, TestPrice | number>;
   asked: string[];
 }
 
@@ -1114,7 +1188,7 @@ test("page layout: a line saying what it is, the engine box above the ladders, t
   assert.ok(!fragment.includes("engine-box") && !fragment.includes('id="engine"'));
   // each ladder and each "how it is read" can be opened and shut, and the script puts them back the way the reader left them after a refresh
   assert.ok(fragment.includes(`<details class="ladder" data-keep="l:${EVENT}" open>`) && fragment.includes(`<details class="more" data-keep="f:${EVENT}">`));
-  assert.ok(page.includes("function applyKept()") && page.includes("applyKept();applyPicks();") && page.includes("kept[dt.getAttribute('data-keep')]=dt.open"));
+  assert.ok(page.includes("function applyKept(was)") && page.includes("applyKept(was);applyPicks();") && page.includes("kept[dt.getAttribute('data-keep')]=dt.open"));
   // Launch sits inside the ladder, never in the line that folds it
   const summary = /<summary>(?:(?!<\/summary>).)*<\/summary>/gs;
   for (const m of fragment.match(summary) ?? []) assert.ok(!m.includes("<button"), m.slice(0, 80));
@@ -1123,7 +1197,7 @@ test("page layout: a line saying what it is, the engine box above the ladders, t
   assert.match(help, /Room to quote\. For someone who makes prices on Kalshi and offsets in futures\./);
   assert.match(help, /It is where a quote can start, not a result/);
   assert.match(help, /No maker fee is counted\./);
-  assert.match(help, /The order of the ladders\./);
+  assert.match(help, /What is open and what is folded\. Each market is one line that opens and shuts on a click\./);
   assert.match(help, /How long they last\. A run is one contract outside its band on the same side/);
   assert.ok(page.includes("the row whose <code>pick</code> you pressed") && !/press use|<code>use<\/code>/.test(page));
   assert.ok(!page.includes("—") && !/guarantee|risk-free|riskless|arbitrage|protect/i.test(text(page)));
@@ -1239,7 +1313,6 @@ test("page order: within a market the ladder with something to act on comes firs
   const body = renderMacroBody(d);
   assert.deepEqual(order(body), [LATER, EVENT]);
   assert.ok(opened(body, LATER) && opened(body, EVENT), "both have a contract to send, so both are open");
-  assert.match(text(body), /Most tradable first\. Daily · settles Tue, Dec 1, 4:00 PM ET/);
 
   // rankLadders on its own: outside the band, then score, then the books, then the order they came in
   const make = (event: string, over: Partial<LadderView>): LadderView => ({ ...today, event, rows: today.rows.map((r) => ({ ...r, buy: null, sell: null })), ...over });
@@ -1266,11 +1339,70 @@ test("page order: within a market the ladder with something to act on comes firs
   const b2 = renderMacroBody(calm);
   assert.deepEqual(order(b2), [LATER, EVENT]);
   assert.ok(opened(b2, LATER) && folded(b2, EVENT));
-  assert.match(text(b2), /Most tradable first\. 1 ladder with nothing to send is folded to one line: click one to open it\./);
   assert.match(text(b2), new RegExp(`Daily · settles Mon, Nov 30, 4:00 PM ET in 5\\.0 hours best score ${t2.score} · room to quote both sides on 4 · Kalshi's books about 55¢ wide near the money`));
   // folded is not gone: its table and its picks are in the page for the click that opens it
   assert.ok(b2.includes(`class="use" data-id="${EVENT}-B7312" data-ladder="${EVENT}"`));
-  // a market with one ladder says nothing about order, and that ladder is open whatever it holds
+  // how the folding works is said once for the page, not in every market, and a market's only ladder is open whatever it holds
   assert.equal(count(b2, 'class="order"'), 1);
+  assert.match(text(b2), /Markets and ladders fold to one line: click a line to open or shut it\. What there is to act on starts open, the most tradable ladder first\./);
   assert.ok(opened(b2, "KXGOLDD-26NOV30"));
+});
+
+test("markets fold: each is one line saying what it holds; one with a price outside its band starts open, or the best scored when there is none; what is open stays open through the refresh", async () => {
+  const c = collectorOf(world());
+  const d = await c.collectOnce();
+  const ids = d.assets.map((a) => a.id);
+  assert.deepEqual(ids.slice(0, 2), ["sp500", "nasdaq100"], "the markets keep the order they are listed in");
+  const sp = d.assets[0];
+  const out = sp.ladders[0].rows.filter((r) => r.buy || r.sell).length;
+  assert.ok(out > 0, "the cheap world has a price outside its band on the S&P 500");
+  const marketOpen = (b: string, id: string): boolean => b.includes(`<details class="market" data-keep="m:${id}" open>`);
+  const marketShut = (b: string, id: string): boolean => b.includes(`<details class="market" data-keep="m:${id}">`);
+
+  // a price outside the band on the S&P 500 only: it is open and every other market is one line
+  assert.deepEqual([...openMarkets(d)], ["sp500"]);
+  const body = renderMacroBody(d);
+  assert.ok(marketOpen(body, "sp500"));
+  for (const id of ids.slice(1)) assert.ok(marketShut(body, id), id);
+  assert.equal(count(body, '<details class="market"'), ids.length);
+  // its line: the name, the price, and what there is to act on
+  const line = (b: string, id: string): string => text(b.slice(b.indexOf(`data-keep="m:${id}"`)).match(/<summary>.*?<\/summary>/s)?.[0] ?? "");
+  assert.match(line(body, "sp500"), new RegExp(`^ ?S&P 500 7,3\\d\\d\\.\\d\\d ${out} outside the band · best score ${sp.ladders[0].score}( · room to quote both sides on \\d+)? · 1 ladder ?$`));
+  // gold has a ladder and no option quotes in this world: its line says why there is nothing, and folded is not gone
+  assert.match(line(body, "gold"), /^ ?Gold [\d,.]+ no fair price: (no option quotes connected|option quotes not read) · 1 ladder ?$/);
+  assert.ok(body.includes('<section data-ladder="KXGOLDD-26NOV30"'), "a folded market's ladders are in the page for the click that opens it");
+  // a market with nothing listed says so and is never the one opened for want of another
+  const empty = d.assets.find((a) => !a.ladders.length && !a.failed.length);
+  if (empty) assert.match(line(body, empty.id), /no open contract listed/);
+  // what a market settles on moved under its line, and no button sits in a line that folds
+  assert.match(text(body), /Settles on: The S&P 500 index value at the stated time/);
+  for (const m of body.match(/<summary>(?:(?!<\/summary>).)*<\/summary>/gs) ?? []) assert.ok(!m.includes("<button"), m.slice(0, 80));
+
+  // openMarkets on its own
+  const withLadders = (a: AssetView, over: Partial<LadderView>, rows?: (r: RowView) => RowView): AssetView => ({ ...a, ladders: a.ladders.map((l) => ({ ...l, ...over, rows: rows ? l.rows.map(rows) : l.rows })) });
+  const quiet = (r: RowView): RowView => ({ ...r, buy: null, sell: null });
+  const gold = d.assets.find((a) => a.id === "gold")!;
+  const set = (assets: AssetView[]): string => [...openMarkets({ ...d, assets })].join(" ");
+  assert.equal(set([withLadders(sp, { score: 80 }, quiet), withLadders(gold, { score: 45 })]), "sp500", "nothing outside a band anywhere: the best scored");
+  assert.equal(set([withLadders(sp, { score: 45 }, quiet), withLadders(gold, { score: 80 })]), "gold");
+  assert.equal(set([withLadders(sp, { score: 60 }, quiet), withLadders(gold, { score: 60 })]), "sp500", "the first listed of two scored the same");
+  assert.equal(set([sp, withLadders(gold, { score: 99 })]), "sp500", "a price outside the band comes before any score");
+  const goldOut = withLadders(gold, {}, (r) => ({ ...r, buy: sp.ladders[0].rows.find((x) => x.buy || x.sell)!.buy, sell: sp.ladders[0].rows.find((x) => x.buy || x.sell)!.sell }));
+  assert.equal(set([sp, goldOut]), "sp500 gold", "every market with a price outside its band");
+  assert.equal(set([{ ...sp, ladders: [] }, withLadders(gold, { score: null })]), "gold", "nothing scored: the first that has a ladder");
+  assert.equal(set([withLadders(sp, { score: null }, quiet), withLadders(gold, { score: null })]), "sp500");
+
+  // the markets shut: the first market open, the rest one line each, and no line repeats what the notice at the top says
+  const shut = await collectorOf(shutWorld(), { clock: () => et(2026, 11, 29, 15) }).collectOnce();
+  const sb = renderMacroBody(shut);
+  assert.deepEqual([...openMarkets(shut)], ["sp500"]);
+  assert.match(line(sb, "sp500"), /^ ?S&P 500 [\d,.]+ 1 ladder ?$/);
+
+  // the page's script: what is open stays open through the refresh unless the reader shut it, and every market can be opened or folded at once
+  const page = c.page({ operator: true }) ?? "";
+  assert.ok(page.includes("if(x.open)was[x.getAttribute('data-keep')]=1") && page.includes("if(kept.hasOwnProperty(k))x.open=kept[k];else if(was&&was[k])x.open=true"));
+  assert.ok(body.includes('<button type="button" class="lnk" data-all="open">open every market</button>') && body.includes('data-all="fold">fold every market</button>'));
+  assert.ok(page.includes("body.querySelectorAll('details.market').forEach(function(x){x.open=on;kept[x.getAttribute('data-keep')]=on})"));
+  // a market shut from its bar while scrolled down inside it comes back into view
+  assert.ok(page.includes("dt.getBoundingClientRect().top<0)dt.scrollIntoView()") && page.includes("details.market[open]>summary{position:sticky;top:0"));
 });

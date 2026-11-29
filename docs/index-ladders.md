@@ -9,8 +9,8 @@ and the futures position that offsets the contract. It keeps a record from the f
 The page is laid out like the BTC pairs page: a strip with the state of the reading and the
 cleanest contract on it, the contracts outside their band, then each ladder as a compact table
 with one Launch that hands the picked contract to the reader's engine. What can be acted on
-comes first: within a market the ladders are in order of how tradable they are, and one with
-nothing to send is folded to a line.
+comes first: each market folds to one line that says what it holds, within a market the ladders
+are in order of how tradable they are, and one with nothing to send is folded to a line.
 
 It is the Bitcoin curve page's idea carried to the markets a futures desk trades: a Kalshi
 contract is a yes or no on where a futures market will be, so setting it against that market
@@ -67,13 +67,34 @@ their own and the empty list and the empty count of runs are left out. A ladder 
 of its own (minutes from settling, option quotes too old, a stand-in price Kalshi disagrees
 with) still says it, in its heading and under it.
 
-**Order and folding.** Within a market: a ladder with a price outside its band first, then by
+**Markets fold.** Each market is one line that opens and shuts on a click: its name, the price
+it is set against, and what there is to act on (contracts outside their band, its best clean
+score, contracts with room to quote on both sides, how many ladders are shown), or why there
+is nothing (no fair price and why, not graded). A market with a price outside its band starts
+open. With none anywhere, the market with the best clean score starts open; with nothing
+scored, as with the markets shut, the first that has a ladder. The markets stay in the order
+they are listed in, so each is found where it was. A market folded with a price outside its
+band says so on its line, and the list at the top of the page carries every one. One line
+above the markets says how the folding works, with "open every market" and "fold every
+market". On a wide screen the line of the market being read stays at the top of the window, and
+shutting it from there brings its line back into view. Measured on a local run on Sunday 29
+November 2026 with the S&P 500 open and three markets folded: the page is 2,944 pixels tall
+against 5,739 before, 1,040 with every market folded and 6,586 with every market open.
+
+**What is open stays open.** The page reads again every minute. A market or a ladder that is
+open stays open through that, whatever the new reading says of it, until the reader shuts it;
+one the reader shut stays shut. A ladder that newly has something to send still opens by
+itself. So nothing folds under a reader, and a ladder whose best score sits at the line between
+sending and not does not open and shut from one minute to the next. Loading the page again
+starts from the rule.
+
+**Order and folding of ladders.** Within a market: a ladder with a price outside its band first, then by
 best clean score (in steps of ten), then by how wide Kalshi's books are near the money (by
 doublings), then the soonest. The steps keep two ladders a point apart from changing places
 every minute. The first ladder is open, and so is any other with a contract to send. The rest
 are one line: the tenor, when it settles, and why there is nothing to send (its best score, or
-how wide its books are, or why it is not graded). A click opens one, and what the reader opened
-or shut stays that way through the refresh. The spread figure needs no fair price, so the order
+how wide its books are, or why it is not graded). A click opens one. A ladder with no fair
+price is a narrow table of Kalshi's book alone. The spread figure needs no fair price, so the order
 holds with the markets shut. Measured on Kalshi's books on Sunday 29 November 2026: the S&P 500
 year-end ladders 1 and 3 cents wide near the money, the two dailies 10 and 18 cents, the two
 hourlies 50 and 53 cents.
@@ -159,6 +180,31 @@ indexes as they print in New York hours, futures delayed about ten minutes. Each
 the time the price printed. It is a free source for a private first look and is not licensed
 to pass on. A desk's own feed replaces it by answering the same question, a price and the time
 it printed (`MACRO_PRICES_BASE` points the reader elsewhere).
+
+**A price that is not a trade.** When a futures session starts, this source goes on giving the
+last session's close as the price, under a time that keeps moving, while the new session's
+high, low and volume fill in beside it. Measured at the Sunday open on 29 November 2026, the
+first futures session the page ran through. Futures started at 6:00 PM New York time. The read
+at 6:07 PM still carried Friday's time. The reads from 6:14 PM to 6:19 PM gave Friday's close
+to the cent for every future, stamped ten minutes old: the E-mini S&P 500 as 7,308.25 under a
+session low of 7,309.50, gold as 3,668.5 under a low of 3,675.7 (its first trade read was 3,695.10,
+0.7% away), and oil as 83.08 inside a session range of 82.90 to 83.47. The read at 6:20 PM was
+the first to carry a trade (7,311.50). Taken at its word the carried close is a fresh price:
+the ladders were graded against Friday's close, and at 6:16 PM the deployed service's health
+line counted 6 contracts outside their band.
+
+A price is now refused when the source's own figures say it is not a trade of the session
+(`carriedClose` in `prices.ts`): it lies outside the session's own low and high, which no
+trade can, at any hour; or, in the first 45 minutes after the futures start at 6 PM New York
+time, it equals the last close exactly while the session has traded at more than one price.
+The second test is kept to that window because a market does trade back to its last close to
+the tick, and a futures read refused in New York hours would cost the index ladders the carry
+for that reading. A refused price
+is named on the page as not read. The S&P 500 and the Nasdaq 100 then fall back to the index's
+own last print, which carries its true time, so they are shown and not graded; gold and oil
+have nothing to be set against and show Kalshi's books alone until the first trade comes
+through. The cost: a reading lost in that window when a market really is at its last close to
+the tick. Whether the same thing happens at the 6 PM start on a weekday has not been seen.
 
 **Option quotes.** No free source answers a program: Cboe's delayed quote files answer a
 browser only, and CME's site forbids scripts. The service does not pose as a browser. So option
@@ -368,6 +414,9 @@ order book reads when rows stand out, and one option read per market every five 
   little below and 3 a little above). That could be the market's own lean or a mark left where
   puts hand over to calls. It cannot be told from stored rows; it needs the option quotes of a
   live session.
+- A futures price is checked against the session's own low, high and last close, which catches
+  the last close given as a trade. A price that is stale in some other way, with figures that
+  agree with each other, is taken at its word. A desk's own feed removes the question.
 - Room to quote counts no maker fee and is not a measure of what a resting order earns.
 - Who has opened the page is not counted. One key shared by several readers cannot tell them
   apart; a key for each reader, with a count of its use, is what a charge per use would need.

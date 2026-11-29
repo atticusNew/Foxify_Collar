@@ -6,10 +6,12 @@
  * picked contract to the reader's engine (or opens his page with it). Server-rendered; the
  * body re-fetches itself every reading. No framework, no external assets.
  *
- * What a reader sees first is what can be acted on. Within a market the ladders are in order
- * of how tradable they are, the best one open and any other with something to send; the rest
- * are one line each and open on a click. With the markets shut the page says so once, at the
- * top, and not under every ladder.
+ * What a reader sees first is what can be acted on. Each market folds to one line that says
+ * what it holds; a market with a price outside its band starts open, or the one with the best
+ * score when there is none. Within a market the ladders are in order of how tradable they
+ * are, the best one open and any other with something to send; the rest are one line each and
+ * open on a click. What is open stays open through the refresh until the reader shuts it.
+ * With the markets shut the page says so once, at the top, and not under every ladder.
  *
  * What it says and does not say. It shows Kalshi prices, a fair price built from option
  * quotes, and where a Kalshi price sits outside the fair band after Kalshi's fee. It does not
@@ -308,7 +310,7 @@ function ladderHtml(d: MacroReport, a: AssetView, l: LadderView, open: boolean, 
   const best = d.cleanest?.ticker ?? null;
   return `<section data-ladder="${esc(l.event)}" data-pick="${esc(l.pick ?? "")}"><details class="ladder" data-keep="l:${esc(l.event)}"${open ? " open" : ""}><summary><h3 title="${esc(l.rule)}">${esc(TENOR_WORD[l.tenor])} · settles ${et(l.settlesAt, d.at)}</h3><span class="meta">in ${span(l.secondsLeft)}</span><span class="sum">${ladderSummary(d, l, sharedReason)}</span></summary>
 <div class="lhead">${facts}${launch}</div>${why}
-<div class="tbl"><table><thead><tr>${head}</tr></thead><tbody>${rows.map((r) => ladderRow(a, l, r, r === atm, withFair, best !== null && r.ticker === best, d.minPastBandCents)).join("")}</tbody></table></div>${hidden > 0 ? `<small>${num(hidden)} more levels further from the price are in the data.</small>` : ""}</details></section>`;
+<div class="tbl${withFair ? "" : " narrow"}"><table><thead><tr>${head}</tr></thead><tbody>${rows.map((r) => ladderRow(a, l, r, r === atm, withFair, best !== null && r.ticker === best, d.minPastBandCents)).join("")}</tbody></table></div>${hidden > 0 ? `<small>${num(hidden)} more levels further from the price are in the data.</small>` : ""}</details></section>`;
 }
 
 /**
@@ -336,13 +338,8 @@ function optionsWords(d: MacroReport, a: AssetView, operator: boolean): string {
   return `<span>Option quotes <b>none connected</b><small>${esc(a.optionsWhat)} are what this market needs</small></span>`;
 }
 
-function assetSection(d: MacroReport, a: AssetView, operator: boolean, sharedReason: boolean): string {
-  const ref = a.reference;
-  const price = ref
-    ? `<span>Price <b>${num(ref.read.price, a.decimals)}</b><small>${esc(ref.what)} · printed ${et(ref.read.atMs, d.at)}, ${span(a.referenceAgeSec ?? 0)} ago</small></span>`
-    : `<span>Price <b class="bad">not read</b><small>the price source did not answer on this reading</small></span>`;
-  const carry = ref && ref.carryPerYear !== 0 ? `<span>Carry <b>${(ref.carryPerYear * 100).toFixed(2)}%</b> a year<small>between the two nearest futures months</small></span>` : "";
-  const offset = `<span>Offset <b>${esc(a.offset.short)}</b><small>${esc(a.offset.name)} · ${esc(a.offset.per)}</small></span>`;
+/** The ladders of a market that the page shows: the nearest few of each kind. The rest are in the data. */
+function shownLadders(a: AssetView): LadderView[] {
   const seen = new Map<Tenor, number>();
   const shown: LadderView[] = [];
   for (const l of a.ladders) {
@@ -350,18 +347,76 @@ function assetSection(d: MacroReport, a: AssetView, operator: boolean, sharedRea
     seen.set(l.tenor, k + 1);
     if (k < SHOWN_PER_TENOR) shown.push(l);
   }
+  return shown;
+}
+
+/** What a market has to act on, counted over the ladders the page shows. */
+function marketCounts(a: AssetView, min: number): { ladders: number; outside: number; score: number | null; roomBoth: number } {
+  const shown = shownLadders(a);
+  const scores = shown.flatMap((l) => (l.score === null ? [] : [l.score]));
+  return {
+    ladders: shown.length,
+    outside: shown.reduce((n, l) => n + outsideCount(l, min), 0),
+    score: scores.length ? Math.max(...scores) : null,
+    roomBoth: shown.reduce((n, l) => n + l.roomBoth, 0),
+  };
+}
+
+/**
+ * The markets that start open: every one with a price outside its band; with none anywhere,
+ * the one with the best clean score; with nothing scored (the markets shut, or no option
+ * quotes), the first that has a ladder. The markets keep the order they are listed in, so a
+ * reader finds each where it was.
+ */
+export function openMarkets(d: MacroReport): Set<string> {
+  const all = d.assets.map((a) => ({ id: a.id as string, ...marketCounts(a, d.minPastBandCents) }));
+  const outside = all.filter((m) => m.outside > 0);
+  if (outside.length) return new Set(outside.map((m) => m.id));
+  let best: (typeof all)[number] | null = null;
+  for (const m of all) if (m.score !== null && (!best || m.score > (best.score as number))) best = m;
+  const first = best ?? all.find((m) => m.ladders > 0) ?? all[0];
+  return new Set(first ? [first.id] : []);
+}
+
+const OPTIONS_SHORT: Record<AssetView["options"]["state"], string> = { read: "", old: "option quotes too old", failed: "option quotes not read", none: "no option quotes connected" };
+
+/** What a market's line says about it, open or shut: what there is to act on, or why there is nothing. */
+function marketSummary(d: MacroReport, a: AssetView, sharedReason: boolean): string {
+  const shown = shownLadders(a);
+  if (!shown.length) return a.failed.length ? `<span class="bad">not answering on this reading</span>` : `<span class="dim">no open contract listed</span>`;
+  const m = marketCounts(a, d.minPastBandCents);
+  const count = `${num(m.ladders)} ladder${m.ladders === 1 ? "" : "s"}`;
+  const fair = shown.filter((l) => l.swingFrom !== null);
+  if (!fair.length) return `<span class="dim">no fair price${OPTIONS_SHORT[a.options.state] ? `: ${OPTIONS_SHORT[a.options.state]}` : ""} · ${count}</span>`;
+  if (!fair.some((l) => l.notGraded === null)) return `<span class="dim">${sharedReason ? "" : "not graded on this reading · "}${count}</span>`;
+  const parts: string[] = [];
+  if (m.outside) parts.push(`<b class="hot">${num(m.outside)} outside the band</b>`);
+  if (m.score !== null) parts.push(`best score <b${m.score >= 70 ? ' class="ok"' : m.score >= CLEAN_MIN_PICK ? "" : ' class="dim"'}>${m.score}</b>`);
+  if (m.roomBoth) parts.push(`room to quote both sides on ${num(m.roomBoth)}`);
+  parts.push(`<span class="dim">${count}</span>`);
+  return parts.join(" · ");
+}
+
+function assetSection(d: MacroReport, a: AssetView, operator: boolean, sharedReason: boolean, open: boolean): string {
+  const ref = a.reference;
+  const price = ref
+    ? `<span>Price <b>${num(ref.read.price, a.decimals)}</b><small>${esc(ref.what)} · printed ${et(ref.read.atMs, d.at)}, ${span(a.referenceAgeSec ?? 0)} ago</small></span>`
+    : `<span>Price <b class="bad">not read</b><small>the price source gave no trade price on this reading</small></span>`;
+  const carry = ref && ref.carryPerYear !== 0 ? `<span>Carry <b>${(ref.carryPerYear * 100).toFixed(2)}%</b> a year<small>between the two nearest futures months</small></span>` : "";
+  const offset = `<span>Offset <b>${esc(a.offset.short)}</b><small>${esc(a.offset.name)} · ${esc(a.offset.per)}</small></span>`;
+  const shown = shownLadders(a);
   const hidden = a.ladders.length - shown.length;
   const failed = a.failed.length ? `<p class="bad">Not answering on this reading: ${a.failed.map((f) => esc(operator ? `${f.series} (${f.detail})` : f.series)).join(", ")}.</p>` : "";
   const none = !a.ladders.length && !a.failed.length ? `<p class="dim">Kalshi lists no open contract on this market right now.</p>` : "";
   const ranked = rankLadders(shown, d.minPastBandCents);
   // the best ladder is open, and so is any other with something to send; the rest are one line each
   const isOpen = (l: LadderView, i: number): boolean => i === 0 || l.pick !== null;
-  const folded = ranked.filter((l, i) => !isOpen(l, i)).length;
-  const order = ranked.length > 1 ? `<p class="order">Most tradable first${folded ? `. ${num(folded)} ladder${folded === 1 ? "" : "s"} with nothing to send ${folded === 1 ? "is" : "are"} folded to one line: click one to open it` : ""}.</p>` : "";
-  return `<div class="market"><h2>${esc(a.name)} <span class="meta" title="${esc(a.basisNote)}">settles on: ${esc(a.settlesOn)}</span></h2>
-<div class="strip">${price}${carry}${optionsWords(d, a, operator)}${offset}</div>${failed}${none}${order}
+  const at = ref ? `<span class="meta">${num(ref.read.price, a.decimals)}</span>` : `<span class="meta bad">price not read</span>`;
+  return `<details class="market" data-keep="m:${esc(a.id)}"${open ? " open" : ""}><summary><h2>${esc(a.name)}</h2>${at}<span class="sum">${marketSummary(d, a, sharedReason)}</span></summary>
+<p class="settles" title="${esc(a.basisNote)}">Settles on: ${esc(a.settlesOn)}</p>
+<div class="strip">${price}${carry}${optionsWords(d, a, operator)}${offset}</div>${failed}${none}
 ${ranked.map((l, i) => ladderHtml(d, a, l, isOpen(l, i), sharedReason)).join("\n")}
-${hidden > 0 ? `<p class="dim">${num(hidden)} more ${esc(a.name)} ladder${hidden === 1 ? "" : "s"} settling later ${hidden === 1 ? "is" : "are"} in the data.</p>` : ""}</div>`;
+${hidden > 0 ? `<p class="dim">${num(hidden)} more ${esc(a.name)} ladder${hidden === 1 ? "" : "s"} settling later ${hidden === 1 ? "is" : "are"} in the data.</p>` : ""}</details>`;
 }
 
 /** The part of the page that changes every reading. */
@@ -374,6 +429,7 @@ export function renderMacroBody(d: MacroReport, opts: { operator?: boolean } = {
     ? `<span>Option quotes <b>${esc(d.optionSource.label)}</b>${rate ? `<small>${rate}</small>` : ""}</span>`
     : `<span>Option quotes <b>none connected</b><small>${operator ? "set MACRO_OPTIONS_TRADIER_TOKEN, or MACRO_OPTIONS_FEED_URL for a desk's own feed" : "fair prices appear on the first reading after a source is connected"}</small></span>`;
   const shut = ungraded(d);
+  const open = openMarkets(d);
   const best = d.cleanest;
   const bestAsset = best ? d.assets.find((a) => a.id === best.asset) : undefined;
   const cleanest = best
@@ -382,13 +438,14 @@ export function renderMacroBody(d: MacroReport, opts: { operator?: boolean } = {
   const outside = !d.optionSource ? "" : shut ? `<span>Outside the band <b>–</b><small>nothing is graded on this reading</small></span>` : `<span>Outside the band <b${d.standouts.length ? ' class="hot"' : ""}>${num(d.standouts.length)}</b><small>after fees, by at least ${cents(d.minPastBandCents)}</small></span>`;
   const both = d.assets.reduce((n, a) => n + a.ladders.reduce((m, l) => m + l.roomBoth, 0), 0);
   const room = d.optionSource ? `<span>Room to quote <b>${shut ? "–" : num(both)}</b><small>${shut ? "counted once a reading is graded" : "contracts with room on both sides of the band"}</small></span>` : "";
-  const failedPrices = d.pricesFailed.length ? `<p class="bad">Prices not answering on this reading: ${d.pricesFailed.map((f) => esc(operator ? `${f.symbol} (${f.detail})` : f.symbol)).join(", ")}.</p>` : "";
+  const failedPrices = d.pricesFailed.length ? `<p class="bad">Prices not read on this reading: ${d.pricesFailed.map((f) => esc(operator ? `${f.symbol} (${f.detail})` : f.symbol)).join(", ")}.</p>` : "";
   return `<div class="strip"><span>As of <b>${et(d.at, d.at)}</b><small>Kalshi: ${num(ladders)} ladders, ${num(rows)} open contracts read</small></span>${cleanest}${outside}${room}${source}<span class="right"><small>refresh ${d.intervalSec}s · stored ${d.collectingSince ? `since ${et(d.collectingSince, d.at)}` : "from this reading"}</small></span></div>
 ${failedPrices}
 ${shutBanner(d)}
 ${outsideSection(d)}
 ${episodesSection(d)}
-${d.assets.map((a) => assetSection(d, a, operator, shut === "price")).join("\n")}`;
+<p class="order" data-part="order"><span>Markets and ladders fold to one line: click a line to open or shut it. What there is to act on starts open, the most tradable ladder first.</span><span class="all"><button type="button" class="lnk" data-all="open">open every market</button> · <button type="button" class="lnk" data-all="fold">fold every market</button></span></p>
+${d.assets.map((a) => assetSection(d, a, operator, shut === "price", open.has(a.id))).join("\n")}`;
 }
 
 /** What Launch and Test say when the browser got no answer from the address in the Engine box (the browser gives one word for every cause). */
@@ -420,11 +477,17 @@ export function renderMacroHtml(d: MacroReport, opts: MacroPageOptions): string 
 :root{--ink:#111;--dim:#6b7280;--line:#e5e7eb;--k:#0a66c2;--p:#7c3aed;--m:#111;--hot:#b91c1c;--warm:#b45309;--ok:#047857;--best:#f0fdf4;--pick:#eff6ff}
 *{box-sizing:border-box}body{margin:0;font:14px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;color:var(--ink);background:#fff}
 main{max-width:1240px;margin:0 auto;padding:14px 16px 40px}header{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}h1{font-size:18px;margin:0;letter-spacing:-.01em}h1 small{display:inline;color:var(--dim);font-weight:400;font-size:13px;margin-left:8px}
-.h{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap;margin:18px 0 4px}h2{font-size:16px;margin:0}h3{font-size:14px;margin:0}.market{margin-top:30px;border-top:1px solid var(--line);padding-top:14px}.meta{font-size:12px;font-weight:400;color:var(--dim);margin-left:8px}
+.h{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap;margin:18px 0 4px}h2{font-size:16px;margin:0}h3{font-size:14px;margin:0}.meta{font-size:12px;font-weight:400;color:var(--dim);margin-left:8px}
 .launch{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-left:auto}.launch .picklabel{font-size:13px;font-variant-numeric:tabular-nums}.launch small{display:inline}
 .lead{margin:8px 0 0;font-size:13px;color:var(--dim);max-width:900px}.lead a{color:var(--k)}
 .banner{border:1px solid var(--warm);border-left-width:4px;border-radius:8px;padding:10px 14px;margin:12px 0 4px;font-size:13px;line-height:1.5}.banner b{color:var(--ink)}
-.order{font-size:12px;color:var(--dim);margin:10px 0 0}
+.order{display:flex;justify-content:space-between;gap:4px 16px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin:26px 0 0}.order .all{white-space:nowrap}.lnk{background:none;border:0;padding:0;font:inherit;color:var(--k);cursor:pointer}.lnk:hover{text-decoration:underline}
+details.market{margin:8px 0 0;font-size:inherit;color:inherit}details.market[open]{margin-bottom:26px}
+details.market>summary{display:flex;align-items:baseline;gap:6px 12px;flex-wrap:wrap;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:#fafafa;color:var(--ink);font-size:inherit;cursor:pointer;list-style:none}details.market>summary::-webkit-details-marker{display:none}
+details.market>summary::before{content:"\\25B8";color:var(--dim);width:10px;flex:none}details.market[open]>summary::before{content:"\\25BE"}
+details.market>summary:hover{border-color:var(--k)}details.market>summary:hover::before,details.ladder>summary:hover::before{color:var(--k)}
+details.market>summary .meta{margin-left:0;font-size:13px;color:var(--ink);font-variant-numeric:tabular-nums}details.market>summary .meta.bad{color:var(--hot)}
+details.market>:not(summary){margin-left:12px;margin-right:12px}details.market>.strip{background:none;border:0;padding:0;margin-top:6px;margin-bottom:10px}.settles{font-size:12px;color:var(--dim);margin-top:8px;margin-bottom:0}.tbl.narrow{max-width:640px}
 section[data-ladder]{margin-top:6px}details.ladder{margin:0;font-size:inherit;color:inherit;border-top:1px solid var(--line)}details.ladder[open]{margin-bottom:18px}
 details.ladder>summary{display:flex;align-items:baseline;gap:6px 12px;flex-wrap:wrap;padding:9px 0 7px;color:var(--ink);font-size:inherit;cursor:pointer;list-style:none}details.ladder>summary::-webkit-details-marker{display:none}
 details.ladder>summary::before{content:"\\25B8";color:var(--dim);width:10px;flex:none}details.ladder[open]>summary::before{content:"\\25BE"}
@@ -443,7 +506,8 @@ details{margin:22px 0 0;font-size:12px;color:var(--dim)}summary{cursor:pointer;c
 details.enginebox{margin:10px 0 0;border:1px solid var(--line);border-radius:8px;padding:7px 12px}details.enginebox>summary{color:var(--dim)}details.enginebox>summary b{color:var(--ink);font-weight:600}details.enginebox>summary i{font-style:normal;color:var(--k);margin-left:8px}
 .engine{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}.engine input[type=url]{flex:1;min-width:260px;font:13px inherit;padding:6px 8px;border:1px solid var(--line);border-radius:6px}.engine button{font:500 12px inherit;padding:6px 10px;border:1px solid var(--line);border-radius:6px;background:#fff;cursor:pointer}.engine label.mode{display:inline-flex;align-items:center;gap:4px;color:var(--ink)}
 .limits{padding-left:18px;margin:6px 0}.limits li{margin:4px 0}.limits b{color:var(--ink)}footer{margin-top:18px;color:var(--dim);font-size:11px}
-@media (max-width:760px){td.lbl,th:first-child{position:sticky;left:0;background:#fff;z-index:1}td.act,th.act{position:sticky;right:0;background:#fff;z-index:1;box-shadow:-6px 0 8px -6px rgba(0,0,0,.15)}tr.atm td.lbl,tr.atm td.act{background:#fafafa}tr.best td.lbl,tr.best td.act{background:var(--best)}td small{white-space:nowrap;max-width:none}td.lbl small{white-space:normal;max-width:90px}.h{align-items:flex-start}.sum{margin-left:16px;text-align:left;width:100%}.launch{margin-left:0}}
+@media (max-width:760px){td.lbl,th:first-child{position:sticky;left:0;background:#fff;z-index:1}td.act,th.act{position:sticky;right:0;background:#fff;z-index:1;box-shadow:-6px 0 8px -6px rgba(0,0,0,.15)}tr.atm td.lbl,tr.atm td.act{background:#fafafa}tr.best td.lbl,tr.best td.act{background:var(--best)}td small{white-space:nowrap;max-width:none}td.lbl small{white-space:normal;max-width:90px}.h{align-items:flex-start}.sum{margin-left:16px;text-align:left;width:100%}.launch{margin-left:0}.tbl.narrow{max-width:none}details.market>:not(summary){margin-left:0;margin-right:0}}
+@media (min-width:761px){details.market[open]>summary{position:sticky;top:0;z-index:3}}
 </style></head><body><main>
 ${pageLinksHtml(opts.links, "Indexes, gold, oil")}<header><h1>Indexes, gold, oil <small>Kalshi against futures and options · S&amp;P 500, Nasdaq 100, gold, WTI oil · read-only</small></h1><span class="dim" style="font-size:12px">Launch hands the picked contract to your engine; nothing here places an order.</span></header>
 <p class="lead">Each Kalshi contract is a yes or no on where a market will finish. Its fair price here is worked out from option prices, with a band around it for what cannot be known exactly. A Kalshi price outside the band after the fee is listed first; Room to quote says where a resting bid or offer would still sit outside it. <a href="#how" id="how-link">How to read this</a></p>
@@ -460,7 +524,7 @@ ${api}
 <li><b>Reading the option quotes.</b> A fair price is a slope and a bracket is a change in slope, so noise in the quotes is magnified. Each strike counts by how tight its quote is. Near the money the put and the call at a strike are joined, so there is no step where one hands over to the other. The swings are smoothed over as few strikes as the quotes allow: a third of one standard move where quotes are tight, up to one and a half where they are wide, and a strike far off the curve its neighbours make is left out.</li>
 <li><b>Fair band.</b> The price each ladder is set against printed some time ago. The fair price is worked out again with that price moved down and up by one standard move over its age, plus an allowance where the price read is not the settlement source itself. It is also worked out with the swing 3% lower and higher, plus 10% for each doubling between the life of the options read and the contract's own, plus 6% for each full trading day since the option quotes were made (by the square root of that time). Those allowances are set by judgment, not measured, and the stored record is there to check them. A Kalshi price is only listed when it is outside the whole band after the fee.</li>
 <li><b>Room to quote.</b> For someone who makes prices on Kalshi and offsets in futures. "Bid up to" is the highest bid that is still under the fair band and above Kalshi's best bid; "offer from" is the lowest offer still over the band and under Kalshi's best offer. A side is left out when Kalshi's best price is already within ${ROOM_MIN_CENTS}¢ of the band or inside it, and no room is given for a contract with a fair price under ${CLEAN_MIN_FAIR_CENTS}¢ or over ${100 - CLEAN_MIN_FAIR_CENTS}¢, where the fair price is least sure. It is where a quote can start, not a result: a resting order is filled when the market comes to it, which is when the fair price is moving too, and this page reads once a minute. No maker fee is counted.</li>
-<li><b>The order of the ladders.</b> Within a market: a ladder with a price outside its band first, then by its best clean score, then by how wide Kalshi's books are near the money, then the soonest. The first is open, and so is any other with a contract to send. The rest are folded to one line that says why (wide books, or not graded) and open on a click.</li>
+<li><b>What is open and what is folded.</b> Each market is one line that opens and shuts on a click. The line carries its price, how many contracts stand outside their band, its best clean score and how many have room to quote on both sides. A market with a price outside its band starts open; when there is none anywhere, the market with the best score does. Within a market the ladders are in order: a price outside its band first, then by best clean score, then by how wide Kalshi's books are near the money, then the soonest. The first ladder is open, and so is any other with a contract to send. The rest are folded to one line that says why (wide books, or not graded). What is open stays open through the page's refresh until you shut it, and what you shut stays shut. A market folded with a price outside its band still says so on its line, and the list at the top carries every one.</li>
 <li><b>Where no fair price is given.</b> Past the last option strike that could be read, and where the option quotes at the far ends do not make sense as chances: the chance of finishing above a level can only fall as the level rises, and strikes whose quotes say otherwise are cut off, not smoothed over.</li>
 <li><b>What is not graded.</b> A price older than ${Math.round(d.maxPriceAgeSec / 60)} minutes is not graded against. In New York trading hours (9:30 AM to 4 PM on a weekday) option quotes older than ${Math.round(d.maxOptionAgeSec / 60)} minutes are not graded against either: the options are trading, so old quotes mean the source has stopped. Out of those hours the last session's quotes are all there is, and the band widens with their age instead. A contract within five minutes of settling is shown and not graded. A ladder that is not graded says why in its heading; when every ladder is waiting on a price, as with the markets shut, the page says so once at the top.</li>
 <li><b>How long they last.</b> A run is one contract outside its band on the same side, reading after reading (one reading every ${d.intervalSec} seconds). It says how long a price stood, which is what decides whether an order can reach it.</li>
@@ -471,7 +535,7 @@ ${api}
 <li><b>Clean.</b> 35% how tight Kalshi's book is (a ${CLEAN_SPREAD_CENTS}¢ spread scores nothing), 30% the size at the thinner of its best bid and offer (${num(CLEAN_DEPTH)} contracts scores full), 35% how narrow the fair band is (${CLEAN_BAND_CENTS}¢ wide scores nothing). Scored only on a ladder graded on this reading, for a contract with at least one contract on both sides and a fair price between ${CLEAN_MIN_FAIR_CENTS}¢ and ${100 - CLEAN_MIN_FAIR_CENTS}¢. A contract scoring under ${CLEAN_MIN_PICK} is shown in grey, is not marked cleanest and is not what Launch sends by default; its <code>pick</code> button still sends it. It ranks how tradable a contract is and how well its fair price is pinned. It is not the gap: the list at the top and the Room to quote column carry that.</li>
 <li><b>Offset.</b> The futures position that cancels the first move of the market for 1,000 contracts. A yes-or-no contract's sensitivity changes fast near its level and near its time, so the offset has to be kept up; it is where a hedge starts, not a finished one.</li>
 <li><b>Kalshi prices and sizes.</b> From Kalshi's public listing, which it serves up to 15 seconds old. The largest of the contracts outside their band are read again from the live order book before they are listed, and each says which read it is. Kalshi sizes can be a fraction of a contract: a price with less than one contract behind it is shown dimmed, marked "no size", and is not counted as a price.</li>
-<li><b>Market prices.</b> Yahoo Finance's public chart data: the indexes as they print in New York hours, futures delayed about ten minutes. A free source, good for a first look and not licensed to pass on. A desk's own feed replaces it and narrows every band.</li>
+<li><b>Market prices.</b> Yahoo Finance's public chart data: the indexes as they print in New York hours, futures delayed about ten minutes. A free source, good for a first look and not licensed to pass on. For the first minutes of a futures session it can give the last session's close as if it were a trade; a price outside its own session's range, or in the first 45 minutes of the session equal to the last close while it has traded at other prices, is not used, and the page says the price was not read. A desk's own feed replaces it and narrows every band.</li>
 <li><b>Gold.</b> Kalshi settles on Pyth's 1-ounce gold index, which follows the active COMEX gold future, financing included; that future stands in for it here. Because it is a stand-in, each gold ladder is checked against where Kalshi's own prices put the middle of the market, and is not graded when the two sit further apart than the stand-in's allowance plus a tenth of one standard move. The swing is taken from options on the gold fund GLD, carried over by distance from the money. Those options carry their own lean, so a whole gold ladder can sit a cent or two to one side of Kalshi's prices without any one contract standing outside its band.</li>
 <li><b>Oil.</b> Kalshi settles on the settlement price of ICE's WTI future for the month each contract names. The same month on NYMEX stands in for it. The swing is taken from options on the oil fund USO, which holds several months, so it can run under the front month's own swing.</li>
 <li><b>Options that settle in the morning.</b> Where the only index options for a date settle on that morning's opening prices and not at the 4 PM close a contract names, the ladder says so. Over a year the difference is small against the band; it is said so the two are not taken for the same instant.</li>
@@ -492,7 +556,7 @@ ${api}
   function engine(){return (input.value||'').trim()}
   function mode(){var m=document.querySelector('input[name=mode]:checked');return m&&m.value==='open'?'open':'send'}
   function showEngine(){var u=engine();shown.textContent=u?u:'not set';hint.textContent=u?(mode()==='open'?'opens your page':'sends to it')+' \u00b7 change':'set where Launch sends'}
-  function applyKept(){body.querySelectorAll('details[data-keep]').forEach(function(x){var k=x.getAttribute('data-keep');if(kept.hasOwnProperty(k))x.open=kept[k]})}
+  function applyKept(was){body.querySelectorAll('details[data-keep]').forEach(function(x){var k=x.getAttribute('data-keep');if(kept.hasOwnProperty(k))x.open=kept[k];else if(was&&was[k])x.open=true})}
   showEngine();
   function q(s){return '"'+String(s).replace(/"/g,'')+'"'}
   function applyPicks(){body.querySelectorAll('section[data-ladder]').forEach(function(sec){
@@ -505,8 +569,10 @@ ${api}
     if(row){row.classList.add('picked');var u=row.querySelector('button.use');if(u)u.textContent='picked';if(picks[h]&&lab)lab.textContent=row.getAttribute('data-label')||'';if(go)go.disabled=false}
   })}
   function tick(){fetch(BASE+'/fragment'+Q+'t='+Date.now(),{cache:'no-store'}).then(function(r){if(r.status===410){location.reload();return null}return r.ok?r.text():null}).then(function(h){
-    if(!h)return;var keep={};body.querySelectorAll('[data-status]').forEach(function(s){if(s.textContent)keep[s.getAttribute('data-status')]=s.textContent});
-    body.innerHTML=h;Object.keys(keep).forEach(function(k){var s=body.querySelector('[data-status='+q(k)+']');if(s)s.textContent=keep[k]});applyKept();applyPicks();
+    if(!h)return;var keep={},was={};body.querySelectorAll('[data-status]').forEach(function(s){if(s.textContent)keep[s.getAttribute('data-status')]=s.textContent});
+    // nothing folds under the reader: what was open stays open, and only he shuts it
+    body.querySelectorAll('details[data-keep]').forEach(function(x){if(x.open)was[x.getAttribute('data-keep')]=1});
+    body.innerHTML=h;Object.keys(keep).forEach(function(k){var s=body.querySelector('[data-status='+q(k)+']');if(s)s.textContent=keep[k]});applyKept(was);applyPicks();
   }).catch(function(){})}
   setInterval(tick,every);applyPicks();
   function post(url,payload){return fetch(url,{method:'POST',mode:'cors',headers:{'content-type':'application/json'},body:JSON.stringify(payload)})}
@@ -523,7 +589,11 @@ ${api}
   document.addEventListener('click',function(e){
     var sm=e.target.closest?e.target.closest('summary'):null,dt=sm?sm.parentNode:null;
     // what the reader opened or shut stays that way through the refresh
-    if(dt&&dt.getAttribute&&dt.getAttribute('data-keep')){setTimeout(function(){kept[dt.getAttribute('data-keep')]=dt.open},0);return}
+    if(dt&&dt.getAttribute&&dt.getAttribute('data-keep')){setTimeout(function(){kept[dt.getAttribute('data-keep')]=dt.open;
+      // a market shut from its bar while scrolled down inside it: bring its line back into view
+      if(!dt.open&&dt.classList.contains('market')&&dt.getBoundingClientRect().top<0)dt.scrollIntoView()},0);return}
+    var all=e.target.closest?e.target.closest('[data-all]'):null;
+    if(all){var on=all.getAttribute('data-all')==='open';body.querySelectorAll('details.market').forEach(function(x){x.open=on;kept[x.getAttribute('data-keep')]=on});return}
     var b=e.target.closest?e.target.closest('button.go,button.use'):null;if(!b)return;
     var h=b.getAttribute('data-ladder'),one=b.getAttribute('data-ticker');
     if(b.classList.contains('use')){picks[h]=b.getAttribute('data-id');applyPicks();return}
