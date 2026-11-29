@@ -8,6 +8,19 @@
  * free source good for a first look, not a licensed feed: a trading desk's own feed replaces
  * it by answering the same question (a price and the time it printed).
  *
+ * A price that is not a trade. When a futures session starts, the source can go on giving the
+ * last session's close as the price, under a time that keeps moving, while the new session's
+ * high, low and volume fill in beside it. Seen at the Sunday open on 29 November 2026: from
+ * about 6:10 PM to 6:20 PM New York time every future read stood at Friday's close to the
+ * cent, stamped ten minutes old, with the E-mini S&P 500 at 7,308.25 under a session low of
+ * 7,309.50 and gold at 3,668.5 under a low of 3,675.7. Taken at its word that is a fresh
+ * price, and the ladders were graded against it. So a price is refused when the source's own
+ * figures say it is not a trade of the session: it lies outside the session's range (which
+ * no trade can), or, in the first 45 minutes after the futures start, it equals the last
+ * close exactly while the session has traded at more than one price. The second test is
+ * kept to that window because a market does trade back to its last close to the tick, and
+ * a futures read refused in New York hours would cost the index ladders their carry.
+ *
  * What was tried and left out on 29 November 2026: CME's own site refuses programs by its
  * terms, and Pyth's prices (the source Kalshi names for gold) need a key we do not hold.
  */
@@ -30,18 +43,56 @@ export interface ReadOptions {
   base?: string;
 }
 
-/** One symbol's last price and the time it printed. Throws in plain words when the source gives neither. */
+/** What the source says of one symbol, as far as a read needs it. */
+export interface PriceMeta {
+  regularMarketPrice?: number;
+  regularMarketTime?: number;
+  regularMarketDayHigh?: number;
+  regularMarketDayLow?: number;
+  chartPreviousClose?: number;
+}
+
+/** how long after the futures start a price equal to the last close is not taken for a trade: the carried close was seen for 20 minutes */
+const START_MINUTES = 45;
+
+/** The futures start at 6 PM in New York, Sunday to Thursday. Holidays are not known here. */
+export function nearFuturesStart(nowMs: number): boolean {
+  const t = etParts(nowMs);
+  const minutes = t.hh * 60 + t.mm;
+  return t.dow <= 4 && minutes >= 18 * 60 && minutes < 18 * 60 + START_MINUTES;
+}
+
+/**
+ * Why a price given is the last session's close and not a trade of this one, or null when
+ * nothing says so. A source that gives no range and no last close is taken at its word.
+ */
+export function carriedClose(meta: PriceMeta, nowMs: number): string | null {
+  const price = Number(meta.regularMarketPrice);
+  const lo = Number(meta.regularMarketDayLow);
+  const hi = Number(meta.regularMarketDayHigh);
+  if (!(price > 0) || !(lo > 0) || !(hi >= lo)) return null;
+  const tick = price * 1e-9;
+  const words = (v: number): string => String(Number(v.toFixed(4)));
+  if (price < lo - tick || price > hi + tick) return `price ${words(price)} is outside its session's range, ${words(lo)} to ${words(hi)}: the last close, not a trade`;
+  const last = Number(meta.chartPreviousClose);
+  if (nearFuturesStart(nowMs) && last > 0 && Math.abs(price - last) <= tick && hi - lo > tick) return `price ${words(price)} is the last close to the cent while the session has traded ${words(lo)} to ${words(hi)}: not a trade yet`;
+  return null;
+}
+
+/** One symbol's last price and the time it printed. Throws in plain words when the source gives neither, or gives the last session's close as if it were a trade. */
 export async function readPrice(symbol: string, name: string, opts: ReadOptions = {}): Promise<PriceRead> {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const clock = opts.clock ?? Date.now;
   const url = `${opts.base ?? pricesBase()}/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1d&range=1d`;
   const res = await fetchImpl(url, { headers: { accept: "application/json", "user-agent": READER_NAME }, signal: AbortSignal.timeout(opts.timeoutMs ?? 8000) });
   if (!res.ok) throw new Error(`${symbol}: the price source answered ${res.status}`);
-  const data = (await res.json()) as { chart?: { result?: Array<{ meta?: { regularMarketPrice?: number; regularMarketTime?: number } }> } };
+  const data = (await res.json()) as { chart?: { result?: Array<{ meta?: PriceMeta }> } };
   const meta = data.chart?.result?.[0]?.meta;
   const price = Number(meta?.regularMarketPrice);
   const atMs = Number(meta?.regularMarketTime) * 1000;
   if (!(price > 0) || !(atMs > 0)) throw new Error(`${symbol}: the price source gave no price`);
+  const carried = carriedClose(meta as PriceMeta, clock());
+  if (carried) throw new Error(`${symbol}: ${carried}`);
   return { symbol, name, price, atMs, fetchedAtMs: clock() };
 }
 
@@ -56,7 +107,7 @@ export class PriceBook {
     let p = this.reads.get(symbol);
     if (!p) {
       p = readPrice(symbol, name, this.opts).catch((err) => {
-        this.failed.push({ symbol, detail: (err as Error).message.slice(0, 120) });
+        this.failed.push({ symbol, detail: (err as Error).message.slice(0, 160) });
         return null;
       });
       this.reads.set(symbol, p);

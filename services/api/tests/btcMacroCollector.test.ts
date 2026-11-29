@@ -15,7 +15,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { black76Call, normCdf } from "../src/btcCurve/model";
 import { assetSpec, etToUtcMs } from "../src/btcCurve/macro/contracts";
 import { joinBrackets, laddersFromMarkets, rowFromMarket, type RawMacroMarket } from "../src/btcCurve/macro/kalshi";
-import { PriceBook, READER_NAME, cashIsLive, forwardAt, readPrice, referenceFor } from "../src/btcCurve/macro/prices";
+import { PriceBook, READER_NAME, carriedClose, cashIsLive, forwardAt, readPrice, referenceFor } from "../src/btcCurve/macro/prices";
 import { CLEAN_MIN_PICK, GRADE_MAX_OPTION_AGE_SEC, GRADE_MAX_PRICE_AGE_SEC, ROOM_MIN_CENTS, cleanScore, gradeLadder, kalshiMiddle, moneyRateOf, nearRows, quoteRoom, rowPayload, stepRuns, summariseEpisodes, type AssetView, type LadderView, type MacroReport, type OpenRun, type RowView } from "../src/btcCurve/macro/report";
 import { MacroCollector, macroCollectorFromEnv, storedReading } from "../src/btcCurve/macro/collector";
 import { et as etWords, offsetWords, openMarkets, rankLadders, renderMacroBody, sizeWords, span, ungraded } from "../src/btcCurve/macro/html";
@@ -94,7 +94,10 @@ test("Kalshi listing: brackets written a cent apart are joined, so one ladder co
 
 const read = (symbol: string, price: number, atMs: number): PriceRead => ({ symbol, name: symbol, price, atMs, fetchedAtMs: atMs });
 
-function chartFetch(prices: Record<string, { price: number; atMs: number } | number>, asked: string[] = []): typeof fetch {
+/** A price as the source gives it: the price and its time, and where a test needs them the session's low and high and the last close. */
+type TestPrice = { price: number; atMs: number; lo?: number; hi?: number; last?: number };
+
+function chartFetch(prices: Record<string, TestPrice | number>, asked: string[] = []): typeof fetch {
   return (async (url: string, init?: RequestInit) => {
     const m = /\/v8\/finance\/chart\/([^?]+)/.exec(String(url));
     if (!m) throw new Error(`unexpected address ${url}`);
@@ -103,7 +106,7 @@ function chartFetch(prices: Record<string, { price: number; atMs: number } | num
     const p = prices[symbol];
     if (p === undefined) return new Response("{}", { status: 404 });
     if (typeof p === "number") return new Response("no", { status: p });
-    return new Response(JSON.stringify({ chart: { result: [{ meta: { regularMarketPrice: p.price, regularMarketTime: Math.round(p.atMs / 1000) } }] } }), { status: 200 });
+    return new Response(JSON.stringify({ chart: { result: [{ meta: { regularMarketPrice: p.price, regularMarketTime: Math.round(p.atMs / 1000), regularMarketDayLow: p.lo, regularMarketDayHigh: p.hi, chartPreviousClose: p.last } }] } }), { status: 200 });
   }) as unknown as typeof fetch;
 }
 
@@ -163,6 +166,77 @@ test("index price: the index itself while New York is open and it is printing, t
   assert.match(bad?.carryNote ?? "", /no carry is applied/);
   // no index and no future: nothing to set the ladders against
   assert.equal(await referenceFor(sp, null, new PriceBook({ fetchImpl: chartFetch({}) }), NOW), null);
+});
+
+test("price read: the last session's close under a fresh time is not taken for a trade", async () => {
+  // as the source gave them at the Sunday open on 29 November 2026, a quarter of an hour after the futures started
+  const es = { regularMarketPrice: 7308.25, regularMarketDayLow: 7309.5, regularMarketDayHigh: 7324.25, chartPreviousClose: 7308.25 };
+  const gold = { regularMarketPrice: 3668.5, regularMarketDayLow: 3675.699951171875, regularMarketDayHigh: 3694.2, chartPreviousClose: 3668.5 };
+  const oil = { regularMarketPrice: 83.08, regularMarketDayLow: 82.9, regularMarketDayHigh: 83.47, chartPreviousClose: 83.08 };
+  const SUN = et(2026, 11, 29, 18, 15);
+  assert.equal(carriedClose(es, SUN), "price 7308.25 is outside its session's range, 7309.5 to 7324.25: the last close, not a trade");
+  assert.match(carriedClose(gold, SUN) ?? "", /^price 3668\.5 is outside its session's range, 3675\.7 to 3694\.2/);
+  // oil's range took in Friday's close, so the range alone does not show it: the price is the last close to the cent while the session has traded at others
+  assert.equal(carriedClose(oil, SUN), "price 83.08 is the last close to the cent while the session has traded 82.9 to 83.47: not a trade yet");
+  // a trade is a trade
+  assert.equal(carriedClose({ ...es, regularMarketPrice: 7315.5 }, SUN), null);
+  assert.equal(carriedClose({ ...oil, regularMarketPrice: 83.09 }, SUN), null);
+  assert.equal(carriedClose({ regularMarketPrice: 7324.25, regularMarketDayLow: 7309.5, regularMarketDayHigh: 7324.25, chartPreviousClose: 7308.25 }, SUN), null, "at the session's high");
+  // the first trade of a session at the last close, the one price it has traded at
+  assert.equal(carriedClose({ regularMarketPrice: 83.08, regularMarketDayLow: 83.08, regularMarketDayHigh: 83.08, chartPreviousClose: 83.08 }, SUN), null);
+  // a market does trade back to its last close: past the start of the session that is taken for the trade it is
+  assert.equal(carriedClose(oil, et(2026, 11, 29, 18, 45)), null);
+  assert.equal(carriedClose(oil, NOW), null, "a Monday morning");
+  assert.equal(carriedClose(oil, et(2026, 11, 27, 18, 10)), null, "a Friday evening: the futures do not start");
+  assert.match(carriedClose(oil, et(2026, 12, 1, 18, 44)) ?? "", /not a trade yet/, "a weekday start");
+  // a price outside its own session's range is no trade at any hour
+  assert.match(carriedClose(es, NOW) ?? "", /outside its session's range/);
+  // a shut market: Friday's close inside Friday's range, set against Thursday's close, is what it says it is, and its time says how old
+  assert.equal(carriedClose({ regularMarketPrice: 7297.49, regularMarketDayLow: 7211.46, regularMarketDayHigh: 7304.1, chartPreviousClose: 7182.78 }, SUN), null);
+  // a source that gives no range or no last close is taken at its word
+  assert.equal(carriedClose({ regularMarketPrice: 7308.25 }, SUN), null);
+  assert.equal(carriedClose({ regularMarketPrice: 83.08, regularMarketDayLow: 82.9, regularMarketDayHigh: 83.47 }, SUN), null);
+  assert.equal(carriedClose({}, SUN), null);
+
+  const fresh = SUN - 600_000;
+  const FRI = et(2026, 11, 27, 13, 38);
+  const carried: Record<string, TestPrice> = {
+    "^GSPC": { price: 7297.49, atMs: FRI, lo: 7211.46, hi: 7304.1, last: 7182.78 },
+    "ESZ26.CME": { price: 7308.25, atMs: fresh, lo: 7309.5, hi: 7324.25, last: 7308.25 },
+    "ESH27.CME": { price: 7376, atMs: fresh, lo: 7378.5, hi: 7390.25, last: 7376 },
+    "GC=F": { price: 3668.5, atMs: fresh, lo: 3675.7, hi: 3694.2, last: 3668.5 },
+    "CLF27.NYM": { price: 83.08, atMs: fresh, lo: 82.9, hi: 83.47, last: 83.08 },
+  };
+  await assert.rejects(readPrice("ESZ26.CME", "E-mini", { fetchImpl: chartFetch(carried), base: "https://prices.test" }), /^Error: ESZ26\.CME: price 7308\.25 is outside its session's range, 7309\.5 to 7324\.25: the last close, not a trade$/);
+  // the S&P 500 falls back to the index's own last print, which says how old it is; gold and oil have nothing to be set against
+  const book = new PriceBook({ fetchImpl: chartFetch(carried) });
+  const sp = await referenceFor(assetSpec("sp500"), null, book, SUN);
+  assert.deepEqual([sp?.read.symbol, sp?.read.atMs, sp?.carryPerYear], ["^GSPC", FRI, 0]);
+  assert.equal(await referenceFor(assetSpec("gold"), null, book, SUN), null);
+  const oilBook = new PriceBook({ fetchImpl: chartFetch(carried), clock: () => SUN });
+  const oilRule = { rule: "If the daily settlement price for WTI crude oil(January 2027 contract) on November 30, 2026 is above 82.99 USD/Bbl, then the market resolves to Yes." } as MacroLadder;
+  assert.equal(await referenceFor(assetSpec("oil"), oilRule, oilBook, SUN), null);
+  assert.deepEqual(oilBook.failed, [{ symbol: "CLF27.NYM", detail: "CLF27.NYM: price 83.08 is the last close to the cent while the session has traded 82.9 to 83.47: not a trade yet" }]);
+  assert.deepEqual(book.failed.map((f) => f.symbol).sort(), ["ESH27.CME", "ESZ26.CME", "GC=F"]);
+  assert.match(book.failed.find((f) => f.symbol === "GC=F")?.detail ?? "", /^GC=F: price 3668\.5 is outside its session's range, 3675\.7 to 3694\.2: the last close, not a trade$/);
+
+  // a whole reading at that moment: nothing is graded against Friday's close, and the page says the prices are old, not that anything stands outside a band
+  const w = world();
+  w.prices = { ...carried };
+  const d = await collectorOf(w, { clock: () => SUN }).collectOnce();
+  assert.equal(d.standouts.length, 0);
+  assert.deepEqual(d.assets.filter((a) => a.ladders.length).map((a) => [a.id, a.reference?.read.symbol ?? null, a.ladders.every((l) => l.notGraded !== null || l.swingFrom === null)]), [["sp500", "^GSPC", true], ["gold", null, true]]);
+  assert.equal(ungraded(d), "price");
+  const t = text(renderMacroBody(d, { operator: false }));
+  assert.match(t, /The prices read are too old, so nothing is graded right now\./);
+  assert.match(t, /Prices not read on this reading: ESZ26\.CME, ESH27\.CME, GC=F\./);
+  assert.match(t, /Price not read the price source gave no trade price on this reading/);
+
+  // the next reading, with the first trades through: the same symbols are read and graded against
+  w.prices = { ...carried, "ESZ26.CME": { price: 7316.5, atMs: SUN + 60_000 - 600_000, lo: 7309.5, hi: 7324.25, last: 7308.25 }, "ESH27.CME": { price: 7384, atMs: SUN + 60_000 - 600_000, lo: 7378.5, hi: 7390.25, last: 7376 } };
+  const d2 = await collectorOf(w, { clock: () => SUN + 60_000 }).collectOnce();
+  assert.equal(d2.assets[0].reference?.read.symbol, "ESZ26.CME");
+  assert.equal(d2.assets[0].reference?.read.price, 7316.5);
 });
 
 test("gold and oil prices: gold against the active future, oil against the month its own rule names", async () => {
@@ -592,7 +666,7 @@ test("runs: one contract outside its band on one side, reading after reading; a 
 interface World {
   markets: Record<string, RawMacroMarket[]>;
   books: Record<string, { yes: Array<[string, string]>; no: Array<[string, string]> }>;
-  prices: Record<string, { price: number; atMs: number } | number>;
+  prices: Record<string, TestPrice | number>;
   asked: string[];
 }
 
