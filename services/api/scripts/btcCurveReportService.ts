@@ -45,7 +45,10 @@
  *                               DATA_DIR under the curve data dir, STORE_EVERY_SEC 300,
  *                               RETAIN_DAYS, MIN_PAST_BAND_CENTS 0.5, MAX_PRICE_AGE_SEC 1800 (a
  *                               market price older than that is shown and not graded
- *                               against), and the source of option
+ *                               against), MAX_OPTION_AGE_SEC 2700 (the same for option quotes,
+ *                               in New York trading hours only), LAUNCH_URL and LAUNCH_MODE
+ *                               send|open (the engine address its Launch starts with; the
+ *                               reader can change it on the page), and the source of option
  *                               quotes, without which it shows Kalshi's ladders and prices and
  *                               no fair price: OPTIONS_TRADIER_TOKEN (a Tradier API token; set
  *                               it in the dashboard, never in git) with OPTIONS_TRADIER_BASE
@@ -425,7 +428,7 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
   }
   if (indexes && (url.pathname === INDEXES_BASE || url.pathname.startsWith(`${INDEXES_BASE}/`))) {
     const sub = url.pathname.slice(INDEXES_BASE.length).replace(/\/$/, "") || "/";
-    if (indexes.handle(req, res, sub, url, { links: LINKS, operator: true })) return;
+    if (indexes.handle(req, res, sub, url, { links: LINKS, operator: true, base: INDEXES_BASE, token: TOKEN || undefined })) return;
   }
   if (scorecard && (url.pathname === SCORECARD_BASE || url.pathname === "/api/scorecard")) {
     const asked = daysProblem(url.searchParams.get("days"));

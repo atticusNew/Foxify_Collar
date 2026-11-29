@@ -4,7 +4,8 @@
  * Every cycle (60 seconds by default):
  *   1. every open ladder of every market, from Kalshi's public listing;
  *   2. the price each ladder is graded against;
- *   3. option quotes, re-read every few minutes when a source is connected;
+ *   3. option quotes, re-read every few minutes when a source is connected; the reading's one
+ *      interest rate is read off the longest-dated index options among them;
  *   4. every row graded; the rows outside their fair band after fees ranked by dollars at the
  *      size on the book;
  *   5. the live order book of the largest of those read once each, because the listing can be
@@ -22,11 +23,11 @@ import { DayKeeper, listDayFiles, maintainLines, parseBudgetMb, parseRetention, 
 import { readTopOnce } from "../kalshiLadders";
 import type { PageLink } from "../pageLinks";
 import { ASSETS, type AssetSpec } from "./contracts";
-import { renderMacroHtml } from "./html";
+import { renderMacroBody, renderMacroHtml } from "./html";
 import { FeeCache, readAssetLadders } from "./kalshi";
 import { atmIv, buildSmile, optionSourceFromEnv, type OptionSource } from "./options";
 import { PriceBook, referenceFor, type ReadOptions } from "./prices";
-import { GRADE_MAX_PRICE_AGE_SEC, buildMacroReport, nearRows, rowPayload, stepRuns, summariseEpisodes, type AssetRead, type MacroReport, type OpenRun, type OptionState } from "./report";
+import { GRADE_MAX_OPTION_AGE_SEC, GRADE_MAX_PRICE_AGE_SEC, buildMacroReport, nearRows, rowPayload, stepRuns, summariseEpisodes, type AssetRead, type MacroReport, type OpenRun, type OptionState } from "./report";
 import type { AssetId, Episode, MacroLadder, MacroSmile, Reference } from "./types";
 
 const LADDERS = "ladders";
@@ -49,6 +50,11 @@ export interface MacroCollectorOptions {
   minPastBandCents?: number;
   /** a market price older than this many seconds is shown and not graded against */
   maxPriceAgeSec?: number;
+  /** in New York trading hours, option quotes older than this many seconds are shown and not graded against */
+  maxOptionAgeSec?: number;
+  /** the engine address the page's Launch starts with; the reader can change it on the page */
+  launchUrl?: string;
+  launchMode?: "send" | "open";
   /** null: no source of option quotes connected */
   optionSource?: OptionSource | null;
   retention?: Retention;
@@ -74,6 +80,9 @@ export class MacroCollector {
   readonly dataDir: string;
   readonly minPastBandCents: number;
   readonly maxPriceAgeSec: number;
+  readonly maxOptionAgeSec: number;
+  readonly launchUrl: string;
+  readonly launchMode: "send" | "open";
   private readonly storeEveryMs: number;
   private readonly optionsEveryMs: number;
   private readonly optionsMaxAgeMs: number;
@@ -93,7 +102,7 @@ export class MacroCollector {
   private collectingSince: string | null = null;
   private timer: NodeJS.Timeout | null = null;
   private stopped = false;
-  private html: { at: string; operator: boolean; body: string } | null = null;
+  private html: { key: string; body: string } | null = null;
   latest: MacroReport | null = null;
   cycles = 0;
   lastError = "";
@@ -107,6 +116,9 @@ export class MacroCollector {
     this.confirmTop = Math.max(0, opts.confirmTop ?? 8);
     this.minPastBandCents = Math.max(0, opts.minPastBandCents ?? 0.5);
     this.maxPriceAgeSec = Math.max(60, opts.maxPriceAgeSec ?? GRADE_MAX_PRICE_AGE_SEC);
+    this.maxOptionAgeSec = Math.max(300, opts.maxOptionAgeSec ?? GRADE_MAX_OPTION_AGE_SEC);
+    this.launchUrl = opts.launchUrl ?? "";
+    this.launchMode = opts.launchMode === "open" ? "open" : "send";
     this.deadlineMs = Math.max(5_000, opts.sourceDeadlineMs ?? 45_000);
     this.optionSource = opts.optionSource ?? null;
     this.keeper = new DayKeeper({ dir: this.dataDir, families: [LADDERS, EPISODES], retention: opts.retention, budget: opts.budget, ...(opts.keeper ?? {}) });
@@ -259,6 +271,7 @@ export class MacroCollector {
         optionSource: this.optionSource ? { kind: this.optionSource.kind, label: this.optionSource.label } : null,
         minPastBandCents: this.minPastBandCents,
         maxPriceAgeSec: this.maxPriceAgeSec,
+        maxOptionAgeSec: this.maxOptionAgeSec,
         reads,
         pricesFailed: book.failed,
         episodes: summariseEpisodes(this.finished, this.open, nowMs),
@@ -319,23 +332,28 @@ export class MacroCollector {
     };
   }
 
-  /** The page for a reading, rendered once per reading and kind of reader. */
-  page(opts: { links?: PageLink[]; operator: boolean }): string | null {
+  /**
+   * The page for a reading, rendered once per reading, kind of reader and mount. `base` and
+   * `token` are where the page sits and the key its own calls carry (the refresh and Launch).
+   */
+  page(opts: { links?: PageLink[]; operator: boolean; base?: string; token?: string }): string | null {
     const d = this.latest;
     if (!d) return null;
-    if (opts.links) return renderMacroHtml(d, { refreshSec: this.intervalSec, links: opts.links, operator: opts.operator });
-    if (!this.html || this.html.at !== d.at || this.html.operator !== opts.operator) {
-      this.html = { at: d.at, operator: opts.operator, body: renderMacroHtml(d, { refreshSec: this.intervalSec, operator: opts.operator }) };
-    }
+    const render = (links?: PageLink[]): string =>
+      renderMacroHtml(d, { refreshSec: this.intervalSec, links, operator: opts.operator, base: opts.base, token: opts.token, launchUrl: this.launchUrl, launchMode: this.launchMode });
+    if (opts.links) return render(opts.links);
+    const key = `${d.at}|${opts.operator}|${opts.base ?? ""}|${opts.token ?? ""}`;
+    if (!this.html || this.html.key !== key) this.html = { key, body: render() };
     return this.html.body;
   }
 
   /**
-   * Serve one request whose path is already relative to the mount: `/`, `/api/report` (every
-   * ladder), `/api/outside` (the rows outside their band), `/api/row?ticker=` (one contract,
-   * for an engine) and `/api/episodes`. False when the path is not one of ours.
+   * Serve one request whose path is already relative to the mount: `/`, `/fragment` (the part
+   * of the page that changes, for its own refresh), `/api/report` (every ladder),
+   * `/api/outside` (the rows outside their band), `/api/row?ticker=` (one contract, for an
+   * engine) and `/api/episodes`. False when the path is not one of ours.
    */
-  handle(_req: IncomingMessage, res: ServerResponse, path: string, url: URL, opts: { links?: PageLink[]; operator?: boolean; api?: readonly string[] } = {}): boolean {
+  handle(_req: IncomingMessage, res: ServerResponse, path: string, url: URL, opts: { links?: PageLink[]; operator?: boolean; api?: readonly string[]; base?: string; token?: string } = {}): boolean {
     const json = (status: number, body: unknown) => {
       res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "access-control-allow-origin": "*" });
       res.end(JSON.stringify(body));
@@ -363,8 +381,13 @@ export class MacroCollector {
       json(200, { minCycles: 2, open: [...this.open.values()].filter((r) => r.cycles >= 2), episodes: [...this.finished].reverse() });
       return true;
     }
+    if (path === "/fragment") {
+      res.writeHead(d ? 200 : 503, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex, nofollow" });
+      res.end(d ? renderMacroBody(d, { operator: opts.operator !== false }) : "");
+      return true;
+    }
     if (path === "/") {
-      const html = this.page({ links: opts.links, operator: opts.operator !== false });
+      const html = this.page({ links: opts.links, operator: opts.operator !== false, base: opts.base, token: opts.token });
       res.writeHead(html ? 200 : 503, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow" });
       res.end(html ?? WARMING);
       return true;
@@ -423,6 +446,9 @@ export function macroCollectorFromEnv(env: NodeJS.ProcessEnv, defaults: { dataDi
     optionsMaxAgeHours: numberOr(env.MACRO_OPTIONS_MAX_AGE_HOURS, 96),
     minPastBandCents: numberOr(env.MACRO_MIN_PAST_BAND_CENTS, 0.5),
     maxPriceAgeSec: numberOr(env.MACRO_MAX_PRICE_AGE_SEC, GRADE_MAX_PRICE_AGE_SEC),
+    maxOptionAgeSec: numberOr(env.MACRO_MAX_OPTION_AGE_SEC, GRADE_MAX_OPTION_AGE_SEC),
+    launchUrl: (env.MACRO_LAUNCH_URL ?? "").trim(),
+    launchMode: (env.MACRO_LAUNCH_MODE ?? "").trim().toLowerCase() === "open" ? "open" : "send",
     optionSource: optionSourceFromEnv(env),
     retention: own || defaults.retainDays === undefined ? parseRetention(env.MACRO_RETAIN_DAYS, "MACRO_RETAIN_DAYS") : parseRetention(defaults.retainDays, defaults.retainSetting ?? "the host service's retention setting"),
     budget: parseBudgetMb(env.MACRO_DISK_BUDGET_MB, "MACRO_DISK_BUDGET_MB"),
