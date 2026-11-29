@@ -9,8 +9,8 @@ and the futures position that offsets the contract. It keeps a record from the f
 The page is laid out like the BTC pairs page: a strip with the state of the reading and the
 cleanest contract on it, the contracts outside their band, then each ladder as a compact table
 with one Launch that hands the picked contract to the reader's engine. What can be acted on
-comes first: within a market the ladders are in order of how tradable they are, and one with
-nothing to send is folded to a line.
+comes first: each market folds to one line that says what it holds, within a market the ladders
+are in order of how tradable they are, and one with nothing to send is folded to a line.
 
 It is the Bitcoin curve page's idea carried to the markets a futures desk trades: a Kalshi
 contract is a yes or no on where a futures market will be, so setting it against that market
@@ -67,13 +67,34 @@ their own and the empty list and the empty count of runs are left out. A ladder 
 of its own (minutes from settling, option quotes too old, a stand-in price Kalshi disagrees
 with) still says it, in its heading and under it.
 
-**Order and folding.** Within a market: a ladder with a price outside its band first, then by
+**Markets fold.** Each market is one line that opens and shuts on a click: its name, the price
+it is set against, and what there is to act on (contracts outside their band, its best clean
+score, contracts with room to quote on both sides, how many ladders are shown), or why there
+is nothing (no fair price and why, not graded). A market with a price outside its band starts
+open. With none anywhere, the market with the best clean score starts open; with nothing
+scored, as with the markets shut, the first that has a ladder. The markets stay in the order
+they are listed in, so each is found where it was. A market folded with a price outside its
+band says so on its line, and the list at the top of the page carries every one. One line
+above the markets says how the folding works, with "open every market" and "fold every
+market". On a wide screen the line of the market being read stays at the top of the window, and
+shutting it from there brings its line back into view. Measured on a local run on Sunday 29
+November 2026 with the S&P 500 open and three markets folded: the page is 2,944 pixels tall
+against 5,739 before, 1,040 with every market folded and 6,586 with every market open.
+
+**What is open stays open.** The page reads again every minute. A market or a ladder that is
+open stays open through that, whatever the new reading says of it, until the reader shuts it;
+one the reader shut stays shut. A ladder that newly has something to send still opens by
+itself. So nothing folds under a reader, and a ladder whose best score sits at the line between
+sending and not does not open and shut from one minute to the next. Loading the page again
+starts from the rule.
+
+**Order and folding of ladders.** Within a market: a ladder with a price outside its band first, then by
 best clean score (in steps of ten), then by how wide Kalshi's books are near the money (by
 doublings), then the soonest. The steps keep two ladders a point apart from changing places
 every minute. The first ladder is open, and so is any other with a contract to send. The rest
 are one line: the tenor, when it settles, and why there is nothing to send (its best score, or
-how wide its books are, or why it is not graded). A click opens one, and what the reader opened
-or shut stays that way through the refresh. The spread figure needs no fair price, so the order
+how wide its books are, or why it is not graded). A click opens one. A ladder with no fair
+price is a narrow table of Kalshi's book alone. The spread figure needs no fair price, so the order
 holds with the markets shut. Measured on Kalshi's books on Sunday 29 November 2026: the S&P 500
 year-end ladders 1 and 3 cents wide near the money, the two dailies 10 and 18 cents, the two
 hourlies 50 and 53 cents.
