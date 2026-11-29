@@ -1,0 +1,430 @@
+/**
+ * The reading loop for Kalshi's index, gold and oil ladders, and its routes.
+ *
+ * Every cycle (60 seconds by default):
+ *   1. every open ladder of every market, from Kalshi's public listing;
+ *   2. the price each ladder is graded against;
+ *   3. option quotes, re-read every few minutes when a source is connected;
+ *   4. every row graded; the rows outside their fair band after fees ranked by dollars at the
+ *      size on the book;
+ *   5. the live order book of the largest of those read once each, because the listing can be
+ *      15 seconds old: a row whose book no longer agrees is dropped;
+ *   6. the runs of readings a contract stays outside its band are stepped, and every fifth
+ *      minute the rows around the money are written to a day file.
+ *
+ * One market that fails is a line in the report; the others still show. Read-only: public
+ * endpoints, GET only, nothing that can place an order.
+ */
+
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { basename } from "node:path";
+import { DayKeeper, listDayFiles, maintainLines, parseBudgetMb, parseRetention, readLines, readablePath, type Budget, type DayKeeperOptions, type Retention } from "../dayFiles";
+import { readTopOnce } from "../kalshiLadders";
+import type { PageLink } from "../pageLinks";
+import { ASSETS, type AssetSpec } from "./contracts";
+import { renderMacroHtml } from "./html";
+import { FeeCache, readAssetLadders } from "./kalshi";
+import { atmIv, buildSmile, optionSourceFromEnv, type OptionSource } from "./options";
+import { PriceBook, referenceFor, type ReadOptions } from "./prices";
+import { GRADE_MAX_PRICE_AGE_SEC, buildMacroReport, nearRows, rowPayload, stepRuns, summariseEpisodes, type AssetRead, type MacroReport, type OpenRun, type OptionState } from "./report";
+import type { AssetId, Episode, MacroLadder, MacroSmile, Reference } from "./types";
+
+const LADDERS = "ladders";
+const EPISODES = "episodes";
+const RELOAD_DAYS_MS = 3 * 86_400_000;
+const EPISODES_KEPT = 2000;
+
+export interface MacroCollectorOptions {
+  intervalSec?: number;
+  dataDir?: string;
+  /** seconds between the rows written to the day file; the runs are stepped every cycle */
+  storeEverySec?: number;
+  /** seconds between reads of the option source */
+  optionsEverySec?: number;
+  /** option quotes older than this many hours give no fair price */
+  optionsMaxAgeHours?: number;
+  /** how many of the largest standouts have their live order book read each cycle */
+  confirmTop?: number;
+  /** a price must be this many cents outside its band, after the fee, to be listed */
+  minPastBandCents?: number;
+  /** a market price older than this many seconds is shown and not graded against */
+  maxPriceAgeSec?: number;
+  /** null: no source of option quotes connected */
+  optionSource?: OptionSource | null;
+  retention?: Retention;
+  budget?: Budget;
+  /** one market may take this long before the cycle goes on without it */
+  sourceDeadlineMs?: number;
+  /** test seams */
+  keeper?: Pick<DayKeeperOptions, "appendImpl" | "graceMs" | "compress">;
+  fetchImpl?: typeof fetch;
+  prices?: Pick<ReadOptions, "base" | "timeoutMs">;
+  clock?: () => number;
+  log?: (line: string) => void;
+}
+
+interface HeldSmiles {
+  atMs: number;
+  smiles: MacroSmile[];
+  state: OptionState;
+}
+
+export class MacroCollector {
+  readonly intervalSec: number;
+  readonly dataDir: string;
+  readonly minPastBandCents: number;
+  readonly maxPriceAgeSec: number;
+  private readonly storeEveryMs: number;
+  private readonly optionsEveryMs: number;
+  private readonly optionsMaxAgeMs: number;
+  private readonly confirmTop: number;
+  private readonly deadlineMs: number;
+  private readonly optionSource: OptionSource | null;
+  private readonly keeper: DayKeeper;
+  private readonly fees = new FeeCache();
+  private readonly fetchImpl: typeof fetch;
+  private readonly priceOpts: Pick<ReadOptions, "base" | "timeoutMs">;
+  private readonly clock: () => number;
+  private readonly log: (line: string) => void;
+  private readonly held = new Map<AssetId, HeldSmiles>();
+  private readonly open = new Map<string, OpenRun>();
+  private finished: Episode[] = [];
+  private lastStoredMs = 0;
+  private collectingSince: string | null = null;
+  private timer: NodeJS.Timeout | null = null;
+  private stopped = false;
+  private html: { at: string; operator: boolean; body: string } | null = null;
+  latest: MacroReport | null = null;
+  cycles = 0;
+  lastError = "";
+
+  constructor(opts: MacroCollectorOptions = {}) {
+    this.intervalSec = Math.max(20, opts.intervalSec ?? 60);
+    this.dataDir = opts.dataDir ?? "/tmp/btc-curve/indexes";
+    this.storeEveryMs = Math.max(this.intervalSec, opts.storeEverySec ?? 300) * 1000;
+    this.optionsEveryMs = Math.max(60, opts.optionsEverySec ?? 300) * 1000;
+    this.optionsMaxAgeMs = Math.max(1, opts.optionsMaxAgeHours ?? 96) * 3_600_000;
+    this.confirmTop = Math.max(0, opts.confirmTop ?? 8);
+    this.minPastBandCents = Math.max(0, opts.minPastBandCents ?? 0.5);
+    this.maxPriceAgeSec = Math.max(60, opts.maxPriceAgeSec ?? GRADE_MAX_PRICE_AGE_SEC);
+    this.deadlineMs = Math.max(5_000, opts.sourceDeadlineMs ?? 45_000);
+    this.optionSource = opts.optionSource ?? null;
+    this.keeper = new DayKeeper({ dir: this.dataDir, families: [LADDERS, EPISODES], retention: opts.retention, budget: opts.budget, ...(opts.keeper ?? {}) });
+    this.fetchImpl = opts.fetchImpl ?? fetch;
+    this.priceOpts = opts.prices ?? {};
+    this.clock = opts.clock ?? Date.now;
+    this.log = opts.log ?? ((line) => console.log(line));
+  }
+
+  /** Reload the episodes of the last three days, then start the cycle. */
+  start(): void {
+    void this.reload()
+      .catch((err) => this.log(`[indexes] the reload on start-up failed (${(err as Error).message.slice(0, 160)}); the cycle starts without it`))
+      .then(() => {
+        if (this.stopped) return;
+        void this.maintain();
+        void this.loop();
+      });
+  }
+
+  stop(): void {
+    this.stopped = true;
+    if (this.timer) clearTimeout(this.timer);
+  }
+
+  private async reload(): Promise<void> {
+    const nowMs = this.clock();
+    let n = 0;
+    for (const f of listDayFiles(this.dataDir, [EPISODES])) {
+      if (nowMs - f.dayMs > RELOAD_DAYS_MS + 86_400_000) continue;
+      const path = readablePath(f);
+      try {
+        for await (const line of readLines(path)) {
+          try {
+            const e = JSON.parse(line) as Episode;
+            if (e && typeof e.ticker === "string" && typeof e.endedAt === "string") {
+              this.finished.push(e);
+              n += 1;
+            }
+          } catch {
+            // a torn line at the end of a file is skipped
+          }
+        }
+        this.keeper.note(`load:${path}`, null);
+      } catch (err) {
+        this.keeper.note(`load:${path}`, `${basename(path)} could not be read on start-up (${(err as Error).message.slice(0, 120)}); it is left on disk`);
+      }
+    }
+    this.finished = this.finished.slice(-EPISODES_KEPT);
+    this.log(`[indexes] data dir ${this.dataDir} · ${n} episodes reloaded · interval ${this.intervalSec}s · options: ${this.optionSource ? this.optionSource.kind : "no source connected"} · ${this.keeper.startupLine()}`);
+  }
+
+  maintain(nowMs = this.clock()): Promise<void> {
+    return this.keeper.maintain(nowMs).then((r) => {
+      for (const line of maintainLines(r, this.keeper.retention)) this.log(`[indexes] ${line}`);
+    });
+  }
+
+  private async loop(): Promise<void> {
+    if (this.stopped) return;
+    try {
+      await this.collectOnce();
+      this.lastError = "";
+    } catch (err) {
+      this.lastError = (err as Error).message.slice(0, 200);
+      this.log(`[indexes] cycle failed: ${this.lastError}`);
+    }
+    if (!this.stopped) this.timer = setTimeout(() => void this.loop(), this.intervalSec * 1000);
+  }
+
+  private async within<T>(what: string, fn: () => Promise<T>): Promise<T> {
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${what}: no answer within ${this.deadlineMs / 1000}s`)), this.deadlineMs);
+    });
+    try {
+      return await Promise.race([fn(), deadline]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  /** The option quotes of one market as smiles, re-read when due; what was read last is kept when a read fails. */
+  private async smilesFor(asset: AssetSpec, ladders: MacroLadder[], nowMs: number): Promise<HeldSmiles> {
+    const src = this.optionSource;
+    if (!src) return { atMs: nowMs, smiles: [], state: { state: "none" } };
+    const held = this.held.get(asset.id);
+    if (held && nowMs - held.atMs < this.optionsEveryMs) return this.aged(held, nowMs);
+    try {
+      const chains = await this.within(`${asset.options.symbol} options`, () => src.read({ symbol: asset.options.symbol, pmRoots: asset.options.pmRoots, settleMs: ladders.map((l) => Date.parse(l.settlesAt)) }, nowMs));
+      const smiles = chains.flatMap((c) => buildSmile(c) ?? []);
+      if (!smiles.length) throw new Error(chains.length ? "the quotes read could not carry a swing curve (no two-sided quotes near the money)" : `no ${asset.options.symbol} option expiry was returned`);
+      const asOfMs = Math.min(...smiles.map((s) => s.asOfMs));
+      const nearest = smiles.reduce((a, s) => (s.expiryMs < a.expiryMs ? s : a), smiles[0]);
+      const next: HeldSmiles = { atMs: nowMs, smiles, state: { state: "read", label: src.label, asOf: new Date(asOfMs).toISOString(), expiries: smiles.length, atmIv: atmIv(nearest) } };
+      this.held.set(asset.id, next);
+      return this.aged(next, nowMs);
+    } catch (err) {
+      const detail = (err as Error).message.slice(0, 160);
+      // the last good read is tried again next cycle, and serves until it is too old
+      if (held) {
+        this.held.set(asset.id, { ...held, atMs: nowMs - this.optionsEveryMs + this.intervalSec * 1000 });
+        return this.aged(held, nowMs);
+      }
+      return { atMs: nowMs, smiles: [], state: { state: "failed", label: src.label, detail } };
+    }
+  }
+
+  /** Quotes past their age limit, or past their own expiry, give no fair price. */
+  private aged(held: HeldSmiles, nowMs: number): HeldSmiles {
+    if (held.state.state !== "read") return held;
+    const live = held.smiles.filter((s) => s.expiryMs > nowMs && nowMs - s.asOfMs <= this.optionsMaxAgeMs);
+    if (live.length) return { ...held, smiles: live };
+    const asOfMs = Math.min(...held.smiles.map((s) => s.asOfMs));
+    return { atMs: held.atMs, smiles: [], state: { state: "old", label: held.state.label, asOf: new Date(asOfMs).toISOString(), hours: Math.round((nowMs - asOfMs) / 3_600_000) } };
+  }
+
+  private async readAsset(asset: AssetSpec, book: PriceBook, nowMs: number): Promise<AssetRead> {
+    const { ladders, failed } = await readAssetLadders(asset, { fetchImpl: this.fetchImpl, fees: this.fees, nowMs });
+    const references = new Map<string, Reference | null>();
+    await Promise.all(
+      ladders.map(async (l) => {
+        references.set(l.event, await referenceFor(asset, l, book, nowMs));
+      }),
+    );
+    const held = ladders.length ? await this.smilesFor(asset, ladders, nowMs) : { atMs: nowMs, smiles: [], state: { state: "none" } as OptionState };
+    return { ladders, failed, references, smiles: held.smiles, options: this.optionSource ? held.state : { state: "none" } };
+  }
+
+  async collectOnce(): Promise<MacroReport> {
+    const nowMs = this.clock();
+    const book = new PriceBook({ fetchImpl: this.fetchImpl, clock: this.clock, ...this.priceOpts });
+    const reads = new Map<AssetId, AssetRead>();
+    await Promise.all(
+      ASSETS.map(async (asset) => {
+        try {
+          reads.set(asset.id, await this.within(asset.name, () => this.readAsset(asset, book, nowMs)));
+        } catch (err) {
+          reads.set(asset.id, { ladders: [], failed: [{ series: asset.series.map((s) => s.ticker).join(", "), detail: (err as Error).message.slice(0, 120) }], references: new Map(), smiles: [], options: { state: "none" } });
+        }
+      }),
+    );
+    const since = this.collectingSince ?? new Date(nowMs).toISOString();
+    this.collectingSince = since;
+    const build = (): MacroReport =>
+      buildMacroReport({
+        nowMs,
+        intervalSec: this.intervalSec,
+        collectingSince: since,
+        optionSource: this.optionSource ? { kind: this.optionSource.kind, label: this.optionSource.label } : null,
+        minPastBandCents: this.minPastBandCents,
+        maxPriceAgeSec: this.maxPriceAgeSec,
+        reads,
+        pricesFailed: book.failed,
+        episodes: summariseEpisodes(this.finished, this.open, nowMs),
+      });
+    let report = build();
+
+    // the listing can be 15 seconds old: the largest standouts are read again from the live order book
+    const top = [...new Set(report.standouts.slice(0, this.confirmTop).map((s) => s.ticker))];
+    if (top.length) {
+      const books = await Promise.all(top.map((ticker) => readTopOnce(ticker, this.fetchImpl, { timeoutMs: 6000, clock: this.clock }).then((b) => ({ ticker, b }), () => ({ ticker, b: null }))));
+      for (const { ticker, b } of books) {
+        if (!b) continue;
+        for (const read of reads.values()) {
+          for (const l of read.ladders) {
+            const row = l.rows.find((r) => r.ticker === ticker);
+            if (!row) continue;
+            row.bidCents = b.bidCents > 0 && b.bidCents < 100 ? b.bidCents : 0;
+            row.askCents = b.askCents > 0 && b.askCents < 100 ? b.askCents : 100;
+            row.bidQty = row.bidCents > 0 ? b.bidQty : 0;
+            row.askQty = row.askCents < 100 ? b.askQty : 0;
+            row.bookAtMs = b.fetchedAtMs;
+          }
+        }
+      }
+      report = build();
+    }
+
+    const ended = stepRuns(this.open, report.standouts, nowMs);
+    for (const e of ended) this.keeper.append(EPISODES, Date.parse(e.endedAt), JSON.stringify(e), this.clock());
+    if (ended.length) this.finished = [...this.finished, ...ended].slice(-EPISODES_KEPT);
+    report.episodes = summariseEpisodes(this.finished, this.open, nowMs);
+
+    if (nowMs - this.lastStoredMs >= this.storeEveryMs) {
+      this.keeper.append(LADDERS, nowMs, JSON.stringify(storedReading(report)), this.clock());
+      this.lastStoredMs = nowMs;
+    }
+    this.latest = report;
+    this.html = null;
+    this.cycles += 1;
+    if (this.cycles % Math.max(1, Math.round(3600 / this.intervalSec)) === 0) void this.maintain();
+    return report;
+  }
+
+  health(): Record<string, unknown> {
+    const d = this.latest;
+    return {
+      warm: Boolean(d),
+      at: d?.at ?? null,
+      cycles: this.cycles,
+      intervalSec: this.intervalSec,
+      optionSource: this.optionSource ? this.optionSource.kind : "none connected: no fair prices are shown",
+      markets: d ? Object.fromEntries(d.assets.map((a) => [a.id, { ladders: a.ladders.length, price: a.reference ? "read" : "not read", options: a.options.state, seriesNotAnswering: a.failed.length }])) : undefined,
+      outsideBand: d?.standouts.length ?? 0,
+      episodesLast24h: d?.episodes.count ?? 0,
+      pricesNotAnswering: d?.pricesFailed.length ?? 0,
+      lastError: this.lastError || undefined,
+      data: this.keeper.health(this.clock()),
+    };
+  }
+
+  /** The page for a reading, rendered once per reading and kind of reader. */
+  page(opts: { links?: PageLink[]; operator: boolean }): string | null {
+    const d = this.latest;
+    if (!d) return null;
+    if (opts.links) return renderMacroHtml(d, { refreshSec: this.intervalSec, links: opts.links, operator: opts.operator });
+    if (!this.html || this.html.at !== d.at || this.html.operator !== opts.operator) {
+      this.html = { at: d.at, operator: opts.operator, body: renderMacroHtml(d, { refreshSec: this.intervalSec, operator: opts.operator }) };
+    }
+    return this.html.body;
+  }
+
+  /**
+   * Serve one request whose path is already relative to the mount: `/`, `/api/report` (every
+   * ladder), `/api/outside` (the rows outside their band), `/api/row?ticker=` (one contract,
+   * for an engine) and `/api/episodes`. False when the path is not one of ours.
+   */
+  handle(_req: IncomingMessage, res: ServerResponse, path: string, url: URL, opts: { links?: PageLink[]; operator?: boolean; api?: readonly string[] } = {}): boolean {
+    const json = (status: number, body: unknown) => {
+      res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "access-control-allow-origin": "*" });
+      res.end(JSON.stringify(body));
+    };
+    const d = this.latest;
+    if (path.startsWith("/api/") && opts.api && !opts.api.includes(path)) return false;
+    if (path === "/api/report") {
+      d ? json(200, d) : json(503, { ok: false, error: "warming up" });
+      return true;
+    }
+    if (path === "/api/outside") {
+      d ? json(200, { at: d.at, minPastBandCents: d.minPastBandCents, optionSource: d.optionSource, outside: d.standouts.map((s) => rowPayload(d, s.ticker)) }) : json(503, { ok: false, error: "warming up" });
+      return true;
+    }
+    if (path === "/api/row") {
+      if (!d) {
+        json(503, { ok: false, error: "warming up" });
+        return true;
+      }
+      const row = rowPayload(d, url.searchParams.get("ticker") ?? "");
+      row ? json(200, row) : json(404, { ok: false, error: "no such contract on this reading; use ticker=<Kalshi ticker>" });
+      return true;
+    }
+    if (path === "/api/episodes") {
+      json(200, { minCycles: 2, open: [...this.open.values()].filter((r) => r.cycles >= 2), episodes: [...this.finished].reverse() });
+      return true;
+    }
+    if (path === "/") {
+      const html = this.page({ links: opts.links, operator: opts.operator !== false });
+      res.writeHead(html ? 200 : 503, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow" });
+      res.end(html ?? WARMING);
+      return true;
+    }
+    return false;
+  }
+}
+
+export const WARMING = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="10"><title>First reading in progress</title></head><body><main><p style="font:16px system-ui;padding:40px">First reading in progress. This page refreshes itself.</p></main></body></html>`;
+
+/**
+ * What is written every few minutes: for each ladder, the rows around the money with their
+ * Kalshi prices, sizes and fair prices, and the price and option read they were graded on.
+ * Compact on purpose (about 30 KB a line on 29 November 2026): the disk is shared with the other pages.
+ */
+export function storedReading(d: MacroReport): Record<string, unknown> {
+  const r1 = (v: number | null | undefined): number | null => (v === null || v === undefined || !Number.isFinite(v) ? null : Math.round(v * 100) / 100);
+  return {
+    at: d.at,
+    v: 1,
+    markets: d.assets.map((a) => ({
+      id: a.id,
+      price: a.reference ? { symbol: a.reference.read.symbol, px: a.reference.read.price, printedAt: new Date(a.reference.read.atMs).toISOString(), carry: a.reference.carryPerYear } : null,
+      options: a.options.state === "read" ? { asOf: a.options.asOf, atm: Math.round(a.options.atmIv * 10000) / 10000 } : a.options.state,
+    })),
+    ladders: d.assets.flatMap((a) =>
+      a.ladders.map((l) => ({
+        e: l.event,
+        s: l.settlesAt,
+        f: r1(l.forward),
+        sym: l.read?.symbol ?? null,
+        band: l.band === null ? null : Math.round(l.band * 1e5) / 1e5,
+        // [ticker after the event, bid, ask, bid size, ask size, fair, band low, band high], cents
+        rows: nearRows(l, 12).map((r) => [r.ticker.slice(l.event.length + 1), r.bidCents, r.askCents, Math.round(r.bidQty), Math.round(r.askQty), r1(r.fair ? r.fair.p * 100 : null), r1(r.fair ? r.fair.lo * 100 : null), r1(r.fair ? r.fair.hi * 100 : null)]),
+      })),
+    ),
+    outside: d.standouts.map((s) => [s.ticker, s.side, s.priceCents, Math.round(s.qty), r1(s.pastBandCents), s.confirmed ? 1 : 0]),
+  };
+}
+
+const OFF = ["off", "0", "false", "no"];
+
+/** The collector as the environment sets it; null when BTC_CURVE_INDEXES switches it off. */
+export function macroCollectorFromEnv(env: NodeJS.ProcessEnv, defaults: { dataDir: string; retainDays?: string; retainSetting?: string }): MacroCollector | null {
+  if (OFF.includes((env.BTC_CURVE_INDEXES ?? "").trim().toLowerCase())) return null;
+  const numberOr = (raw: string | undefined, fallback: number): number => {
+    const n = Number(raw);
+    return raw !== undefined && raw.trim() !== "" && Number.isFinite(n) ? n : fallback;
+  };
+  const own = (env.MACRO_RETAIN_DAYS ?? "").trim() !== "";
+  return new MacroCollector({
+    intervalSec: numberOr(env.MACRO_INTERVAL_SEC, 60),
+    dataDir: env.MACRO_DATA_DIR || defaults.dataDir,
+    storeEverySec: numberOr(env.MACRO_STORE_EVERY_SEC, 300),
+    optionsEverySec: numberOr(env.MACRO_OPTIONS_EVERY_SEC, 300),
+    optionsMaxAgeHours: numberOr(env.MACRO_OPTIONS_MAX_AGE_HOURS, 96),
+    minPastBandCents: numberOr(env.MACRO_MIN_PAST_BAND_CENTS, 0.5),
+    maxPriceAgeSec: numberOr(env.MACRO_MAX_PRICE_AGE_SEC, GRADE_MAX_PRICE_AGE_SEC),
+    optionSource: optionSourceFromEnv(env),
+    retention: own || defaults.retainDays === undefined ? parseRetention(env.MACRO_RETAIN_DAYS, "MACRO_RETAIN_DAYS") : parseRetention(defaults.retainDays, defaults.retainSetting ?? "the host service's retention setting"),
+    budget: parseBudgetMb(env.MACRO_DISK_BUDGET_MB, "MACRO_DISK_BUDGET_MB"),
+  });
+}
