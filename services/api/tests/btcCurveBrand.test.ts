@@ -61,7 +61,7 @@ test("brand addresses: its own paths only, and every tab carries the key and the
   assert.equal(brandSub(CERIOUS, "/cerious/"), "/");
   assert.equal(brandSub(CERIOUS, "/cerious/pairs/api/pair"), "/pairs/api/pair");
   for (const path of ["/", "/ceriousx", "/pairs", "/sports", "/cerio"]) assert.equal(brandSub(CERIOUS, path), null, path);
-  assert.deepEqual(BRAND_TABS.map((t) => brandHref(ON, t.id)), [`/cerious?k=${KEY}`, `/cerious/pairs?k=${KEY}`, `/cerious/curve?k=${KEY}`, `/cerious/sports?k=${KEY}`]);
+  assert.deepEqual(BRAND_TABS.map((t) => brandHref(ON, t.id)), [`/cerious?k=${KEY}`, `/cerious/pairs?k=${KEY}`, `/cerious/curve?k=${KEY}`, `/cerious/sports?k=${KEY}`, `/cerious/indexes?k=${KEY}`]);
   assert.equal(brandHref(ON, "curve", true), `/cerious/curve?k=${KEY}&embed=1`);
   assert.equal(brandHref(brandState(CERIOUS, "a key+with/odd chars", []), "pairs"), "/cerious/pairs?k=a%20key%2Bwith%2Fodd%20chars");
 });

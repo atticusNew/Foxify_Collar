@@ -4,7 +4,8 @@
  * Systems, to sit in a frame inside its own dashboard or to open on its own.
  *
  * What it is: a shell around pages that already exist (the BTC pairs, the BTC curve, the sports
- * board) and one short overview drawn from the same three reports. Nothing is computed for it
+ * board, Kalshi's index, gold and oil contracts against futures and options) and one short
+ * overview drawn from the first three reports. Nothing is computed for it
  * that the service did not already compute, and it reads nothing more.
  *
  * What it leaves out, always: the Lock in sections (the curve's §6, the sports page's §5), the
@@ -25,13 +26,14 @@ import { AUDIENCES, AUDIENCE_KEY_MIN, keyMatches } from "../sportsVenues/audienc
 import { LOCKUP_SVG } from "./accessPage";
 import { CERIOUS_LOGO } from "./brandCeriousLogo";
 
-export type BrandTab = "overview" | "pairs" | "curve" | "sports";
+export type BrandTab = "overview" | "pairs" | "curve" | "sports" | "indexes";
 
 export const BRAND_TABS: ReadonlyArray<{ id: BrandTab; label: string; path: string; widthPx: number }> = [
   { id: "overview", label: "Overview", path: "", widthPx: 1240 },
   { id: "pairs", label: "BTC pairs", path: "/pairs", widthPx: 1240 },
   { id: "curve", label: "BTC curve", path: "/curve", widthPx: 1120 },
   { id: "sports", label: "Sports", path: "/sports", widthPx: 1400 },
+  { id: "indexes", label: "Indexes, gold, oil", path: "/indexes", widthPx: 1240 },
 ];
 
 export const BRAND_CREDIT = "Analytics by Atticus";

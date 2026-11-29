@@ -6,6 +6,9 @@
  *                     (/fragment for the refresh, /api/pair for Launch) and no other API
  *   <base>/curve      the BTC curve page without its Lock in section
  *   <base>/sports     the sports board without its holder section, its replay or its lock
+ *   <base>/indexes    Kalshi's S&P 500, Nasdaq 100, gold and oil contracts against futures and
+ *                     options, with two calls for an engine (/api/outside for every row
+ *                     outside its fair band, /api/row for one contract) and no other API
  *
  * Every one needs the brand's key (?k=). Without it, with a wrong one, or with the brand off,
  * the answer is the plain 404 an address that does not exist gets. `embed=1` is the page for a
@@ -17,6 +20,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { ReportData as CurveReport } from "./report";
 import { renderReportHtml as renderCurveHtml } from "./reportHtml";
+import type { MacroCollector } from "./macro/collector";
 import type { PairsCollector } from "./pairsCollector";
 import { renderPairsHtml } from "./pairsHtml";
 import type { SportsMount } from "../sportsVenues/collector";
@@ -30,6 +34,7 @@ export interface BrandHost {
   /** null when the service runs without that part */
   pairs: Pick<PairsCollector, "latest" | "launchUrl" | "launchMode" | "handle"> | null;
   sports: Pick<SportsMount, "collector"> | null;
+  indexes?: Pick<MacroCollector, "page" | "handle"> | null;
   /** the curve report as of the last snapshot; null before the first */
   curve: () => CurveReport | null;
   refreshSec: number;
@@ -38,6 +43,8 @@ export interface BrandHost {
 const HEADERS = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow" };
 /** the calls the pairs page's own script makes; the rest of the pairs API stays under the service's own key */
 const PAIRS_CALLS = new Set(["/fragment", "/api/pair"]);
+/** what an engine may ask of the index, gold and oil page under the brand's key */
+const INDEXES_CALLS = ["/api/outside", "/api/row"] as const;
 
 function notFound(res: ServerResponse): true {
   res.writeHead(404, { "content-type": "text/plain" });
@@ -105,6 +112,18 @@ export function serveBrand(req: IncomingMessage, res: ServerResponse, url: URL, 
     const data = sportsReport(host);
     if (!data) return waiting("sports", "First snapshot in progress. This page refreshes itself.");
     return page(200, renderSportsHtml(data, { refreshSec: host.refreshSec, lockPages: false, holderSection: false }), "sports");
+  }
+  if (sub === "/indexes") {
+    if (!host.indexes) return notFound(res);
+    // under another firm's name the page names no setting of this service
+    const html = host.indexes.page({ operator: false });
+    if (!html) return waiting("indexes", "First reading in progress. This page refreshes itself.");
+    return page(200, html, "indexes");
+  }
+  if (sub.startsWith("/indexes/")) {
+    const call = sub.slice("/indexes".length);
+    if (!host.indexes || !(INDEXES_CALLS as readonly string[]).includes(call)) return notFound(res);
+    return host.indexes.handle(req, res, call, url, { api: INDEXES_CALLS }) || notFound(res);
   }
   return notFound(res);
 }

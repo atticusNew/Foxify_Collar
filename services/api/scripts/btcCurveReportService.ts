@@ -39,6 +39,20 @@
  *       BTC_CURVE_SPORTS        (off or 0 disables the sports venues page mounted at /sports;
  *                               default on)
  *       BTC_CURVE_SCORECARD     (off or 0 disables the edge scorecard at /scorecard; default on)
+ *       BTC_CURVE_INDEXES       (off or 0 disables the index, gold and oil page at /indexes;
+ *                               default on)
+ *       MACRO_*                 (that page's collector, src/btcCurve/macro: INTERVAL_SEC 60,
+ *                               DATA_DIR under the curve data dir, STORE_EVERY_SEC 300,
+ *                               RETAIN_DAYS, MIN_PAST_BAND_CENTS 0.5, MAX_PRICE_AGE_SEC 1800 (a
+ *                               market price older than that is shown and not graded
+ *                               against), and the source of option
+ *                               quotes, without which it shows Kalshi's ladders and prices and
+ *                               no fair price: OPTIONS_TRADIER_TOKEN (a Tradier API token; set
+ *                               it in the dashboard, never in git) with OPTIONS_TRADIER_BASE
+ *                               (default https://sandbox.tradier.com/v1, the free delayed
+ *                               one), or OPTIONS_FEED_URL / OPTIONS_FEED_FILE for chains in
+ *                               the format written at the top of src/btcCurve/macro/options.ts.
+ *                               OPTIONS_EVERY_SEC 300, OPTIONS_MAX_AGE_HOURS 96.)
  *       SPORTS_VENUES_*         (the sports collector: INTERVAL_SEC 60, WINDOW_HOURS 24 here,
  *                               DATA_DIR under the curve data dir, RETAIN_DAYS, HORIZON_DAYS;
  *                               see scripts/sportsVenuesReportService.ts)
@@ -91,6 +105,14 @@
  * tables at /lockin under an internal key (src/sportsVenues/audiences.ts); the request is
  * offered to those before this service's token is checked, and a wrong key there is a 404.
  *
+ * /indexes is Kalshi's S&P 500, Nasdaq 100, gold and oil contracts against the futures price
+ * and option quotes (src/btcCurve/macro): each contract's Kalshi price and size, its fair price,
+ * the gap after Kalshi's fee and the futures position that offsets it, with its JSON under
+ * /indexes/api/* and this service's token. The same page sits under the brand at
+ * /cerious/indexes. It adds no service: about fifteen Kalshi requests and ten price requests a
+ * minute, and one compact line every five minutes on the disk. Like sports it is behind a
+ * boundary: a fault in it is a line on /healthz.
+ *
  * /scorecard is the edge scorecard (src/btcCurve/scorecard.ts): the pairs replay and the sports
  * crossings replay over the day files this process already writes, on one page, with its JSON
  * at /api/scorecard. Under this service's token only: no reader's key and no brand key opens
@@ -119,6 +141,7 @@ import { CERIOUS, brandFromEnv } from "../src/btcCurve/brand";
 import { serveBrand } from "../src/btcCurve/brandRoutes";
 import { Scorecard, daysProblem, routingFrom } from "../src/btcCurve/scorecard";
 import { renderScorecardHtml } from "../src/btcCurve/scorecardHtml";
+import { macroCollectorFromEnv, type MacroCollector } from "../src/btcCurve/macro/collector";
 import { mountSports, sportsCollectorFromEnv, type SportsMount } from "../src/sportsVenues/collector";
 import type { IndexCandle, Ladder, OptionRow, Snapshot } from "../src/btcCurve/types";
 
@@ -155,9 +178,23 @@ const scorecard: Scorecard | null =
         sports: sports?.collector ? { dir: sports.collector.dataDir, intervalSec: sports.collector.intervalSec } : null,
         routing: () => routingFrom(sports?.collector?.reportData()?.window, sports?.collector?.windowHours),
       });
+const INDEXES_BASE = "/indexes";
+// Kalshi's index, gold and oil contracts against futures and options; a fault building it leaves the service's other pages as they were
+let indexesOff = "";
+const indexes: MacroCollector | null = (() => {
+  try {
+    const c = macroCollectorFromEnv(process.env, { dataDir: join(DATA_DIR, "indexes"), retainDays: process.env.BTC_CURVE_RETAIN_DAYS ?? "", retainSetting: "BTC_CURVE_RETAIN_DAYS" });
+    if (!c) indexesOff = "off (BTC_CURVE_INDEXES)";
+    return c;
+  } catch (err) {
+    indexesOff = `off: it could not start (${(err as Error).message.slice(0, 120)})`;
+    return null;
+  }
+})();
 const LINKS = pageLinks(TOKEN || undefined, [
   ...(pairs ? [{ label: "BTC pairs", base: PAIRS_BASE }] : []),
   ...(sports ? [{ label: "Sports", base: SPORTS_BASE }] : []),
+  ...(indexes ? [{ label: "Indexes, gold, oil", base: INDEXES_BASE }] : []),
   ...(scorecard ? [{ label: "Scorecard", base: SCORECARD_BASE }] : []),
 ]);
 
@@ -355,6 +392,7 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
       data: store.dataHealth(),
       pairs: pairs ? pairs.health() : undefined,
       sports: sports ? sports.health() : "off (BTC_CURVE_SPORTS)",
+      indexes: indexes ? indexes.health() : indexesOff,
       scorecard: scorecard ? "on" : "off",
       // without a name: /healthz needs no key
       brandPage: BRAND.key ? "on" : `off: ${BRAND.off}`,
@@ -363,10 +401,10 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
   // a page made for one reader has its own key, checked there; this service's key does not open it
   if (sports?.audience(req, res, url)) return;
   // the pages under another firm's name: their own key again, and neither this service's key nor a reader's opens them
-  if (serveBrand(req, res, url, { brand: BRAND, pairs, sports, curve: buildReportData, refreshSec: INTERVAL_SEC })) return;
+  if (serveBrand(req, res, url, { brand: BRAND, pairs, sports, indexes, curve: buildReportData, refreshSec: INTERVAL_SEC })) return;
   if (!authorized(url)) {
     // the key was changed: on this service's own pages the holder of an old link is told so and who to write to, and is shown nothing else
-    const answer = accessAnswer(url.pathname, url.searchParams.has("k"), ["/", "/api", PAIRS_BASE, SPORTS_BASE, SCORECARD_BASE]);
+    const answer = accessAnswer(url.pathname, url.searchParams.has("k"), ["/", "/api", PAIRS_BASE, SPORTS_BASE, SCORECARD_BASE, INDEXES_BASE]);
     if (answer) {
       res.writeHead(answer.status, { "content-type": `${answer.type}; charset=utf-8`, "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow" });
       res.end(answer.body);
@@ -384,6 +422,10 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
     const sub = url.pathname.slice(SPORTS_BASE.length).replace(/\/$/, "") || "/";
     // the board only: whoever holds this service's key is not shown the Lock in pages
     if (sports.handle(req, res, sub, url, { links: LINKS, lockPages: false })) return;
+  }
+  if (indexes && (url.pathname === INDEXES_BASE || url.pathname.startsWith(`${INDEXES_BASE}/`))) {
+    const sub = url.pathname.slice(INDEXES_BASE.length).replace(/\/$/, "") || "/";
+    if (indexes.handle(req, res, sub, url, { links: LINKS, operator: true })) return;
   }
   if (scorecard && (url.pathname === SCORECARD_BASE || url.pathname === "/api/scorecard")) {
     const asked = daysProblem(url.searchParams.get("days"));
@@ -462,6 +504,7 @@ if (process.env.NODE_ENV !== "test") {
       pairs?.start();
       // after the curve's own reload, never beside it: the two reloads are the two peaks of memory
       sports?.start();
+      indexes?.start();
     });
   // a clean stop ends the pairs page's lock runs still open and writes them; without this they are lost with the process
   if (pairs) {
