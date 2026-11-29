@@ -69,7 +69,8 @@
  *   state.json               the account, the tickets and the fills
  *   log-<day>.jsonl          a line for everything that happened, with the readings behind it. Kinds:
  *                            buy, lock, stake_back, stop_loss (the fills), rule_set, rule_fired,
- *                            rule_miss, rule_wait_again, rule_end, settle, pause, reset,
+ *                            rule_miss, rule_wait_again (a stop loss's wait started again after a
+ *                            gap in the readings), rule_end, settle, pause, reset,
  *                            pick_result, last_leg (a combo's picks as they are settled)
  *   prices-<day>.jsonl       the best buyer and offer of every contract held, as they changed:
  *                            [ms, contract, bid, bidQty, ask, askQty]
@@ -225,6 +226,8 @@ export interface LabRule {
   endedMs?: number;
   /** times it fired and nothing filled */
   misses: number;
+  /** a stop loss with a wait: times the wait started again, the price at or under the level, because the readings stopped (Kalshi not answering, a restart) */
+  again?: number;
 }
 
 /** One pick of a combo. */
@@ -466,7 +469,13 @@ export class Lab {
       }
       this.state = raw;
       // a rule's wait starts again: what the price did while the service was down was not seen
-      for (const tk of this.state.tickets) if (tk.rule?.state === "watching") tk.rule.ins.underSinceMs = null;
+      for (const tk of this.state.tickets) {
+        if (tk.rule?.state !== "watching" || tk.rule.ins.underSinceMs === null) continue;
+        this.note("rule_wait_again", { ticket: tk.id, underSince: tk.rule.ins.underSinceMs, restart: true });
+        tk.rule.ins.underSinceMs = null;
+        if (tk.rule.ins.holdMs > 0) tk.rule.again = (tk.rule.again ?? 0) + 1;
+        this.dirty = true;
+      }
     } catch (err) {
       this.fail("start-up", err);
     }
@@ -649,6 +658,8 @@ export class Lab {
     if (ins.underSinceMs !== null && (readBefore === undefined || book.t - readBefore > Math.max(WAIT_GAP_MS, 4 * this.cfg.everyMs))) {
       this.note("rule_wait_again", { ticket: tk.id, underSince: ins.underSinceMs, readBefore: readBefore ?? null, read: book.t });
       ins.underSinceMs = null;
+      // counted where there is a wait to lose: with none, the next reading at the level acts at once
+      if (ins.holdMs > 0) rule.again = (rule.again ?? 0) + 1;
       this.dirty = true;
     }
     const top = book.bids[0];
@@ -1328,6 +1339,7 @@ export class Lab {
       ...(rule.picked ? { picked: rule.picked.why } : {}),
       ...(from ? { countsFrom: new Date(rule.ins.fromMs).toISOString() } : {}),
       misses: rule.misses,
+      waitsAgain: rule.again ?? 0,
       underSince: rule.ins.underSinceMs ? new Date(rule.ins.underSinceMs).toISOString() : null,
       lastPriceCents: rule.ins.lastBid ? rule.ins.lastBid / 100 : null,
     };
@@ -1362,6 +1374,8 @@ export class Lab {
       else if (r.why?.startsWith(WHY_NOT_ON_LAST_PICK)) how = "could not be set on the last pick";
       else if (r.misses) how = `fired ${r.misses} time${r.misses === 1 ? "" : "s"}, nothing filled`;
       else how = waited ? "the last pick was not reached" : "not reached";
+      // said on the ticket's own line: a stop loss that did not fill may have been waiting when the readings stopped
+      if (r.again) how += ` (its wait started again ${r.again === 1 ? "once" : `${r.again} times`} after a gap in the readings)`;
       lines.push(`${what.join(" or ") || "a rule"}${waited ? " on the last pick" : ""}: ${how}`);
     }
     const line = lines.join("; then ");

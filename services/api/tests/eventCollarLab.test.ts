@@ -634,6 +634,7 @@ test("lab: a stop loss's wait counts only readings that followed one another", a
   let s = state();
   assert.equal(s.fills.length, 1, "40 seconds on, and no cash out");
   assert.equal(s.tickets[0].rule?.ins.underSinceMs, venue.now, "the wait starts again from this reading");
+  assert.equal(s.tickets[0].rule?.again, 1, "and the rule keeps the count, so it is not only in the day's log");
   assert.deepEqual(log().filter((l) => l.kind === "rule_wait_again").map((l) => [l.ticket, l.underSince, l.readBefore, l.read]), [["T1", since, since, venue.now]]);
 
   // 30 seconds of readings that follow one another, and it fires
@@ -649,6 +650,9 @@ test("lab: a stop loss's wait counts only readings that followed one another", a
   s = state();
   assert.equal(s.fills[1]?.kind, "stop_loss");
   assert.equal(s.fills[1]?.seen?.t, venue.now);
+  const tk = view(lab).tickets[0];
+  assert.match(tk.ruleHistory, /^Stop loss at \d+¢ for 30 seconds: filled \(its wait started again once after a gap in the readings\)$/, "said on the ticket's own line");
+  assert.equal(tk.rule.waitsAgain, 1);
 });
 
 test("lab: a stop loss that fires into an empty book fills nothing and tries again", async () => {
@@ -983,6 +987,8 @@ test("lab: the account is on disk: a restart reads it back, and starting over ke
   const v = view(again);
   assert.deepEqual([v.tickets.length, v.tickets[0].id, v.tickets[0].rule.state, v.account.balanceCents], [1, "T1", "watching", 95_000]);
   assert.equal(v.tickets[0].rule.underSince, null, "the wait starts again: what the price did while the service was down was not seen");
+  assert.equal(v.tickets[0].rule.waitsAgain, 1, "and that is counted on the rule");
+  assert.deepEqual(log().filter((l) => l.kind === "rule_wait_again").map((l) => [l.ticket, l.restart]), [["T1", true]]);
   venue.now += 29_000;
   await again.pass();
   assert.equal(state().fills.length, 1);
