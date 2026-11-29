@@ -138,6 +138,13 @@ test("lab venue: a market, a game, a start and a fee are read from Kalshi's answ
   assert.deepEqual(startOfMilestones(ms, EVENT), { startMs: START, title: "POR Trail Blazers at PHI 76ers" });
   assert.equal(startOfMilestones(ms, "KXNBAGAME-OTHER"), null);
   assert.equal(startOfMilestones({}, EVENT), null);
+  // Kalshi does not name a game one way. An NHL game is a hockey_match, as it was read on 29 November 2026: taking only "..._game" left every NHL game without a start
+  const NHL = "KXNHLGAME-26NOV29MINCHI";
+  const hockey = { milestones: [{ category: "Sports", type: "hockey_match", start_date: "2026-11-29T19:00:00Z", title: "Minnesota at Chicago", primary_event_tickers: [NHL, "KXNHLSPREAD-26NOV29MINCHI"], related_event_tickers: [NHL, "KXNHLSPREAD-26NOV29MINCHI"] }] };
+  assert.deepEqual(startOfMilestones(hockey, NHL), { startMs: Date.parse("2026-11-29T19:00:00Z"), title: "Minnesota at Chicago" });
+  const kind = (type: string) => startOfMilestones({ milestones: [{ type, start_date: "2026-11-29T19:00:00Z", title: "A at B", related_event_tickers: [NHL] }] }, NHL) !== null;
+  for (const game of ["basketball_game", "football_game", "baseball_game", "hockey_match", "hockey_tournament", "soccer_tournament_multi_leg", "esports_match"]) assert.equal(kind(game), true, game);
+  for (const other of ["one_off_milestone", "company_report", "political_race", "fomc_meeting", ""]) assert.equal(kind(other), false, other);
 
   assert.equal(thetaOfSeries({ series: { fee_type: "quadratic_with_maker_fees", fee_multiplier: 1 } }), 0.07);
   assert.equal(thetaOfSeries({ series: { fee_type: "quadratic", fee_multiplier: 0.5 } }), 0.035);
