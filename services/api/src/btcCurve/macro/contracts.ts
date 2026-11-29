@@ -49,6 +49,12 @@ export interface AssetSpec {
   basisBand: number;
   /** why that is */
   basisNote: string;
+  /**
+   * The price read is not the settlement source and cannot be checked against it here. Its
+   * ladders are checked against where Kalshi's own prices put the middle of the market, and
+   * are not graded when the two sit further apart than the allowance (report.ts).
+   */
+  standIn?: boolean;
   options: {
     /** the underlying whose options are read */
     symbol: string;
@@ -113,9 +119,13 @@ export const ASSETS: readonly AssetSpec[] = [
       { ticker: "KXGOLDH", tenor: "hourly" },
     ],
     settlesOn: "The one-minute close of Pyth's 1-ounce gold index at the stated time.",
+    // Checked 29 November 2026: Kalshi's weekly ladder was centred on 3,668, the active (February) future, which is
+    // what GC=F returned (3,668.5); the December future stood at 3,639.6 and April at 3,698.5. So the index follows
+    // the active month, financing included, and nothing is taken out of the future here.
     reference: { kind: "future", symbol: "GC=F", name: "active COMEX gold future" },
     basisBand: 0.001,
-    basisNote: "Kalshi settles on Pyth's index, which needs a key this service does not hold. The COMEX future stands in for it and can sit a few dollars away, more when the active month changes.",
+    basisNote: "Kalshi settles on Pyth's index, which needs a key this service does not hold. The active COMEX future stands in for it: the index follows that month, and can sit a few dollars away, more when the active month changes. Each ladder is checked against where Kalshi's own prices put the middle.",
+    standIn: true,
     options: { symbol: "GLD", pmRoots: [], what: "options on the gold fund GLD, carried over by distance from the money" },
     offset: { name: "Micro gold future (MGC, 10 ounces)", short: "MGC", dollarsPerUnit: 10, per: "$10 for each $1 an ounce" },
   },

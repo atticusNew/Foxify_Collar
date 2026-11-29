@@ -107,6 +107,8 @@ export interface OptionChain {
   /** when the quotes were made, ms */
   asOfMs: number;
   rows: ChainRow[];
+  /** these options settle on the morning's opening prices, not at the 4 PM close */
+  morning?: boolean;
 }
 
 /** Implied swing by distance from the money, for one expiry. */
@@ -120,6 +122,12 @@ export interface MacroSmile {
   discount: number;
   /** sorted by k = ln(strike / forward); iv decimal per year */
   points: Array<{ k: number; iv: number }>;
+  /** strikes the curve was made from */
+  strikes?: number;
+  /** the smoothing window used, in standard moves over the options' life: wider when the quotes were noisier */
+  windowMoves?: number;
+  /** these options settle on the morning's opening prices, not at the 4 PM close */
+  morning?: boolean;
 }
 
 /** The fair price of one row. */

@@ -6,6 +6,10 @@ worked out from the futures price and from option quotes at each level, the gap 
 fee, and the futures position that offsets the contract. It keeps a record from the first
 reading.
 
+The page is laid out like the BTC pairs page: a strip with the state of the reading and the
+cleanest contract on it, the contracts outside their band, then each ladder as a compact table
+with one Launch that hands the picked contract to the reader's engine.
+
 It is the Bitcoin curve page's idea carried to the markets a futures desk trades: a Kalshi
 contract is a yes or no on where a futures market will be, so setting it against that market
 takes a model, not a spread.
@@ -19,11 +23,13 @@ Modules: `services/api/src/btcCurve/macro/**` · mounted by
 | Address | Key | What it is |
 |---|---|---|
 | `/indexes` | `BTC_CURVE_TOKEN` | The page, with setting names where something is not connected |
+| `/indexes/fragment` | `BTC_CURVE_TOKEN` | The part of the page that changes each reading; the page fetches it instead of reloading |
 | `/indexes/api/report` | `BTC_CURVE_TOKEN` | The whole reading: every ladder, every row |
 | `/indexes/api/outside` | `BTC_CURVE_TOKEN` | The rows outside their fair band after the fee |
 | `/indexes/api/row?ticker=` | `BTC_CURVE_TOKEN` | One contract: Kalshi price and size, fair price and band, the offset |
 | `/indexes/api/episodes` | `BTC_CURVE_TOKEN` | Every run outside the band that has ended, and the ones still going |
 | `/cerious/indexes` | `CERIOUS_PAGE_KEY` | The same page under the Cerious name, with no setting names |
+| `/cerious/indexes/fragment` | `CERIOUS_PAGE_KEY` | The same refresh for the branded page |
 | `/cerious/indexes/api/outside`, `/cerious/indexes/api/row?ticker=` | `CERIOUS_PAGE_KEY` | The two calls an engine may make; the rest of the API is not opened to the brand's key |
 
 `/healthz` carries an `indexes` line: ladders per market, whether each price and each option
@@ -31,7 +37,37 @@ read answered, rows outside the band, and the data folder. `BTC_CURVE_INDEXES=of
 service without the page.
 
 The row call's answer has `type: "atticus.kalshi_fair"` and `version: 1`. Fields are only ever
-added.
+added. Added on 29 November 2026: `fair.optionsQuotedAt`, `fair.optionsSettleInTheMorning`,
+`graded` (false when the fair price is shown and nothing is graded against it), `notGraded`
+(why, in words) and `clean` (the score, 0 to 100).
+
+## The page
+
+**Strip.** When the reading was made, the cleanest contract on it, how many contracts stand
+outside their band, and the source of option quotes with the interest rate in use.
+
+**Clean score, 0 to 100.** 35% how tight Kalshi's book is (a 10 cent spread scores nothing),
+30% the size at the thinner of its best bid and offer (500 contracts scores full), 35% how
+narrow the fair band is (10 cents wide scores nothing). It is scored only on a ladder graded on
+that reading, for a contract with at least one contract on both sides and a fair price between
+5 and 95 cents. It ranks how tradable a contract is and how well its fair price is pinned. It
+is not the gap: the two columns against fair and the list at the top carry that. The weights
+and the three scales are judgment figures.
+
+**Cleanest.** The highest score on a ladder, and the highest on the reading, when that score is
+40 or more. A ladder where every book is wide has scores and no cleanest contract: the best of
+a bad set is not called clean.
+
+**Launch.** One per ladder, and one beside every contract outside its band. A ladder's Launch
+sends its picked contract: the one outside its band worth the most dollars at its size, else
+the cleanest. With neither, Launch waits until the reader presses `use` on a row, which sends
+any contract that has a fair price. The engine address is set in the box at the foot of the
+page and kept in the reader's browser; `MACRO_LAUNCH_URL` and `MACRO_LAUNCH_MODE` set what it
+starts with. `send` posts the row call's JSON to the engine, which must accept a cross-origin
+POST. `open` opens the reader's own page with
+`atticus=kalshi_fair&ticker=&event=&settlesAt=&market=&src=`, where `src` is the row call for
+that contract. Test sends `{ "type": "atticus.kalshi_fair.ping" }`. Nothing on the page places
+an order.
 
 ## What the contracts settle on
 
@@ -47,6 +83,15 @@ Read from each contract's own rule on Kalshi on 29 November 2026.
 Where the price read is not the settlement source itself, the fair band carries an allowance
 for the difference: 0.03% of the price for the indexes, 0.1% for gold, 0.05% for oil. Those are
 set by judgment, not measured.
+
+**Gold's stand-in, checked on 29 November 2026.** Kalshi's weekly gold ladder was centred on
+3,668, which is the active (February) COMEX future, the one `GC=F` returns (3,668.5). The
+December future stood at 3,639.6 and April at 3,698.5. So Pyth's index follows the active
+month, financing included, and nothing is taken out of the future. Because it is still a
+stand-in, each gold ladder is checked against where Kalshi's own prices put an even chance
+(`kalshiMiddle`). When the two sit further apart than the 0.1% allowance plus a tenth of one
+standard move to settlement, the ladder is shown and not graded, and says so. That catches the
+day the active month changes on one side before the other.
 
 ## Sources
 
@@ -68,7 +113,8 @@ the market prices and no fair price:
 - `MACRO_OPTIONS_TRADIER_TOKEN`: a Tradier API token. With the default
   `MACRO_OPTIONS_TRADIER_BASE` (`https://sandbox.tradier.com/v1`) the quotes are delayed 15
   minutes. The reader is written to Tradier's published format and tested against answers in
-  that format. **It has not been run against a live token.**
+  that format. The deployed service has read Tradier's production base
+  (`https://api.tradier.com/v1`) since 29 November 2026.
 - `MACRO_OPTIONS_FEED_URL` (https) or `MACRO_OPTIONS_FEED_FILE`: quotes in a plain format a
   desk can produce from its own feed:
 
@@ -77,6 +123,10 @@ the market prices and no fair price:
   "chains": [ { "symbol": "SPX", "expiry": "2026-12-31T21:00:00Z", "asOf": "2026-11-30T15:00:00Z",
                 "rows": [[7400, "C", 151.2, 152.0], [7400, "P", 228.1, 229.3]] } ] }
 ```
+
+A chain may carry `"morning": true` when its options settle on that morning's opening prices
+(the third-Friday index options) and not at the 4 PM close. The Tradier reader sets it itself.
+A ladder priced off such a chain says so under its heading.
 
 Underlyings asked for: `SPX`, `NDX`, `GLD` (gold) and `USO` (oil). Gold and oil take their swing
 from options on the funds, carried over by distance from the money; USO holds several months,
@@ -88,20 +138,63 @@ better and need a paid feed.
 **Fair price.** The chance the market finishes above a level is the slope of the call price
 against the strike at that level, with the option swing at each strike, so the lean of the
 option market is in it. A bracket is the chance of finishing above its bottom less the chance
-of finishing above its top. The forward and the discount come from call minus put across the
-strikes; the swing at each strike from the out-of-the-money side; the curve is smoothed across
-strikes so noise between neighbours does not reach the slope. One swing figure for a whole
-market is not used: it misprices levels away from the money by several cents.
+of finishing above its top. One swing figure for a whole market is not used: it misprices
+levels away from the money by several cents.
+
+**Reading the option quotes.** A fair price is a slope and a bracket is a change in slope, so
+noise in the quotes is magnified twice. What is done with a chain
+(`services/api/src/btcCurve/macro/options.ts`):
+
+- The forward and the discount come from call minus put across the strikes near the money,
+  each strike counting by how tight its two quotes are, so a wide quote does not move them. The
+  interest rate that discount implies is kept between nothing and 10% a year.
+- At each strike the swing is a blend of the put's and the call's, weighted by how tight each
+  quote is and by which side of the money the strike is on. There is no strike where one side
+  hands over to the other, so there is no step in the curve at the forward.
+- A quote wider than 70% of its option's time value is dropped.
+- The swings are smoothed with a local curve fit. How noisy the quotes are is measured from
+  the quotes themselves: each strike is set against the curve its neighbours make without it.
+  The window starts at 0.35 of one standard move and widens, up to 1.5, until that noise
+  leaves the fair price at the money pinned to a quarter of a cent. A strike more than four
+  times the measured noise off its neighbours' curve is left out.
+- Between the smoothed points the curve is a cubic with no corners. A corner in the swing would
+  be a jump in the fair price.
+
+Tested on made-up quotes laid over a known curve, 40 sets each, before and after this reading
+was rewritten (typical miss on a bracket, then the worst):
+
+| Quotes | Before | After |
+|---|---|---|
+| Nasdaq 100, wide, one day out | 1.52¢, 6.42¢ | 0.29¢, 1.10¢ |
+| Nasdaq 100, five days | 0.82¢, 5.31¢ | 0.40¢, 1.50¢ |
+| Nasdaq 100, year end | 0.68¢, 3.75¢ | 0.41¢, 1.60¢ |
+| Nasdaq 100, read after the close | 2.68¢, 11.63¢, and no curve at all on 30 of 40 sets | 0.16¢, 1.24¢ |
+| S&P 500, read after the close | 1.52¢, 8.49¢ | 0.44¢, 2.53¢ |
+| S&P 500, tight, one day out | 0.33¢, 1.15¢ | 0.29¢, 0.93¢ |
+| S&P 500, year end | 0.26¢, 1.09¢ | 0.15¢, 0.50¢ |
+| Gold fund | 0.65¢, 3.39¢ | 0.37¢, 2.31¢ |
+
+"Read after the close" means one offer in four pulled three widths away and in-the-money quotes
+three times as wide. The noise in these sets is an assumption (a quote's middle sits a fifth
+of its width from the price, typically), not a measurement. Real Tradier quotes have not been
+replayed through both versions.
 
 Checked by hand on the S&P 500 options of 27 November 2026 for the year-end ladder: forward
 7,321.24, swing at the money 19.28%, brackets from 6,400 to 8,200 at 2.7, 4.3, 7.2, 11.2, 17.1,
-24.7, 20.0, 6.9 and 1.2 cents, and the whole ladder summing to 100.00.
+24.7, 20.0, 6.9 and 1.2 cents, and the whole ladder summing to 100.00. The rewritten reading
+gives the same figures on those values, which are closing values with no bid and offer width.
 
 **Time.** Markets do not move evenly through the week. Time left is counted on a market clock:
 an hour of the New York session counts 8, an hour of electronic trading outside it 1, an hour
 with the futures shut 0.1. The clock does not know holidays. The swing is taken from the option
-expiry whose life is nearest the contract's own, up to four times longer or shorter; past that
-no fair price is given.
+expiry whose life is nearest the contract's own. Options may run up to 128 times longer than
+the contract, and up to 4 times shorter; past that no fair price is given.
+
+**Hourly contracts.** There is no option expiry on the hour, so an hourly contract is set
+against the options for that day's close. The limit of 128 keeps a fair price on it down to
+five minutes before it settles, where it stops being graded anyway. The band widens with the
+difference, so near its time the fair price is a guide and only a large gap stands outside it.
+One month of options is still not stretched over a year.
 
 **Fair band.** A Kalshi price is only listed when it is outside the whole band after the fee.
 The band is the fair price worked out again with:
@@ -109,15 +202,32 @@ The band is the fair price worked out again with:
 - the market price moved down and up by one standard move over the age of its print, plus the
   allowance for the settlement source;
 - the swing 3% lower and higher, plus 10% for each doubling between the life of the options
-  read and the contract's own (judgment figures, to be checked against the record);
+  read and the contract's own, plus 6% for each full trading day since the option quotes were
+  made (by the square root of that time), 75% at the most. These are judgment figures, to be
+  checked against the record;
 - the cost of money: a buyer pays now for a dollar at settlement and a seller ties up the rest
-  of the dollar until then, at the rate the option prices imply. Nothing for a contract
-  settling this week, several cents for one settling next year.
+  of the dollar until then. One interest rate is used for the whole reading, read off the
+  longest-dated S&P 500 options with 30 days or more to run, or the Nasdaq 100's when there
+  are none. Options with days to run cannot tell 3% from 6%. With no such options each ladder
+  falls back on its own, kept between nothing and 10%. Nothing for a contract settling this
+  week, several cents for one settling next year.
 
-**Not graded.** A ladder is shown with its fair prices and not graded when its market price is
-older than 30 minutes (`MACRO_MAX_PRICE_AGE_SEC`), which covers nights with no print, weekends
-and holidays, or when it is within five minutes of settling. A level past the last option
-strike that carries a two-sided quote gets no fair price.
+**Not graded.** A ladder is shown with its fair prices and not graded when:
+
+- it is within five minutes of settling;
+- its market price is older than 30 minutes (`MACRO_MAX_PRICE_AGE_SEC`), which covers nights
+  with no print, weekends and holidays;
+- in New York trading hours (9:30 AM to 4 PM on a weekday), its option quotes are older than
+  45 minutes (`MACRO_MAX_OPTION_AGE_SEC`). The options are trading then, so old quotes mean the
+  source has stopped. Out of those hours the last session's quotes are all there is, and the
+  band widens with their age instead;
+- it is set against a stand-in price that Kalshi's own prices disagree with (gold, above).
+
+A level past the last option strike that carries a two-sided quote gets no fair price.
+
+**Sizes.** Kalshi sizes can be a fraction of a contract. A price with less than one contract
+behind it is shown dimmed and marked "no size". It is not listed as outside the band, not
+scored, and not used to find where Kalshi's prices put the middle.
 
 **Offset.** How much the fair price moves for one unit of the market, sized in micro futures for
 1,000 contracts. It cancels the first move only: a yes-or-no contract's sensitivity changes
@@ -150,6 +260,9 @@ as the service's other files (`MACRO_RETAIN_DAYS`, else `BTC_CURVE_RETAIN_DAYS`)
 | `MACRO_OPTIONS_EVERY_SEC` | 300 | Seconds between reads of the option source |
 | `MACRO_OPTIONS_MAX_AGE_HOURS` | 96 | Option quotes older than this give no fair price |
 | `MACRO_MAX_PRICE_AGE_SEC` | 1800 | A market price older than this is shown and not graded against |
+| `MACRO_MAX_OPTION_AGE_SEC` | 2700 | In New York trading hours, option quotes older than this are shown and not graded against (300 at the least) |
+| `MACRO_LAUNCH_URL` | unset | The engine address the page's Launch starts with. The reader can change it on the page |
+| `MACRO_LAUNCH_MODE` | `send` | `send` posts the contract to the engine; `open` opens the reader's page with it in the address |
 | `MACRO_MIN_PAST_BAND_CENTS` | 0.5 | How far outside the band, after the fee, a price must be to be listed |
 | `MACRO_STORE_EVERY_SEC` | 300 | Seconds between stored ladder lines |
 | `MACRO_DATA_DIR`, `MACRO_RETAIN_DAYS`, `MACRO_DISK_BUDGET_MB` | under the curve data dir | Where the record sits and how long it is kept |
@@ -167,7 +280,8 @@ order book reads when rows stand out, and one option read per market every five 
 - It has not been watched through a New York session yet: it was built over a weekend with
   every market shut, so the grading against live prices is tested on made-up books and not yet
   seen live.
-- The allowances in the band (settlement source, swing) are judgment figures. The stored record
-  is what will say whether they are too wide or too narrow.
+- The allowances in the band (settlement source, swing, age of the option quotes), the limits
+  on option life, the clean score's weights and its floor of 40 are judgment figures. The
+  stored record is what will say whether they are too wide or too narrow.
 - It does not compare Kalshi against itself (a bracket ladder against the threshold ladder for
   the same settlement time). That needs no option quotes and is a possible next step.

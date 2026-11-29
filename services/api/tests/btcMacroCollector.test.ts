@@ -12,17 +12,17 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { black76Call } from "../src/btcCurve/model";
+import { black76Call, normCdf } from "../src/btcCurve/model";
 import { assetSpec, etToUtcMs } from "../src/btcCurve/macro/contracts";
 import { joinBrackets, laddersFromMarkets, rowFromMarket, type RawMacroMarket } from "../src/btcCurve/macro/kalshi";
 import { PriceBook, READER_NAME, cashIsLive, forwardAt, readPrice, referenceFor } from "../src/btcCurve/macro/prices";
-import { GRADE_MAX_PRICE_AGE_SEC, gradeLadder, nearRows, rowPayload, stepRuns, summariseEpisodes, type OpenRun } from "../src/btcCurve/macro/report";
+import { CLEAN_MIN_PICK, GRADE_MAX_OPTION_AGE_SEC, GRADE_MAX_PRICE_AGE_SEC, cleanScore, gradeLadder, kalshiMiddle, moneyRateOf, nearRows, rowPayload, stepRuns, summariseEpisodes, type OpenRun } from "../src/btcCurve/macro/report";
 import { MacroCollector, macroCollectorFromEnv, storedReading } from "../src/btcCurve/macro/collector";
-import { offsetWords, span } from "../src/btcCurve/macro/html";
+import { et as etWords, offsetWords, renderMacroBody, sizeWords, span } from "../src/btcCurve/macro/html";
 import { CERIOUS, brandState, type BrandState } from "../src/btcCurve/brand";
 import { serveBrand, type BrandHost } from "../src/btcCurve/brandRoutes";
 import { buildSmile, type OptionSource } from "../src/btcCurve/macro/options";
-import type { ChainRow, MacroLadder, MacroSmile, OptionChain, PriceRead, Standout } from "../src/btcCurve/macro/types";
+import type { ChainRow, LadderRow, MacroLadder, MacroSmile, OptionChain, PriceRead, Standout } from "../src/btcCurve/macro/types";
 
 const et = (y: number, m: number, d: number, hh: number, mm = 0): number => etToUtcMs(y, m, d, hh, mm);
 /** Monday 30 November 2026, 11:00 AM in New York: the index is printing */
@@ -229,7 +229,9 @@ test("a ladder graded: fair prices that add up, a band, and only a price outside
   assert.equal(fairView.forward, FWD);
   assert.equal(fairView.swingFrom, iso(CLOSE));
   assert.ok(fairView.band !== null && fairView.band > sp.basisBand && fairView.band < 0.002, `band ${fairView.band}`);
-  assert.ok(fairView.swingBand !== null && Math.abs(fairView.swingBand - 0.03) < 0.01, `options for the ladder's own close: about 3% of the swing, got ${fairView.swingBand}`);
+  // options for the ladder's own close, quoted ten minutes ago: 3%, a little for the ten minutes' difference in life, and 0.8% for the age of the quotes
+  assert.ok(fairView.swingBand !== null && Math.abs(fairView.swingBand - 0.043) < 0.003, `about 4% of the swing, got ${fairView.swingBand}`);
+  assert.deepEqual([fairView.optionsAsOf, fairView.optionsMorning, fairView.kalshiMiddle], [iso(NOW - 600_000), false, null]);
   // the four brackets from 7,250 to 7,350 hold nearly all of the chance five hours out at 14% a year
   const priced = fairView.rows.filter((r) => r.fair);
   assert.deepEqual(priced.map((r) => r.lower), [7250, 7275, 7300, 7325]);
@@ -267,7 +269,7 @@ test("a ladder is shown and not graded: a price too old, or minutes from settlin
   assert.ok(old.rows.every((r) => !r.buy && !r.sell) && old.rows.filter((r) => r.fair).length === 4, "fair prices are still shown");
   assert.equal(GRADE_MAX_PRICE_AGE_SEC, 1800);
   // the limit can be moved by a setting
-  assert.equal(gradeLadder(sp, spLadder(cheap), spRef(NOW - 31 * 60_000), [smile], NOW, 3600).notGraded, null);
+  assert.equal(gradeLadder(sp, spLadder(cheap), spRef(NOW - 31 * 60_000), [smile], NOW, { maxPriceAgeSec: 3600 }).notGraded, null);
   // four minutes from settling, with options quoted ten minutes before
   const late = CLOSE - 240_000;
   const lateSmile: MacroSmile = { symbol: "SPX", expiryMs: CLOSE, asOfMs: late - 600_000, forward: FWD, discount: 1, points: [-0.02, -0.01, 0, 0.01, 0.02].map((k) => ({ k, iv: 0.14 })) };
@@ -284,6 +286,281 @@ test("a ladder is shown and not graded: a price too old, or minutes from settlin
   assert.ok(bare.forward === FWD && bare.swingFrom === null && bare.noFair === null && bare.rows.every((r) => r.fair === null));
   // no price read
   assert.match(gradeLadder(sp, spLadder(cheap), null, [smile], NOW).noFair ?? "", /No price for this market was read/);
+});
+
+test("option quotes too old to grade against: in New York hours past 45 minutes the ladder is shown and not graded; out of hours the band widens with their age instead", () => {
+  const sp = assetSpec("sp500");
+  const cheap = { 7325: ["0.1000", "0.1200", "120.00", "400.00"] as [string, string, string, string] };
+  // 11 AM on a Monday, the price a minute old, the option quotes made 46 minutes ago
+  const stale = gradeLadder(sp, spLadder(cheap), spRef(), [smileOf(todayChain(NOW - 46 * 60_000))], NOW);
+  assert.match(stale.notGraded ?? "", /^The option quotes these fair prices are built on were made 46 minutes ago\. In New York trading hours option quotes older than 45 minutes are not graded against/);
+  assert.ok(stale.rows.filter((r) => r.fair).length === 4 && stale.rows.every((r) => !r.buy && !r.sell && r.clean === null), "fair prices are still shown, and nothing is graded or scored");
+  assert.deepEqual([stale.cleanest, stale.pick], [null, null]);
+  // a minute inside the limit the same offer stands out
+  const inside = gradeLadder(sp, spLadder(cheap), spRef(), [smileOf(todayChain(NOW - 44 * 60_000))], NOW);
+  assert.ok(inside.notGraded === null && inside.rows.some((r) => r.buy));
+  // the limit can be moved by a setting
+  assert.equal(gradeLadder(sp, spLadder(cheap), spRef(), [smileOf(todayChain(NOW - 46 * 60_000))], NOW, { maxOptionAgeSec: 3600 }).notGraded, null);
+  // 8 AM the same Monday, before New York opens: Friday's closing quotes are all there is. They are graded against, with a wider band.
+  const early = et(2026, 11, 30, 8);
+  const friday = smileOf(todayChain(et(2026, 11, 27, 16)));
+  const before = gradeLadder(sp, spLadder(), spRef(early - 60_000), [friday], early);
+  const fresh = gradeLadder(sp, spLadder(), spRef(early - 60_000), [smileOf(todayChain(early - 600_000))], early);
+  assert.equal(before.notGraded, null);
+  assert.ok(before.swingBand !== null && fresh.swingBand !== null && before.swingBand > fresh.swingBand + 0.02, `the swing band ${fresh.swingBand} on fresh quotes, ${before.swingBand} on Friday's`);
+  const width = (v: typeof before): number => {
+    const r = v.rows.find((x) => x.lower === 7300);
+    return r?.fair ? r.fair.hi - r.fair.lo : NaN;
+  };
+  assert.ok(width(before) > width(fresh), `band ${width(fresh)} then ${width(before)}`);
+  // the price-age rule comes first and still holds out of hours
+  assert.match(gradeLadder(sp, spLadder(), spRef(early - 31 * 60_000), [friday], early).notGraded ?? "", /printed 31 minutes ago/);
+});
+
+test("an hourly contract near its time: the day's options still give it a fair price, with a wide band, until five minutes before it settles", () => {
+  const sp = assetSpec("sp500");
+  const eleven = et(2026, 11, 30, 11);
+  const event = "KXINXU-26NOV30H1100";
+  // Kalshi's hourly ladder as it lists it: one contract every 5 points that pays above its level, here priced two cents wide around fair
+  const hourly = (nowMs: number, over: Record<number, [number, number]> = {}): MacroLadder => {
+    const markets: RawMacroMarket[] = [];
+    for (let level = 7280; level <= 7340; level += 5) {
+      const mid = Math.round(100 * normCdf((FWD - level) / 4.6));
+      const [bid, offer] = over[level] ?? [Math.max(0, mid - 1), Math.min(100, mid + 1)];
+      markets.push(market(event, `T${level - 0.01}`, { strike_type: "greater", floor_strike: level - 0.01, close_time: iso(eleven), yes_sub_title: `${level.toLocaleString("en-US")} or above`, yes_bid_dollars: (bid / 100).toFixed(4), yes_ask_dollars: (offer / 100).toFixed(4), yes_bid_size_fp: "80.00", yes_ask_size_fp: "80.00" }));
+    }
+    return laddersFromMarkets(sp, sp.series[2], markets, 0.07, nowMs)[0];
+  };
+  assert.equal(sp.series[2].tenor, "hourly");
+  // 10:50 AM, ten minutes to go, against the options for the 4 PM close: 31 times the life
+  const now = et(2026, 11, 30, 10, 50);
+  const smile = smileOf(todayChain(now - 600_000));
+  const view = gradeLadder(sp, hourly(now), spRef(now - 30_000), [smile], now);
+  assert.deepEqual([view.noFair, view.notGraded, view.swingFrom], [null, null, iso(CLOSE)]);
+  assert.ok(view.swingBand !== null && view.swingBand > 0.4 && view.swingBand <= 0.75, `swing band ${view.swingBand}`);
+  const at = (level: number) => view.rows.find((r) => r.lower === level - 0.01);
+  // the index is at 7,310: an even chance there, about one in seven of finishing 5 points higher, and nothing stands out against prices near fair
+  const money = at(7310)?.fair;
+  const next = at(7315)?.fair;
+  assert.ok(money && Math.abs(money.p - 0.5) < 0.03, `at the money ${money?.p}`);
+  assert.ok(next && next.p > 0.08 && next.p < 0.2, `one level up ${next?.p}`);
+  // the band there is wide, because ten minutes of swing is read off five hours of options
+  assert.ok(next.hi - next.lo > 0.1, `band ${next.lo} to ${next.hi}`);
+  assert.equal(view.rows.filter((r) => r.buy || r.sell).length, 0);
+  // levels more than a few standard moves from the index are past the option strikes on this clock, and say so
+  assert.ok(view.rows.filter((r) => r.fair).length >= 3 && at(7280)?.fair === null && at(7340)?.fair === null);
+  // and at the money it is wider still: the price read may be 3 points from where the index settles, which is most of a standard move ten minutes out.
+  // The fair price there is a guide: an offer 20 cents under it is inside the band.
+  assert.ok(money.lo < 0.2 && money.hi > 0.8, `band at the money ${money.lo} to ${money.hi}`);
+  const guide = gradeLadder(sp, hourly(now, { 7310: [28, 30] }), spRef(now - 30_000), [smile], now);
+  assert.equal(guide.rows.filter((r) => r.buy || r.sell).length, 0);
+  // 45 minutes out the same contract's band is narrower, and an offer 25 cents under fair stands outside it
+  const earlier = et(2026, 11, 30, 10, 15);
+  const earlySmile = smileOf(todayChain(earlier - 600_000));
+  const early = gradeLadder(sp, hourly(earlier, { 7310: [23, 25] }), spRef(earlier - 30_000), [earlySmile], earlier);
+  const earlyMoney = early.rows.find((r) => r.lower === 7309.99)?.fair;
+  assert.ok(earlyMoney && Math.abs(earlyMoney.p - 0.5) < 0.03 && earlyMoney.lo > 0.25 && earlyMoney.hi < 0.75, `band at the money ${earlyMoney?.lo} to ${earlyMoney?.hi}`);
+  assert.ok(early.swingBand !== null && view.swingBand !== null && early.swingBand < view.swingBand);
+  assert.deepEqual(early.rows.filter((r) => r.buy || r.sell).map((r) => [r.lower, Boolean(r.buy)]), [[7309.99, true]]);
+  // four minutes out it is shown and not graded
+  const late = et(2026, 11, 30, 10, 56);
+  const closing = gradeLadder(sp, hourly(late, { 7310: [28, 30] }), spRef(late - 30_000), [smileOf(todayChain(late - 600_000))], late);
+  assert.equal(closing.notGraded, "Within five minutes of settling: shown, not graded.");
+  assert.ok(closing.rows.some((r) => r.fair) && closing.rows.every((r) => !r.buy && !r.sell), "the fair price is still there");
+});
+
+test("interest rate: one for the whole reading, read off the longest index options with a month or more to run", () => {
+  const points = [-0.02, 0, 0.02].map((k) => ({ k, iv: 0.15 }));
+  const of = (symbol: string, days: number, rate: number): MacroSmile => ({ symbol, expiryMs: NOW + days * 86_400_000, asOfMs: NOW, forward: 7300, discount: Math.exp((-rate * days) / 365), points });
+  const reads = new Map<"sp500" | "nasdaq100" | "gold" | "oil", { smiles: MacroSmile[] }>([
+    // one day of S&P options says 9%, which one day cannot know; the year-end ones say 3.8%
+    ["sp500", { smiles: [of("SPX", 1, 0.09), of("SPX", 31, 0.041), of("SPX", 200, 0.038)] }],
+    ["nasdaq100", { smiles: [of("NDX", 300, 0.07)] }],
+  ]);
+  const got = moneyRateOf(reads);
+  assert.ok(got && Math.abs(got.perYear - 0.038) < 1e-4, JSON.stringify(got));
+  assert.deepEqual([got.market, got.expiry], ["S&P 500", iso(NOW + 200 * 86_400_000)]);
+  // no S&P options with a month to run: the Nasdaq 100's
+  reads.set("sp500", { smiles: [of("SPX", 1, 0.09), of("SPX", 29, 0.02)] });
+  const ndx = moneyRateOf(reads);
+  assert.ok(ndx && Math.abs(ndx.perYear - 0.07) < 1e-4 && ndx.market === "Nasdaq 100");
+  // none at all: each ladder falls back on its own options
+  reads.delete("nasdaq100");
+  assert.equal(moneyRateOf(reads), null);
+  assert.equal(moneyRateOf(new Map()), null);
+
+  // the cost of money in a ladder is worked out at the reading's rate, not at what its own short options say
+  const sp = assetSpec("sp500");
+  const smile = { ...smileOf(todayChain()), discount: 0.9 };
+  const hours = (CLOSE - NOW) / 3_600_000;
+  const cost = (rate: number | null | undefined): number => gradeLadder(sp, spLadder(), spRef(), [smile], NOW, { moneyRate: rate }).moneyCostCents as number;
+  assert.ok(Math.abs(cost(0.04) - (0.04 * hours * 100) / 8760) < 1e-5, `at 4%: ${cost(0.04)}`);
+  assert.ok(Math.abs(cost(0.08) - 2 * cost(0.04)) < 1e-5);
+  assert.equal(cost(0), 0);
+  // with no rate for the reading the ladder's own options are used, and they are kept under 10% a year whatever they say
+  assert.ok(cost(null) > 0 && cost(null) <= (0.1 * hours * 100) / 8760 + 1e-9, `own options: ${cost(null)}`);
+});
+
+/** Kalshi rows by hand: [kind, lower, upper, bid, offer, bid size, offer size] */
+const rowsOf = (rows: Array<["above" | "below" | "range", number | undefined, number | undefined, number, number, number?, number?]>): LadderRow[] =>
+  rows.map(([kind, lower, upper, bidCents, askCents, bidQty = 50, askQty = 50], i) => ({ ticker: `T${i}`, kind, lower, upper, label: `${kind} ${lower ?? ""} ${upper ?? ""}`, bidCents, askCents, bidQty, askQty, volume24h: 0, openInterest: 0 }));
+
+test("where Kalshi's own prices put the middle: the level its Yes prices cross an even chance, and no answer when they do not say", () => {
+  // contracts that pay above a level: 69 to 71 at 100, 39 to 41 at 110. An even chance sits two thirds of the way from 100 to 110.
+  const above = kalshiMiddle(rowsOf([["above", 90, undefined, 88, 90], ["above", 100, undefined, 69, 71], ["above", 110, undefined, 39, 41], ["above", 120, undefined, 9, 11]]));
+  assert.ok(above !== null && Math.abs(above - 106.667) < 0.01, `${above}`);
+  // the same market written as contracts that pay below a level
+  const below = kalshiMiddle(rowsOf([["below", undefined, 100, 29, 31], ["below", undefined, 110, 59, 61]]));
+  assert.ok(below !== null && Math.abs(below - 106.667) < 0.01, `${below}`);
+  // brackets: 20 below 100, 50 from 100 to 110, 30 above. Half the chance is reached three fifths of the way through the middle bracket.
+  const brackets = kalshiMiddle(rowsOf([["range", 90, 100, 19, 21], ["range", 100, 110, 49, 51], ["range", 110, 120, 29, 31]]));
+  assert.ok(brackets !== null && Math.abs(brackets - 106) < 0.01, `${brackets}`);
+  // what does not say: one side missing at the middle, a book 20 cents wide, less than one contract behind a price, every level on one side
+  assert.equal(kalshiMiddle(rowsOf([["above", 100, undefined, 0, 71], ["above", 110, undefined, 39, 41]])), null);
+  assert.equal(kalshiMiddle(rowsOf([["above", 100, undefined, 60, 80], ["above", 110, undefined, 39, 41]])), null);
+  assert.equal(kalshiMiddle(rowsOf([["above", 100, undefined, 69, 71, 0.3, 50], ["above", 110, undefined, 39, 41]])), null);
+  assert.equal(kalshiMiddle(rowsOf([["above", 100, undefined, 29, 31], ["above", 110, undefined, 9, 11]])), null);
+  assert.equal(kalshiMiddle(rowsOf([["range", 90, 100, 19, 21], ["range", 100, 110, 0, 100], ["range", 110, 120, 29, 31]])), null, "brackets that do not add up to a whole");
+  assert.equal(kalshiMiddle([]), null);
+});
+
+const GOLD_EVENT = "KXGOLDD-26NOV30";
+/** Kalshi's daily gold ladder for 5 PM, every $10 from 3,600 to 3,740, priced two cents wide around `centre` */
+function goldLadder(centre: number): MacroLadder {
+  const g = assetSpec("gold");
+  const settle = et(2026, 11, 30, 17);
+  const sd = centre * 0.16 * Math.sqrt(6 / 8760);
+  const markets: RawMacroMarket[] = [];
+  for (let level = 3600; level <= 3740; level += 10) {
+    const mid = Math.round(100 * normCdf((centre - level) / sd));
+    const bid = Math.max(0, mid - 1);
+    const offer = Math.min(100, mid + 1);
+    markets.push(market(GOLD_EVENT, `T${level}`, { strike_type: "greater", floor_strike: level, close_time: iso(settle), yes_sub_title: `$${level.toLocaleString("en-US")} or above`, yes_bid_dollars: (bid / 100).toFixed(4), yes_ask_dollars: (offer / 100).toFixed(4), yes_bid_size_fp: "40.00", yes_ask_size_fp: "40.00", rules_primary: `If the price of gold is above ${level}, then the market resolves to Yes.` }));
+  }
+  return laddersFromMarkets(g, g.series.find((x) => x.ticker === "KXGOLDD") ?? g.series[0], markets, 0.07, NOW)[0];
+}
+const goldRef = (price = 3668.5) => ({ asset: "gold" as const, read: read("GC=F", price, NOW - 600_000), what: "active COMEX gold future", carryPerYear: 0, carryNote: "", reads: [] });
+/** options on the gold fund for today's close, quoted ten minutes ago: 16% a year at every strike */
+const gldSmile: MacroSmile = { symbol: "GLD", expiryMs: CLOSE, asOfMs: NOW - 600_000, forward: 338.2, discount: 1, points: [-0.05, -0.025, 0, 0.025, 0.05].map((k) => ({ k, iv: 0.16 })) };
+
+test("gold is set against a stand-in price: the ladder is graded while Kalshi's own prices agree with it, and shown ungraded when they sit apart", () => {
+  const gold = assetSpec("gold");
+  assert.equal(gold.standIn, true);
+  assert.ok(!assetSpec("sp500").standIn && !assetSpec("nasdaq100").standIn);
+  // Kalshi's ladder centred on the active future, as it was on 29 November 2026
+  const agree = gradeLadder(gold, goldLadder(3668.5), goldRef(), [gldSmile], NOW);
+  assert.ok(agree.kalshiMiddle !== null && Math.abs(agree.kalshiMiddle - 3668.5) < 1.5, `Kalshi's middle ${agree.kalshiMiddle}`);
+  assert.deepEqual([agree.forward, agree.notGraded, agree.noFair], [3668.5, null, null]);
+  assert.ok(agree.rows.filter((r) => r.fair).length >= 10 && agree.rows.some((r) => r.clean !== null), "graded, and its rows scored");
+  // the same future with Kalshi's ladder centred $28.50 lower, as it would be if the index followed the month before
+  const apart = gradeLadder(gold, goldLadder(3640), goldRef(), [gldSmile], NOW);
+  assert.ok(apart.kalshiMiddle !== null && Math.abs(apart.kalshiMiddle - 3640) < 1.5, `Kalshi's middle ${apart.kalshiMiddle}`);
+  assert.match(apart.notGraded ?? "", /^Kalshi's own prices put the middle of this market at 3,6(39|40|41)\.\d\d, and the price read puts it at 3,668\.50\. That is further apart than a stand-in price is allowed to sit \(\d\.\d\d\), so the price read may not be following what these contracts settle on: shown, not graded\.$/);
+  assert.ok(apart.rows.some((r) => r.fair) && apart.rows.every((r) => !r.buy && !r.sell && r.clean === null), "every row would stand out; none is listed");
+  assert.deepEqual([apart.cleanest, apart.pick], [null, null]);
+  // the allowance: 0.1% of the price for the stand-in, and a tenth of one standard move to settlement. $4 apart is inside it; $8 is not.
+  assert.equal(gradeLadder(gold, goldLadder(3664.5), goldRef(), [gldSmile], NOW).notGraded, null);
+  assert.match(gradeLadder(gold, goldLadder(3660.5), goldRef(), [gldSmile], NOW).notGraded ?? "", /further apart than a stand-in price is allowed to sit/);
+  // a ladder whose prices do not say where the middle is gets graded as before
+  const oneSided = goldLadder(3668.5);
+  for (const r of oneSided.rows) r.bidQty = 0.4;
+  const blind = gradeLadder(gold, oneSided, goldRef(), [gldSmile], NOW);
+  assert.deepEqual([blind.kalshiMiddle, blind.notGraded], [null, null]);
+});
+
+test("clean score: how tight and deep Kalshi's book is and how well the fair price is pinned; the cleanest row, and what Launch sends by default", () => {
+  const fair = (p: number, lo: number, hi: number, beyond = false) => ({ p, lo, hi, beyond });
+  // 38 bid, 40 offered: 2 cents wide of 10 (0.8); 120 at the thinner side of 500 (0.24); a band 6 cents wide of 10 (0.4)
+  assert.equal(cleanScore({ bidCents: 38, askCents: 40, bidQty: 120, askQty: 150 }, fair(0.39, 0.36, 0.42)), 49);
+  assert.equal(cleanScore({ bidCents: 49, askCents: 50, bidQty: 900, askQty: 600 }, fair(0.5, 0.495, 0.505)), 93);
+  assert.equal(cleanScore({ bidCents: 30, askCents: 45, bidQty: 2, askQty: 3 }, fair(0.4, 0.3, 0.5)), 0);
+  // not scored: one side missing, less than one contract on a side, a fair price within 5 cents of an end, past the option strikes, no fair price
+  assert.equal(cleanScore({ bidCents: 0, askCents: 40, bidQty: 0, askQty: 150 }, fair(0.39, 0.36, 0.42)), null);
+  assert.equal(cleanScore({ bidCents: 38, askCents: 100, bidQty: 120, askQty: 0 }, fair(0.39, 0.36, 0.42)), null);
+  assert.equal(cleanScore({ bidCents: 38, askCents: 40, bidQty: 0.3, askQty: 150 }, fair(0.39, 0.36, 0.42)), null);
+  assert.equal(cleanScore({ bidCents: 2, askCents: 4, bidQty: 120, askQty: 150 }, fair(0.03, 0.02, 0.04)), null);
+  assert.equal(cleanScore({ bidCents: 96, askCents: 98, bidQty: 120, askQty: 150 }, fair(0.97, 0.96, 0.98)), null);
+  assert.equal(cleanScore({ bidCents: 38, askCents: 40, bidQty: 120, askQty: 150 }, fair(0.39, 0.36, 0.42, true)), null);
+  assert.equal(cleanScore({ bidCents: 38, askCents: 40, bidQty: 120, askQty: 150 }, null), null);
+
+  const sp = assetSpec("sp500");
+  const smile = smileOf(todayChain());
+  // prices near fair: the row with the most pinned fair price and the same book as its neighbours is the cleanest, and it is what Launch sends
+  const quiet = gradeLadder(sp, spLadder(), spRef(), [smile], NOW);
+  const scored = quiet.rows.filter((r) => r.clean !== null);
+  assert.deepEqual(scored.map((r) => r.lower), [7250, 7275, 7300, 7325], "the four rows with a fair price over 5 cents");
+  const top = scored.reduce((x, r) => ((r.clean as number) > (x.clean as number) ? r : x));
+  assert.deepEqual([quiet.cleanest, quiet.pick], [top.ticker, top.ticker]);
+  for (const r of scored) assert.equal(r.clean, cleanScore(r, r.fair));
+  // a row outside its band is what Launch sends, whatever its score; the cleanest is still marked
+  const moved = gradeLadder(sp, spLadder({ 7325: ["0.1000", "0.1200", "120.00", "400.00"] }), spRef(), [smile], NOW);
+  assert.equal(moved.pick, `${EVENT}-B7337`);
+  assert.notEqual(moved.cleanest, null);
+  // unless it is outside by less than the page lists
+  const strict = gradeLadder(sp, spLadder({ 7325: ["0.1000", "0.1200", "120.00", "400.00"] }), spRef(), [smile], NOW, { minPastBandCents: 50 });
+  assert.equal(strict.pick, strict.cleanest);
+  // a ladder where every book is wide: its rows are scored, none is called the cleanest, and Launch has nothing to send until a row is picked by hand
+  const wide: Record<number, [string, string, string, string]> = { 7250: ["0.0100", "0.4000", "120.00", "150.00"], 7275: ["0.0500", "0.6000", "120.00", "150.00"], 7300: ["0.1500", "0.7000", "120.00", "150.00"], 7325: ["0.0500", "0.6000", "120.00", "150.00"] };
+  const loose = gradeLadder(sp, spLadder(wide), spRef(), [smile], NOW);
+  const looseScores = loose.rows.map((r) => r.clean).filter((x): x is number => x !== null);
+  assert.ok(loose.notGraded === null && looseScores.length === 4 && looseScores.every((x) => x < CLEAN_MIN_PICK), `scores ${looseScores.join(" ")}`);
+  assert.deepEqual([loose.cleanest, loose.pick], [null, null]);
+  assert.ok(scored.every((r) => (r.clean as number) >= CLEAN_MIN_PICK) && CLEAN_MIN_PICK === 40);
+  // with two rows outside, the one worth more dollars at its size
+  const two = gradeLadder(sp, spLadder({ 7325: ["0.1000", "0.1200", "120.00", "400.00"], 7250: ["0.1900", "0.2200", "60.00", "150.00"] }), spRef(), [smile], NOW);
+  const dollars = two.rows.flatMap((r) => [r.buy, r.sell]).filter((x): x is Standout => x !== null).sort((x, y) => y.dollarsAtSize - x.dollarsAtSize);
+  assert.equal(two.pick, dollars[0].ticker);
+});
+
+test("a price with less than one contract behind it is not a price: not a standout, not scored, shown dimmed and marked", async () => {
+  const sp = assetSpec("sp500");
+  const smile = smileOf(todayChain());
+  // the 7,325 bracket offered at 12 cents, eleven under fair, for three tenths of a contract
+  const thin = gradeLadder(sp, spLadder({ 7325: ["0.1000", "0.1200", "120.00", "0.30"] }), spRef(), [smile], NOW);
+  const row = thin.rows.find((r) => r.lower === 7325);
+  assert.ok(row?.fair && row.askQty === 0.3 && row.buy === null && row.clean === null);
+  assert.equal(thin.rows.filter((r) => r.buy || r.sell).length, 0);
+  // one whole contract is a price
+  assert.ok(gradeLadder(sp, spLadder({ 7325: ["0.1000", "0.1200", "120.00", "1.00"] }), spRef(), [smile], NOW).rows.find((r) => r.lower === 7325)?.buy);
+
+  const w = world(false);
+  w.markets.KXINX = todayMarkets({ 7325: ["0.1000", "0.1200", "120.00", "0.30"] });
+  const c = collectorOf(w);
+  const d = await c.collectOnce();
+  assert.equal(d.standouts.length, 0);
+  const page = c.page({ operator: true }) ?? "";
+  assert.ok(page.includes('<b>10</b> / <span class="dim">12</span><small>120 × no size</small>'), "the offer is dimmed and its size is not written as 0");
+  assert.match(page, new RegExp(`data-id="${EVENT}-B7337"[^>]*>.*?<td>–</td>.*?no size on one side`), "no gap is worked out against it, and the score says why");
+  assert.ok(!/ × 0</.test(page), "no size is written as 0 beside a price");
+});
+
+test("a ladder with nothing clean enough: no row is marked cleanest, Launch waits for a row to be picked, and the strip says why", async () => {
+  const w = world(false);
+  w.markets.KXINX = todayMarkets({ 7250: ["0.0100", "0.4000"], 7275: ["0.0500", "0.6000"], 7300: ["0.1500", "0.7000"], 7325: ["0.0500", "0.6000"] });
+  const c = collectorOf(w);
+  const d = await c.collectOnce();
+  assert.deepEqual([d.cleanest, d.standouts.length, d.assets[0].ladders[0].pick], [null, 0, null]);
+  const page = c.page({ operator: true }) ?? "";
+  assert.ok(page.includes(`<section data-ladder="${EVENT}" data-pick="">`));
+  assert.ok(page.includes(`<button type="button" class="go" data-ladder="${EVENT}" disabled>Launch</button><span class="picklabel">no contract scores 40 or more: press use on a row to send it</span>`));
+  assert.equal(page.split(/<tr class="[^"]*\bbest\b/).length - 1, 0);
+  assert.equal(page.split(`class="use" data-id="`).length - 1, 4, "every row with a fair price can still be picked by hand");
+  assert.match(text(page), /Cleanest now – no contract scores 40 or more/);
+  assert.equal(rowPayload(d, `${EVENT}-B7312`)?.clean, d.assets[0].ladders[0].rows.find((r) => r.lower === 7300)?.clean, "the score itself is still handed over");
+});
+
+test("options that settle in the morning: the ladder, the page and what an engine is handed all say so", async () => {
+  const sp = assetSpec("sp500");
+  const view = gradeLadder(sp, spLadder(), spRef(), [{ ...smileOf(todayChain()), morning: true }], NOW);
+  assert.equal(view.optionsMorning, true);
+  const c = collectorOf(world());
+  const d = await c.collectOnce();
+  assert.ok(!renderMacroBody(d).includes("opening prices"));
+  const morning = { ...d, assets: d.assets.map((a) => ({ ...a, ladders: a.ladders.map((l) => (l.event === EVENT ? { ...l, optionsMorning: true } : l)) })) };
+  const body = text(renderMacroBody(morning));
+  assert.match(body, /swing from the options settling Mon, Nov 30, 4:00 PM ET, which settle on that morning's opening prices and not at the close this contract names, quoted Mon, Nov 30, 10:50 AM ET/);
+  assert.equal(rowPayload(morning, TICKER)?.fair?.optionsSettleInTheMorning, true);
+  assert.equal(rowPayload(d, TICKER)?.fair?.optionsSettleInTheMorning, false);
 });
 
 /* ---- how long a price outside its band lasts ---- */
@@ -410,11 +687,21 @@ test("a reading: every market read, the standout confirmed on the live order boo
   assert.deepEqual(p.kalshi, { bidCents: 10, askCents: 13, bidQty: 120, askQty: 250, feeTheta: 0.07, fromOrderBook: true });
   assert.deepEqual([p.reference?.symbol, p.reference?.price, p.reference?.forward], ["^GSPC", FWD, d.assets[0].ladders[0].forward]);
   assert.ok(p.fair && p.fair.bandLowCents <= p.fair.cents && p.fair.cents <= p.fair.bandHighCents && p.fair.optionsExpiry === iso(CLOSE) && !p.fair.beyondStrikes);
+  assert.deepEqual([p.fair.optionsQuotedAt, p.fair.optionsSettleInTheMorning, p.graded, p.notGraded], [iso(NOW - 600_000), false, true, null]);
+  assert.ok(typeof p.clean === "number" && p.clean > 0 && p.clean <= 100, `clean ${p.clean}`);
   assert.deepEqual(p.outside.map((o) => [o.side, o.priceCents, o.qty]), [["buy", 13, 250]]);
   assert.ok(p.offset && p.offset.contract === "Micro E-mini S&P 500 future (MES)" && p.offset.dollarsPerUnit === 5 && p.offset.per1000IfBought < 0);
   assert.equal(rowPayload(d, "KXINX-NOPE"), null);
   const other = rowPayload(d, `${EVENT}-B7312`);
   assert.ok(other && other.outside.length === 0 && !other.kalshi.fromOrderBook);
+  // a contract with no fair price is handed over as not graded
+  const goldRow = rowPayload(d, "KXGOLDD-26NOV30-T3700");
+  assert.ok(goldRow && goldRow.fair === null && goldRow.graded === false && goldRow.clean === null);
+  // the reading as a whole: the cleanest contract on it, the limits it was graded under, and no reading-wide interest rate from one day of options
+  assert.deepEqual([d.cleanest?.asset, d.cleanest?.event, d.cleanest?.ticker, d.cleanest?.settlesAt], ["sp500", EVENT, d.assets[0].ladders[0].cleanest, iso(CLOSE)]);
+  assert.equal(d.cleanest?.score, d.assets[0].ladders[0].rows.find((r) => r.ticker === d.cleanest?.ticker)?.clean);
+  assert.deepEqual([d.maxOptionAgeSec, d.maxPriceAgeSec, d.moneyRate], [2700, 1800, null]);
+  assert.equal(d.assets[0].ladders[0].pick, TICKER, "Launch sends the contract outside its band");
 
   const h = c.health();
   assert.deepEqual([h.warm, h.cycles, h.optionSource, h.outsideBand, h.pricesNotAnswering], [true, 1, "feed", 1, 0]);
@@ -534,7 +821,7 @@ test("page: the standout with its size, fee and offset, the ladders, and what it
   assert.deepEqual([cold.served, cold.status], [true, 503]);
   assert.match(cold.body, /First reading in progress/);
   assert.equal(ask(c, "/api/report").status, 503);
-  await c.collectOnce();
+  const d = await c.collectOnce();
 
   const page = ask(c, "/");
   assert.equal(page.status, 200);
@@ -542,14 +829,40 @@ test("page: the standout with its size, fee and offset, the ladders, and what it
   assert.deepEqual([page.headers["cache-control"], page.headers["referrer-policy"], page.headers["x-robots-tag"]], ["no-store", "no-referrer", "noindex, nofollow"]);
   const t = text(page.body);
   assert.match(t, /Kalshi against futures and options/);
-  assert.match(t, /1 · Outside the fair band after fees/);
+  assert.match(t, /Outside the fair band after fees/);
   assert.match(t, /Yes offered at 13\.0¢/);
   assert.match(t, /live order book/);
   assert.match(t, /Sell \d+(\.\d)? MES/, "the offsetting futures trade, in micro contracts");
-  assert.match(t, /2 · How long they last/);
+  assert.match(t, /How long they last/);
   for (const name of ["S&P 500", "Nasdaq 100", "Gold", "WTI oil"]) assert.ok(t.includes(name), name);
   assert.match(t, /a test feed of S&P 500 options/);
-  assert.match(t, /How to read this, and what it leaves out/);
+  assert.match(t, /Engine endpoint, the API, and how to read this/);
+  // the pairs page's shape: a strip, one Launch per ladder with its picked contract, one beside each contract outside its band
+  assert.match(t, /Cleanest now 7,300 to 7,324\.99 S&P 500 · settles Mon, Nov 30, 4:00 PM ET · score \d+/);
+  assert.match(t, /Outside the band 1 after fees/);
+  assert.ok(page.body.includes(`<section data-ladder="${EVENT}" data-pick="${TICKER}">`), "the contract outside its band is the one Launch sends");
+  assert.ok(page.body.includes(`<button type="button" class="go" data-ladder="${EVENT}">Launch</button>`));
+  assert.ok(page.body.includes(`class="go sm" data-ticker="${TICKER}"`), "and it has its own Launch in the list at the top");
+  assert.equal(page.body.split(`class="use" data-id="`).length - 1, 4, "every contract with a fair price can be picked");
+  assert.equal(page.body.split(/<tr class="[^"]*\bbest\b/).length - 1, 1, "one contract on the page is marked cleanest");
+  assert.match(page.body, /<tr class="atm best" data-id="KXINX-26NOV30H1600-B7312"/);
+  // gold has no fair price on this reading: its ladder is shown with no Launch
+  assert.ok(page.body.includes('<section data-ladder="KXGOLDD-26NOV30" data-pick="">') && !page.body.includes('data-ladder="KXGOLDD-26NOV30">Launch'));
+  // the body refreshes itself from its own address, and Launch reads the contract from this page
+  assert.ok(!/http-equiv/i.test(page.body), "the page is not reloaded whole");
+  assert.ok(page.body.includes(`fetch(BASE+'/fragment'+Q`) && page.body.includes(`fetch(BASE+'/api/row'+Q+'ticker='`));
+  assert.ok(page.body.includes('var BASE="",Q="?"'));
+  assert.ok(page.body.includes("type:'atticus.kalshi_fair.ping'") && page.body.includes("atticus:'kalshi_fair'"));
+  const fragment = ask(c, "/fragment");
+  assert.equal(fragment.status, 200);
+  assert.ok(fragment.body.startsWith('<div class="strip">') && page.body.includes(fragment.body), "the fragment is the part of the page that changes");
+  assert.ok(!fragment.body.includes("<script"));
+  // a row is marked outside its band by the same least amount the list at the top uses
+  assert.ok(page.body.includes("<small>under the band</small>") && page.body.includes(`data-label="7,325 to 7,349.99 · outside the band"`));
+  assert.ok(!renderMacroBody({ ...d, minPastBandCents: 50 }).includes("<small>under the band</small>"));
+  // mounted under a path with a key: the page's own calls carry both
+  const keyed = c.page({ operator: true, base: "/indexes/", token: "tok en" }) ?? "";
+  assert.ok(keyed.includes('var BASE="/indexes",Q="?k=tok%20en&"') && keyed.includes("<code>GET /indexes/api/outside</code>"));
   // the rules the wording keeps
   assert.ok(!page.body.includes("—") && !page.body.includes("&mdash;"), "no em dash");
   assert.ok(!/guarantee|risk-free|riskless|arbitrage/i.test(t), "no promise of a sure thing");
@@ -570,7 +883,9 @@ test("page with no option source: ladders and prices only, no fair price, no gap
   const guest = c.page({ operator: false }) ?? "";
   assert.ok(!/MACRO_|BTC_CURVE_|render\.com|Tradier/i.test(guest), "no setting or supplier names");
   assert.match(text(guest), /no source of option quotes is connected/);
-  assert.match(text(guest), /13\.0¢|12\.0¢/, "Kalshi's own prices are still shown");
+  assert.match(guest, /<b>10<\/b> \/ <b>12<\/b><small>120 × 400<\/small>/, "Kalshi's own prices and sizes are still shown");
+  assert.ok(!guest.includes('class="go"') && !guest.includes('class="use"') && guest.includes('<section data-ladder='), "nothing to launch without a fair price");
+  assert.match(text(guest), /Cleanest now – scored once fair prices show/);
 });
 
 test("addresses: the page, the report, the rows outside the band, one row, the runs; and a list that limits which calls are open", async () => {
@@ -588,6 +903,7 @@ test("addresses: the page, the report, the rows outside the band, one row, the r
   assert.deepEqual(JSON.parse(ask(c, "/api/episodes").body), { minCycles: 2, open: [], episodes: [] });
   assert.equal(ask(c, "/api/unknown").served, false);
   assert.equal(ask(c, "/other").served, false);
+  assert.equal(ask(c, "/fragment/x").served, false);
   // a host that opens two calls only
   const open = ["/api/outside", "/api/row"] as const;
   assert.equal(ask(c, "/api/report", { api: open }).served, false);
@@ -617,7 +933,10 @@ test("under a firm's name: the page and two calls under the firm's key, with no 
 
   const page = get(h, `/cerious/indexes?k=${KEY}`);
   assert.deepEqual([page.served, page.status], [true, 200]);
-  assert.match(page.body, /<h1>Kalshi against futures and options<\/h1>/);
+  assert.match(page.body, /<h1>Indexes, gold, oil <small>Kalshi against futures and options/);
+  assert.ok(page.body.includes(`var BASE="/cerious/indexes",Q="?k=${KEY}&"`), "Launch and the refresh call this firm's own address with its key");
+  assert.ok(page.body.includes(`class="go sm" data-ticker="${TICKER}"`) && page.body.includes(`<button type="button" class="go" data-ladder="${EVENT}">Launch</button>`));
+  assert.ok(page.body.includes("<code>GET /cerious/indexes/api/outside</code>") && !page.body.includes("/api/report") && !page.body.includes("/api/episodes"), "only the two calls that are open are named");
   assert.ok(page.body.includes("Analytics by") && page.body.includes(`href="/cerious/indexes?k=${KEY}"`) && page.body.includes(`href="/cerious/pairs?k=${KEY}"`), "the firm's header, the credit and the tabs");
   assert.match(text(page.body), /Yes offered at 13\.0¢/);
   assert.ok(!/MACRO_|BTC_CURVE_|CERIOUS_PAGE_KEY/.test(page.body), "no setting names under a firm's name");
@@ -626,6 +945,10 @@ test("under a firm's name: the page and two calls under the firm's key, with no 
   const framed = get(h, `/cerious/indexes?k=${KEY}&embed=1`);
   assert.ok(framed.status === 200 && framed.body.includes(`/cerious/indexes?k=${KEY}&amp;embed=1`));
 
+  const fragment = get(h, `/cerious/indexes/fragment?k=${KEY}`);
+  assert.equal(fragment.status, 200);
+  assert.ok(fragment.body.startsWith('<div class="strip">') && page.body.includes(fragment.body));
+  assert.ok(!/MACRO_|BTC_CURVE_|CERIOUS_PAGE_KEY/.test(fragment.body));
   const outside = get(h, `/cerious/indexes/api/outside?k=${KEY}`);
   assert.equal(outside.status, 200);
   assert.equal(JSON.parse(outside.body).outside[0].ticker, TICKER);
@@ -634,7 +957,7 @@ test("under a firm's name: the page and two calls under the firm's key, with no 
     const r = get(h, `${path}?k=${KEY}`);
     assert.deepEqual([r.served, r.status, r.body], [true, 404, "not found"], path);
   }
-  for (const path of ["/cerious/indexes", "/cerious/indexes?k=wrong", "/cerious/indexes/api/outside", `/cerious/indexes/api/row?ticker=${TICKER}`]) {
+  for (const path of ["/cerious/indexes", "/cerious/indexes?k=wrong", "/cerious/indexes/fragment", "/cerious/indexes/api/outside", `/cerious/indexes/api/row?ticker=${TICKER}`]) {
     const r = get(h, path);
     assert.deepEqual([r.status, r.body], [404, "not found"], path);
   }
@@ -648,15 +971,23 @@ test("settings: on unless switched off, with its own data folder inside the serv
   for (const off of ["off", "0", "false", "no", " OFF "]) assert.equal(macroCollectorFromEnv({ BTC_CURVE_INDEXES: off }, { dataDir: "/tmp/x" }), null, off);
   const c = macroCollectorFromEnv({}, { dataDir: "/data/curve/indexes" });
   assert.ok(c);
-  assert.deepEqual([c.intervalSec, c.dataDir, c.minPastBandCents, c.maxPriceAgeSec], [60, "/data/curve/indexes", 0.5, 1800]);
+  assert.deepEqual([c.intervalSec, c.dataDir, c.minPastBandCents, c.maxPriceAgeSec, c.maxOptionAgeSec, c.launchUrl, c.launchMode], [60, "/data/curve/indexes", 0.5, 1800, 2700, "", "send"]);
   assert.equal(c.health().optionSource, "none connected: no fair prices are shown");
-  const set = macroCollectorFromEnv({ MACRO_INTERVAL_SEC: "5", MACRO_DATA_DIR: "/tmp/elsewhere", MACRO_MIN_PAST_BAND_CENTS: "1.5", MACRO_MAX_PRICE_AGE_SEC: "900", MACRO_OPTIONS_FEED_FILE: "/tmp/chains.json" }, { dataDir: "/data/curve/indexes" });
+  const set = macroCollectorFromEnv({ MACRO_INTERVAL_SEC: "5", MACRO_DATA_DIR: "/tmp/elsewhere", MACRO_MIN_PAST_BAND_CENTS: "1.5", MACRO_MAX_PRICE_AGE_SEC: "900", MACRO_MAX_OPTION_AGE_SEC: "60", MACRO_LAUNCH_URL: " https://engine.example/kalshi-fair ", MACRO_LAUNCH_MODE: "OPEN", MACRO_OPTIONS_FEED_FILE: "/tmp/chains.json" }, { dataDir: "/data/curve/indexes" });
   assert.ok(set);
   assert.deepEqual([set.intervalSec, set.dataDir, set.minPastBandCents, set.maxPriceAgeSec, set.health().optionSource], [20, "/tmp/elsewhere", 1.5, 900, "feed"], "no faster than every 20 seconds");
+  assert.deepEqual([set.maxOptionAgeSec, set.launchUrl, set.launchMode], [300, "https://engine.example/kalshi-fair", "open"], "option quotes are given five minutes at the least");
+  assert.equal(GRADE_MAX_OPTION_AGE_SEC, 2700);
   assert.deepEqual([macroCollectorFromEnv({ MACRO_INTERVAL_SEC: "abc", MACRO_MIN_PAST_BAND_CENTS: "" }, { dataDir: "/tmp/x" })?.intervalSec], [60]);
 });
 
-test("page words: a span of time and the offsetting trade", () => {
+test("page words: a span of time, a size that may be a fraction, a date with its year when it is not this one, and the offsetting trade", () => {
   assert.deepEqual([span(45), span(600), span(3 * 3600), span(3 * 86400)], ["45 seconds", "10 minutes", "3.0 hours", "3.0 days"]);
+  // Kalshi sizes can be a fraction of a contract: 0.3 is not written as 0
+  assert.deepEqual([sizeWords(0), sizeWords(0.3), sizeWords(1), sizeWords(2.5), sizeWords(9), sizeWords(12.4), sizeWords(1500)], ["0", "under 1", "1", "2.5", "9", "12", "1,500"]);
+  // a contract settling at the end of next year does not read as this year's
+  assert.equal(etWords(et(2026, 12, 31, 16), NOW), "Thu, Dec 31, 4:00 PM ET");
+  assert.equal(etWords(et(2027, 12, 31, 16), NOW), "Fri, Dec 31, 2027, 4:00 PM ET");
+  assert.equal(etWords(et(2027, 1, 4, 10), et(2026, 12, 31, 23)), "Mon, Jan 4, 2027, 10:00 AM ET");
   assert.deepEqual([offsetWords(-1.44, "MES"), offsetWords(0.31, "MGC"), offsetWords(-24.6, "MNQ"), offsetWords(0.02, "MCL")], ["Sell 1.4 MES", "Buy 0.3 MGC", "Sell 25 MNQ", "under 0.1 MCL"]);
 });

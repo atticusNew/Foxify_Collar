@@ -5,7 +5,8 @@
  */
 
 import { ASSETS, type AssetSpec } from "./contracts";
-import { bandShare, fairRow, impliedRate, movementYears, smileFor, standoutOf, swingShare, type RowFair } from "./model";
+import { MIN_QTY, bandShare, fairRow, impliedRate, movementYears, sessionOpen, smileFor, standoutOf, swingShare, type RowFair } from "./model";
+import { atmIv } from "./options";
 import { forwardAt } from "./prices";
 import type { AssetId, Episode, LadderRow, MacroLadder, MacroSmile, PriceRead, Reference, Side, Standout, Tenor } from "./types";
 
@@ -14,13 +15,112 @@ const YEAR_MS = 365 * 86_400_000;
 export const GRADE_MIN_SECONDS = 300;
 /** a price read older than this is shown and not graded against: the market has moved on, or is shut */
 export const GRADE_MAX_PRICE_AGE_SEC = 1800;
+/**
+ * In New York trading hours option quotes older than this are shown and not graded against:
+ * the options are trading, so quotes this old mean the source has stopped answering. Out of
+ * hours the last session's quotes are all there is, and the band widens with their age instead
+ * (model.ts, SWING_PER_DAY_OLD). 45 minutes leaves room for a source that is 15 minutes
+ * delayed and read every five.
+ */
+export const GRADE_MAX_OPTION_AGE_SEC = 2700;
+/** the interest rate for a reading is read off index options with at least this long to run */
+export const RATE_MIN_DAYS = 30;
 /** a run of readings counts as an episode from this many */
 export const EPISODE_MIN_CYCLES = 2;
+/** a stand-in price may sit this share of one standard move from where Kalshi's own prices put the middle, on top of its basis allowance */
+export const STAND_IN_MOVES = 0.1;
 
 export interface RowView extends LadderRow {
   fair: RowFair | null;
   buy: Standout | null;
   sell: Standout | null;
+  /** 0 to 100: how tight and deep Kalshi's book is and how well the fair price is pinned; null when the row is not scored */
+  clean: number | null;
+}
+
+/* ---- the clean score ---- */
+
+/** a Kalshi spread this wide scores nothing for tightness, cents */
+export const CLEAN_SPREAD_CENTS = 10;
+/** this many contracts at the thinner of the best bid and offer scores full for depth */
+export const CLEAN_DEPTH = 500;
+/** a fair band this wide scores nothing for how well the fair price is pinned, cents */
+export const CLEAN_BAND_CENTS = 10;
+/** a row whose fair price is under this, or within this of a dollar, is not scored: its spread is most of its price */
+export const CLEAN_MIN_FAIR_CENTS = 5;
+/**
+ * A row scoring under this is still scored, and is not called the cleanest or handed to an
+ * engine by default: on a ladder where every book is 50 cents wide the best of them is not
+ * clean. It is where the page's own colours turn from red to amber.
+ */
+export const CLEAN_MIN_PICK = 40;
+
+/**
+ * How clean a row is to trade against its fair price, 0 to 100: 35% how tight Kalshi's book
+ * is, 30% how much size stands at the thinner of its best bid and offer, 35% how narrow the
+ * fair band is. It ranks how tradable the row is and how well its fair price is known. It says
+ * nothing about whether the Kalshi price is outside the band: that is the standout list.
+ * Null when the row has no bid or no offer with at least one contract behind it, no fair price, or a fair price
+ * within CLEAN_MIN_FAIR_CENTS of nothing or of a dollar.
+ */
+export function cleanScore(row: Pick<LadderRow, "bidCents" | "askCents" | "bidQty" | "askQty">, fair: Pick<RowFair, "p" | "lo" | "hi" | "beyond"> | null): number | null {
+  if (!fair || fair.beyond) return null;
+  if (!(row.bidCents > 0 && row.askCents < 100 && row.askCents > row.bidCents) || !(row.bidQty >= MIN_QTY && row.askQty >= MIN_QTY)) return null;
+  const fairCents = fair.p * 100;
+  if (fairCents < CLEAN_MIN_FAIR_CENTS || fairCents > 100 - CLEAN_MIN_FAIR_CENTS) return null;
+  const tight = Math.max(0, 1 - (row.askCents - row.bidCents) / CLEAN_SPREAD_CENTS);
+  const depth = Math.min(1, Math.min(row.bidQty, row.askQty) / CLEAN_DEPTH);
+  const pinned = Math.max(0, 1 - ((fair.hi - fair.lo) * 100) / CLEAN_BAND_CENTS);
+  return Math.round(100 * (0.35 * tight + 0.3 * depth + 0.35 * pinned));
+}
+
+/* ---- where Kalshi's own prices put the middle ---- */
+
+/**
+ * The level Kalshi's own Yes prices put at an even chance: where the middles of its bids and
+ * offers cross 50 cents, read off the two contracts either side. For a ladder of brackets, the
+ * level half of the summed middles lies below. Null when the prices do not say (one-sided or
+ * wide books around the middle, or the middle falls in an open-ended end row).
+ *
+ * It is used for one thing: a market whose settlement source this service cannot read is set
+ * against a stand-in price, and a stand-in that has drifted from the source shows up as
+ * Kalshi's whole ladder sitting to one side of it.
+ */
+export function kalshiMiddle(rows: LadderRow[]): number | null {
+  const mid = (r: LadderRow): number | null => (r.bidCents > 0 && r.askCents < 100 && r.askCents - r.bidCents <= 15 && r.bidQty >= MIN_QTY && r.askQty >= MIN_QTY ? (r.bidCents + r.askCents) / 2 : null);
+  // contracts that pay above (or below) a level: the chance of finishing above each level
+  const above: Array<{ level: number; p: number }> = [];
+  for (const r of rows) {
+    const m = mid(r);
+    if (m === null) continue;
+    if (r.kind === "above" && r.lower !== undefined) above.push({ level: r.lower, p: m });
+    if (r.kind === "below" && r.upper !== undefined) above.push({ level: r.upper, p: 100 - m });
+  }
+  const ranges = rows.filter((r) => r.kind === "range" && r.lower !== undefined && r.upper !== undefined);
+  if (!ranges.length) {
+    above.sort((x, y) => x.level - y.level);
+    for (let i = 0; i + 1 < above.length; i += 1) {
+      const a = above[i];
+      const b = above[i + 1];
+      if (a.p >= 50 && b.p < 50 && a.p > b.p) return a.level + ((a.p - 50) / (a.p - b.p)) * (b.level - a.level);
+    }
+    return null;
+  }
+  // brackets: every row is one outcome, so the middles are shares of the whole
+  const share = (r: LadderRow): number => mid(r) ?? (r.askCents < 100 ? Math.min(r.askCents / 2, 1) : 0);
+  const sorted = [...rows].sort((x, y) => (x.lower ?? -Infinity) - (y.lower ?? -Infinity));
+  const total = sorted.reduce((n, r) => n + share(r), 0);
+  if (!(total >= 80 && total <= 125)) return null;
+  let below = 0;
+  for (const r of sorted) {
+    const part = (share(r) / total) * 100;
+    if (below + part >= 50) {
+      if (r.kind !== "range" || !(part > 0) || mid(r) === null) return null;
+      return (r.lower as number) + ((50 - below) / part) * ((r.upper as number) - (r.lower as number));
+    }
+    below += part;
+  }
+  return null;
 }
 
 export interface LadderView {
@@ -40,11 +140,21 @@ export interface LadderView {
   forward: number | null;
   /** the expiry of the options the swing was taken from (ISO); null when no fair price is given */
   swingFrom: string | null;
+  /** when those option quotes were made (ISO); null when no fair price is given */
+  optionsAsOf: string | null;
+  /** those options settle on the morning's opening prices, not at the close the contracts name */
+  optionsMorning: boolean;
+  /** where Kalshi's own prices put the middle of the market, for a market set against a stand-in price; null when not worked out */
+  kalshiMiddle: number | null;
+  /** the ticker of the row with the highest clean score, when that is CLEAN_MIN_PICK or more; null when none reaches it */
+  cleanest: string | null;
+  /** the row an engine is handed by default: the largest row outside its band, or else the cleanest; null when there is neither */
+  pick: string | null;
   /** one standard move over the age of the price read plus the basis allowance, as a share of the price */
   band: number | null;
   /** the share the swing may be off by: more when the options read are for a different life than this ladder's */
   swingBand: number | null;
-  /** cents of each dollar that the wait until settlement costs, at the rate the option prices imply; null when no fair price is given */
+  /** cents of each dollar that the wait until settlement costs, at the reading's interest rate; null when no fair price is given */
   moneyCostCents: number | null;
   /** why there is no fair price, when there is none and the reason is this ladder's own */
   noFair: string | null;
@@ -96,6 +206,12 @@ export interface MacroReport {
   minPastBandCents: number;
   /** seconds past which a price read is not graded against */
   maxPriceAgeSec: number;
+  /** seconds past which option quotes are not graded against in New York trading hours */
+  maxOptionAgeSec: number;
+  /** the interest rate the cost of money is worked out at, and the options it was read off; null when each ladder used its own options' rate */
+  moneyRate: MoneyRate | null;
+  /** the row with the highest clean score on the reading, when that is CLEAN_MIN_PICK or more; null when none reaches it */
+  cleanest: { asset: AssetId; event: string; ticker: string; label: string; settlesAt: string; score: number } | null;
   assets: AssetView[];
   standouts: Standout[];
   episodes: EpisodeSummary;
@@ -103,8 +219,28 @@ export interface MacroReport {
   pricesFailed: Array<{ symbol: string; detail: string }>;
 }
 
+export interface MoneyRate {
+  /** decimal a year */
+  perYear: number;
+  /** the market whose options it was read off */
+  market: string;
+  /** when those options settle (ISO) */
+  expiry: string;
+}
+
+export interface GradeOptions {
+  maxPriceAgeSec?: number;
+  maxOptionAgeSec?: number;
+  /** a price must be this many cents outside its band to be what an engine is handed by default */
+  minPastBandCents?: number;
+  /** the interest rate for the cost of money, decimal a year; without it each ladder uses its own options' */
+  moneyRate?: number | null;
+}
+
 /** One ladder graded against its reference and the option swing. */
-export function gradeLadder(asset: AssetSpec, ladder: MacroLadder, refr: Reference | null, smiles: MacroSmile[], nowMs: number, maxPriceAgeSec = GRADE_MAX_PRICE_AGE_SEC): LadderView {
+export function gradeLadder(asset: AssetSpec, ladder: MacroLadder, refr: Reference | null, smiles: MacroSmile[], nowMs: number, opts: GradeOptions = {}): LadderView {
+  const maxPriceAgeSec = opts.maxPriceAgeSec ?? GRADE_MAX_PRICE_AGE_SEC;
+  const maxOptionAgeSec = opts.maxOptionAgeSec ?? GRADE_MAX_OPTION_AGE_SEC;
   const settleMs = Date.parse(ladder.settlesAt);
   const secondsLeft = Math.max(0, Math.round((settleMs - nowMs) / 1000));
   const view: LadderView = {
@@ -121,18 +257,24 @@ export function gradeLadder(asset: AssetSpec, ladder: MacroLadder, refr: Referen
     read: refr?.read ?? null,
     forward: null,
     swingFrom: null,
+    optionsAsOf: null,
+    optionsMorning: false,
+    kalshiMiddle: null,
+    cleanest: null,
+    pick: null,
     band: null,
     swingBand: null,
     moneyCostCents: null,
     noFair: null,
     notGraded: null,
-    rows: ladder.rows.map((r) => ({ ...r, fair: null, buy: null, sell: null })),
+    rows: ladder.rows.map((r) => ({ ...r, fair: null, buy: null, sell: null, clean: null })),
   };
   if (!refr) {
     view.noFair = "No price for this market was read on this reading.";
     return view;
   }
   view.forward = forwardAt(refr, settleMs, nowMs);
+  if (asset.standIn) view.kalshiMiddle = kalshiMiddle(ladder.rows);
   if (!smiles.length) return view;
   if (!(settleMs > nowMs)) return view;
   const smile = smileFor(smiles, nowMs, settleMs);
@@ -142,16 +284,27 @@ export function gradeLadder(asset: AssetSpec, ladder: MacroLadder, refr: Referen
   }
   const tYears = movementYears(smile, nowMs, settleMs);
   const band = bandShare(asset, smile, refr.read.atMs, nowMs);
-  const discount = Math.exp((-impliedRate(smile) * (settleMs - nowMs)) / YEAR_MS);
+  const rate = opts.moneyRate ?? impliedRate(smile);
+  const discount = Math.exp((-rate * (settleMs - nowMs)) / YEAR_MS);
   view.swingFrom = new Date(smile.expiryMs).toISOString();
+  view.optionsAsOf = new Date(smile.asOfMs).toISOString();
+  view.optionsMorning = smile.morning === true;
   const swing = swingShare(smile, nowMs, settleMs);
   view.band = band;
   view.swingBand = swing;
   view.moneyCostCents = (1 - discount) * 100;
   const ageSec = (nowMs - refr.read.atMs) / 1000;
+  const optionAgeSec = (nowMs - smile.asOfMs) / 1000;
+  const standInRoom = asset.standIn ? (asset.basisBand + STAND_IN_MOVES * atmIv(smile) * Math.sqrt(tYears)) * view.forward : 0;
   if (secondsLeft < GRADE_MIN_SECONDS) view.notGraded = "Within five minutes of settling: shown, not graded.";
   else if (ageSec > maxPriceAgeSec) view.notGraded = `The price this ladder is set against printed ${ageWords(ageSec)} ago. Past ${Math.round(maxPriceAgeSec / 60)} minutes a price is not graded against: the fair prices are as of that print.`;
+  else if (sessionOpen(nowMs) && optionAgeSec > maxOptionAgeSec)
+    view.notGraded = `The option quotes these fair prices are built on were made ${ageWords(optionAgeSec)} ago. In New York trading hours option quotes older than ${Math.round(maxOptionAgeSec / 60)} minutes are not graded against: the options are trading, and these do not show it.`;
+  else if (view.kalshiMiddle !== null && Math.abs(view.kalshiMiddle - view.forward) > standInRoom)
+    view.notGraded = `Kalshi's own prices put the middle of this market at ${words(view.kalshiMiddle, asset.decimals)}, and the price read puts it at ${words(view.forward, asset.decimals)}. That is further apart than a stand-in price is allowed to sit (${words(standInRoom, asset.decimals)}), so the price read may not be following what these contracts settle on: shown, not graded.`;
   const grade = view.notGraded === null;
+  let top: Standout | null = null;
+  let best: RowView | null = null;
   for (const row of view.rows) {
     const fair = fairRow(smile, row, view.forward, tYears, band, discount, swing);
     // past the last option strike read there is nothing to build a fair price from
@@ -159,8 +312,31 @@ export function gradeLadder(asset: AssetSpec, ladder: MacroLadder, refr: Referen
     row.fair = fair;
     row.buy = grade ? standoutOf(asset, ladder, row, fair, "buy") : null;
     row.sell = grade ? standoutOf(asset, ladder, row, fair, "sell") : null;
+    row.clean = grade ? cleanScore(row, fair) : null;
+    if (row.clean !== null && (!best || row.clean > (best.clean as number))) best = row;
+    for (const s of [row.buy, row.sell]) if (s && s.pastBandCents >= (opts.minPastBandCents ?? 0) && (!top || s.dollarsAtSize > top.dollarsAtSize)) top = s;
   }
+  view.cleanest = best && (best.clean as number) >= CLEAN_MIN_PICK ? best.ticker : null;
+  view.pick = top?.ticker ?? view.cleanest;
   return view;
+}
+
+const words = (v: number, digits: number): string => v.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+
+/**
+ * The interest rate for a reading: read off the longest-dated index options that were read,
+ * the S&P 500's before the Nasdaq 100's, with at least RATE_MIN_DAYS to run. Call minus put at
+ * each strike gives the discount to the options' settlement; over a month or more the quotes
+ * pin it, over a few days they cannot tell 3% from 6%. Null when no such options were read.
+ */
+export function moneyRateOf(reads: Map<AssetId, Pick<AssetRead, "smiles">>): MoneyRate | null {
+  for (const id of ["sp500", "nasdaq100"] as const) {
+    const smiles = (reads.get(id)?.smiles ?? []).filter((s) => s.expiryMs - s.asOfMs >= RATE_MIN_DAYS * 86_400_000);
+    if (!smiles.length) continue;
+    const longest = smiles.reduce((x, s) => (s.expiryMs > x.expiryMs ? s : x), smiles[0]);
+    return { perYear: impliedRate(longest), market: ASSETS.find((x) => x.id === id)?.name ?? id, expiry: new Date(longest.expiryMs).toISOString() };
+  }
+  return null;
 }
 
 function ageWords(sec: number): string {
@@ -302,11 +478,14 @@ export function buildMacroReport(input: {
   optionSource: { kind: string; label: string } | null;
   minPastBandCents: number;
   maxPriceAgeSec?: number;
+  maxOptionAgeSec?: number;
   reads: Map<AssetId, AssetRead>;
   pricesFailed: Array<{ symbol: string; detail: string }>;
   episodes: EpisodeSummary;
 }): MacroReport {
   const assets: AssetView[] = [];
+  const moneyRate = moneyRateOf(input.reads);
+  const grade: GradeOptions = { maxPriceAgeSec: input.maxPriceAgeSec, maxOptionAgeSec: input.maxOptionAgeSec, minPastBandCents: input.minPastBandCents, moneyRate: moneyRate?.perYear ?? null };
   for (const spec of ASSETS) {
     const read = input.reads.get(spec.id);
     if (!read) continue;
@@ -323,9 +502,16 @@ export function buildMacroReport(input: {
       reference,
       referenceAgeSec: reference ? Math.max(0, Math.round((input.nowMs - reference.read.atMs) / 1000)) : null,
       options: read.options,
-      ladders: read.ladders.map((l) => gradeLadder(spec, l, read.references.get(l.event) ?? null, read.smiles, input.nowMs, input.maxPriceAgeSec)),
+      ladders: read.ladders.map((l) => gradeLadder(spec, l, read.references.get(l.event) ?? null, read.smiles, input.nowMs, grade)),
       failed: read.failed,
     });
+  }
+  let cleanest: MacroReport["cleanest"] = null;
+  for (const a of assets) {
+    for (const l of a.ladders) {
+      const r = l.cleanest ? l.rows.find((x) => x.ticker === l.cleanest) : undefined;
+      if (r && r.clean !== null && (!cleanest || r.clean > cleanest.score)) cleanest = { asset: a.id, event: l.event, ticker: r.ticker, label: r.label, settlesAt: l.settlesAt, score: r.clean };
+    }
   }
   return {
     at: new Date(input.nowMs).toISOString(),
@@ -334,6 +520,9 @@ export function buildMacroReport(input: {
     optionSource: input.optionSource,
     minPastBandCents: input.minPastBandCents,
     maxPriceAgeSec: input.maxPriceAgeSec ?? GRADE_MAX_PRICE_AGE_SEC,
+    maxOptionAgeSec: input.maxOptionAgeSec ?? GRADE_MAX_OPTION_AGE_SEC,
+    moneyRate,
+    cleanest,
     assets,
     standouts: standoutsOf(assets.flatMap((a) => a.ladders), input.minPastBandCents),
     episodes: input.episodes,
@@ -353,7 +542,12 @@ export interface RowPayload {
   settlesAt: string;
   kalshi: { bidCents: number; askCents: number; bidQty: number; askQty: number; feeTheta: number; fromOrderBook: boolean };
   reference: { symbol: string; name: string; price: number; printedAt: string; forward: number } | null;
-  fair: { cents: number; bandLowCents: number; bandHighCents: number; swing: number; optionsExpiry: string | null; beyondStrikes: boolean } | null;
+  fair: { cents: number; bandLowCents: number; bandHighCents: number; swing: number; optionsExpiry: string | null; beyondStrikes: boolean; optionsQuotedAt: string | null; optionsSettleInTheMorning: boolean } | null;
+  /** false when the fair price is shown and nothing is graded against it on this reading; `notGraded` says why */
+  graded: boolean;
+  notGraded: string | null;
+  /** 0 to 100, how tradable the row is and how well its fair price is pinned; null when not scored */
+  clean: number | null;
   outside: Array<Pick<Standout, "side" | "priceCents" | "qty" | "feeCents" | "pastBandCents" | "pastFairCents" | "dollarsAtSize">>;
   offset: { contract: string; dollarsPerUnit: number; per1000IfBought: number } | null;
 }
@@ -375,7 +569,10 @@ export function rowPayload(report: MacroReport, ticker: string): RowPayload | nu
         settlesAt: l.settlesAt,
         kalshi: { bidCents: r.bidCents, askCents: r.askCents, bidQty: r.bidQty, askQty: r.askQty, feeTheta: l.feeTheta, fromOrderBook: r.bookAtMs !== undefined },
         reference: read && l.forward !== null ? { symbol: read.symbol, name: read.name, price: read.price, printedAt: new Date(read.atMs).toISOString(), forward: l.forward } : null,
-        fair: r.fair ? { cents: r.fair.p * 100, bandLowCents: r.fair.lo * 100, bandHighCents: r.fair.hi * 100, swing: r.fair.iv, optionsExpiry: l.swingFrom, beyondStrikes: r.fair.beyond } : null,
+        fair: r.fair ? { cents: r.fair.p * 100, bandLowCents: r.fair.lo * 100, bandHighCents: r.fair.hi * 100, swing: r.fair.iv, optionsExpiry: l.swingFrom, beyondStrikes: r.fair.beyond, optionsQuotedAt: l.optionsAsOf, optionsSettleInTheMorning: l.optionsMorning } : null,
+        graded: r.fair !== null && l.notGraded === null,
+        notGraded: r.fair !== null ? l.notGraded : l.noFair,
+        clean: r.clean,
         outside: [r.buy, r.sell].flatMap((s) => (s ? [{ side: s.side, priceCents: s.priceCents, qty: s.qty, feeCents: s.feeCents, pastBandCents: s.pastBandCents, pastFairCents: s.pastFairCents, dollarsAtSize: s.dollarsAtSize }] : [])),
         offset: r.fair ? { contract: a.offset.name, dollarsPerUnit: a.offset.dollarsPerUnit, per1000IfBought: (-1000 * r.fair.deltaPerUnit) / a.offset.dollarsPerUnit } : null,
       };

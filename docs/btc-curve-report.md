@@ -243,7 +243,7 @@ nothing computed twice. The first is Cerious Systems, at `/cerious`.
 | `/cerious/pairs` | The BTC pairs page, with Launch. Of the pairs API only the two calls the page itself makes are answered (`/fragment`, `/api/pair`) |
 | `/cerious/curve` | This page without §6 (Lock in on the ladder) |
 | `/cerious/sports` | The sports board without §5 (a holder on each venue), the replay or the lock |
-| `/cerious/indexes` | Kalshi's S&P 500, Nasdaq 100, gold and oil contracts against futures and options ([index-ladders.md](index-ladders.md)), with two calls for an engine (`/api/outside`, `/api/row`) |
+| `/cerious/indexes` | Kalshi's S&P 500, Nasdaq 100, gold and oil contracts against futures and options ([index-ladders.md](index-ladders.md)), laid out like the pairs page with the cleanest contract marked and one Launch per ladder, with two calls for an engine (`/api/outside`, `/api/row`) |
 
 Every address needs `?k=<CERIOUS_PAGE_KEY>`. The key follows the rules of the pages made for one
 reader: 16 characters or more, equal to no other key of this service, and it opens nothing else;
