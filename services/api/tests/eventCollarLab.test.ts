@@ -138,6 +138,13 @@ test("lab venue: a market, a game, a start and a fee are read from Kalshi's answ
   assert.deepEqual(startOfMilestones(ms, EVENT), { startMs: START, title: "POR Trail Blazers at PHI 76ers" });
   assert.equal(startOfMilestones(ms, "KXNBAGAME-OTHER"), null);
   assert.equal(startOfMilestones({}, EVENT), null);
+  // Kalshi does not name a game one way. An NHL game is a hockey_match, as it was read on 29 November 2026: taking only "..._game" left every NHL game without a start
+  const NHL = "KXNHLGAME-26NOV29MINCHI";
+  const hockey = { milestones: [{ category: "Sports", type: "hockey_match", start_date: "2026-11-29T19:00:00Z", title: "Minnesota at Chicago", primary_event_tickers: [NHL, "KXNHLSPREAD-26NOV29MINCHI"], related_event_tickers: [NHL, "KXNHLSPREAD-26NOV29MINCHI"] }] };
+  assert.deepEqual(startOfMilestones(hockey, NHL), { startMs: Date.parse("2026-11-29T19:00:00Z"), title: "Minnesota at Chicago" });
+  const kind = (type: string) => startOfMilestones({ milestones: [{ type, start_date: "2026-11-29T19:00:00Z", title: "A at B", related_event_tickers: [NHL] }] }, NHL) !== null;
+  for (const game of ["basketball_game", "football_game", "baseball_game", "hockey_match", "hockey_tournament", "soccer_tournament_multi_leg", "esports_match"]) assert.equal(kind(game), true, game);
+  for (const other of ["one_off_milestone", "company_report", "political_race", "fomc_meeting", ""]) assert.equal(kind(other), false, other);
 
   assert.equal(thetaOfSeries({ series: { fee_type: "quadratic_with_maker_fees", fee_multiplier: 1 } }), 0.07);
   assert.equal(thetaOfSeries({ series: { fee_type: "quadratic", fee_multiplier: 0.5 } }), 0.035);
@@ -627,6 +634,7 @@ test("lab: a stop loss's wait counts only readings that followed one another", a
   let s = state();
   assert.equal(s.fills.length, 1, "40 seconds on, and no cash out");
   assert.equal(s.tickets[0].rule?.ins.underSinceMs, venue.now, "the wait starts again from this reading");
+  assert.equal(s.tickets[0].rule?.again, 1, "and the rule keeps the count, so it is not only in the day's log");
   assert.deepEqual(log().filter((l) => l.kind === "rule_wait_again").map((l) => [l.ticket, l.underSince, l.readBefore, l.read]), [["T1", since, since, venue.now]]);
 
   // 30 seconds of readings that follow one another, and it fires
@@ -642,6 +650,9 @@ test("lab: a stop loss's wait counts only readings that followed one another", a
   s = state();
   assert.equal(s.fills[1]?.kind, "stop_loss");
   assert.equal(s.fills[1]?.seen?.t, venue.now);
+  const tk = view(lab).tickets[0];
+  assert.match(tk.ruleHistory, /^Stop loss at \d+¢ for 30 seconds: filled \(its wait started again once after a gap in the readings\)$/, "said on the ticket's own line");
+  assert.equal(tk.rule.waitsAgain, 1);
 });
 
 test("lab: a stop loss that fires into an empty book fills nothing and tries again", async () => {
@@ -976,6 +987,8 @@ test("lab: the account is on disk: a restart reads it back, and starting over ke
   const v = view(again);
   assert.deepEqual([v.tickets.length, v.tickets[0].id, v.tickets[0].rule.state, v.account.balanceCents], [1, "T1", "watching", 95_000]);
   assert.equal(v.tickets[0].rule.underSince, null, "the wait starts again: what the price did while the service was down was not seen");
+  assert.equal(v.tickets[0].rule.waitsAgain, 1, "and that is counted on the rule");
+  assert.deepEqual(log().filter((l) => l.kind === "rule_wait_again").map((l) => [l.ticket, l.restart]), [["T1", true]]);
   venue.now += 29_000;
   await again.pass();
   assert.equal(state().fills.length, 1);

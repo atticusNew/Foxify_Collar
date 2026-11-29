@@ -20,7 +20,7 @@ import { labConfigFromEnv } from "../src/eventCollar/lab/lab";
 import type { Book, Level } from "../src/eventCollar/lab/labBook";
 import type { LabGame, LabMarket, LabVenue } from "../src/eventCollar/lab/labKalshi";
 import { handleLabShadow, isLabPath, isLabShadowPath } from "../src/eventCollar/lab/labRoutes";
-import { ARMS, BUY_AGAIN_MS, LabShadow, pickSide, planWords, shadowConfigFromEnv, shadowTag, type ShadowConfig, type ShadowPlan, type ShadowView } from "../src/eventCollar/lab/labShadow";
+import { ARMS, BUY_AGAIN_MS, LabShadow, NO_START_GONE_MS, NO_START_SEEN_MS, SHADOW_RUN, pickSide, planWords, shadowConfigFromEnv, shadowTag, type ShadowConfig, type ShadowPlan, type ShadowView } from "../src/eventCollar/lab/labShadow";
 import { renderLabShadowHtml } from "../src/eventCollar/lab/labShadowHtml";
 
 const MIN = 60_000;
@@ -37,6 +37,8 @@ interface FakeGame {
   sides: [[string, number], [string, number]];
   /** not on the board before this time */
   listedFromMs?: number;
+  /** nor from this time on */
+  listedUntilMs?: number;
 }
 
 const GAMES: FakeGame[] = [
@@ -64,6 +66,8 @@ class FakeVenue implements LabVenue {
   results = new Map<string, number>();
   /** the single-book reads of a contract that do not answer: by how many are still to fail, after `skip` that do */
   failing = new Map<string, { skip: number; fail: number }>();
+  /** the list of games does not answer */
+  boardDown = "";
   calls = { games: 0, books: 0, book: 0 };
 
   constructor() {
@@ -74,8 +78,9 @@ class FakeVenue implements LabVenue {
   }
   async games(): Promise<LabGame[]> {
     this.calls.games += 1;
+    if (this.boardDown) throw new Error(this.boardDown);
     return this.games0
-      .filter((g) => (g.listedFromMs ?? 0) <= this.now)
+      .filter((g) => (g.listedFromMs ?? 0) <= this.now && this.now < (g.listedUntilMs ?? Infinity))
       .map((g) => ({
         event: g.event,
         series: g.event.slice(0, g.event.indexOf("-")),
@@ -165,6 +170,10 @@ test("shadow settings: the plan, the switch, and an account of its own", () => {
   assert.deepEqual([d.on, d.dir, d.everyMs, d.lab.dir, d.lab.startCash, d.lab.maxOpen, d.lab.crypto, d.lab.series], [true, "/var/data/lab-shadow", 60_000, "/var/data/lab-shadow", 100_000_000_000, 400, [], lab.series]);
   for (const off of ["off", "0", "false", "no", " OFF "]) assert.equal(shadowConfigFromEnv({ EVENT_X_LAB_SHADOW: off }, "/x", lab).on, false, off);
   assert.equal(shadowConfigFromEnv({}, "/x", { ...lab, on: false }).on, false, "it is made of the test version: not there without it");
+  // the run's number is not part of the plan: another one starts a new run with the same plan
+  assert.deepEqual([d.run, SHADOW_RUN], [2, 2]);
+  assert.equal(shadowConfigFromEnv({ EVENT_X_LAB_SHADOW_RUN: "7" }, "/x", lab).run, 7);
+  for (const bad of ["0", "-1", "1.5", "ten", "10000", ""]) assert.equal(shadowConfigFromEnv({ EVENT_X_LAB_SHADOW_RUN: bad }, "/x", lab).run, SHADOW_RUN, bad);
   const set = shadowConfigFromEnv({ EVENT_X_LAB_SHADOW_DIR: "/data/elsewhere", EVENT_X_LAB_SHADOW_STAKE: "50", EVENT_X_LAB_SHADOW_PRICES: "40-60", EVENT_X_LAB_SHADOW_LEAD: "45-10", EVENT_X_LAB_SHADOW_STOP: "33", EVENT_X_LAB_SHADOW_WAIT: "0" }, "/x", lab);
   assert.deepEqual([set.dir, set.plan], ["/data/elsewhere", { stake: 50, fromCents: 40, toCents: 60, leadFromMin: 45, leadToMin: 10, stopLoss: 33, holdSec: 0 }]);
   // a value that does not read is the default: a range the wrong way round, a level or a wait the engine does not have, money over the cap
@@ -196,7 +205,8 @@ test("shadow run: each game is decided once, in its window, and three tickets ar
   const { shadow, venue, dir } = setUp();
   await shadow.turn();
   let v = shadow.view();
-  assert.deepEqual(v.games, { decided: 0, bought: 0, open: 0, settled: 0, noTeamInRange: 0, missedWindow: 0, setAside: 0, aged: 0 }, "an hour before: nothing is in its window, and the game already at its start is not part of the run");
+  assert.deepEqual(v.games, { decided: 0, bought: 0, open: 0, settled: 0, noTeamInRange: 0, missedWindow: 0, noStart: 0, setAside: 0, aged: 0 }, "an hour before: nothing is in its window, and the game already at its start is not part of the run");
+  assert.deepEqual([v.run, v.noStartNow, v.waitsAgain, v.problems], [SHADOW_RUN, { games: 0, leagues: [] }, 0, []], "the game with no start has only just been seen without one");
   assert.equal(shadow.lab.record().tickets.length, 0);
 
   venue.now = START - 31 * MIN;
@@ -206,7 +216,8 @@ test("shadow run: each game is decided once, in its window, and three tickets ar
   venue.now = START - 25 * MIN;
   await shadow.turn();
   v = shadow.view();
-  assert.deepEqual(v.games, { decided: 3, bought: 2, open: 2, settled: 0, noTeamInRange: 1, missedWindow: 0, setAside: 0, aged: 0 });
+  assert.deepEqual(v.games, { decided: 3, bought: 2, open: 2, settled: 0, noTeamInRange: 1, missedWindow: 0, noStart: 0, setAside: 0, aged: 0 });
+  assert.deepEqual(v.noStartNow, { games: 1, leagues: [{ league: "NBA", games: 1 }] }, "35 minutes on the board with no start: shown, by league, and not decided while it is there");
   const tickets = shadow.lab.record().tickets;
   assert.deepEqual(tickets.map((t) => [t.id, t.team, t.tag]), [
     ["T1", "POR", shadowTag("KXNBAGAME-26NOV25PORPHI", "none")],
@@ -384,12 +395,16 @@ test("shadow run: a ticket not bought is tried again; a game left with a ticket 
   assert.deepEqual(aside?.arms?.map((a) => a.arm), ["none"]);
   assert.match(v.problem ?? "", /buying KXNHLGAME-26NOV25DALCHI/);
   assert.equal(v.problemAt, new Date(venue.now).toISOString());
+  // both are counted for the run, not only the last one shown
+  assert.deepEqual(v.problems.map((p) => [p.kind, p.what, p.times, p.lastAt]), [["buy", "Times a game's tickets could not be bought", 2, new Date(venue.now).toISOString()]]);
+  assert.match(v.problems[0].last, /buying KXNHLGAME-26NOV25DALCHI: Stake back: not bought/);
 
   venue.now += MIN;
   await shadow.turn();
   v = shadow.view();
   assert.deepEqual([v.games.decided, v.games.bought, v.games.setAside], [3, 1, 1]);
   assert.equal(shadow.lab.record().tickets.length, 4, "Portland's three, and the one Chicago ticket: Chicago is not bought again");
+  assert.deepEqual(v.problems.map((p) => [p.kind, p.times]), [["buy", 2]], "bought on the next look: nothing more went wrong");
 
   // a game set aside is never in the figures, whatever its one ticket does
   venue.results.set(POR, 10_000);
@@ -445,6 +460,151 @@ test("shadow run: another plan puts the old run aside and starts the count again
   assert.equal(third.shadow.view().games.bought, 2);
 });
 
+test("shadow run: a game with no scheduled start is shown while it stands on the board, and counted when it leaves it that way", async () => {
+  const venue = new FakeVenue();
+  const slow: FakeGame = { event: "KXNHLGAME-26NOV25MINCHI", league: "NHL", startMs: null, sides: [["MIN", 60], ["CHI", 41]] };
+  venue.games0 = [
+    // Kalshi never gives its start: on the board until its game is over
+    { event: "KXNHLGAME-26NOV25NYRBOS", league: "NHL", startMs: null, sides: [["NYR", 45], ["BOS", 56]], listedUntilMs: START + 180 * MIN },
+    { event: "KXNBAGAME-26NOV25MIAATL", league: "NBA", startMs: null, sides: [["MIA", 45], ["ATL", 56]], listedUntilMs: START + 170 * MIN },
+    // its start is read a couple of looks after it is listed: it was only waiting its turn
+    slow,
+    // listed with no start for five minutes, then gone: never stood without one
+    { event: "KXNHLGAME-26NOV25SEAVAN", league: "NHL", startMs: null, sides: [["SEA", 50], ["VAN", 51]], listedUntilMs: T0 + 5 * MIN },
+  ];
+  for (const g of venue.games0) for (const [code, ask] of g.sides) venue.set(`${g.event}-${code}`, ask - 1, ask);
+  const first = setUp({}, undefined, venue);
+  const dir = first.dir;
+  let shadow = first.shadow;
+  const look = async (at: number): Promise<ShadowView> => {
+    venue.now = at;
+    await shadow.turn();
+    return shadow.view();
+  };
+  let v = await look(T0);
+  assert.deepEqual([v.games.decided, v.noStartNow.games], [0, 0], "just listed: their starts may still be to read");
+  slow.startMs = START;
+  for (let m = 1; m < 15; m += 1) v = await look(T0 + m * MIN);
+  assert.equal(v.noStartNow.games, 0, "14 minutes without a start: not yet");
+  v = await look(T0 + 15 * MIN);
+  assert.deepEqual(v.noStartNow, { games: 2, leagues: [{ league: "NBA", games: 1 }, { league: "NHL", games: 1 }] }, "the two that have stood 15 minutes; not the one whose start was read, nor the one that left after five");
+  assert.deepEqual([v.games.decided, v.games.noStart], [0, 0], "neither is decided while it is on the board");
+  assert.deepEqual([NO_START_SEEN_MS, NO_START_GONE_MS], [15 * MIN, 10 * MIN]);
+
+  // a restart knows since when each has stood there: its first look shows them again, and does not start their 15 minutes over
+  shadow = setUp({}, dir, venue).shadow;
+  v = await look(T0 + 16 * MIN);
+  assert.deepEqual(v.noStartNow, { games: 2, leagues: [{ league: "NBA", games: 1 }, { league: "NHL", games: 1 }] });
+
+  // the game whose start was read goes through its window like any other
+  v = await look(START - 25 * MIN);
+  assert.deepEqual([v.games.bought, game(v, slow.event)?.team, game(v, slow.event)?.startsAt], [1, "CHI", new Date(START).toISOString()]);
+
+  // the two games are played and leave the board, ten minutes apart, never having had a start
+  for (let m = 0; m <= 170; m += 5) v = await look(START + m * MIN);
+  assert.deepEqual([v.games.noStart, v.noStartNow.games], [0, 2], "Miami has just left the board: it may only have gone for a look or two, so it is not decided yet");
+  v = await look(START + 175 * MIN);
+  assert.deepEqual([v.games.noStart, v.noStartNow.games], [1, 1], "ten minutes gone: Miami is decided");
+  v = await look(START + 180 * MIN);
+  assert.deepEqual([v.games.noStart, v.noStartNow.games], [1, 1], "New York has just left");
+  v = await look(START + 190 * MIN);
+  assert.deepEqual([v.games.decided, v.games.bought, v.games.noStart, v.noStartNow], [3, 1, 2, { games: 0, leagues: [] }]);
+  assert.deepEqual(game(v, "KXNHLGAME-26NOV25NYRBOS"), { event: "KXNHLGAME-26NOV25NYRBOS", league: "NHL", game: "NYR at BOS", startsAt: null, decidedAt: new Date(venue.now).toISOString(), state: "not bought", why: "Kalshi gave no scheduled start for it" });
+  assert.equal(game(v, "KXNHLGAME-26NOV25SEAVAN"), undefined, "five minutes on the board: not counted");
+  assert.equal(shadow.lab.record().tickets.length, 3, "and nothing was bought on a game with no start");
+  // the games file has a row for each, with no start in it
+  assert.match(shadow.gamesCsv(), /\nKXNBAGAME-26NOV25MIAATL,NBA,MIA at ATL,,[^,]+,not bought,Kalshi gave no scheduled start for it,/);
+  const kept = JSON.parse(readFileSync(join(dir, "plan.json"), "utf8")) as { run: number; noStart: unknown[]; games: Array<{ event: string; skip?: string; startMs: number | null }> };
+  assert.deepEqual([kept.run, kept.noStart], [SHADOW_RUN, []]);
+  assert.deepEqual(kept.games.filter((g) => g.skip).map((g) => [g.event, g.skip, g.startMs]), [["KXNBAGAME-26NOV25MIAATL", "nostart", null], ["KXNHLGAME-26NOV25NYRBOS", "nostart", null]]);
+});
+
+test("shadow run: another run number puts the old run aside though the plan is the same", async () => {
+  const first = setUp();
+  first.venue.now = START - 25 * MIN;
+  await first.shadow.turn();
+  assert.deepEqual([first.shadow.view().run, first.shadow.lab.record().tickets.length], [SHADOW_RUN, 6]);
+
+  const second = setUp({ EVENT_X_LAB_SHADOW_RUN: "3" }, first.dir, first.venue);
+  assert.deepEqual([second.shadow.view().run, second.shadow.view().games.decided], [3, 0], "the page never shows one run's games under another's");
+  first.venue.now += MIN;
+  await second.shadow.turn();
+  const files = readdirSync(first.dir);
+  assert.equal(files.filter((n) => /^plan-\d{8}T\d{6}Z\.json$/.test(n)).length, 1, "the games of the old run are kept in a dated file");
+  assert.equal(files.filter((n) => /^state-\d{8}T\d{6}Z\.json$/.test(n)).length, 1, "and so is its account");
+  const v = second.shadow.view();
+  assert.deepEqual([v.run, v.since, v.games.bought], [3, new Date(first.venue.now).toISOString(), 2], "the same plan, bought again from the start");
+  assert.deepEqual(second.shadow.lab.record().tickets.map((t) => t.id), ["T1", "T2", "T3", "T4", "T5", "T6"]);
+  assert.deepEqual(v.plan, first.cfg.plan);
+
+  // a run kept before runs had a number is run 1: this version's own number puts it aside, and the number 1 carries it on
+  const old = setUp();
+  old.venue.now = START - 25 * MIN;
+  await old.shadow.turn();
+  const path = join(old.dir, "plan.json");
+  const kept = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+  for (const added of ["run", "noStart", "fails"]) delete kept[added];
+  writeFileSync(path, JSON.stringify(kept));
+  const on = setUp({ EVENT_X_LAB_SHADOW_RUN: "1" }, old.dir, old.venue).shadow;
+  old.venue.now += MIN;
+  await on.turn();
+  assert.deepEqual([on.view().run, on.view().games.decided, on.lab.record().tickets.length, readdirSync(old.dir).filter((n) => /^(plan|state)-/.test(n))], [1, 3, 6, []]);
+  const next = setUp({}, old.dir, old.venue).shadow;
+  assert.equal(next.view().games.decided, 0);
+  old.venue.now += MIN;
+  await next.turn();
+  assert.deepEqual([next.view().run, next.view().games.bought, readdirSync(old.dir).filter((n) => /^(plan|state)-/.test(n)).length], [SHADOW_RUN, 2, 2]);
+});
+
+test("shadow run: what went wrong is counted for the whole run, and a stop loss whose wait started again is named", async () => {
+  const { shadow, venue, dir } = setUp();
+  // Kalshi's list of games does not answer on three looks
+  venue.boardDown = "HTTP 429";
+  for (let i = 0; i < 3; i += 1) {
+    venue.now = START - (29 - i) * MIN;
+    await shadow.turn();
+  }
+  let v = shadow.view();
+  assert.deepEqual([v.problem, v.problemAt], ["the board: HTTP 429", new Date(venue.now).toISOString()]);
+  assert.deepEqual(v.problems, [{ kind: "board", what: "Looks at the board that failed", times: 3, lastAt: new Date(venue.now).toISOString(), last: "the board: HTTP 429" }]);
+  assert.equal(v.games.decided, 0);
+  // it answers: the games are bought on the next look, inside their window still, and the count stays
+  venue.boardDown = "";
+  venue.now = START - 25 * MIN;
+  await shadow.turn();
+  v = shadow.view();
+  assert.deepEqual([v.games.bought, v.games.missedWindow, v.problems.map((p) => [p.kind, p.times])], [2, 0, [["board", 3]]]);
+  // and it is kept with the run: a restart does not start the count again
+  const kept = JSON.parse(readFileSync(join(dir, "plan.json"), "utf8")) as { fails: Record<string, { times: number }> };
+  assert.equal(kept.fails.board.times, 3);
+  const again = setUp({}, dir, venue).shadow;
+  assert.deepEqual(again.view().problems.map((p) => [p.kind, p.times]), [["board", 3]]);
+  assert.equal(again.view().problem, undefined, "the last problem in the header is this service's own");
+
+  // in play, Chicago at 15 cents: the stop loss starts its 30 seconds. Then no reading for 40
+  venue.set(CHI, 15, 16);
+  venue.now = START + MIN;
+  await shadow.lab.pass();
+  venue.now += 10_000;
+  await shadow.lab.pass();
+  assert.equal(shadow.view().waitsAgain, 0);
+  venue.now += 40_000;
+  await shadow.lab.pass();
+  v = shadow.view();
+  assert.equal(shadow.lab.record().fills.filter((f) => f.kind === "stop_loss").length, 0, "50 seconds at the level, and no cash out: nobody saw it stay there");
+  assert.equal(v.waitsAgain, 1);
+  const line = (): string => game(shadow.view(), "KXNHLGAME-26NOV25DALCHI")?.arms?.find((a) => a.arm === "stop")?.rule ?? "";
+  assert.match(line(), /^Stop loss at \d+¢ for 30 seconds: watching \(its wait started again once after a gap in the readings\)$/);
+  // 30 seconds of readings that follow one another, and it fills: the ticket's line still says what happened on the way
+  for (let i = 0; i < 3; i += 1) {
+    venue.now += 10_000;
+    await shadow.lab.pass();
+  }
+  assert.equal(shadow.lab.record().fills.filter((f) => f.kind === "stop_loss").length, 1);
+  assert.match(line(), /: filled \(its wait started again once after a gap in the readings\)$/);
+  assert.equal(shadow.view().waitsAgain, 1);
+});
+
 test("shadow routes: the page, the figures and the files are read, and nothing is taken", async () => {
   assert.deepEqual(["/lab/shadow", "/api/lab/shadow/state", "/api/lab/shadow/export/games.csv"].map(isLabShadowPath), [true, true, true]);
   assert.deepEqual(["/lab", "/api/lab/state", "/lab/shadow/x", "/lab/shadowy", "/api/lab/shadows"].map(isLabShadowPath), [false, false, false, false, false]);
@@ -467,8 +627,11 @@ test("shadow routes: the page, the figures and the files are read, and nothing i
     assert.match(html, /Shadow run/);
     assert.match(html, /no order is sent/);
     assert.match(html, /The fills are paper/);
+    assert.match(html, /What went wrong/);
+    for (const read of ["g.noStart", "S.noStartNow", "S.waitsAgain", "S.problems", "S.run"]) assert.ok(html.includes(read), `the page shows ${read}`);
     const state = (await (await fetch(`${at}/api/lab/shadow/state`)).json()) as ShadowView;
     assert.deepEqual([state.ok, state.venue, state.games.bought, state.arms.map((a) => a.arm)], [true, "Kalshi", 2, [...ARMS]]);
+    assert.deepEqual([state.run, state.games.noStart, state.noStartNow.games, state.waitsAgain, state.problems, state.serviceSince], [SHADOW_RUN, 0, 0, 0, [], new Date(T0).toISOString()]);
     const gamesCsv = await fetch(`${at}/api/lab/shadow/export/games.csv`);
     assert.match(gamesCsv.headers.get("content-disposition") ?? "", /lab-shadow-games\.csv/);
     assert.equal((await gamesCsv.text()).trim().split("\n").length, 4);

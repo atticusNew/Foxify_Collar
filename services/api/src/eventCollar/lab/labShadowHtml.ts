@@ -47,9 +47,27 @@ function top(){
 function plan(){
   var g=S.games,h='<div class="card"><h3>The plan</h3><ul>';
   S.planWords.forEach(function(w){h+='<li>'+esc(w)+'</li>'});
-  h+='</ul><p class="dim small">Running since '+esc(when(S.since))+'. Prices are '+esc(S.venue)+'\u2019s, read from its public market data. The account is paper: no order is sent.</p></div>';
-  h+='<div class="figs">'+fig('Games bought',g.bought)+fig('Settled, in the figures',g.settled)+fig('Still open',g.open)+fig('Not bought: no team in the price range',g.noTeamInRange)+fig('Not bought: window missed',g.missedWindow)+fig('Set aside: a ticket or a rule missing',g.setAside)+(g.aged?fig('Older than the account keeps',g.aged):'')+'</div>';
+  h+='</ul><p class="dim small">Run '+esc(S.run)+', running since '+esc(when(S.since))+'. Prices are '+esc(S.venue)+'\u2019s, read from its public market data. The account is paper: no order is sent.</p></div>';
+  var w=S.noStartNow,by=w.leagues.map(function(l){return esc(l.league)+' '+l.games}).join(', ');
+  h+='<div class="figs">'+fig('Games bought',g.bought)+fig('Settled, in the figures',g.settled)+fig('Still open',g.open)+fig('Not bought: no team in the price range',g.noTeamInRange)+fig('Not bought: window missed',g.missedWindow)+fig('Not bought: Kalshi gave no start time',g.noStart)+fig('On the board with no start time',w.games?w.games+': '+by:'0')+fig('Set aside: a ticket or a rule missing',g.setAside)+(g.aged?fig('Older than the account keeps',g.aged):'')+'</div>';
+  h+='<p class="dim small">A game is bought only when Kalshi gives its scheduled start. One that has stood on the board 15 minutes or more without it is counted here, by league, and counted as not bought if it leaves the board that way.</p>';
   put('plan',h);
+}
+
+function wrong(){
+  var f=S.feed,h='<div class="figs">',n={};
+  S.problems.forEach(function(p){n[p.kind]=p});
+  [['board','Looks at the board that failed'],['buy','Times a game\u2019s tickets could not be bought']].forEach(function(k){h+=fig(k[1],n[k[0]]?n[k[0]].times:0)});
+  S.problems.forEach(function(p){if(p.kind!=='board'&&p.kind!=='buy')h+=fig(p.what,p.times)});
+  h+=fig('A stop loss\u2019s wait started again after a gap in the readings',S.waitsAgain+(S.waitsAgain===1?' time':' times'))+'</div>';
+  if(S.problems.length){
+    h+='<div class="scroll"><table><thead><tr><th class="l">What</th><th>Times</th><th>Last</th><th class="l">The last one</th></tr></thead><tbody>';
+    S.problems.forEach(function(p){h+='<tr><td class="l">'+esc(p.what)+'</td><td>'+p.times+'</td><td>'+esc(when(p.lastAt))+'</td><td class="l wrap">'+esc(p.last)+'</td></tr>'});
+    h+='</tbody></table></div>';
+  }
+  h+='<p class="dim small">Counted for the whole run. A game not bought on one look is tried again on the next, a minute later, while its window lasts. A stop loss whose wait started again is named on its own ticket in the last games.</p>';
+  h+='<p class="dim small">Since this service last started, '+esc(when(S.serviceSince))+': '+(f.reads||0)+' reads asked of Kalshi, '+(f.failed||0)+' not answered. It said too many requests '+(f.tooManyAnswers||0)+' times, and '+(f.readsNotAsked||0)+' reads were held back while it did. The prices of open tickets missed '+(f.missedReads||0)+' readings.</p>';
+  put('wrong',h);
 }
 
 function venue(){
@@ -93,7 +111,7 @@ function games(){
   if(!S.recent.length){put('games','<p class="dim">No game has come into its window yet. A game is bought in the minutes before its scheduled start.</p>');return}
   var h='<div class="scroll"><table><thead><tr><th>Start</th><th class="l">Game</th><th class="l">Team, price to buy</th><th class="l">Result</th><th class="l">Ticket</th><th>Paid</th><th>Returned</th><th>Left alone</th><th class="l">Rule</th></tr></thead><tbody>';
   S.recent.forEach(function(g){
-    var head='<td>'+esc(when(g.startsAt))+'</td><td class="l">'+esc(g.league)+': '+esc(g.game)+'</td>';
+    var head='<td>'+(g.startsAt?esc(when(g.startsAt)):'<span class="dim">none given</span>')+'</td><td class="l">'+esc(g.league)+': '+esc(g.game)+'</td>';
     var state=g.state==='settled'?g.result:g.state;
     if(!g.arms||!g.arms.length){
       h+='<tr class="first">'+head+'<td class="l none">'+(g.team?esc(g.team)+' at '+num(g.askCents)+'\u00a2':'')+'</td><td class="l none">'+esc(state)+'</td><td class="l none wrap" colspan="5">'+esc(g.why||'')+'</td></tr>';
@@ -108,7 +126,7 @@ function games(){
   put('games',h);
 }
 
-function draw(){top();if(!S)return;plan();venue();holder();rules();games()}
+function draw(){top();if(!S)return;plan();venue();holder();rules();wrong();games()}
 function load(){
   fetch('/api/lab/shadow/state',{credentials:'same-origin',headers:{accept:'application/json'}}).then(function(r){
     if(r.status===403){signedOut=true;top();return null}
@@ -147,6 +165,8 @@ export function renderLabShadowHtml(): string {
   <section id="holder"></section>
   <h2>How the rules filled</h2>
   <section id="rules"></section>
+  <h2>What went wrong</h2>
+  <section id="wrong"></section>
   <h2>What this does not show</h2>
   <div class="card">
     <ul>

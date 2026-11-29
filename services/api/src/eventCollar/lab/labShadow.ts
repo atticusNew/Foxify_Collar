@@ -20,6 +20,13 @@
  * A game already inside its last minutes when the run began is not part of it, and a game
  * Kalshi gives no scheduled start for is never bought.
  *
+ * A GAME WITH NO START IS COUNTED. It cannot be bought, and it must not go by unseen: until
+ * 29 November 2026 no NHL game had a start (labKalshi.ts says why) and nothing on the page
+ * said so. A game on the board without one is written down and shown, by league, while it is
+ * there. One that leaves the board never having had one is decided as not bought, for that
+ * reason. A game whose start is read a few minutes after it is listed was only waiting its
+ * turn, and is not counted.
+ *
  * WHAT THE FIGURES ARE. Counted on games whose three tickets are all settled:
  *   for the holder   what each kind of ticket cost, returned, and would have returned left alone
  *   for the venue    the contracts traded and the fees paid on top of the buy, when cash is taken out
@@ -34,10 +41,16 @@
  *
  * A CHANGE OF PLAN STARTS A NEW RUN. The plan is kept beside the games. When the service starts
  * with another one (the settings below), the account and the games are put aside in dated files
- * and the count starts again, so no figure mixes two plans.
+ * and the count starts again, so no figure mixes two plans. The run's number does the same
+ * with the plan left as it is: it is raised when what the run can see has changed.
+ *
+ * WHAT WENT WRONG IS COUNTED TOO, for the whole run and not only the last time: the looks at
+ * the board that failed, the times a game's tickets could not be bought, and the times a stop
+ * loss's wait started again because the readings stopped (lab.ts keeps that on the rule).
  *
  * ON DISK, under the shadow run's own folder: the account's files (lab.ts), and
- *   plan.json            the plan, and what was decided for each game
+ *   plan.json            the plan, the run's number, what was decided for each game, the games
+ *                        on the board with no start, and what went wrong
  *   plan-<when>.json     the games of a run that was put aside
  *
  * Env:  EVENT_X_LAB_SHADOW          off, 0, false or no takes it away (its routes answer 404, nothing is bought). On otherwise
@@ -47,6 +60,7 @@
  *       EVENT_X_LAB_SHADOW_LEAD     how long before the start a game is bought, minutes, "from-to" (30-5)
  *       EVENT_X_LAB_SHADOW_STOP     the stop loss level, one of the engine's (50)
  *       EVENT_X_LAB_SHADOW_WAIT     the stop loss's wait, one of the test version's, seconds (30)
+ *       EVENT_X_LAB_SHADOW_RUN      the run's number, 1 to 9999 (SHADOW_RUN). Another number starts a new run with the same plan
  */
 
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -56,6 +70,8 @@ import { LIMIT_LEVELS } from "../../sportsVenues/tapeReplay";
 import { HOLD_SECONDS, Lab, type LabConfig, type LabDeps, type LabFill, type LabTicket } from "./lab";
 import { leagueOf, type LabGame } from "./labKalshi";
 
+const MINUTE_MS = 60_000;
+
 const MICRO_PER_DOLLAR = 1_000_000;
 const GAMES_KEPT = 5_000;
 export const SHADOW_GAMES_SHOWN = 60;
@@ -64,6 +80,18 @@ const SHADOW_CASH = 100_000 * MICRO_PER_DOLLAR;
 const SHADOW_MAX_OPEN = 400;
 /** a ticket that could not be bought is tried again after these waits: long enough to outlast Kalshi's first "too many" hold-off */
 export const BUY_AGAIN_MS: readonly number[] = [3_000, 8_000];
+
+/**
+ * The run's number when the service is not told one. 2 since 29 November 2026: the first run
+ * saw no NHL game, so its figures are NBA and NFL only and are not carried into this one.
+ */
+export const SHADOW_RUN = 2;
+/** a game seen on the board with no start for this long or more, and then gone, is counted as not bought. Under it the start was still to be read: a board just opened reads a few starts on each look */
+export const NO_START_SEEN_MS = 15 * MINUTE_MS;
+/** and it is gone when no look has found it on the board for this long */
+export const NO_START_GONE_MS = 10 * MINUTE_MS;
+/** how often the games with no start are written down again while they stay on the board, so a restart knows how long each was there */
+const NO_START_SAVE_MS = 5 * MINUTE_MS;
 
 export type Arm = "none" | "back" | "stop";
 export const ARMS: readonly Arm[] = ["none", "back", "stop"];
@@ -89,6 +117,8 @@ export interface ShadowConfig {
   dir: string;
   /** how often the board is looked at */
   everyMs: number;
+  /** the run's number: another one starts a new run though the plan is the same */
+  run: number;
   plan: ShadowPlan;
   /** the paper account's own settings */
   lab: LabConfig;
@@ -108,13 +138,15 @@ export function shadowConfigFromEnv(env: Record<string, string | undefined>, def
   const stake = Number(env.EVENT_X_LAB_SHADOW_STAKE);
   const stop = Number(env.EVENT_X_LAB_SHADOW_STOP);
   const wait = Number(env.EVENT_X_LAB_SHADOW_WAIT);
+  const run = Number(env.EVENT_X_LAB_SHADOW_RUN);
   const [fromCents, toCents] = pair(env.EVENT_X_LAB_SHADOW_PRICES, [35, 55], 5, 95, "up");
   const [leadFromMin, leadToMin] = pair(env.EVENT_X_LAB_SHADOW_LEAD, [30, 5], 1, 240, "down");
   const dir = env.EVENT_X_LAB_SHADOW_DIR?.trim() || defaultDir;
   return {
     on: lab.on && !/^(off|0|false|no)$/i.test((env.EVENT_X_LAB_SHADOW ?? "").trim()),
     dir,
-    everyMs: 60_000,
+    everyMs: MINUTE_MS,
+    run: Number.isInteger(run) && run >= 1 && run <= 9_999 ? run : SHADOW_RUN,
     plan: {
       stake: Number.isFinite(stake) && stake >= 1 && stake <= 500 ? Math.round(stake * 100) / 100 : 25,
       fromCents,
@@ -142,13 +174,14 @@ export function planWords(p: ShadowPlan, leagues: readonly string[]): string[] {
 // what is kept
 // ---------------------------------------------------------------------------
 
-export type SkipWhy = "price" | "late";
+export type SkipWhy = "price" | "late" | "nostart";
 
 export interface ShadowGame {
   event: string;
   league: string;
   label: string;
-  startMs: number;
+  /** the scheduled start; null for a game that never had one (`skip` is then "nostart") */
+  startMs: number | null;
   /** when it was decided */
   t: number;
   /** bought: the team, its contract, and its price to buy on the board when it was chosen, hundredths of a cent */
@@ -158,17 +191,45 @@ export interface ShadowGame {
   tickets?: Partial<Record<Arm, string>>;
   /** all three tickets were bought and both rules set. Without it (and without `skip`) the game is set aside: see `problems`, or the service stopped in the middle */
   whole?: true;
-  /** not bought: no team in the price range, or its window was missed */
+  /** not bought: no team in the price range, its window was missed, or Kalshi gave no scheduled start for it */
   skip?: SkipWhy;
   /** a ticket not bought or a rule not set: the game is set aside */
   problems?: string[];
 }
 
+/** A game on the board with no scheduled start: when it was first seen so, and last. */
+interface NoStart {
+  event: string;
+  league: string;
+  label: string;
+  firstMs: number;
+  lastMs: number;
+}
+
+/** What went wrong, by where: a look at the board, buying a game's tickets, a file, anything else. */
+export type FailKind = "board" | "buy" | "file" | "other";
+const FAIL_KINDS: readonly FailKind[] = ["board", "buy", "file", "other"];
+const FAIL_WORDS: Record<FailKind, string> = {
+  board: "Looks at the board that failed",
+  buy: "Times a game's tickets could not be bought",
+  file: "Times a file could not be written",
+  other: "Other",
+};
+interface Fails {
+  times: number;
+  lastMs: number;
+  last: string;
+}
+
 interface ShadowState {
   v: 1;
+  /** absent in a file written before the run had a number: run 1 */
+  run?: number;
   plan: ShadowPlan;
   sinceMs: number;
   games: ShadowGame[];
+  noStart?: NoStart[];
+  fails?: Partial<Record<FailKind, Fails>>;
 }
 
 /** The team the plan buys in a game: null when neither is in the range, "wait" while a price is missing. */
@@ -218,7 +279,8 @@ export interface ShadowGameView {
   event: string;
   league: string;
   game: string;
-  startsAt: string;
+  /** null for a game Kalshi gave no scheduled start for */
+  startsAt: string | null;
   decidedAt: string;
   state: "not bought" | "set aside" | "aged" | "open" | "settled";
   why?: string;
@@ -228,18 +290,35 @@ export interface ShadowGameView {
   arms?: Array<{ arm: Arm; ticket: string; paidCents: number; endCents: number | null; aloneCents: number | null; rule: string }>;
 }
 
+export interface ShadowProblem {
+  kind: FailKind;
+  what: string;
+  times: number;
+  lastAt: string;
+  last: string;
+}
+
 export interface ShadowView {
   ok: true;
   now: string;
   venue: string;
+  run: number;
   since: string;
   plan: ShadowPlan;
   planWords: string[];
-  /** `setAside`: a ticket not bought or a rule not set. `aged`: older than the account keeps tickets for (take the files away before then) */
-  games: { decided: number; bought: number; open: number; settled: number; noTeamInRange: number; missedWindow: number; setAside: number; aged: number };
+  /** `noStart`: left the board without Kalshi ever giving a scheduled start. `setAside`: a ticket not bought or a rule not set. `aged`: older than the account keeps tickets for (take the files away before then) */
+  games: { decided: number; bought: number; open: number; settled: number; noTeamInRange: number; missedWindow: number; noStart: number; setAside: number; aged: number };
+  /** on the board with no scheduled start for NO_START_SEEN_MS or more, by league: none of them is bought until Kalshi gives one */
+  noStartNow: { games: number; leagues: Array<{ league: string; games: number }> };
   arms: ArmFigures[];
   /** rules that fired and filled nothing, on every ticket of the run */
   misses: number;
+  /** stop losses whose wait started again after a gap in the readings, on every ticket of the run: how many times */
+  waitsAgain: number;
+  /** what went wrong in this run, by where, each with how many times and the last one. Empty when nothing has */
+  problems: ShadowProblem[];
+  /** when this service started: the feed's own counts are from then, not from the start of the run */
+  serviceSince: string;
   recent: ShadowGameView[];
   feed: Record<string, unknown>;
   lastLookAt: string | null;
@@ -277,6 +356,10 @@ export class LabShadow {
   private lastBoughtMs = 0;
   private lastError = "";
   private lastErrorMs = 0;
+  /** the plan's file is behind what is kept here */
+  private dirty = false;
+  private noStartSavedMs = 0;
+  private readonly startedMs: number;
   /** the game whose tickets are being bought this moment: not shown until it is done */
   private buying = "";
 
@@ -286,16 +369,26 @@ export class LabShadow {
     this.log = deps.log ?? (() => {});
     this.wait = deps.wait ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.lab = new Lab(cfg.lab, deps);
+    this.startedMs = this.now();
     this.state = this.fresh();
   }
 
   private fresh(): ShadowState {
-    return { v: 1, plan: { ...this.cfg.plan }, sinceMs: this.now(), games: [] };
+    return { v: 1, run: this.cfg.run, plan: { ...this.cfg.plan }, sinceMs: this.now(), games: [], noStart: [], fails: {} };
   }
 
-  private fail(what: string, err: unknown): void {
+  /** The run a kept file is of: the same plan and the same number carry on. */
+  private same(kept: ShadowState): boolean {
+    return (kept.run ?? 1) === this.cfg.run && JSON.stringify(kept.plan) === JSON.stringify(this.cfg.plan);
+  }
+
+  /** Something went wrong: the last one is shown, and each is counted for the run by where it was. Written down with the next save, never from here (a file that cannot be written must not be tried in a ring). */
+  private fail(what: string, err: unknown, kind: FailKind = "other"): void {
     this.lastError = `${what}: ${(err as Error)?.message?.slice(0, 160) ?? "failed"}`;
     this.lastErrorMs = this.now();
+    const fails = (this.state.fails ??= {});
+    fails[kind] = { times: (fails[kind]?.times ?? 0) + 1, lastMs: this.lastErrorMs, last: this.lastError };
+    this.dirty = true;
     this.log(`[event-lab-shadow] ${this.lastError}`);
   }
 
@@ -304,12 +397,14 @@ export class LabShadow {
   }
 
   private save(): void {
+    this.dirty = false;
+    this.noStartSavedMs = this.now();
     try {
       mkdirSync(this.cfg.dir, { recursive: true });
       writeFileSync(`${this.path()}.tmp`, JSON.stringify(this.state));
       renameSync(`${this.path()}.tmp`, this.path());
     } catch (err) {
-      this.fail("plan.json", err);
+      this.fail("plan.json", err, "file");
     }
   }
 
@@ -318,9 +413,9 @@ export class LabShadow {
   }
 
   /**
-   * What was kept is read back, once. The same plan carries on. Another plan, or a file that
-   * does not read, puts the old run aside (the games here, the account through its own "start
-   * over") and starts a new one. Never throws.
+   * What was kept is read back, once. The same plan and the same run number carry on. Another
+   * plan, another number, or a file that does not read, puts the old run aside (the games
+   * here, the account through its own "start over") and starts a new one. Never throws.
    */
   private boot(): Promise<void> {
     if (this.ready) return this.ready;
@@ -338,24 +433,24 @@ export class LabShadow {
       } catch (err) {
         aside = `plan.json did not read: ${(err as Error)?.message?.slice(0, 80) ?? ""}`;
       }
-      if (kept && JSON.stringify(kept.plan) === JSON.stringify(this.cfg.plan)) {
+      if (kept && this.same(kept)) {
         this.state = kept;
         this.index();
         return;
       }
-      if (kept) aside = "the plan was changed";
+      if (kept) aside = JSON.stringify(kept.plan) === JSON.stringify(this.cfg.plan) ? `run ${kept.run ?? 1} was put aside for run ${this.cfg.run}` : "the plan was changed";
       const had = this.lab.record().tickets.length > 0;
       if (existsSync(this.path())) {
         const stamp = new Date(this.now()).toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
         try {
           renameSync(this.path(), join(this.cfg.dir, `plan-${stamp}.json`));
         } catch (err) {
-          this.fail("putting the old plan aside", err);
+          this.fail("putting the old plan aside", err, "file");
         }
       }
       if (had) {
         const reset = await this.lab.reset({ sure: "start over" });
-        if (reset.status !== 200) this.fail("putting the old account aside", new Error(String(reset.body.error ?? reset.status)));
+        if (reset.status !== 200) this.fail("putting the old account aside", new Error(String(reset.body.error ?? reset.status)), "file");
       }
       if (aside) this.log(`[event-lab-shadow] a new run was started: ${aside}`);
       this.state = this.fresh();
@@ -388,6 +483,7 @@ export class LabShadow {
   }
 
   private keep(g: ShadowGame): void {
+    this.dirty = true;
     this.state.games.push(g);
     this.byEvent.set(g.event, g);
     if (this.state.games.length > GAMES_KEPT) {
@@ -396,9 +492,44 @@ export class LabShadow {
   }
 
   private drop(g: ShadowGame): void {
+    this.dirty = true;
     const i = this.state.games.indexOf(g);
     if (i >= 0) this.state.games.splice(i, 1);
     this.byEvent.delete(g.event);
+  }
+
+  /**
+   * The games on the board with no scheduled start, kept from one look to the next. One that
+   * has a start now is taken off the list and goes through its window like any other. One no
+   * look has found for NO_START_GONE_MS has left the board: when it was seen without a start
+   * for NO_START_SEEN_MS or more it is decided, not bought, and counted.
+   */
+  private withoutStart(games: readonly LabGame[], now: number): void {
+    const list = (this.state.noStart ??= []);
+    const kept = new Map(list.map((w) => [w.event, w]));
+    for (const g of games) {
+      if (g.closeMs || this.byEvent.has(g.event)) continue;
+      const w = kept.get(g.event);
+      if (g.startMs !== null) {
+        if (w) {
+          list.splice(list.indexOf(w), 1);
+          this.dirty = true;
+        }
+        continue;
+      }
+      if (w) w.lastMs = now;
+      else {
+        list.push({ event: g.event, league: g.league, label: g.label, firstMs: now, lastMs: now });
+        this.dirty = true;
+      }
+    }
+    for (const w of [...list]) {
+      if (now - w.lastMs < NO_START_GONE_MS) continue;
+      list.splice(list.indexOf(w), 1);
+      this.dirty = true;
+      if (w.lastMs - w.firstMs >= NO_START_SEEN_MS) this.keep({ event: w.event, league: w.league, label: w.label, startMs: null, t: now, skip: "nostart" });
+    }
+    if (list.length && now - this.noStartSavedMs >= NO_START_SAVE_MS) this.dirty = true;
   }
 
   /** One look at the board: every game in its window is decided, once. Never throws. */
@@ -413,11 +544,11 @@ export class LabShadow {
       try {
         games = await this.lab.games();
       } catch (err) {
-        this.fail("the board", err);
+        this.fail("the board", err, "board");
         return;
       }
+      this.withoutStart(games, now);
       const { leadFromMin, leadToMin } = this.cfg.plan;
-      let changed = false;
       for (const g of games) {
         if (g.closeMs || g.startMs === null || this.byEvent.has(g.event)) continue;
         // a game whose window was over before the run began is not part of the run
@@ -427,23 +558,21 @@ export class LabShadow {
         const base = { event: g.event, league: g.league, label: g.label, startMs: g.startMs, t: now };
         if (lead < leadToMin * 60_000) {
           this.keep({ ...base, skip: "late" });
-          changed = true;
           continue;
         }
         const pick = pickSide(g, this.cfg.plan);
         if (pick === "wait") continue;
         if (!pick) {
           this.keep({ ...base, skip: "price" });
-          changed = true;
           continue;
         }
         await this.buyGame({ ...base, team: pick.team, contract: pick.contract, ask: pick.ask, tickets: {} });
-        changed = false;
       }
-      if (changed) this.save();
     } catch (err) {
       this.fail("a look at the board", err);
     } finally {
+      // what was decided, and what went wrong, on this look
+      if (this.dirty) this.save();
       this.busy = false;
     }
   }
@@ -469,13 +598,13 @@ export class LabShadow {
     }
     if (!Object.keys(g.tickets ?? {}).length) {
       this.drop(g);
+      this.fail(`buying ${g.event}`, new Error(problems[0] ?? "nothing was bought"), "buy");
       this.save();
-      this.fail(`buying ${g.event}`, new Error(problems[0] ?? "nothing was bought"));
       return;
     }
     if (problems.length) {
       g.problems = problems;
-      this.fail(`buying ${g.event}`, new Error(problems.join("; ")));
+      this.fail(`buying ${g.event}`, new Error(problems.join("; ")), "buy");
     } else g.whole = true;
     this.save();
   }
@@ -513,7 +642,7 @@ export class LabShadow {
       this.lab.boot();
       try {
         const raw = existsSync(this.path()) ? (JSON.parse(readFileSync(this.path(), "utf8")) as ShadowState) : null;
-        if (raw?.v === 1 && Array.isArray(raw.games) && JSON.stringify(raw.plan) === JSON.stringify(this.cfg.plan)) {
+        if (raw?.v === 1 && Array.isArray(raw.games) && raw.plan && this.same(raw)) {
           this.state = raw;
           this.index();
         }
@@ -533,18 +662,20 @@ export class LabShadow {
     const sums = new Map<Arm, { n: number; cost: number; end: number; alone: number; bought: number; out: number; buyFee: number; outFee: number; filled: number; won: number; lost: number; lostCash: number; lostCashMicro: number; other: number; underQty: number; under: number; furthest: number }>(
       ARMS.map((a) => [a, { n: 0, cost: 0, end: 0, alone: 0, bought: 0, out: 0, buyFee: 0, outFee: 0, filled: 0, won: 0, lost: 0, lostCash: 0, lostCashMicro: 0, other: 0, underQty: 0, under: 0, furthest: 0 }]),
     );
-    const count = { decided: 0, bought: 0, open: 0, settled: 0, noTeamInRange: 0, missedWindow: 0, setAside: 0, aged: 0 };
+    const count = { decided: 0, bought: 0, open: 0, settled: 0, noTeamInRange: 0, missedWindow: 0, noStart: 0, setAside: 0, aged: 0 };
     const rows: Array<{ view: ShadowGameView; mine: LabTicket[] }> = [];
     const resultOf = (tk: LabTicket): string => (tk.settle === PAYOUT ? "won" : tk.settle === 0 ? "lost" : "level");
 
     for (const g of this.state.games) {
       if (g.event === this.buying) continue;
       count.decided += 1;
-      const base = { event: g.event, league: g.league, game: g.label, startsAt: new Date(g.startMs).toISOString(), decidedAt: new Date(g.t).toISOString() };
+      const base = { event: g.event, league: g.league, game: g.label, startsAt: g.startMs === null ? null : new Date(g.startMs).toISOString(), decidedAt: new Date(g.t).toISOString() };
       if (g.skip) {
         if (g.skip === "price") count.noTeamInRange += 1;
-        else count.missedWindow += 1;
-        rows.push({ view: { ...base, state: "not bought", why: g.skip === "price" ? `no team from ${this.state.plan.fromCents}¢ to ${this.state.plan.toCents}¢` : "its window was missed" }, mine: [] });
+        else if (g.skip === "late") count.missedWindow += 1;
+        else count.noStart += 1;
+        const why = g.skip === "price" ? `no team from ${this.state.plan.fromCents}¢ to ${this.state.plan.toCents}¢` : g.skip === "late" ? "its window was missed" : "Kalshi gave no scheduled start for it";
+        rows.push({ view: { ...base, state: "not bought", why }, mine: [] });
         continue;
       }
       const found = ARMS.map((arm) => tickets.get(g.tickets?.[arm] ?? ""));
@@ -655,16 +786,30 @@ export class LabShadow {
       };
     });
     const misses = record.tickets.reduce((n, t) => n + (t.rule?.misses ?? 0) + t.past.reduce((m, r) => m + r.misses, 0), 0);
+    const waitsAgain = record.tickets.reduce((n, t) => n + (t.rule?.again ?? 0) + t.past.reduce((m, r) => m + (r.again ?? 0), 0), 0);
+    // a game listed a few minutes ago is still having its start read: only one that has stood without it is shown
+    const standing = (this.state.noStart ?? []).filter((w) => w.lastMs - w.firstMs >= NO_START_SEEN_MS);
+    const leagues = new Map<string, number>();
+    for (const w of standing) leagues.set(w.league, (leagues.get(w.league) ?? 0) + 1);
+    const problems: ShadowProblem[] = FAIL_KINDS.flatMap((kind) => {
+      const f = this.state.fails?.[kind];
+      return f?.times ? [{ kind, what: FAIL_WORDS[kind], times: f.times, lastAt: new Date(f.lastMs).toISOString(), last: f.last }] : [];
+    });
     return {
       ok: true,
       now: new Date(now).toISOString(),
       venue: "Kalshi",
+      run: this.state.run ?? 1,
       since: new Date(this.state.sinceMs).toISOString(),
       plan: this.state.plan,
       planWords: planWords(this.state.plan, [...new Set(this.cfg.lab.series.map(leagueOf))]),
       games: count,
+      noStartNow: { games: standing.length, leagues: [...leagues].map(([league, games]) => ({ league, games })).sort((a, b) => b.games - a.games || a.league.localeCompare(b.league)) },
       arms,
       misses,
+      waitsAgain,
+      problems,
+      serviceSince: new Date(this.startedMs).toISOString(),
       recent,
       feed: this.lab.health(),
       lastLookAt: this.lastLookMs ? new Date(this.lastLookMs).toISOString() : null,

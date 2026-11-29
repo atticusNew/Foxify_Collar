@@ -8,7 +8,10 @@
  *                                               each game, with a price that is a few seconds old
  *   GET /milestones?related_event_ticker=       the game's scheduled start. The market does not
  *                                               carry it (its `occurrence_datetime` read three
- *                                               hours after the start on 24 November 2026)
+ *                                               hours after the start on 24 November 2026).
+ *                                               Until 29 November 2026 only an entry named
+ *                                               `..._game` was taken, and an NHL game is a
+ *                                               `hockey_match`: no NHL game had a start
  *   GET /markets/orderbooks?tickers=&tickers=   the books of every contract held, in one call
  *                                               (up to 100): the price the rules are run on
  *   GET /markets/{ticker}/orderbook             one book, read again at the moment of a fill
@@ -219,6 +222,15 @@ export function cryptoOf(markets: readonly unknown[], nowMs: number): LabGame[] 
   return out.sort((a, b) => a.aboutMs - b.aboutMs || a.series.localeCompare(b.series)).map(({ away: _away, ...g }) => g);
 }
 
+/**
+ * The kinds of schedule entry that are a game. Kalshi does not name them one way: an NBA game
+ * is a `basketball_game`, an NFL game a `football_game`, an NHL game a `hockey_match`, and
+ * other leagues' games are a `hockey_tournament` or a `soccer_tournament_multi_leg` (every
+ * Sports kind it listed on 29 November 2026 was read). An entry that is not a game, a
+ * `one_off_milestone`, has none of the three words.
+ */
+const GAME_KIND = /_(game|match|tournament)(_|$)/;
+
 /** The scheduled start in a /milestones answer for one event; null when it has no game for it. */
 export function startOfMilestones(raw: unknown, event: string): { startMs: number; title: string } | null {
   const list = ((raw ?? {}) as { milestones?: unknown }).milestones;
@@ -227,7 +239,7 @@ export function startOfMilestones(raw: unknown, event: string): { startMs: numbe
     const m = (x ?? {}) as Record<string, unknown>;
     const related = Array.isArray(m.related_event_tickers) ? (m.related_event_tickers as unknown[]) : [];
     const startMs = Date.parse(text(m.start_date));
-    if (!text(m.type).endsWith("_game") || !related.includes(event) || !Number.isFinite(startMs)) continue;
+    if (!GAME_KIND.test(text(m.type)) || !related.includes(event) || !Number.isFinite(startMs)) continue;
     return { startMs, title: text(m.title).slice(0, 120) };
   }
   return null;

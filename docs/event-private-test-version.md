@@ -1,6 +1,6 @@
 # Lock in: the private test version
 
-Built 24 November 2026. Crypto contracts and combos were added the same day, and the shadow run on 26 November. For the founder and whoever operates the event services. Not for partners.
+Built 24 November 2026. Crypto contracts and combos were added the same day, and the shadow run on 26 November. On 29 November the shadow run began to see NHL games and to count what it had been passing by; that is run 2 (see "Run 2"). For the founder and whoever operates the event services. Not for partners.
 
 ## What it is
 
@@ -51,7 +51,7 @@ Limits to know, stated plainly:
 - One rule on a ticket. Setting it again replaces it. A lock by hand ends it.
 - "At risk" is what the ticket cost less the cash already taken out of it. Rules are set on that, so stake back on a ticket that was part locked returns the rest.
 - A stop loss the price is already under is refused. A stake back the price is already at is allowed, says so before it is set, and locks on the next reading.
-- A stop loss's wait counts only readings that followed one another. After a stretch with no reading (more than 15 seconds, or a restart) the wait starts again, and the record says so (`rule_wait_again`).
+- A stop loss's wait counts only readings that followed one another. After a stretch with no reading (more than 15 seconds, or a restart) the wait starts again, and the record says so (`rule_wait_again`). The ticket's own rule line in the History says so too ("its wait started again once after a gap in the readings"), and the shadow run's page counts them.
 - If Kalshi answers "too many requests", nothing is asked of it for 5 seconds, doubling to a minute while it keeps saying so. No rule acts while prices are not being read.
 - A rule ends 30 hours after it is set if nothing happened.
 
@@ -137,6 +137,7 @@ The test version buying on its own, to a plan fixed in advance, so that what sta
 - *What the venue sees*: for each kind of ticket, the contracts bought, the contracts traded on top of the buy when a rule takes cash out, and the fees on each, with both put per 100 contracts bought and per $100 paid so the three rows compare.
 - *What the ticket returned*: paid, returned, the same contracts left alone, the difference, and how many losing tickets ended with cash back.
 - *How the rules filled*: how often each rule filled, how often the team then went the other way, how far under its level a stop loss filled, and how many times a rule fired and the book filled nothing.
+- *What went wrong*, counted for the whole run and not only the last time: the looks at the board that failed, the times a game's tickets could not be bought, and the times a stop loss's wait started again after a gap in the readings. Under it, since the service last started: the reads asked of Kalshi and not answered, how often it said "too many requests", and the readings of open tickets' prices that were missed.
 - *The last games*, each with its three tickets side by side, and the games not bought with the reason.
 
 **How to read it.** The difference should settle a little under zero by the fees, as on the History tab: taking cash out at the going price spreads results differently, it does not add to them. The figures a venue would look at are the contracts and fees on top of the buy, and the share of losing tickets that end with cash back. Give it two to three weeks before reading any of them: on a few games they are the games, not the rules.
@@ -150,10 +151,14 @@ The test version buying on its own, to a plan fixed in advance, so that what sta
 | Games bought | all three tickets bought and both rules set |
 | Not bought: no team in the price range | neither team was from 35¢ to 55¢ when the game was looked at |
 | Not bought: window missed | the game was first seen with under 5 minutes to its start (the service was restarting, or Kalshi listed it late) |
+| Not bought: Kalshi gave no start time | the game stood on the board 15 minutes or more with no scheduled start, and left it (10 minutes with no look finding it) never having had one |
+| On the board with no start time | games that have stood on the board 15 minutes or more with no scheduled start, by league. None of them can be bought. This should read 0: a league's name here means its starts are not being read |
 | Set aside | the first ticket was bought and a later one could not be, after three tries a few seconds apart (Kalshi's book did not answer), or a rule could not be set, or the service stopped while the three were being bought. Shown with the reason, never in the figures |
 | Older than the account keeps | the account holds 3,000 tickets, about 1,000 games; past that the oldest settled ones go. Take the files away before then |
 
-When the first ticket of a game cannot be bought, nothing is bought and the game is tried again on the next look, a minute later, for as long as its window lasts. A game already inside its last 5 minutes when the run began is not part of it. A game Kalshi gives no scheduled start for is never bought.
+When the first ticket of a game cannot be bought, nothing is bought and the game is tried again on the next look, a minute later, for as long as its window lasts. A game already inside its last 5 minutes when the run began is not part of it. A game Kalshi gives no scheduled start for is never bought, and is counted as above. A game whose start is read a few minutes after it is listed was only waiting its turn (a board just opened reads 24 starts on each look) and is not counted.
+
+**Run 2.** The first run, 25 to 29 November 2026, saw no NHL game. Kalshi's schedule entry for an NHL game is a `hockey_match`, and only an entry named `..._game` (an NBA `basketball_game`, an NFL `football_game`) was taken as a game, so no NHL game had a start and none was bought. Nothing on the page said so: 25 NHL games were played on 27 and 28 November, 21 of them with a team from 35¢ to 55¢ half an hour before the start, beside the 8 games the run bought. Now every kind of game entry Kalshi lists is read (`..._game`, `..._match`, `..._tournament`), a game with no start is counted, and the run has a number. The first run's 8 games are NBA and NFL only, so they are not carried over: the service starts run 2 with the same plan, and puts the first run's account and games aside in dated files as a change of plan does.
 
 **Settings** on `atticus-event-demo-cross-venue`. Nothing has to be set.
 
@@ -165,11 +170,12 @@ When the first ticket of a game cannot be bought, nothing is bought and the game
 | `EVENT_X_LAB_SHADOW_LEAD` | how long before the start a game is bought, minutes, `from-to` | `30-5` |
 | `EVENT_X_LAB_SHADOW_STOP` | the stop loss level: 33, 50 or 67 | 50 |
 | `EVENT_X_LAB_SHADOW_WAIT` | the stop loss's wait, seconds: 0, 15, 30, 60, 120 or 300 | 30 |
+| `EVENT_X_LAB_SHADOW_RUN` | the run's number, 1 to 9999. Another number starts a new run with the same plan | 2 |
 | `EVENT_X_LAB_SHADOW_DIR` | where its files are kept | `lab-shadow` beside the ledger, `/var/data/lab-shadow` |
 
-**Changing the plan starts a new run.** When the service starts with another stake, price range, window, level or wait, the account and the games of the old run are put aside in dated files (`state-<when>.json`, `plan-<when>.json`) and the count starts again, so no figure mixes two plans. A deploy with the same plan carries on where it was.
+**Changing the plan starts a new run.** When the service starts with another stake, price range, window, level or wait, the account and the games of the old run are put aside in dated files (`state-<when>.json`, `plan-<when>.json`) and the count starts again, so no figure mixes two plans. A deploy with the same plan carries on where it was. Another run number does the same with the plan left as it is, for when what the run can see has changed. Tickets open at that moment are put aside with the rest and are not settled, so start a new run when the page says "no open ticket". Take the number away again and the run goes back to the default, which is another new run.
 
-**What it keeps**, in `/var/data/lab-shadow`: the same files as the test version (`state.json`, `log-<day>.jsonl`, `prices-<day>.jsonl`), and `plan.json`, the plan and what was decided for each game. Each ticket carries a tag, `shadow:<event>:<none, back or stop>`, which is the last column of the tickets file. The page downloads the games (one row a game, its three tickets side by side), the tickets and the fills as CSV. Day files are kept 30 days and the folder is held under 100 MB.
+**What it keeps**, in `/var/data/lab-shadow`: the same files as the test version (`state.json`, `log-<day>.jsonl`, `prices-<day>.jsonl`), and `plan.json`: the plan, the run's number, what was decided for each game, the games on the board with no start, and the counts of what went wrong. Each ticket carries a tag, `shadow:<event>:<none, back or stop>`, which is the last column of the tickets file. The page downloads the games (one row a game, its three tickets side by side), the tickets and the fills as CSV. Day files are kept 30 days and the folder is held under 100 MB.
 
 **What it asks of Kalshi.** One look at the board a minute (four reads, plus the scheduled starts it does not have yet), and the books of its open tickets every 3 seconds in one read. Public market data only, GET only, no key. Both paper accounts share one reader, so when Kalshi says "too many" both hold off.
 
