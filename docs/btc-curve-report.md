@@ -251,6 +251,18 @@ reader: 16 characters or more, equal to no other key of this service, and it ope
 exist, and `/healthz` says `brandPage: "off: its key is not set"` (it names no firm, since it
 needs no key).
 
+The key can be given an end: `CERIOUS_PAGE_KEY_EXPIRES`, a time with its zone
+(`2026-11-30T21:00:00Z`, or `2026-11-30T16:00:00-05:00` for 4 PM in New York in winter). It
+can only take away. From that time the right key gets status 410 and one line, "This link has
+expired", on every address under `/cerious`, with no name, mark or market data on it; a wrong
+key still gets the plain 404, so the end tells a stranger nothing. A page left open reloads
+itself to that line at its next refresh. A time that cannot be read (no zone, no time, words)
+turns the pages off and `/healthz` says so: a mistyped end is never a link with no end.
+`/healthz` reads `on until <time>` before the end and `off: its key expired <time>` after.
+The setting is read when the service starts, so adding or changing it is one redeploy; the end
+itself needs none. Checked on a local run on 29 November 2026: a page open in a browser across
+the end turned to the expired line within one refresh, with no restart.
+
 `&embed=1` gives the page for a frame inside the firm's own product: the bar with the mark is
 left out, the tabs and the credit stay, and the tabs carry `embed=1` with them. The
 service sends no header that forbids framing on these addresses. The key is in the frame's
