@@ -181,6 +181,31 @@ the time the price printed. It is a free source for a private first look and is 
 to pass on. A desk's own feed replaces it by answering the same question, a price and the time
 it printed (`MACRO_PRICES_BASE` points the reader elsewhere).
 
+**A price that is not a trade.** When a futures session starts, this source goes on giving the
+last session's close as the price, under a time that keeps moving, while the new session's
+high, low and volume fill in beside it. Measured at the Sunday open on 29 November 2026, the
+first futures session the page ran through. Futures started at 6:00 PM New York time. The read
+at 6:07 PM still carried Friday's time. The reads from 6:14 PM to 6:19 PM gave Friday's close
+to the cent for every future, stamped ten minutes old: the E-mini S&P 500 as 7,308.25 under a
+session low of 7,309.50, gold as 3,668.5 under a low of 3,675.7 (its first trade read was 3,695.10,
+0.7% away), and oil as 83.08 inside a session range of 82.90 to 83.47. The read at 6:20 PM was
+the first to carry a trade (7,311.50). Taken at its word the carried close is a fresh price:
+the ladders were graded against Friday's close, and at 6:16 PM the deployed service's health
+line counted 6 contracts outside their band.
+
+A price is now refused when the source's own figures say it is not a trade of the session
+(`carriedClose` in `prices.ts`): it lies outside the session's own low and high, which no
+trade can, at any hour; or, in the first 45 minutes after the futures start at 6 PM New York
+time, it equals the last close exactly while the session has traded at more than one price.
+The second test is kept to that window because a market does trade back to its last close to
+the tick, and a futures read refused in New York hours would cost the index ladders the carry
+for that reading. A refused price
+is named on the page as not read. The S&P 500 and the Nasdaq 100 then fall back to the index's
+own last print, which carries its true time, so they are shown and not graded; gold and oil
+have nothing to be set against and show Kalshi's books alone until the first trade comes
+through. The cost: a reading lost in that window when a market really is at its last close to
+the tick. Whether the same thing happens at the 6 PM start on a weekday has not been seen.
+
 **Option quotes.** No free source answers a program: Cboe's delayed quote files answer a
 browser only, and CME's site forbids scripts. The service does not pose as a browser. So option
 quotes come from one of two settings, and without either the page shows Kalshi's ladders and
@@ -389,6 +414,9 @@ order book reads when rows stand out, and one option read per market every five 
   little below and 3 a little above). That could be the market's own lean or a mark left where
   puts hand over to calls. It cannot be told from stored rows; it needs the option quotes of a
   live session.
+- A futures price is checked against the session's own low, high and last close, which catches
+  the last close given as a trade. A price that is stale in some other way, with figures that
+  agree with each other, is taken at its word. A desk's own feed removes the question.
 - Room to quote counts no maker fee and is not a measure of what a resting order earns.
 - Who has opened the page is not counted. One key shared by several readers cannot tell them
   apart; a key for each reader, with a count of its use, is what a charge per use would need.
