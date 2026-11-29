@@ -17,6 +17,12 @@
  * short, or shared: the address reads like one that does not exist. The same rules as the pages
  * made for one reader (sportsVenues/audiences.ts).
  *
+ * The key can be given an end (CERIOUS_PAGE_KEY_EXPIRES, a time with its zone). It can only
+ * take away: from that time the right key gets one line saying the link has expired, and a
+ * wrong key gets what it always got. A time that cannot be read turns the pages off, so a
+ * mistyped end is never a link with no end. It is for a link sent to be looked at for a day:
+ * it stops on its own, with no one having to remember to pull the key.
+ *
  * The credit is part of the shell, not a setting: "Analytics by" and the Atticus lockup (the
  * word with the finch) beside the tabs, and the words "Analytics by Atticus" at the foot, on
  * every page, framed or not.
@@ -77,6 +83,7 @@ tr.band td{background:var(--bx-bg);color:var(--ink)}
 .tag.ref{background:none;border:1px solid var(--bx-line2);color:var(--dim)}.tag.eng{background:none;border:1px solid rgba(76,155,255,.5);color:#8DBCFF}
 .go{background:var(--k);color:#06111F;border-radius:6px}.use{background:transparent;color:var(--k);border-color:var(--bx-line2);border-radius:6px}tr.picked .use{background:var(--k);color:#06111F;border-color:var(--k)}
 details code{background:var(--bx-field);color:var(--ink)}
+.banner{background:var(--bx-panel)}details.enginebox{background:var(--bx-panel);border-color:var(--bx-line2)}details.ladder{border-top-color:var(--bx-line2)}details.ladder>summary,details.more>summary{font-size:inherit}
 .engine input[type=url],.engine button{background:var(--bx-panel);color:var(--ink);border-color:var(--bx-line2);border-radius:6px}.engine label.mode{color:var(--ink)}
 @media (max-width:760px){td.lbl,th:first-child,td.act,th.act{background:var(--bx-bg)}tr.atm td.lbl,tr.atm td.act{background:var(--bx-panel)}}
 `;
@@ -107,22 +114,55 @@ main{max-width:var(--bx-w);padding-top:16px}
 @media (max-width:600px){.bx-logo img{width:120px}.bx-sec{display:none}.bx-tabs{gap:2px 16px}.bx-tabs a{font-size:12px;min-height:38px}.bx-by{width:100%;margin:0 0 8px}.bx-by .mark{height:20px}}
 `;
 
-export type BrandState = Brand & ({ key: string; off?: undefined } | { key?: undefined; off: string });
+export type BrandState = Brand & ({ key: string; off?: undefined; expiresAtMs?: number } | { key?: undefined; off: string; expiresAtMs?: undefined });
 
-/** On only with a key of its own: set, long enough, and not a key that opens something else on the service. */
-export function brandState(brand: Brand, key: string | undefined, otherKeys: readonly string[]): BrandState {
+/** A date, a time to the minute or finer, and a zone: 2026-11-30T21:00:00Z, or 2026-11-30T16:00:00-05:00. */
+const EXPIRES = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
+
+/** When a key stops, in ms; undefined for no end; null for a time that cannot be read (no zone, no time, not a date). */
+export function expiryMs(expires: string | undefined): number | undefined | null {
+  const e = (expires ?? "").trim();
+  if (!e) return undefined;
+  if (!EXPIRES.test(e)) return null;
+  const ms = Date.parse(e);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * On only with a key of its own: set, long enough, and not a key that opens something else on
+ * the service. `expires` can only take away: a time that cannot be read is the pages off.
+ */
+export function brandState(brand: Brand, key: string | undefined, otherKeys: readonly string[], expires?: string): BrandState {
   const k = (key ?? "").trim();
   if (!k) return { ...brand, off: "its key is not set" };
   if (k.length < AUDIENCE_KEY_MIN) return { ...brand, off: `its key is shorter than ${AUDIENCE_KEY_MIN} characters` };
   if (otherKeys.includes(k)) return { ...brand, off: "its key is the same as another key of this service" };
-  return { ...brand, key: k };
+  const end = expiryMs(expires);
+  if (end === null) return { ...brand, off: "the time its key expires cannot be read: give a time with its zone, like 2026-11-30T21:00:00Z" };
+  return end === undefined ? { ...brand, key: k } : { ...brand, key: k, expiresAtMs: end };
 }
 
 /** The brand as the environment sets it, checked against the service's own key and the key of every page made for one reader. */
 export function brandFromEnv(brand: Brand, env: NodeJS.ProcessEnv = process.env): BrandState {
   const others = [env.BTC_CURVE_TOKEN, ...AUDIENCES.map((a) => env[a.keyEnv])].flatMap((k) => ((k ?? "").trim() ? [(k as string).trim()] : []));
-  return brandState(brand, env[brand.keyEnv], others);
+  return brandState(brand, env[brand.keyEnv], others, env[`${brand.keyEnv}_EXPIRES`]);
 }
+
+/** True from the moment the key's end is reached. A key with no end never expires. */
+export function brandExpired(brand: BrandState, nowMs: number): boolean {
+  return brand.expiresAtMs !== undefined && nowMs >= brand.expiresAtMs;
+}
+
+/** What the health check says of the pages, naming no firm: on, on until a time, off and why. */
+export function brandHealth(brand: BrandState, nowMs: number): string {
+  if (!brand.key) return `off: ${brand.off}`;
+  if (brand.expiresAtMs === undefined) return "on";
+  const at = new Date(brand.expiresAtMs).toISOString();
+  return brandExpired(brand, nowMs) ? `off: its key expired ${at}` : `on until ${at}`;
+}
+
+/** What the right key gets once it has expired. It carries no name, no mark and no market data. */
+export const BRAND_EXPIRED_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>This link has expired</title><style>html,body{background:#0A0B0D;color:#E8ECF3;font:15px/1.5 Inter,"Segoe UI",system-ui,sans-serif;margin:0}main{max-width:520px;margin:18vh auto 0;padding:0 20px}h1{font-size:20px;margin:0 0 8px}p{color:#A7AEB9;margin:0}</style></head><body><main><h1>This link has expired</h1><p>It was open for a set time, and that time has passed. Ask whoever sent it for a new one.</p></main></body></html>`;
 
 /** The path under the brand's address ("/" for the address itself), or null when the path is not the brand's. */
 export function brandSub(brand: Brand, pathname: string): string | null {

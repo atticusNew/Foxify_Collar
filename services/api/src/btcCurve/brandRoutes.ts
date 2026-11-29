@@ -13,7 +13,8 @@
  *                     other API
  *
  * Every one needs the brand's key (?k=). Without it, with a wrong one, or with the brand off,
- * the answer is the plain 404 an address that does not exist gets. `embed=1` is the page for a
+ * the answer is the plain 404 an address that does not exist gets. The right key after its end
+ * (brand.ts) gets 410 and one line saying the link has expired, on every address here. `embed=1` is the page for a
  * frame inside the firm's own product and is carried from tab to tab.
  *
  * Nothing here sends a header that stops the page being framed: being framed is what it is for.
@@ -28,7 +29,7 @@ import { renderPairsHtml } from "./pairsHtml";
 import type { SportsMount } from "../sportsVenues/collector";
 import type { ReportData as SportsReport } from "../sportsVenues/report";
 import { renderReportHtml as renderSportsHtml } from "../sportsVenues/reportHtml";
-import { brandHref, brandOpens, brandSub, brandWrap, type BrandState, type BrandTab } from "./brand";
+import { BRAND_EXPIRED_HTML, brandExpired, brandHref, brandOpens, brandSub, brandWrap, type BrandState, type BrandTab } from "./brand";
 import { renderBrandNote, renderBrandOverview } from "./brandOverview";
 
 export interface BrandHost {
@@ -40,6 +41,8 @@ export interface BrandHost {
   /** the curve report as of the last snapshot; null before the first */
   curve: () => CurveReport | null;
   refreshSec: number;
+  /** the clock the key's end is checked against; the machine's own when not given */
+  now?: () => number;
 }
 
 const HEADERS = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow" };
@@ -71,6 +74,11 @@ export function serveBrand(req: IncomingMessage, res: ServerResponse, url: URL, 
   if (sub === null) return false;
   if (!brandOpens(brand, url.searchParams.get("k"))) return notFound(res);
   if ((req.method ?? "GET") !== "GET" && req.method !== "HEAD") return notFound(res);
+  if (brandExpired(brand, (host.now ?? Date.now)())) {
+    res.writeHead(410, HEADERS);
+    res.end(BRAND_EXPIRED_HTML);
+    return true;
+  }
   const embed = url.searchParams.get("embed") === "1";
   const page = (status: number, html: string, tab: BrandTab): true => {
     res.writeHead(status, HEADERS);

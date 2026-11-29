@@ -16,7 +16,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { LOCKUP_SVG } from "../src/btcCurve/accessPage";
-import { BRAND_CREDIT, BRAND_TABS, CERIOUS, brandFromEnv, brandHref, brandOpens, brandState, brandSub, brandWrap, type BrandState } from "../src/btcCurve/brand";
+import { BRAND_CREDIT, BRAND_EXPIRED_HTML, BRAND_TABS, CERIOUS, brandExpired, brandFromEnv, brandHealth, brandHref, brandOpens, brandState, brandSub, brandWrap, expiryMs, type BrandState } from "../src/btcCurve/brand";
 import { cheaperThanKalshi, furthestFromOptions, notAnswering, overviewPair, renderBrandNote, renderBrandOverview, type OverviewInput } from "../src/btcCurve/brandOverview";
 import { serveBrand, type BrandHost } from "../src/btcCurve/brandRoutes";
 import type { PairsReport } from "../src/btcCurve/pairs";
@@ -380,6 +380,75 @@ test("brand addresses on a host: before the first reading a page says so in the 
   assert.equal(get(without, `/cerious/sports?k=${KEY}`).status, 404);
   assert.equal((get(without, `/cerious?k=${KEY}`).body.match(/switched off on this service/g) ?? []).length, 2);
   assert.ok(renderBrandNote("x").includes("<main>") && !renderBrandNote("x").includes("http-equiv"));
+});
+
+test("brand key with an end: it can only take away, a time that cannot be read is the pages off, and the health check says which", () => {
+  const END = Date.parse("2026-11-30T21:00:00Z");
+  // a time with its zone, written either way
+  assert.equal(expiryMs("2026-11-30T21:00:00Z"), END);
+  assert.equal(expiryMs("2026-11-30T16:00:00-05:00"), END, "4 PM in New York in winter is 21:00 UTC");
+  assert.equal(expiryMs("  2026-11-30T21:00Z "), END);
+  assert.equal(expiryMs("2026-11-30T21:00:00.000Z"), END);
+  assert.equal(expiryMs(undefined), undefined);
+  assert.equal(expiryMs("   "), undefined);
+  // no zone, no time, words, a date that is not one: not read, and never guessed
+  for (const bad of ["2026-11-30T16:00:00", "2026-11-30", "Monday 4pm", "1796072400000", "2026-13-45T21:00:00Z", "2026-11-30 21:00:00Z", "tomorrow"]) assert.equal(expiryMs(bad), null, bad);
+
+  const timed = brandState(CERIOUS, KEY, [], "2026-11-30T21:00:00Z");
+  assert.deepEqual([timed.key, timed.expiresAtMs, timed.off], [KEY, END, undefined]);
+  assert.equal(ON.expiresAtMs, undefined, "no end unless one is set");
+  assert.match(brandState(CERIOUS, KEY, [], "2026-11-30").off ?? "", /^the time its key expires cannot be read: give a time with its zone, like 2026-11-30T21:00:00Z$/);
+  assert.equal(brandState(CERIOUS, KEY, [], "next week").key, undefined, "a mistyped end is the pages off, not a link with no end");
+  // the end makes no key good that was not: the other rules come first
+  assert.equal(brandState(CERIOUS, undefined, [], "2026-11-30T21:00:00Z").off, "its key is not set");
+  assert.match(brandState(CERIOUS, KEY, [KEY], "2026-11-30T21:00:00Z").off ?? "", /same as another key/);
+  // from the environment, under the key's own name
+  assert.equal(brandFromEnv(CERIOUS, { CERIOUS_PAGE_KEY: KEY, CERIOUS_PAGE_KEY_EXPIRES: "2026-11-30T16:00:00-05:00" }).expiresAtMs, END);
+  assert.equal(brandFromEnv(CERIOUS, { CERIOUS_PAGE_KEY: KEY }).expiresAtMs, undefined);
+  assert.ok(brandFromEnv(CERIOUS, { CERIOUS_PAGE_KEY: KEY, CERIOUS_PAGE_KEY_EXPIRES: "4pm Monday" }).off);
+
+  assert.deepEqual([brandExpired(timed, END - 1), brandExpired(timed, END), brandExpired(timed, END + 86_400_000)], [false, true, true]);
+  assert.equal(brandExpired(ON, END + 10 * 365 * 86_400_000), false, "a key with no end never expires");
+  assert.equal(brandHealth(ON, END), "on");
+  assert.equal(brandHealth(timed, END - 1), "on until 2026-11-30T21:00:00.000Z");
+  assert.equal(brandHealth(timed, END), "off: its key expired 2026-11-30T21:00:00.000Z");
+  assert.equal(brandHealth(brandState(CERIOUS, undefined, []), END), "off: its key is not set");
+  assert.ok(!/cerious/i.test(brandHealth(timed, END) + brandHealth(timed, 0)), "the health check names no firm");
+});
+
+test("brand addresses on a host: past the key's end the right key gets one line saying so on every address, and a wrong key gets what it always got", () => {
+  const END = Date.parse("2026-11-30T21:00:00Z");
+  const timed = brandState(CERIOUS, KEY, [], "2026-11-30T21:00:00Z");
+  let now = END - 1000;
+  const { host: h, calls } = host({ brand: timed, now: () => now });
+  // a second before: everything answers as it does with no end set
+  assert.equal(get(h, `/cerious?k=${KEY}`).status, 200);
+  assert.equal(get(h, `/cerious/pairs/fragment?k=${KEY}&t=1`).body, "pairs /fragment");
+  assert.equal(calls.length, 1);
+  now = END;
+  for (const path of ["/cerious", "/cerious/pairs", "/cerious/curve", "/cerious/sports", "/cerious/indexes", "/cerious/pairs/fragment", "/cerious/pairs/api/pair", "/cerious/indexes/fragment", "/cerious/indexes/api/outside", "/cerious/nothing"]) {
+    const r = get(h, `${path}?k=${KEY}`);
+    assert.deepEqual([r.served, r.status, r.body], [true, 410, BRAND_EXPIRED_HTML], path);
+    assert.equal(r.headers["cache-control"], "no-store");
+    assert.equal(r.headers["x-robots-tag"], "noindex, nofollow");
+  }
+  assert.equal(get(h, `/cerious?k=${KEY}&embed=1`).status, 410, "in a frame too");
+  assert.equal(calls.length, 1, "nothing reached the pairs collector after the end");
+  // the page says the link has expired and nothing else: no firm, no credit, no market data, no script
+  const said = words(BRAND_EXPIRED_HTML);
+  assert.match(said, /This link has expired/);
+  assert.match(said, /Ask whoever sent it for a new one\./);
+  assert.ok(!/cerious|atticus|kalshi|<script|<img|<a /i.test(BRAND_EXPIRED_HTML));
+  assert.ok(!BRAND_EXPIRED_HTML.includes("—") && !BRAND_EXPIRED_HTML.includes(KEY));
+  // without the right key the address still reads like one that does not exist, so the end tells a stranger nothing
+  for (const path of ["/cerious", "/cerious?k=", "/cerious?k=wrong", `/cerious?k=${KEY}x`, "/cerious/indexes/fragment"]) {
+    const r = get(h, path);
+    assert.deepEqual([r.status, r.body], [404, "not found"], path);
+  }
+  assert.equal(get(h, `/cerious?k=${KEY}`, "POST").status, 404);
+  assert.equal(get(h, "/pairs").served, false, "other addresses are still the host's");
+  // the page's own refresh reloads the page on that answer, so an open tab does not sit on a reading that has stopped
+  assert.ok(renderPairsHtml(FIX.pairs, { token: KEY, base: "/cerious/pairs" }).includes("if(r.status===410){location.reload();return null}"));
 });
 
 test("on the curve service: /cerious opens with its own key only, that key opens nothing else, and /healthz says the page is on without naming it", async () => {

@@ -315,7 +315,7 @@ ${opts.apiList === false ? "" : `<p><code>GET ${esc(base)}/api/pairs</code> ever
     var lab=sec.querySelector('.picklabel'),go=sec.querySelector('button.go');
     if(row){row.classList.add('picked');if(lab)lab.textContent=row.getAttribute('data-label')||'';if(go)go.disabled=false}
   })}
-  function tick(){fetch(BASE+'/fragment'+Q+'t='+Date.now(),{cache:'no-store'}).then(function(r){return r.ok?r.text():null}).then(function(h){
+  function tick(){fetch(BASE+'/fragment'+Q+'t='+Date.now(),{cache:'no-store'}).then(function(r){if(r.status===410){location.reload();return null}return r.ok?r.text():null}).then(function(h){
     if(!h)return;var keep={};body.querySelectorAll('[data-status]').forEach(function(s){if(s.textContent)keep[s.getAttribute('data-status')]=s.textContent});
     body.innerHTML=h;Object.keys(keep).forEach(function(k){var s=body.querySelector('[data-status='+q(k)+']');if(s)s.textContent=keep[k]});applyPicks();
   }).catch(function(){})}
