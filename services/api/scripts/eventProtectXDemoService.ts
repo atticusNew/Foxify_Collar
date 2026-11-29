@@ -92,7 +92,8 @@
  *      away. THE SHADOW RUN at /lab/shadow, for the operator only: the test version buying every
  *      game to a fixed plan, three tickets a game (no rule, stake back, a stop loss), in a paper
  *      account of its own, with the figures of what each did. Its files sit in
- *      EVENT_X_LAB_SHADOW_DIR, default a "lab-shadow" folder beside the ledger. The plan and its
+ *      EVENT_X_LAB_SHADOW_DIR, default a "lab-shadow" folder beside the ledger. Another
+ *      EVENT_X_LAB_SHADOW_RUN number starts a new run with the same plan. The plan and its
  *      settings: src/eventCollar/lab/labShadow.ts.)
  */
 

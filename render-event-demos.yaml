@@ -106,7 +106,10 @@
 #                                   order sent. Its files sit in a "lab-shadow"
 #                                   folder beside the ledger. Nothing to set:
 #                                   on by default, EVENT_X_LAB_SHADOW=off takes
-#                                   it away. Not the service below.
+#                                   it away. EVENT_X_LAB_SHADOW_RUN (default 2)
+#                                   is the run's number: another one starts a
+#                                   new run with the same plan, the old one put
+#                                   aside in dated files. Not the service below.
 #
 #   atticus-event-shadow            The shadow run: the cross-venue router
 #                                   quoted continuously, every position marked
