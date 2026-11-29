@@ -90,6 +90,11 @@
  *                               curve and the sports board, with the Lock in sections left
  *                               out. Same rules; it may equal no other key here. With
  *                               embed=1 the page is the one for a frame inside its product.)
+ *       CERIOUS_PAGE_KEY_EXPIRES (optional; when that key stops, as a time with its zone:
+ *                               2026-11-30T21:00:00Z or 2026-11-30T16:00:00-05:00. From then
+ *                               the key gets one line saying the link has expired. It can only
+ *                               take away: a time that cannot be read turns the pages off.
+ *                               /healthz says "on until <time>", then "off: its key expired".)
  *       POLY_US_EXTRA_EVENT_SLUGS  comma-separated Polymarket US event slugs to add
  *       POLY_US_REST_BASE / KALSHI_REST_BASE / DERIBIT_REST_BASE / OKX_REST_BASE (relays)
  *
@@ -140,7 +145,7 @@ import { renderReportHtml } from "../src/btcCurve/reportHtml";
 import { pairsCollectorFromEnv, type PairsCollector } from "../src/btcCurve/pairsCollector";
 import { pageLinks } from "../src/btcCurve/pageLinks";
 import { accessAnswer } from "../src/btcCurve/accessPage";
-import { CERIOUS, brandFromEnv } from "../src/btcCurve/brand";
+import { CERIOUS, brandFromEnv, brandHealth } from "../src/btcCurve/brand";
 import { serveBrand } from "../src/btcCurve/brandRoutes";
 import { Scorecard, daysProblem, routingFrom } from "../src/btcCurve/scorecard";
 import { renderScorecardHtml } from "../src/btcCurve/scorecardHtml";
@@ -398,7 +403,7 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
       indexes: indexes ? indexes.health() : indexesOff,
       scorecard: scorecard ? "on" : "off",
       // without a name: /healthz needs no key
-      brandPage: BRAND.key ? "on" : `off: ${BRAND.off}`,
+      brandPage: brandHealth(BRAND, Date.now()),
     });
   }
   // a page made for one reader has its own key, checked there; this service's key does not open it

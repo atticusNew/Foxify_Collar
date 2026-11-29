@@ -2,13 +2,15 @@
 
 A read-only page on the BTC curve service. For each of Kalshi's contracts on the S&P 500, the
 Nasdaq 100, gold and WTI oil it shows the Kalshi price and the size at that price, a fair price
-worked out from the futures price and from option quotes at each level, the gap after Kalshi's
-fee, and the futures position that offsets the contract. It keeps a record from the first
-reading.
+worked out from the futures price and from option quotes at each level, where a Kalshi price
+stands outside that fair price after the fee, where a resting quote would still sit outside it,
+and the futures position that offsets the contract. It keeps a record from the first reading.
 
 The page is laid out like the BTC pairs page: a strip with the state of the reading and the
 cleanest contract on it, the contracts outside their band, then each ladder as a compact table
-with one Launch that hands the picked contract to the reader's engine.
+with one Launch that hands the picked contract to the reader's engine. What can be acted on
+comes first: within a market the ladders are in order of how tradable they are, and one with
+nothing to send is folded to a line.
 
 It is the Bitcoin curve page's idea carried to the markets a futures desk trades: a Kalshi
 contract is a yes or no on where a futures market will be, so setting it against that market
@@ -39,20 +41,72 @@ service without the page.
 The row call's answer has `type: "atticus.kalshi_fair"` and `version: 1`. Fields are only ever
 added. Added on 29 November 2026: `fair.optionsQuotedAt`, `fair.optionsSettleInTheMorning`,
 `graded` (false when the fair price is shown and nothing is graded against it), `notGraded`
-(why, in words) and `clean` (the score, 0 to 100).
+(why, in words), `clean` (the score, 0 to 100) and `room` (`bidUpToCents` and `offerFromCents`,
+a side with no room null, the whole of it null on a row that is not graded).
+
+The whole reading (`/api/report`) carries for each ladder `score` (its best clean score, under
+40 or not), `spreadCents` (the middle spread of the two-sided rows near the money), `roomBoth`
+(rows with room on both sides) and `notGradedFor` (`settling`, `price`, `options` or `standIn`).
 
 ## The page
 
+**Top of the page.** Two sentences saying what the page is, with a link to the help at the
+foot. Under them the engine box: one line showing the address Launch sends to, or "not set",
+which opens to the address, the two modes, Save and Test. It sits outside the part that
+refreshes, so a refresh does not shut it. Launch with no address set opens it.
+
 **Strip.** When the reading was made, the cleanest contract on it, how many contracts stand
-outside their band, and the source of option quotes with the interest rate in use.
+outside their band, how many have room to quote on both sides of the band, and the source of
+option quotes with the interest rate in use.
+
+**Markets shut.** When no ladder is graded because every price is too old, the page says so
+once, in a notice under the strip: how old the newest price is, when the futures trade again
+and when the next New York session starts (both off the market clock, so holidays are not
+known), and that fair prices are as of the last print. The ladders then carry no warning of
+their own and the empty list and the empty count of runs are left out. A ladder with a reason
+of its own (minutes from settling, option quotes too old, a stand-in price Kalshi disagrees
+with) still says it, in its heading and under it.
+
+**Order and folding.** Within a market: a ladder with a price outside its band first, then by
+best clean score (in steps of ten), then by how wide Kalshi's books are near the money (by
+doublings), then the soonest. The steps keep two ladders a point apart from changing places
+every minute. The first ladder is open, and so is any other with a contract to send. The rest
+are one line: the tenor, when it settles, and why there is nothing to send (its best score, or
+how wide its books are, or why it is not graded). A click opens one, and what the reader opened
+or shut stays that way through the refresh. The spread figure needs no fair price, so the order
+holds with the markets shut. Measured on Kalshi's books on Sunday 29 November 2026: the S&P 500
+year-end ladders 1 and 3 cents wide near the money, the two dailies 10 and 18 cents, the two
+hourlies 50 and 53 cents.
+
+**Ladder heading.** One line of facts (the value expected at settlement, the band as a share
+of the price) with the rest behind "how it is read": what the expected value is worked from,
+the band in points, which options the swing came from and when they were quoted, the fee, the
+cost of money, the Kalshi event name.
+
+**Room to quote.** One column, in place of the two that set the fair price against Kalshi's
+offer and bid after the taker fee. Those two answered "what do I get if I cross the spread
+now", and on nearly every row the answer was a loss, which is what a spread is. This one is for
+a reader who makes prices on Kalshi and offsets in futures. "Bid up to" is the highest bid
+still under the fair band and above Kalshi's best bid; "offer from" is the lowest offer still
+over the band and under Kalshi's best offer. A side is left out when Kalshi's best price is
+within 1 cent of the band or inside it. No room is given on a ladder that is not graded, or for
+a fair price under 5 or over 95 cents (the same limits as the clean score: nearer an end the
+fair price hangs on the far ends of the option quotes). A price already outside the band is
+said in the same column, in the colour of the list at the top.
+
+What room is not: a result. A resting order is filled when the market comes to it, which is
+when the fair price is moving too; the page reads once a minute; and no maker fee is counted.
+It says where a quote can start. Whether quoting there pays is what the stored record and a
+live session have to show.
 
 **Clean score, 0 to 100.** 35% how tight Kalshi's book is (a 10 cent spread scores nothing),
 30% the size at the thinner of its best bid and offer (500 contracts scores full), 35% how
 narrow the fair band is (10 cents wide scores nothing). It is scored only on a ladder graded on
 that reading, for a contract with at least one contract on both sides and a fair price between
 5 and 95 cents. It ranks how tradable a contract is and how well its fair price is pinned. It
-is not the gap: the two columns against fair and the list at the top carry that. The weights
-and the three scales are judgment figures.
+is not the gap: the list at the top and the Room to quote column carry that. The weights and
+the three scales are judgment figures. A score of 70 or more is green, 40 to 69 plain, under 40
+grey: a low score is thin books, not a fault.
 
 **Cleanest.** The highest score on a ladder, and the highest on the reading, when that score is
 40 or more. A ladder where every book is wide has scores and no cleanest contract: the best of
@@ -60,9 +114,10 @@ a bad set is not called clean.
 
 **Launch.** One per ladder, and one beside every contract outside its band. A ladder's Launch
 sends its picked contract: the one outside its band worth the most dollars at its size, else
-the cleanest. With neither, Launch waits until the reader presses `use` on a row, which sends
-any contract that has a fair price. The engine address is set in the box at the foot of the
-page and kept in the reader's browser; `MACRO_LAUNCH_URL` and `MACRO_LAUNCH_MODE` set what it
+the cleanest. With neither, Launch waits until the reader presses `pick` on a row, which sends
+any contract that has a fair price. The picked row carries a blue bar and its button reads
+"picked". The engine address is set in the box at the top of the page and kept in the reader's
+browser; `MACRO_LAUNCH_URL` and `MACRO_LAUNCH_MODE` set what it
 starts with. `send` posts the row call's JSON to the engine, which must accept a cross-origin
 POST. `open` opens the reader's own page with
 `atticus=kalshi_fair&ticker=&event=&settlesAt=&market=&src=`, where `src` is the row call for
@@ -159,6 +214,29 @@ noise in the quotes is magnified twice. What is done with a chain
   times the measured noise off its neighbours' curve is left out.
 - Between the smoothed points the curve is a cubic with no corners. A corner in the swing would
   be a jump in the fair price.
+- The smoothed curve is then made to say something possible (`soundSwings`). The chance of
+  finishing above a level can only fall as the level rises, which in option prices means the
+  call price falls as the strike rises and bends upward. Working outward from the money, a
+  strike that breaks that is moved to the nearest price that keeps it and its swing solved
+  again. Where the break is more than 0.05 cents in the dollar and runs to the end of the
+  curve, that end is cut off. Past the cut a contract gets no fair price, the same as past the
+  last strike read. A made-up one is not given.
+- The last strike kept has no fair price either: a slope needs the curve on both sides.
+
+**Why the last two were added.** On 29 November 2026 the live page showed the Nasdaq 100 hourly
+ladder for Monday 4 PM with "25,600 or above" at a fair price of 93.09 cents and "25,720 or
+above" at 96.30, and the bracket between them at 0.0. A higher level cannot be the likelier
+one. The swing curve had turned down over its last strikes on the low side (it peaked at 32.3%
+near 25,640), where the quotes are thin. The curve was rebuilt from the stored rows and matched
+the live fair prices to 0.09 cents. With the rule: 13 points cut from that end, the levels at
+and under 25,720 get no fair price, the 12 places where the fair price rose with the level
+(0.57 cents at the most from one row to the next) become none, and no other row moved by more than 0.01 cents.
+
+What the rule does not reach: it makes the curve sound at the strikes. Between two strikes the
+curve is read with a bend, so a dent deep enough at one strike can still leave a wrinkle between
+it and the next. Smoothing takes out what quote noise would cause, the made-up-quote tests
+above pass unchanged with the rule in, and none was seen on the rebuilt ladder. It has not been
+watched on live option quotes through a session.
 
 Tested on made-up quotes laid over a known curve, 40 sets each, before and after this reading
 was rewritten (typical miss on a bracket, then the worst):
@@ -223,7 +301,8 @@ The band is the fair price worked out again with:
   band widens with their age instead;
 - it is set against a stand-in price that Kalshi's own prices disagree with (gold, above).
 
-A level past the last option strike that carries a two-sided quote gets no fair price.
+A level past the last option strike that carries a two-sided quote gets no fair price, and
+neither does one past where the curve was cut for not making sense as chances (above).
 
 **Sizes.** Kalshi sizes can be a fraction of a contract. A price with less than one contract
 behind it is shown dimmed and marked "no size". It is not listed as outside the band, not
@@ -267,6 +346,7 @@ as the service's other files (`MACRO_RETAIN_DAYS`, else `BTC_CURVE_RETAIN_DAYS`)
 | `MACRO_STORE_EVERY_SEC` | 300 | Seconds between stored ladder lines |
 | `MACRO_DATA_DIR`, `MACRO_RETAIN_DAYS`, `MACRO_DISK_BUDGET_MB` | under the curve data dir | Where the record sits and how long it is kept |
 | `MACRO_PRICES_BASE` | Yahoo's chart host | Another host answering the same price question |
+| `CERIOUS_PAGE_KEY_EXPIRES` | unset | When the key of the pages under the Cerious name stops, as a time with its zone (`2026-11-30T21:00:00Z` or `2026-11-30T16:00:00-05:00`). See [btc-curve-report.md](btc-curve-report.md) |
 
 Load on the service: about fifteen Kalshi requests and ten price requests a minute, up to eight
 order book reads when rows stand out, and one option read per market every five minutes.
@@ -283,5 +363,13 @@ order book reads when rows stand out, and one option read per market every five 
 - The allowances in the band (settlement source, swing, age of the option quotes), the limits
   on option life, the clean score's weights and its floor of 40 are judgment figures. The
   stored record is what will say whether they are too wide or too narrow.
+- The steep part of the Nasdaq 100 swing curve sat exactly at the forward on 29 November 2026
+  (the swing fell about 12 hundredths of a point for each 10 index points there, against 7 a
+  little below and 3 a little above). That could be the market's own lean or a mark left where
+  puts hand over to calls. It cannot be told from stored rows; it needs the option quotes of a
+  live session.
+- Room to quote counts no maker fee and is not a measure of what a resting order earns.
+- Who has opened the page is not counted. One key shared by several readers cannot tell them
+  apart; a key for each reader, with a count of its use, is what a charge per use would need.
 - It does not compare Kalshi against itself (a bracket ladder against the threshold ladder for
   the same settlement time). That needs no option quotes and is a possible next step.

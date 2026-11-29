@@ -17,8 +17,8 @@ import { join } from "node:path";
 import { black76Call, normCdf } from "../src/btcCurve/model";
 import { takerFeeCents } from "../src/btcCurve/analytics";
 import { ASSETS, assetSpec, etParts, etToUtcMs, quarterlyFutures, ruleMonth, ruleMonthSymbol, thirdFridayMs } from "../src/btcCurve/macro/contracts";
-import { FeedSource, MAX_RATE, SLOPE_TOLERANCE, TradierSource, WINDOW_MAX, WINDOW_MIN, atmIv, buildSmile, impliedForward, impliedVol, ivAt, optionSourceFromEnv, parseFeed, pickExpiries, smileYears, smoothSmile, smoothSwings } from "../src/btcCurve/macro/options";
-import { DAY_UNITS, MAX_BAND, MAX_LIFE_RATIO, MAX_LIFE_STRETCH, MAX_SWING_SHARE, MIN_QTY, SWING_BASE, SWING_PER_DAY_OLD, SWING_PER_DOUBLING, bandShare, clockUnits, fairRow, impliedRate, movementYears, probAbove, sessionOpen, smileFor, standoutOf, swingShare } from "../src/btcCurve/macro/model";
+import { FeedSource, MAX_RATE, SLOPE_TOLERANCE, TradierSource, WINDOW_MAX, WINDOW_MIN, atmIv, buildSmile, impliedForward, impliedVol, ivAt, optionSourceFromEnv, parseFeed, pickExpiries, smileYears, smoothSmile, smoothSwings, soundSwings, UNSOUND } from "../src/btcCurve/macro/options";
+import { DAY_UNITS, MAX_BAND, MAX_LIFE_RATIO, MAX_LIFE_STRETCH, MAX_SWING_SHARE, MIN_QTY, SWING_BASE, SWING_PER_DAY_OLD, SWING_PER_DOUBLING, bandShare, clockUnits, fairRow, impliedRate, movementYears, nextSession, nextTrading, probAbove, sessionOpen, smileFor, standoutOf, swingShare } from "../src/btcCurve/macro/model";
 import type { ChainRow, LadderRow, MacroSmile, OptionChain } from "../src/btcCurve/macro/types";
 
 const YEAR_MS = 365 * 86_400_000;
@@ -672,4 +672,126 @@ test("outside the band: an offer under it or a bid over it, after Kalshi's fee, 
   assert.ok(standoutOf(sp, ladderOf, rowOf({ askCents: 14, askQty: 1 }), fair, "buy"));
   assert.equal(MIN_QTY, 1);
   assert.equal(standoutOf(sp, ladderOf, rowOf({ askCents: 14, askQty: 500 }), { ...fair, beyond: true }, "buy"), null);
+});
+
+/* ---- a curve that makes sense as chances ---- */
+
+/** Twenty-one strikes 0.3% apart either side of the money, five days out, with one swing at each. */
+const SOUND_T = 5 / 365;
+const SOUND_F = 25_000;
+const soundKs = Array.from({ length: 21 }, (_, i) => -0.03 + i * 0.003);
+const level20 = soundKs.map((k) => ({ k, iv: 0.2 }));
+const soundSmile = (points: Array<{ k: number; iv: number }>): MacroSmile => ({ symbol: "NDX", asOfMs: AS_OF, expiryMs: AS_OF + SOUND_T * YEAR_MS, forward: SOUND_F, discount: 1, points });
+/** The fair price of "this level or above" at every strike that has one, in cents. */
+const aboveAt = (points: Array<{ k: number; iv: number }>): Array<number | null> =>
+  soundKs.map((k) => {
+    const r = probAbove(soundSmile(points), SOUND_F, SOUND_F * Math.exp(k), SOUND_T);
+    return r.beyond ? null : r.p * 100;
+  });
+/** The largest rise in the fair price from one level to the next one up, in cents: nothing in a curve that makes sense. */
+function worstRise(points: Array<{ k: number; iv: number }>): number {
+  const p = aboveAt(points).filter((x): x is number => x !== null);
+  let worst = 0;
+  for (let i = 1; i < p.length; i += 1) worst = Math.max(worst, p[i] - p[i - 1]);
+  return worst;
+}
+/** Whether the call prices at the strikes fall and bend upward, as they must for no chance to be negative. */
+function soundAtStrikes(points: Array<{ k: number; iv: number }>): boolean {
+  const K = points.map((x) => Math.exp(x.k));
+  const c = points.map((x, i) => black76Call(1, K[i], x.iv, SOUND_T));
+  const slope = (i: number): number => (c[i + 1] - c[i]) / (K[i + 1] - K[i]);
+  for (let i = 0; i + 1 < points.length; i += 1) {
+    if (slope(i) > 1e-9 || slope(i) < -1 - 1e-9) return false;
+    if (i > 0 && slope(i) < slope(i - 1) - 1e-9) return false;
+  }
+  return true;
+}
+
+test("a curve that makes sense as chances: a sound curve is left as it is, whether level or leaning", () => {
+  const same = soundSwings(level20, SOUND_T);
+  assert.deepEqual([same.points === level20, same.mended, same.trimmed], [true, 0, 0]);
+  const lean = soundKs.map((k) => ({ k, iv: 0.2 - 0.8 * k + 6 * k * k }));
+  const kept = soundSwings(lean, SOUND_T);
+  assert.deepEqual([kept.points === lean, kept.mended, kept.trimmed], [true, 0, 0], "a lean is not a fault");
+  // a wobble at the far end too small to turn a chance round is left alone as well
+  const wobble = level20.map((x, i) => (i === 19 ? { k: x.k, iv: 0.1985 } : x));
+  assert.equal(soundSwings(wobble, SOUND_T).points, wobble);
+  assert.ok(worstRise(wobble) <= 0);
+  // too few points to judge, or no life left: handed back untouched
+  assert.equal(soundSwings(level20.slice(0, 4), SOUND_T).points.length, 4);
+  assert.equal(soundSwings(level20, 0).points, level20);
+  assert.equal(UNSOUND, 0.0005);
+});
+
+test("a curve that makes sense as chances: an end that turns the wrong way is cut off, so a higher level never has the higher fair price", () => {
+  // the swing falls away over the last four strikes on the way up, as the Nasdaq 100 curve did on 29 November 2026
+  const up = level20.map((x, i) => (i >= 17 ? { k: x.k, iv: 0.2 - 0.035 * (i - 16) } : x));
+  assert.ok(worstRise(up) > 9, `as quoted, one level up is worth ${worstRise(up).toFixed(1)} cents more`);
+  const cutUp = soundSwings(up, SOUND_T);
+  assert.deepEqual([cutUp.trimmed, cutUp.points.length, cutUp.points[0].k, cutUp.points[cutUp.points.length - 1].k], [4, 17, soundKs[0], soundKs[16]]);
+  assert.ok(soundAtStrikes(cutUp.points));
+  assert.ok(worstRise(cutUp.points) <= 0, "no level has a higher fair price than the one below it");
+  // what is left is what was quoted there, and past the cut there is no fair price at all
+  const before = aboveAt(level20);
+  const after = aboveAt(cutUp.points);
+  for (let i = 1; i <= 15; i += 1) assert.ok(Math.abs((after[i] as number) - (before[i] as number)) < 0.01, `strike ${i}`);
+  assert.deepEqual(after.slice(16), [null, null, null, null, null], "the last strike kept is the edge, and an edge has no slope");
+  // the same on the way down
+  const down = level20.map((x, i) => (i <= 3 ? { k: x.k, iv: 0.2 - 0.035 * (4 - i) } : x));
+  assert.ok(worstRise(down) > 9);
+  const cutDown = soundSwings(down, SOUND_T);
+  assert.deepEqual([cutDown.trimmed, cutDown.points.length, cutDown.points[0].k], [4, 17, soundKs[4]]);
+  assert.ok(worstRise(cutDown.points) <= 0);
+  assert.deepEqual(aboveAt(cutDown.points).slice(0, 5), [null, null, null, null, null]);
+});
+
+test("a curve that makes sense as chances: a dent between the ends is mended at the strikes and nothing is cut", () => {
+  const dent = level20.map((x, i) => (i === 13 ? { k: x.k, iv: 0.193 } : x));
+  assert.ok(!soundAtStrikes(dent));
+  const got = soundSwings(dent, SOUND_T);
+  assert.deepEqual([got.trimmed, got.points.length], [0, 21]);
+  assert.ok(got.mended >= 1 && got.mended <= 3, `mended ${got.mended}`);
+  assert.ok(soundAtStrikes(got.points), "the call prices at the strikes fall and bend upward again");
+  // only the strikes round the dent moved, and by less than the dent
+  got.points.forEach((x, i) => assert.ok(Math.abs(x.iv - 0.2) < (i >= 12 && i <= 15 ? 0.007 : 1e-9), `strike ${i}: ${x.iv}`));
+  // between strikes the curve is read with a bend, so a dent this deep still leaves a wrinkle there: smaller than it was, not gone
+  assert.ok(worstRise(got.points) < worstRise(dent));
+});
+
+test("a smile built from quotes is already sound: checking it again changes nothing", () => {
+  for (const rows of [chainOf({ spread: 0.4 }), chainOf({ noise: 0.015, spread: 0.4 }), chainOf({ from: 6900, to: 7700, step: 5, spread: 0.6, noise: 0.01 })]) {
+    const smile = buildSmile(chain(rows));
+    assert.ok(smile);
+    const again = soundSwings(smile.points, smileYears(smile));
+    assert.deepEqual([again.points === smile.points, again.mended, again.trimmed], [true, 0, 0]);
+  }
+});
+
+test("fair price at the edge of the curve: the last strike read has no slope, so it has no fair price", () => {
+  const s = soundSmile(level20);
+  const at = (k: number) => probAbove(s, SOUND_F, SOUND_F * Math.exp(k), SOUND_T);
+  assert.equal(at(0.03).beyond, true, "the last strike itself");
+  assert.equal(at(-0.03).beyond, true);
+  assert.equal(at(0.0301).beyond, true);
+  assert.equal(at(0.029).beyond, false, "one step in, the curve is on both sides");
+  assert.equal(at(-0.029).beyond, false);
+  assert.equal(at(0).beyond, false);
+});
+
+test("when trading starts again: the next minute the futures trade, and the next New York session", () => {
+  // 29 November 2026 is a Sunday
+  const sunday3pm = et(2026, 11, 29, 15);
+  assert.equal(nextTrading(sunday3pm), et(2026, 11, 29, 18), "futures open at 6 PM on Sunday");
+  assert.equal(nextSession(sunday3pm), et(2026, 11, 30, 9, 30));
+  assert.equal(nextTrading(sunday3pm + 30_000), et(2026, 11, 29, 18), "from the middle of a minute, to the minute");
+  assert.equal(nextTrading(et(2026, 11, 28, 10)), et(2026, 11, 29, 18), "Saturday");
+  assert.equal(nextTrading(et(2026, 11, 27, 18)), et(2026, 11, 29, 18), "Friday after 5 PM");
+  // trading now: the time asked is the answer
+  const monday11 = et(2026, 11, 30, 11);
+  assert.deepEqual([nextTrading(monday11), nextSession(monday11)], [monday11, monday11]);
+  const monday8pm = et(2026, 11, 30, 20);
+  assert.deepEqual([nextTrading(monday8pm), nextSession(monday8pm)], [monday8pm, et(2026, 12, 1, 9, 30)]);
+  // the daily break
+  assert.equal(nextTrading(et(2026, 11, 30, 17, 30)), et(2026, 11, 30, 18));
+  assert.equal(nextSession(et(2026, 11, 30, 16)), et(2026, 12, 1, 9, 30), "at the close the next session is tomorrow's");
 });
