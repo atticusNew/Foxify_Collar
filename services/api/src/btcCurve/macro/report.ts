@@ -36,6 +36,44 @@ export interface RowView extends LadderRow {
   sell: Standout | null;
   /** 0 to 100: how tight and deep Kalshi's book is and how well the fair price is pinned; null when the row is not scored */
   clean: number | null;
+  /** where a resting order would still sit outside the fair band; null when the row is not graded */
+  room: QuoteRoom | null;
+}
+
+/* ---- room to quote ---- */
+
+/** a resting price must improve on Kalshi's best by this much, cents, to count as room */
+export const ROOM_MIN_CENTS = 1;
+
+export interface QuoteRoom {
+  /** the highest bid that is still under the band and under Kalshi's best offer, cents; null when Kalshi's best bid is already there */
+  bidUpToCents: number | null;
+  /** the lowest offer that is still over the band and over Kalshi's best bid, cents; null when Kalshi's best offer is already there */
+  offerFromCents: number | null;
+}
+
+/**
+ * Where an order left resting on Kalshi would sit outside the fair band and still be the best
+ * price on its side: a bid under the band and above Kalshi's best bid, an offer over the band
+ * and under Kalshi's best offer. It is where a quote can start, for someone who makes prices
+ * and offsets in futures. It is not a result: a resting order is filled when the market comes
+ * to it, which is when the fair price is moving too, and no maker fee is counted.
+ *
+ * Given where the clean score is: for a fair price between CLEAN_MIN_FAIR_CENTS and its mirror.
+ * Nearer an end the fair price hangs on the far ends of the option quotes, where a cent of room
+ * is inside what the curve can be wrong by.
+ */
+export function quoteRoom(row: Pick<LadderRow, "bidCents" | "askCents" | "bidQty" | "askQty">, fair: Pick<RowFair, "p" | "lo" | "hi" | "beyond"> | null): QuoteRoom | null {
+  if (!fair || fair.beyond) return null;
+  if (fair.p * 100 < CLEAN_MIN_FAIR_CENTS || fair.p * 100 > 100 - CLEAN_MIN_FAIR_CENTS) return null;
+  const bid = row.bidCents > 0 && row.bidQty >= MIN_QTY ? row.bidCents : 0;
+  const ask = row.askCents < 100 && row.askQty >= MIN_QTY ? row.askCents : 100;
+  const top = Math.min(fair.lo * 100, ask - ROOM_MIN_CENTS);
+  const bottom = Math.max(fair.hi * 100, bid + ROOM_MIN_CENTS);
+  return {
+    bidUpToCents: top - bid >= ROOM_MIN_CENTS ? top : null,
+    offerFromCents: ask - bottom >= ROOM_MIN_CENTS ? bottom : null,
+  };
 }
 
 /* ---- the clean score ---- */
@@ -160,8 +198,21 @@ export interface LadderView {
   noFair: string | null;
   /** why the fair prices are shown and nothing is graded against them, when that is so */
   notGraded: string | null;
+  /** the same reason as one word, for a page that says a shared reason once */
+  notGradedFor: NotGradedFor | null;
+  /** the highest clean score on the ladder, whether or not it reaches CLEAN_MIN_PICK; null when no row is scored */
+  score: number | null;
+  /** how wide Kalshi's books are near the money, with no fair price in it: the middle spread of the rows there that are two-sided with size, cents; null when there is none */
+  spreadCents: number | null;
+  /** rows with room to quote on both sides of the band */
+  roomBoth: number;
   rows: RowView[];
 }
+
+export type NotGradedFor = "settling" | "price" | "options" | "standIn";
+
+/** rows either side of the money that a ladder's own book figures are taken over */
+export const BOOK_ROWS_EACH_SIDE = 6;
 
 export type OptionState =
   | { state: "none" }
@@ -267,20 +318,24 @@ export function gradeLadder(asset: AssetSpec, ladder: MacroLadder, refr: Referen
     moneyCostCents: null,
     noFair: null,
     notGraded: null,
-    rows: ladder.rows.map((r) => ({ ...r, fair: null, buy: null, sell: null, clean: null })),
+    notGradedFor: null,
+    score: null,
+    spreadCents: null,
+    roomBoth: 0,
+    rows: ladder.rows.map((r) => ({ ...r, fair: null, buy: null, sell: null, clean: null, room: null })),
   };
   if (!refr) {
     view.noFair = "No price for this market was read on this reading.";
-    return view;
+    return booked(view);
   }
   view.forward = forwardAt(refr, settleMs, nowMs);
   if (asset.standIn) view.kalshiMiddle = kalshiMiddle(ladder.rows);
-  if (!smiles.length) return view;
-  if (!(settleMs > nowMs)) return view;
+  if (!smiles.length) return booked(view);
+  if (!(settleMs > nowMs)) return booked(view);
   const smile = smileFor(smiles, nowMs, settleMs);
   if (!smile) {
     view.noFair = "No option expiry that was read has a life near this contract's own, so no fair price is given.";
-    return view;
+    return booked(view);
   }
   const tYears = movementYears(smile, nowMs, settleMs);
   const band = bandShare(asset, smile, refr.read.atMs, nowMs);
@@ -296,12 +351,19 @@ export function gradeLadder(asset: AssetSpec, ladder: MacroLadder, refr: Referen
   const ageSec = (nowMs - refr.read.atMs) / 1000;
   const optionAgeSec = (nowMs - smile.asOfMs) / 1000;
   const standInRoom = asset.standIn ? (asset.basisBand + STAND_IN_MOVES * atmIv(smile) * Math.sqrt(tYears)) * view.forward : 0;
-  if (secondsLeft < GRADE_MIN_SECONDS) view.notGraded = "Within five minutes of settling: shown, not graded.";
-  else if (ageSec > maxPriceAgeSec) view.notGraded = `The price this ladder is set against printed ${ageWords(ageSec)} ago. Past ${Math.round(maxPriceAgeSec / 60)} minutes a price is not graded against: the fair prices are as of that print.`;
-  else if (sessionOpen(nowMs) && optionAgeSec > maxOptionAgeSec)
+  if (secondsLeft < GRADE_MIN_SECONDS) {
+    view.notGradedFor = "settling";
+    view.notGraded = "Within five minutes of settling: shown, not graded.";
+  } else if (ageSec > maxPriceAgeSec) {
+    view.notGradedFor = "price";
+    view.notGraded = `The price this ladder is set against printed ${ageWords(ageSec)} ago. Past ${Math.round(maxPriceAgeSec / 60)} minutes a price is not graded against: the fair prices are as of that print.`;
+  } else if (sessionOpen(nowMs) && optionAgeSec > maxOptionAgeSec) {
+    view.notGradedFor = "options";
     view.notGraded = `The option quotes these fair prices are built on were made ${ageWords(optionAgeSec)} ago. In New York trading hours option quotes older than ${Math.round(maxOptionAgeSec / 60)} minutes are not graded against: the options are trading, and these do not show it.`;
-  else if (view.kalshiMiddle !== null && Math.abs(view.kalshiMiddle - view.forward) > standInRoom)
+  } else if (view.kalshiMiddle !== null && Math.abs(view.kalshiMiddle - view.forward) > standInRoom) {
+    view.notGradedFor = "standIn";
     view.notGraded = `Kalshi's own prices put the middle of this market at ${words(view.kalshiMiddle, asset.decimals)}, and the price read puts it at ${words(view.forward, asset.decimals)}. That is further apart than a stand-in price is allowed to sit (${words(standInRoom, asset.decimals)}), so the price read may not be following what these contracts settle on: shown, not graded.`;
+  }
   const grade = view.notGraded === null;
   let top: Standout | null = null;
   let best: RowView | null = null;
@@ -313,11 +375,26 @@ export function gradeLadder(asset: AssetSpec, ladder: MacroLadder, refr: Referen
     row.buy = grade ? standoutOf(asset, ladder, row, fair, "buy") : null;
     row.sell = grade ? standoutOf(asset, ladder, row, fair, "sell") : null;
     row.clean = grade ? cleanScore(row, fair) : null;
+    row.room = grade ? quoteRoom(row, fair) : null;
+    if (row.room && row.room.bidUpToCents !== null && row.room.offerFromCents !== null) view.roomBoth += 1;
     if (row.clean !== null && (!best || row.clean > (best.clean as number))) best = row;
     for (const s of [row.buy, row.sell]) if (s && s.pastBandCents >= (opts.minPastBandCents ?? 0) && (!top || s.dollarsAtSize > top.dollarsAtSize)) top = s;
   }
+  view.score = best ? (best.clean as number) : null;
   view.cleanest = best && (best.clean as number) >= CLEAN_MIN_PICK ? best.ticker : null;
   view.pick = top?.ticker ?? view.cleanest;
+  return booked(view);
+}
+
+/** The ladder with how wide Kalshi's books are near the money filled in, whatever was graded. */
+function booked(view: LadderView): LadderView {
+  const spreads: number[] = [];
+  for (const r of nearRows(view, BOOK_ROWS_EACH_SIDE)) {
+    if (!(r.bidCents > 0 && r.askCents < 100 && r.askCents > r.bidCents) || !(r.bidQty >= MIN_QTY && r.askQty >= MIN_QTY)) continue;
+    spreads.push(r.askCents - r.bidCents);
+  }
+  spreads.sort((a, b) => a - b);
+  view.spreadCents = spreads.length ? spreads[Math.floor((spreads.length - 1) / 2)] : null;
   return view;
 }
 
@@ -548,6 +625,8 @@ export interface RowPayload {
   notGraded: string | null;
   /** 0 to 100, how tradable the row is and how well its fair price is pinned; null when not scored */
   clean: number | null;
+  /** where a resting order would still sit outside the band and be the best price on its side, cents; a side with no room is null; null when the row is not graded */
+  room: QuoteRoom | null;
   outside: Array<Pick<Standout, "side" | "priceCents" | "qty" | "feeCents" | "pastBandCents" | "pastFairCents" | "dollarsAtSize">>;
   offset: { contract: string; dollarsPerUnit: number; per1000IfBought: number } | null;
 }
@@ -573,6 +652,7 @@ export function rowPayload(report: MacroReport, ticker: string): RowPayload | nu
         graded: r.fair !== null && l.notGraded === null,
         notGraded: r.fair !== null ? l.notGraded : l.noFair,
         clean: r.clean,
+        room: r.room,
         outside: [r.buy, r.sell].flatMap((s) => (s ? [{ side: s.side, priceCents: s.priceCents, qty: s.qty, feeCents: s.feeCents, pastBandCents: s.pastBandCents, pastFairCents: s.pastFairCents, dollarsAtSize: s.dollarsAtSize }] : [])),
         offset: r.fair ? { contract: a.offset.name, dollarsPerUnit: a.offset.dollarsPerUnit, per1000IfBought: (-1000 * r.fair.deltaPerUnit) / a.offset.dollarsPerUnit } : null,
       };
