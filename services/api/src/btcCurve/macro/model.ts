@@ -140,6 +140,30 @@ export function sessionOpen(ms: number): boolean {
   return p.dow >= 1 && p.dow <= 5 && min >= 9 * 60 + 30 && min < 16 * 60;
 }
 
+/**
+ * The next instant the futures trade, at or after `ms`: `ms` itself when they are trading. Read
+ * off the same week the clock counts, minute by minute, so it does not know holidays, and a
+ * change of daylight saving on the way moves it by an hour.
+ */
+export function nextTrading(ms: number): number {
+  const p = etParts(ms);
+  const start = p.dow * 1440 + p.hh * 60 + p.mm;
+  for (let m = 0; m <= WEEK_MIN; m += 1) {
+    if (weightAt((start + m) % WEEK_MIN) !== W_SHUT) return m === 0 ? ms : Math.floor(ms / 60_000) * 60_000 + m * 60_000;
+  }
+  return ms;
+}
+
+/** The next start of the New York session, at or after `ms`: `ms` itself inside one. Holidays are not known. */
+export function nextSession(ms: number): number {
+  const p = etParts(ms);
+  const start = p.dow * 1440 + p.hh * 60 + p.mm;
+  for (let m = 0; m <= WEEK_MIN; m += 1) {
+    if (weightAt((start + m) % WEEK_MIN) === W_SESSION) return m === 0 ? ms : Math.floor(ms / 60_000) * 60_000 + m * 60_000;
+  }
+  return ms;
+}
+
 /** The options' own life on the market clock. */
 export function smileUnits(smile: Pick<MacroSmile, "asOfMs" | "expiryMs">): number {
   return clockUnits(smile.asOfMs, smile.expiryMs);
@@ -195,9 +219,11 @@ export function probAbove(smile: MacroSmile, forward: number, level: number, tYe
   const sd = atmIv(smile) * Math.sqrt(tYears);
   // a step small against one standard move, so the slope is the slope at the level
   const h = level * Math.min(0.002, Math.max(1e-6, 0.02 * sd));
-  const price = (k: number): number => black76Call(forward, k, swingAt(smile, Math.log(k / forward), tYears).iv * swingScale, tYears);
-  const p = (price(level - h) - price(level + h)) / (2 * h);
-  return { p: Math.min(1, Math.max(0, p)), iv: at.iv, beyond: at.beyond };
+  const lo = swingAt(smile, Math.log((level - h) / forward), tYears);
+  const hi = swingAt(smile, Math.log((level + h) / forward), tYears);
+  const p = (black76Call(forward, level - h, lo.iv * swingScale, tYears) - black76Call(forward, level + h, hi.iv * swingScale, tYears)) / (2 * h);
+  // a slope needs the curve on both sides: at the very last strike read there is none on one of them
+  return { p: Math.min(1, Math.max(0, p)), iv: at.iv, beyond: at.beyond || lo.beyond || hi.beyond };
 }
 
 function rowProb(smile: MacroSmile, row: Pick<LadderRow, "kind" | "lower" | "upper">, forward: number, tYears: number, swingScale = 1): { p: number; iv: number; beyond: boolean } {

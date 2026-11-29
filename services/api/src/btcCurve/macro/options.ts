@@ -370,6 +370,85 @@ export function smoothSmile(points: SwingPoint[], scale: number): Array<{ k: num
   return smoothSwings(points, scale).points;
 }
 
+/* ---- a curve that makes sense as chances ---- */
+
+/** a chance may come out this far the wrong way round, as a share of $1, before the strikes that say so count as unsound */
+export const UNSOUND = 0.0005;
+
+export interface Sound {
+  points: Array<{ k: number; iv: number }>;
+  /** points moved so that no chance comes out negative */
+  mended: number;
+  /** points dropped at the two ends, where the quotes do not make a curve that can be read as chances */
+  trimmed: number;
+}
+
+/**
+ * The smoothed curve, made to say something possible. The chance of finishing above a level
+ * can only fall as the level rises, which in option prices means the call price falls as the
+ * strike rises and bends upward. Thin quotes far from the money can break that: on 29 November
+ * 2026 the Nasdaq 100 curve for the next close turned down over its last few strikes, and the
+ * fair price of "25,600 or above" came out under the fair price of "25,700 or above".
+ *
+ * Working outward from the money, a point that breaks the rule is moved to the nearest price
+ * that keeps it, and its swing solved again. Where the break is more than UNSOUND and runs to
+ * the end of the curve, that end is cut off: past it a contract is given no fair price, the
+ * same as past the last strike read, and not a made-up one. `tYears` is the options' life.
+ */
+export function soundSwings(points: Array<{ k: number; iv: number }>, tYears: number): Sound {
+  const n = points.length;
+  const same: Sound = { points, mended: 0, trimmed: 0 };
+  if (n < 5 || !(tYears > 0)) return same;
+  const K = points.map((p) => Math.exp(p.k));
+  const c = points.map((p, i) => black76Call(1, K[i], p.iv, tYears));
+  let m = 0;
+  for (let i = 1; i < n; i += 1) if (Math.abs(points[i].k) < Math.abs(points[m].k)) m = i;
+  m = Math.min(n - 3, Math.max(1, m));
+  const slope = (i: number): number => (c[i + 1] - c[i]) / (K[i + 1] - K[i]);
+  const moved = new Array<boolean>(n).fill(false);
+  const far = new Array<boolean>(n).fill(false);
+  const set = (i: number, price: number, by: number): void => {
+    c[i] = price;
+    moved[i] = true;
+    if (by > UNSOUND) far[i] = true;
+  };
+  // below the money: each stretch must be at least as steep as the one above it, and no steeper than a dollar for a dollar
+  for (let i = m - 1; i >= 0; i -= 1) {
+    const s = slope(i);
+    const next = Math.max(-1, slope(i + 1));
+    const w = K[i + 1] - K[i];
+    if (s > next + 1e-10) set(i, c[i + 1] - next * w, s - next);
+    else if (s < -1 - 1e-10) set(i, c[i + 1] + w, -1 - s);
+  }
+  // above it: each stretch at most as steep as the one below it, and never rising
+  for (let i = m + 2; i < n; i += 1) {
+    const s = slope(i - 1);
+    const prev = Math.min(0, slope(i - 2));
+    const w = K[i] - K[i - 1];
+    if (s < prev - 1e-10) set(i, c[i - 1] + prev * w, prev - s);
+    else if (s > 1e-10) set(i, c[i - 1], s);
+  }
+  const mended = moved.filter(Boolean).length;
+  if (!mended) return same;
+  const out = points.map((p, i) => {
+    if (!moved[i]) return p;
+    const iv = impliedVol(1, K[i], tYears, c[i], "C");
+    // a price with no swing behind it cannot be mended: the stretch is unsound
+    if (iv === null) far[i] = true;
+    return { k: p.k, iv: iv ?? p.iv };
+  });
+  // an end that is moved all the way out, and by more than a hair anywhere, is cut off
+  let from = 0;
+  while (from < m - 1 && moved[from]) from += 1;
+  if (!far.slice(0, from).some(Boolean)) from = 0;
+  let to = n;
+  while (to > m + 2 && moved[to - 1]) to -= 1;
+  if (!far.slice(to).some(Boolean)) to = n;
+  const kept = out.slice(from, to);
+  if (kept.length < 5 || !(kept[0].k < 0) || !(kept[kept.length - 1].k > 0)) return { points: out, mended, trimmed: 0 };
+  return { points: kept, mended: mended - (n - kept.length), trimmed: n - kept.length };
+}
+
 /* ---- reading the curve ---- */
 
 /** the bend of the cubic through a smile's points at each of them, worked out once per smile */
@@ -488,13 +567,14 @@ export function buildSmile(chain: OptionChain): MacroSmile | null {
   if (used.length < 5) return null;
   const smooth = smoothSwings(used, scale);
   if (smooth.points.length < 5) return null;
+  const sound = soundSwings(smooth.points, t);
   return {
     symbol: chain.symbol,
     expiryMs: chain.expiryMs,
     asOfMs: chain.asOfMs,
     forward: fwd.forward,
     discount: fwd.discount,
-    points: smooth.points,
+    points: sound.points,
     strikes: used.length - smooth.leftOut,
     windowMoves: smooth.windowMoves,
     ...(chain.morning ? { morning: true } : {}),
