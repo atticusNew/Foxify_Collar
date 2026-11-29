@@ -10,14 +10,29 @@
  * no source of them connected the page shows no fair price at all.
  *
  * WHAT IS DONE WITH A CHAIN (the quotes of one expiry):
- *   1. The forward and the discount factor come from the quotes themselves: at every strike
- *      call minus put equals discount x (forward - strike), a straight line in the strike.
+ *   1. The forward comes from the quotes themselves: at every strike call minus put equals
+ *      discount x (forward - strike), a straight line in the strike. Each strike counts by how
+ *      tight both of its quotes are, so the strikes at the money, where both options trade,
+ *      set it, and a wide quote on an option deep in the money does not move it. The discount
+ *      is kept between no interest and 10% a year: over a few days the quotes cannot tell 3%
+ *      from 6%, and a wrong discount must not move the forward.
  *   2. Each strike's implied swing is solved from the out-of-the-money option (the put below
- *      the forward, the call above), the side that trades.
+ *      the forward, the call above), the side that trades. Within one standard move of the
+ *      forward the other side is quoted well too, and the two are joined by how tight each
+ *      is. That matters more than it looks: a forward a few points off makes the puts read
+ *      high and the calls low, and a curve that switches from one to the other at the forward
+ *      then has a step exactly where most of the contracts sit. A fair price is a slope, so a
+ *      step there is cents. Joined, the two errors cancel at the money.
  *   3. The swings are smoothed across strikes. A fair price is the slope of the option price
- *      against the strike, and a slope taken through unsmoothed quotes magnifies their noise.
+ *      against the strike, and a bracket is the change in that slope, so noise in the quotes
+ *      is magnified twice. The window is as narrow as the quotes allow: it starts at a third
+ *      of a standard move and widens until the quotes inside it pin the slope. Tight quotes
+ *      (the S&P 500) keep the narrow window and their own shape; wide ones (the Nasdaq 100)
+ *      are averaged over more strikes. A strike far off the curve its neighbours make is left
+ *      out.
  *   4. The result is kept by distance from the forward, so it can be carried to the price as
- *      it stands now.
+ *      it stands now, and read back through a curve with no corners (a cubic through the
+ *      smoothed points): a corner in the swing is a jump in the fair price.
  *
  * SOURCES. No free source of index option quotes answers a program: Cboe's delayed files
  * answer browsers only and CME's site refuses programs by its terms (both tried 29 November
@@ -33,11 +48,12 @@
  *   { "source": "who made the quotes, in words",
  *     "chains": [ { "symbol": "SPX", "expiry": "2026-12-31T21:00:00Z", "asOf": "2026-11-27T21:15:00Z",
  *                   "rows": [ [7400, "C", 151.2, 152.0], [7400, "P", 228.1, 229.3] ] } ] }
- * A row is [strike, "C" or "P", bid, ask]. `expiry` is the instant the options settle.
+ * A row is [strike, "C" or "P", bid, ask]. `expiry` is the instant the options settle. A chain
+ * that settles on the morning's opening prices says "morning": true.
  */
 
 import { readFile } from "node:fs/promises";
-import { black76Call } from "../model";
+import { black76Call, normCdf } from "../model";
 import { etToUtcMs } from "./contracts";
 import type { ChainRow, MacroSmile, OptionChain } from "./types";
 
@@ -45,37 +61,89 @@ const YEAR_MS = 365 * 86_400_000;
 
 /* ---- the forward the quotes imply ---- */
 
-export function impliedForward(rows: ChainRow[]): { forward: number; discount: number; strikes: number } | null {
-  const by = new Map<number, { c?: number; p?: number }>();
+/** an interest rate read off option quotes is kept between nothing and this, a year */
+export const MAX_RATE = 0.1;
+/** no quote counts as tighter than this share of its strike: a quote with no width at all is a test fixture or a mistake */
+const WIDTH_FLOOR = 2e-5;
+
+interface Quote {
+  mid: number;
+  half: number;
+}
+
+/** The tightest two-sided quote of each strike and side. */
+function quotesByStrike(rows: ChainRow[]): Map<number, { c?: Quote; p?: Quote }> {
+  const by = new Map<number, { c?: Quote; p?: Quote }>();
   for (const r of rows) {
     if (!(r.bid > 0) || !(r.ask >= r.bid) || !(r.strike > 0)) continue;
+    const q: Quote = { mid: (r.bid + r.ask) / 2, half: (r.ask - r.bid) / 2 };
     const e = by.get(r.strike) ?? {};
-    if (r.type === "C") e.c = (r.bid + r.ask) / 2;
-    else e.p = (r.bid + r.ask) / 2;
+    const side = r.type === "C" ? "c" : "p";
+    const had = e[side];
+    if (!had || q.half < had.half) e[side] = q;
     by.set(r.strike, e);
   }
-  const pairs = [...by.entries()].flatMap(([k, e]) => (e.c !== undefined && e.p !== undefined ? [{ k, y: e.c - e.p }] : [])).sort((a, b) => a.k - b.k);
+  return by;
+}
+
+/**
+ * The forward and the discount the quotes imply. With `tYears` (the options' life) the discount
+ * is kept between no interest and MAX_RATE a year; without it, as the line through the quotes
+ * gives it.
+ */
+export function impliedForward(rows: ChainRow[], tYears?: number): { forward: number; discount: number; strikes: number } | null {
+  const pairs = [...quotesByStrike(rows).entries()]
+    .flatMap(([k, e]) => (e.c && e.p ? [{ k, y: e.c.mid - e.p.mid, v: e.c.half ** 2 + e.p.half ** 2 + (WIDTH_FLOOR * k) ** 2, straddle: e.c.mid + e.p.mid }] : []))
+    .sort((x, y) => x.k - y.k);
   if (pairs.length < 3) return null;
-  // the forward sits beside the strike where the call and the put cost the same
+  // the forward sits beside the strike where the call and the put cost the same; a wide quote is not trusted to say where
   let at = 0;
-  for (let i = 1; i < pairs.length; i += 1) if (Math.abs(pairs[i].y) < Math.abs(pairs[at].y)) at = i;
-  const win = pairs.slice(Math.max(0, at - 10), at + 11);
-  if (win.length < 3) return null;
-  const n = win.length;
-  const mk = win.reduce((a, p) => a + p.k, 0) / n;
-  const my = win.reduce((a, p) => a + p.y, 0) / n;
-  let sxx = 0;
-  let sxy = 0;
-  for (const p of win) {
-    sxx += (p.k - mk) ** 2;
-    sxy += (p.k - mk) * (p.y - my);
+  const off = (p: (typeof pairs)[number]): number => Math.abs(p.y) + 2 * Math.sqrt(p.v);
+  for (let i = 1; i < pairs.length; i += 1) if (off(pairs[i]) < off(pairs[at])) at = i;
+  let centre = pairs[at].k;
+  // the call and the put at the money together cost about 0.8 of one standard move: the line is fitted over a move and a half each way, and never fewer than ten strikes
+  const reach = 1.5 * 1.25 * pairs[at].straddle;
+  let forward = NaN;
+  let discount = NaN;
+  let used = 0;
+  // fitted, then fitted again around the forward found: a first guess off to one side does not carry through
+  for (let pass = 0; pass < 3; pass += 1) {
+    let mid = 0;
+    for (let i = 1; i < pairs.length; i += 1) if (Math.abs(pairs[i].k - centre) < Math.abs(pairs[mid].k - centre)) mid = i;
+    const win = pairs.filter((p, i) => Math.abs(i - mid) <= 10 || Math.abs(p.k - centre) <= reach);
+    if (win.length < 3) return null;
+    let sw = 0;
+    let sk = 0;
+    let sy = 0;
+    for (const p of win) {
+      const w = 1 / p.v;
+      sw += w;
+      sk += w * p.k;
+      sy += w * p.y;
+    }
+    const mk = sk / sw;
+    const my = sy / sw;
+    let sxx = 0;
+    let sxy = 0;
+    for (const p of win) {
+      const w = 1 / p.v;
+      sxx += w * (p.k - mk) ** 2;
+      sxy += w * (p.k - mk) * (p.y - my);
+    }
+    if (!(sxx > 0)) return null;
+    discount = -sxy / sxx;
+    if (tYears !== undefined && tYears > 0) discount = Math.min(1, Math.max(Math.exp(-MAX_RATE * tYears), discount));
+    if (!(discount > 0.5 && discount < 1.1)) return null;
+    const next = mk + my / discount;
+    used = win.length;
+    if (!(next > 0)) return null;
+    const moved = Math.abs(next - forward);
+    forward = next;
+    centre = next;
+    if (moved < 1e-9 * next) break;
   }
-  if (!(sxx > 0)) return null;
-  const slope = sxy / sxx;
-  const discount = -slope;
-  const forward = mk + my / discount;
-  if (!(discount > 0.5 && discount < 1.1) || !(forward > 0)) return null;
-  return { forward, discount, strikes: n };
+  if (!(forward > 0)) return null;
+  return { forward, discount, strikes: used };
 }
 
 /* ---- implied swing ---- */
@@ -105,8 +173,26 @@ export function impliedVol(forward: number, strike: number, tYears: number, pric
 
 /** how far from the forward the curve is kept, in standard moves over the options' life */
 export const SMILE_REACH = 12;
+/** the smoothing window starts at this share of one standard move */
+export const WINDOW_MIN = 0.35;
+/** and is never widened past this many standard moves: wider, and the curve's own bend is smoothed away */
+export const WINDOW_MAX = 1.5;
+/** the window is widened until the quotes pin the fair price at the money to this, as a share of $1 */
+export const SLOPE_TOLERANCE = 0.0025;
+/** the quotes are never taken to be surer than this share of half their own width */
+const NOISE_FLOOR = 0.25;
+/** a strike this many times its own noise off the curve its neighbours make is left out */
+const OUTLIER = 4;
+
+/** One strike's swing, and how far it may be off given the width of its quote (absent when not known). */
+export interface SwingPoint {
+  k: number;
+  iv: number;
+  sd?: number;
+}
 
 const tricube = (u: number): number => (u >= 1 ? 0 : (1 - u ** 3) ** 3);
+const normPdf = (x: number): number => Math.exp(-0.5 * x * x) / Math.sqrt(2 * Math.PI);
 
 /** Solve a 3x3 system; null when it has no single answer. */
 function solve3(a: number[][], b: number[]): number[] | null {
@@ -114,7 +200,7 @@ function solve3(a: number[][], b: number[]): number[] | null {
   for (let col = 0; col < 3; col += 1) {
     let piv = col;
     for (let r = col + 1; r < 3; r += 1) if (Math.abs(m[r][col]) > Math.abs(m[piv][col])) piv = r;
-    if (Math.abs(m[piv][col]) < 1e-12) return null;
+    if (Math.abs(m[piv][col]) < 1e-12 * Math.max(1, Math.abs(m[0][0]))) return null;
     [m[col], m[piv]] = [m[piv], m[col]];
     for (let r = 0; r < 3; r += 1) {
       if (r === col) continue;
@@ -126,65 +212,194 @@ function solve3(a: number[][], b: number[]): number[] | null {
 }
 
 /**
- * The swings smoothed onto an even grid: at each grid point a curve (a quadratic) is fitted to
- * the strikes around it, nearer strikes counting for more. `scale` is one standard move over
- * the options' life, as a share of the price; the window is about a third of it wide and never
- * fewer than six strikes.
+ * A curve (a quadratic) fitted to the strikes within `h` of `k`, nearer and tighter-quoted
+ * strikes counting for more. `slopeSd` is how far the fitted slope may be off, per unit of k,
+ * when every strike is off by its own `sd`. `skip` leaves one strike out.
  */
-export function smoothSmile(points: Array<{ k: number; iv: number }>, scale: number): Array<{ k: number; iv: number }> {
-  const pts = [...points].sort((a, b) => a.k - b.k);
-  if (pts.length < 5) return pts;
-  const gaps = pts.slice(1).map((p, i) => p.k - pts[i].k).sort((a, b) => a - b);
+function localFit(pts: Array<Required<SwingPoint>>, k: number, h: number, skip = -1): { iv: number; slopeSd: number } | null {
+  const a = [
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+  ];
+  const v = [
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+  ];
+  const b = [0, 0, 0];
+  let sw = 0;
+  let swy = 0;
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (let i = 0; i < pts.length; i += 1) {
+    if (i === skip) continue;
+    const p = pts[i];
+    const x = (p.k - k) / h;
+    const w = tricube(Math.abs(x)) / (p.sd * p.sd);
+    if (!(w > 0)) continue;
+    const basis = [1, x, x * x];
+    for (let r = 0; r < 3; r += 1) {
+      for (let c = 0; c < 3; c += 1) {
+        a[r][c] += w * basis[r] * basis[c];
+        v[r][c] += w * w * p.sd * p.sd * basis[r] * basis[c];
+      }
+      b[r] += w * basis[r] * p.iv;
+    }
+    sw += w;
+    swy += w * p.iv;
+    lo = Math.min(lo, p.iv);
+    hi = Math.max(hi, p.iv);
+  }
+  if (!(sw > 0)) return null;
+  const fit = solve3(a, b);
+  let iv = fit ? fit[0] : swy / sw;
+  // the fitted value stays inside what the strikes around it said, with a little room
+  if (!(iv > lo * 0.9 && iv < hi * 1.1)) iv = Math.min(hi, Math.max(lo, swy / sw));
+  const z = solve3(a, [0, 1, 0]);
+  let slopeVar = Infinity;
+  if (z) {
+    slopeVar = 0;
+    for (let r = 0; r < 3; r += 1) for (let c = 0; c < 3; c += 1) slopeVar += z[r] * v[r][c] * z[c];
+  }
+  return { iv, slopeSd: Math.sqrt(Math.max(0, slopeVar)) / h };
+}
+
+const median = (xs: number[]): number => {
+  const s = [...xs].sort((x, y) => x - y);
+  return s.length ? s[Math.floor(s.length / 2)] : NaN;
+};
+
+export interface Smoothed {
+  points: Array<{ k: number; iv: number }>;
+  /** the window used, in standard moves over the options' life */
+  windowMoves: number;
+  /** strikes left out as far off the curve their neighbours make */
+  leftOut: number;
+  /** how far a strike sat off that curve, typically, as a multiple of half its quote's width (of the typical miss, when no widths are given) */
+  noise: number;
+}
+
+/**
+ * The swings smoothed onto an even grid. At each grid point a curve is fitted to the strikes
+ * around it. `scale` is one standard move over the options' life, as a share of the price.
+ *
+ * How noisy the quotes are is measured, not assumed: each strike is set against the curve its
+ * neighbours make without it. The window starts at WINDOW_MIN of a standard move (never fewer
+ * than six strikes) and is widened, up to WINDOW_MAX, until that noise leaves the slope at the
+ * money pinned to SLOPE_TOLERANCE of fair price.
+ */
+export function smoothSwings(points: SwingPoint[], scale: number): Smoothed {
+  const known = points.every((p) => p.sd !== undefined && p.sd > 0);
+  const typical = known ? median(points.map((p) => p.sd as number)) : 1;
+  // one quote printed with no width must not carry the curve by itself
+  let pts = points
+    .map((p) => ({ k: p.k, iv: p.iv, sd: known ? Math.max(p.sd as number, typical / 3) : 1 }))
+    .sort((x, y) => x.k - y.k);
+  if (pts.length < 5) return { points: pts.map(({ k, iv }) => ({ k, iv })), windowMoves: 0, leftOut: 0, noise: 0 };
+  const gaps = pts.slice(1).map((p, i) => p.k - pts[i].k).sort((x, y) => x - y);
   const spacing = gaps[Math.floor(gaps.length / 2)] || (pts[pts.length - 1].k - pts[0].k) / pts.length;
-  const base = Math.max(0.35 * scale, 6 * spacing);
-  const n = Math.min(241, Math.max(41, pts.length * 2));
+  const least = Math.max(WINDOW_MIN * scale, 6 * spacing);
+  const most = Math.max(least, WINDOW_MAX * scale);
+  /** the window at `k`: `h`, or wide enough to hold six strikes where they are sparse; it changes smoothly with k */
+  const windowAt = (k: number, h: number, of: typeof pts): number => {
+    if (of.length <= 7) return Math.max(h, 1.05 * Math.max(k - of[0].k, of[of.length - 1].k - k));
+    const d = of.map((p) => Math.abs(p.k - k)).sort((x, y) => x - y);
+    return Math.max(h, 1.05 * d[6]);
+  };
+
+  // each strike against the curve its neighbours make without it
+  const central = (of: typeof pts): number[] => {
+    const idx = of.map((_, i) => i).filter((i) => Math.abs(of[i].k) <= 3 * scale);
+    return idx.length >= 8 ? idx : of.map((_, i) => i);
+  };
+  const misses = (of: typeof pts): number[] =>
+    of.map((p, i) => {
+      const fit = localFit(of, p.k, windowAt(p.k, least, of), i);
+      return fit ? (p.iv - fit.iv) / p.sd : 0;
+    });
+  // the middle of squared misses of a normal error is 0.455 of its variance
+  const noiseOf = (m: number[], idx: number[]): number => Math.sqrt(median(idx.map((i) => m[i] * m[i])) / 0.455);
+  const floor = known ? NOISE_FLOOR : 0;
+  let miss = misses(pts);
+  let noise = noiseOf(miss, central(pts));
+  let leftOut = 0;
+  // the strike furthest off is left out and the rest measured again, one at a time: a bad strike drags the curve its neighbours are set against
+  for (let pass = 0; pass < Math.min(12, Math.max(1, Math.floor(pts.length / 20))); pass += 1) {
+    let worst = -1;
+    for (let i = 0; i < pts.length; i += 1) {
+      const far = Math.abs(miss[i]) > OUTLIER * Math.max(noise, floor) && Math.abs(miss[i]) * pts[i].sd > 0.002;
+      if (far && (worst < 0 || Math.abs(miss[i]) > Math.abs(miss[worst]))) worst = i;
+    }
+    if (worst < 0) break;
+    const kept = pts.filter((_, i) => i !== worst);
+    if (kept.length < 5 || !(kept[0].k < 0) || !(kept[kept.length - 1].k > 0)) break;
+    pts = kept;
+    leftOut += 1;
+    miss = misses(pts);
+    noise = noiseOf(miss, central(pts));
+  }
+  if (!Number.isFinite(noise)) noise = 0;
+  const level = Math.max(noise, floor);
+
+  // widen until the slope at the money is pinned: a slope off by e moves the fair price by 0.4 x sqrt(life) x e
+  const nearest = pts.reduce((x, p) => (Math.abs(p.k) < Math.abs(x.k) ? p : x), pts[0]);
+  const perSlope = scale > 0 && nearest.iv > 0 ? normPdf(0) * (scale / nearest.iv) : 0;
+  let h = least;
+  for (let i = 0; i < 12 && h < most; i += 1) {
+    const fit = localFit(pts, 0, windowAt(0, h, pts));
+    if (!fit || !(fit.slopeSd * level * perSlope > SLOPE_TOLERANCE)) break;
+    h = Math.min(most, h * 1.25);
+  }
+
   const k0 = pts[0].k;
   const k1 = pts[pts.length - 1].k;
+  // six grid points to a window, so the curve between them is the fitted one
+  const n = Math.min(601, Math.max(41, pts.length * 2, Math.ceil(((k1 - k0) / h) * 6) + 1));
   const out: Array<{ k: number; iv: number }> = [];
   for (let i = 0; i < n; i += 1) {
     const k = k0 + ((k1 - k0) * i) / (n - 1);
-    let h = base;
-    let near = pts.filter((p) => Math.abs(p.k - k) < h);
-    for (let widen = 0; near.length < 6 && widen < 12; widen += 1) {
-      h *= 1.5;
-      near = pts.filter((p) => Math.abs(p.k - k) < h);
-    }
-    const a = [
-      [0, 0, 0],
-      [0, 0, 0],
-      [0, 0, 0],
-    ];
-    const b = [0, 0, 0];
-    let sw = 0;
-    let swy = 0;
-    let lo = Infinity;
-    let hi = -Infinity;
-    for (const p of near) {
-      const x = (p.k - k) / h;
-      const w = tricube(Math.abs(x));
-      if (!(w > 0)) continue;
-      const basis = [1, x, x * x];
-      for (let r = 0; r < 3; r += 1) {
-        for (let c = 0; c < 3; c += 1) a[r][c] += w * basis[r] * basis[c];
-        b[r] += w * basis[r] * p.iv;
-      }
-      sw += w;
-      swy += w * p.iv;
-      lo = Math.min(lo, p.iv);
-      hi = Math.max(hi, p.iv);
-    }
-    if (!(sw > 0)) continue;
-    const fit = solve3(a, b);
-    let iv = fit ? fit[0] : swy / sw;
-    // the fitted value stays inside what the strikes around it said, with a little room
-    if (!(iv > lo * 0.9 && iv < hi * 1.1)) iv = Math.min(hi, Math.max(lo, swy / sw));
-    out.push({ k, iv });
+    const fit = localFit(pts, k, windowAt(k, h, pts));
+    if (fit) out.push({ k, iv: fit.iv });
   }
-  return out;
+  return { points: out, windowMoves: scale > 0 ? h / scale : 0, leftOut, noise };
 }
 
-/** The swing at a distance from the forward; `beyond` when that is past the last strike read. */
-export function ivAt(smile: MacroSmile, k: number): { iv: number; beyond: boolean } {
+/** The smoothed curve alone (see smoothSwings). */
+export function smoothSmile(points: SwingPoint[], scale: number): Array<{ k: number; iv: number }> {
+  return smoothSwings(points, scale).points;
+}
+
+/* ---- reading the curve ---- */
+
+/** the bend of the cubic through a smile's points at each of them, worked out once per smile */
+const BENDS = new WeakMap<object, Float64Array>();
+
+function bendsOf(p: Array<{ k: number; iv: number }>): Float64Array {
+  const had = BENDS.get(p);
+  if (had) return had;
+  const n = p.length;
+  const y2 = new Float64Array(n);
+  const u = new Float64Array(n);
+  for (let i = 1; i < n - 1; i += 1) {
+    const sig = (p[i].k - p[i - 1].k) / (p[i + 1].k - p[i - 1].k);
+    const q = sig * y2[i - 1] + 2;
+    y2[i] = (sig - 1) / q;
+    const d = (p[i + 1].iv - p[i].iv) / (p[i + 1].k - p[i].k) - (p[i].iv - p[i - 1].iv) / (p[i].k - p[i - 1].k);
+    u[i] = ((6 * d) / (p[i + 1].k - p[i - 1].k) - sig * u[i - 1]) / q;
+  }
+  y2[n - 1] = 0;
+  for (let i = n - 2; i >= 0; i -= 1) y2[i] = y2[i] * y2[i + 1] + u[i];
+  BENDS.set(p, y2);
+  return y2;
+}
+
+/**
+ * The swing at a distance from the forward; `beyond` when that is past the last strike read.
+ * Between the smile's points the curve is a cubic with no corners: a fair price is the slope
+ * of the option price, and a corner in the swing would be a jump in it.
+ */
+export function ivAt(smile: Pick<MacroSmile, "points">, k: number): { iv: number; beyond: boolean } {
   const p = smile.points;
   if (k <= p[0].k) return { iv: p[0].iv, beyond: k < p[0].k - 1e-9 };
   const last = p[p.length - 1];
@@ -196,11 +411,20 @@ export function ivAt(smile: MacroSmile, k: number): { iv: number; beyond: boolea
     if (p[mid].k <= k) lo = mid;
     else hi = mid;
   }
-  const w = (k - p[lo].k) / (p[hi].k - p[lo].k);
-  return { iv: p[lo].iv + w * (p[hi].iv - p[lo].iv), beyond: false };
+  const h = p[hi].k - p[lo].k;
+  const a = (p[hi].k - k) / h;
+  const b = 1 - a;
+  if (p.length < 3) return { iv: a * p[lo].iv + b * p[hi].iv, beyond: false };
+  const y2 = bendsOf(p);
+  const iv = a * p[lo].iv + b * p[hi].iv + (((a ** 3 - a) * y2[lo] + (b ** 3 - b) * y2[hi]) * h * h) / 6;
+  // between two points the curve stays between them, with a little room
+  const low = Math.min(p[lo].iv, p[hi].iv);
+  const high = Math.max(p[lo].iv, p[hi].iv);
+  const room = 0.25 * (high - low) + 1e-4;
+  return { iv: Math.min(high + room, Math.max(low - room, iv)), beyond: false };
 }
 
-export function atmIv(smile: MacroSmile): number {
+export function atmIv(smile: Pick<MacroSmile, "points">): number {
   return ivAt(smile, 0).iv;
 }
 
@@ -209,36 +433,72 @@ export function smileYears(smile: Pick<MacroSmile, "expiryMs" | "asOfMs">): numb
   return (smile.expiryMs - smile.asOfMs) / YEAR_MS;
 }
 
+/** One side's swing at a strike, and how far it may be off given the width of its quote. */
+function sideSwing(q: Quote | undefined, type: "C" | "P", strike: number, forward: number, discount: number, t: number): { iv: number; sd: number } | null {
+  if (!q) return null;
+  const intrinsic = discount * (type === "C" ? Math.max(forward - strike, 0) : Math.max(strike - forward, 0));
+  const timeValue = q.mid - intrinsic;
+  // a quote wider than 70% of what it says about the swing (its price over what it is worth if nothing moves) says too little
+  if (!(timeValue > 0) || (2 * q.half) / timeValue > 0.7) return null;
+  const iv = impliedVol(forward, strike, t, q.mid / discount, type);
+  if (iv === null) return null;
+  const d1 = (Math.log(forward / strike) + 0.5 * iv * iv * t) / (iv * Math.sqrt(t));
+  const vega = forward * normPdf(d1) * Math.sqrt(t);
+  if (!(vega > 0)) return null;
+  return { iv, sd: Math.max(q.half, WIDTH_FLOOR * strike) / discount / vega };
+}
+
 /** One expiry's quotes as a smoothed swing curve; null when the quotes cannot carry one. */
 export function buildSmile(chain: OptionChain): MacroSmile | null {
   const t = (chain.expiryMs - chain.asOfMs) / YEAR_MS;
   if (!(t > 0)) return null;
-  const fwd = impliedForward(chain.rows);
+  const fwd = impliedForward(chain.rows, t);
   if (!fwd) return null;
-  const raw: Array<{ k: number; iv: number }> = [];
-  const seen = new Set<number>();
-  for (const r of chain.rows) {
-    const otm = r.strike < fwd.forward ? "P" : "C";
-    if (r.type !== otm || seen.has(r.strike)) continue;
-    if (!(r.bid > 0) || !(r.ask >= r.bid)) continue;
-    const mid = (r.bid + r.ask) / 2;
-    // a quote wider than 70% of its own middle says too little about the price
-    if ((r.ask - r.bid) / mid > 0.7) continue;
-    const iv = impliedVol(fwd.forward, r.strike, t, mid / fwd.discount, r.type);
-    if (iv === null) continue;
-    seen.add(r.strike);
-    raw.push({ k: Math.log(r.strike / fwd.forward), iv });
+  const quotes = [...quotesByStrike(chain.rows).entries()].sort((x, y) => x[0] - y[0]);
+  const sides = quotes.map(([strike, e]) => ({
+    k: Math.log(strike / fwd.forward),
+    call: sideSwing(e.c, "C", strike, fwd.forward, fwd.discount, t),
+    put: sideSwing(e.p, "P", strike, fwd.forward, fwd.discount, t),
+  }));
+  // one standard move over the options' life, from the strike nearest the forward that has a swing
+  let scale = 0;
+  let near = Infinity;
+  for (const s of sides) {
+    const iv = (s.k < 0 ? s.put ?? s.call : s.call ?? s.put)?.iv;
+    if (iv !== undefined && Math.abs(s.k) < near) {
+      near = Math.abs(s.k);
+      scale = iv * Math.sqrt(t);
+    }
   }
-  raw.sort((a, b) => a.k - b.k);
+  if (!(scale > 0)) return null;
+  const raw: SwingPoint[] = [];
+  for (const s of sides) {
+    // the put counts in full below the forward and fades above it, the call the other way, both by how tight they are
+    const x = s.k / scale;
+    const wp = s.put && x < 2 ? normCdf(-x) / s.put.sd ** 2 : 0;
+    const wc = s.call && x > -2 ? normCdf(x) / s.call.sd ** 2 : 0;
+    if (!(wp + wc > 0)) continue;
+    const iv = (wp * (s.put?.iv ?? 0) + wc * (s.call?.iv ?? 0)) / (wp + wc);
+    const sd = Math.sqrt((wp * wp * (s.put?.sd ?? 0) ** 2 + wc * wc * (s.call?.sd ?? 0) ** 2) / (wp + wc) ** 2);
+    raw.push({ k: s.k, iv, sd });
+  }
   if (raw.length < 5 || !(raw[0].k < 0) || !(raw[raw.length - 1].k > 0)) return null;
-  const nearest = raw.reduce((a, p) => (Math.abs(p.k) < Math.abs(a.k) ? p : a), raw[0]);
-  const scale = nearest.iv * Math.sqrt(t);
   // strikes more than twelve standard moves away say nothing a ladder needs and would thin the grid
   const used = raw.filter((p) => Math.abs(p.k) <= SMILE_REACH * scale);
   if (used.length < 5) return null;
-  const points = smoothSmile(used, scale);
-  if (points.length < 5) return null;
-  return { symbol: chain.symbol, expiryMs: chain.expiryMs, asOfMs: chain.asOfMs, forward: fwd.forward, discount: fwd.discount, points };
+  const smooth = smoothSwings(used, scale);
+  if (smooth.points.length < 5) return null;
+  return {
+    symbol: chain.symbol,
+    expiryMs: chain.expiryMs,
+    asOfMs: chain.asOfMs,
+    forward: fwd.forward,
+    discount: fwd.discount,
+    points: smooth.points,
+    strikes: used.length - smooth.leftOut,
+    windowMoves: smooth.windowMoves,
+    ...(chain.morning ? { morning: true } : {}),
+  };
 }
 
 /* ---- sources ---- */
@@ -366,7 +626,7 @@ export class TradierSource implements OptionSource {
         rows.push({ strike, type, bid: Number(o.bid ?? 0) || 0, ask: Number(o.ask ?? 0) || 0 });
         quoted = Math.max(quoted, Number(o.bid_date ?? 0) || 0, Number(o.ask_date ?? 0) || 0);
       }
-      if (rows.length) chains.push({ symbol: want.symbol, expiryMs, asOfMs: quoted > 0 && quoted <= nowMs ? quoted : nowMs, rows });
+      if (rows.length) chains.push({ symbol: want.symbol, expiryMs, asOfMs: quoted > 0 && quoted <= nowMs ? quoted : nowMs, rows, ...(morning ? { morning: true } : {}) });
     }
     return chains;
   }
@@ -378,7 +638,7 @@ export function parseFeed(doc: unknown, nowMs: number): { source: string; chains
   const top = Date.parse(String(d.asOf ?? ""));
   const chains: OptionChain[] = [];
   for (const c of asArray(d.chains as unknown[])) {
-    const ch = (c ?? {}) as { symbol?: unknown; expiry?: unknown; asOf?: unknown; rows?: unknown };
+    const ch = (c ?? {}) as { symbol?: unknown; expiry?: unknown; asOf?: unknown; rows?: unknown; morning?: unknown };
     const expiryMs = Date.parse(String(ch.expiry ?? ""));
     const own = Date.parse(String(ch.asOf ?? ""));
     const asOfMs = Number.isFinite(own) ? own : Number.isFinite(top) ? top : nowMs;
@@ -390,7 +650,7 @@ export function parseFeed(doc: unknown, nowMs: number): { source: string; chains
       if (!(Number(strike) > 0) || (t !== "C" && t !== "P") || !Number.isFinite(Number(bid)) || !Number.isFinite(Number(ask))) continue;
       rows.push({ strike: Number(strike), type: t, bid: Number(bid), ask: Number(ask) });
     }
-    if (rows.length) chains.push({ symbol: ch.symbol.toUpperCase(), expiryMs, asOfMs, rows });
+    if (rows.length) chains.push({ symbol: ch.symbol.toUpperCase(), expiryMs, asOfMs, rows, ...(ch.morning === true ? { morning: true } : {}) });
   }
   if (!chains.length) throw new Error("the option feed holds no chain that can be read");
   return { source: typeof d.source === "string" && d.source.trim() ? d.source.trim().slice(0, 160) : "a connected option feed", chains };

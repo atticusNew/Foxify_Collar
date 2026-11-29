@@ -4,8 +4,9 @@
  * the fair price of a row, its band, and what stands outside the band after the fee.
  *
  * No network. The option chains are made here from a swing curve that is known, so what the
- * code reads back can be checked against it; the Tradier answers are in the shape its
- * documentation publishes (the reader has not been run against a live token).
+ * code reads back can be checked against it, with quotes as wide, as noisy and as lopsided as
+ * index options show after a close; the Tradier answers are in the shape its documentation
+ * publishes.
  */
 
 import assert from "node:assert/strict";
@@ -16,8 +17,8 @@ import { join } from "node:path";
 import { black76Call, normCdf } from "../src/btcCurve/model";
 import { takerFeeCents } from "../src/btcCurve/analytics";
 import { ASSETS, assetSpec, etParts, etToUtcMs, quarterlyFutures, ruleMonth, ruleMonthSymbol, thirdFridayMs } from "../src/btcCurve/macro/contracts";
-import { FeedSource, TradierSource, atmIv, buildSmile, impliedForward, impliedVol, ivAt, optionSourceFromEnv, parseFeed, pickExpiries, smileYears, smoothSmile } from "../src/btcCurve/macro/options";
-import { MAX_BAND, SWING_BASE, SWING_PER_DOUBLING, bandShare, clockUnits, fairRow, impliedRate, movementYears, probAbove, smileFor, standoutOf, swingShare } from "../src/btcCurve/macro/model";
+import { FeedSource, MAX_RATE, SLOPE_TOLERANCE, TradierSource, WINDOW_MAX, WINDOW_MIN, atmIv, buildSmile, impliedForward, impliedVol, ivAt, optionSourceFromEnv, parseFeed, pickExpiries, smileYears, smoothSmile, smoothSwings } from "../src/btcCurve/macro/options";
+import { DAY_UNITS, MAX_BAND, MAX_LIFE_RATIO, MAX_LIFE_STRETCH, MAX_SWING_SHARE, MIN_QTY, SWING_BASE, SWING_PER_DAY_OLD, SWING_PER_DOUBLING, bandShare, clockUnits, fairRow, impliedRate, movementYears, probAbove, sessionOpen, smileFor, standoutOf, swingShare } from "../src/btcCurve/macro/model";
 import type { ChainRow, LadderRow, MacroSmile, OptionChain } from "../src/btcCurve/macro/types";
 
 const YEAR_MS = 365 * 86_400_000;
@@ -110,6 +111,30 @@ test("forward and discount: both come back out of call minus put", () => {
   assert.equal(impliedForward(chainOf().map((r) => ({ ...r, bid: 0, ask: 0 }))), null);
 });
 
+test("forward and discount: tight quotes set them, a wide quote does not move them, and the interest rate stays between nothing and 10% a year", () => {
+  // three days of life, quotes at the money a few cents wide; the calls deep in the money quoted 60 wide with their middles 25 too high
+  const t = 3 / 365;
+  const d = Math.exp(-0.04 * t);
+  const rows = chainOf({ t, discount: d, spread: 0.3 }).map((r) => (r.type === "C" && r.strike < F - 150 ? { ...r, bid: r.bid - 5, ask: r.ask + 55 } : r));
+  const got = impliedForward(rows, t);
+  assert.ok(got && Math.abs(got.forward - F) < 0.15, `forward ${got?.forward}`);
+  // the same quotes with every strike counting alike: the wide ones pull the line, and the rate it gives is not one
+  const flatRate = -Math.log(got.discount) / t;
+  assert.ok(flatRate >= 0 && flatRate <= MAX_RATE + 1e-12, `rate ${flatRate}`);
+  // a first guess off to one side: one strike far below the money whose call and put are quoted the same, wide
+  const fooled = [...chainOf({ t, discount: d, spread: 0.3 }).filter((r) => r.strike !== 6800), { strike: 6800, type: "C" as const, bid: 300, ask: 700 }, { strike: 6800, type: "P" as const, bid: 300, ask: 700 }];
+  const still = impliedForward(fooled, t);
+  assert.ok(still && Math.abs(still.forward - F) < 0.15, `forward ${still?.forward}`);
+  // over three days the quotes cannot tell 3% from 6%: whatever the line says, the rate is kept inside the range and the forward does not move with it
+  for (const rate of [-0.5, 0.9]) {
+    const off = impliedForward(chainOf({ t, discount: Math.exp(-rate * t), spread: 0.3 }), t);
+    assert.ok(off && Math.abs(off.forward - F) < 0.05, `forward ${off?.forward} with the quotes implying ${rate}`);
+    const r = -Math.log(off.discount) / t;
+    assert.ok(r >= -1e-12 && r <= MAX_RATE + 1e-12, `rate ${r}`);
+  }
+  assert.equal(MAX_RATE, 0.1);
+});
+
 test("implied swing: a price goes in and its swing comes out, for a call and for a put", () => {
   for (const [k, iv] of [[7000, 0.2345], [7400, 0.1822], [7800, 0.1414], [6200, 0.34]] as const) {
     const call = black76Call(F, k, iv, T);
@@ -169,6 +194,170 @@ test("smile: noise between neighbouring strikes does not reach the fair price", 
   for (const p of clean) assert.ok(Math.abs(p.iv - skew(p.k)) < 0.004, `${p.k}`);
 });
 
+/* ---- quotes as an index shows them after a close ---- */
+
+/** A fixed stream of numbers: the tests below are the same on every run. */
+function rng(seed: number): { uniform: () => number; normal: () => number } {
+  let s = seed >>> 0;
+  const uniform = (): number => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+  return { uniform, normal: () => Math.sqrt(-2 * Math.log(uniform() + 1e-12)) * Math.cos(2 * Math.PI * uniform()) };
+}
+
+interface Market {
+  forward: number;
+  days: number;
+  atm: number;
+  /** strikes: [how far each way, step] */
+  steps: Array<[number, number]>;
+  /** a quote's width given its price */
+  width: (price: number) => number;
+  /** how far a quote's middle sits from the price, as a share of its width (one standard deviation) */
+  noise: number;
+  /** the share of offers pulled three widths away, and in-the-money quotes three times as wide: a chain read after the close */
+  blown?: number;
+}
+
+/** A swing curve like a short-dated index's: higher below the money, flattening above it, in standard moves. */
+function indexCurve(m: Market): { t: number; scale: number; iv: (k: number) => number; above: (level: number) => number } {
+  const t = m.days / 365;
+  const scale = m.atm * Math.sqrt(t);
+  const iv = (k: number): number => {
+    const x = k / scale;
+    return m.atm * Math.max(0.35, 1 - 0.09 * x + (0.03 * x * x) / (1 + 0.15 * x * x));
+  };
+  const call = (strike: number): number => black76Call(m.forward, strike, iv(Math.log(strike / m.forward)), t);
+  return { t, scale, iv, above: (level) => (call(level - 0.01) - call(level + 0.01)) / 0.02 };
+}
+
+function noisyChain(m: Market, seed: number): OptionChain {
+  const r = rng(seed);
+  const c = indexCurve(m);
+  const d = Math.exp(-0.04 * c.t);
+  const strikes = new Set<number>();
+  for (const [reach, step] of m.steps) for (let k = Math.ceil((m.forward - reach) / step) * step; k <= m.forward + reach; k += step) strikes.add(k);
+  const rows: ChainRow[] = [];
+  for (const k of [...strikes].sort((a, b) => a - b)) {
+    const call = black76Call(m.forward, k, c.iv(Math.log(k / m.forward)), c.t) * d;
+    for (const [type, value] of [["C", call], ["P", call - d * (m.forward - k)]] as const) {
+      const inTheMoney = (type === "C") === (k < m.forward);
+      const w = m.width(value) * (m.blown && inTheMoney ? 3 : 1);
+      const mid = value + m.noise * w * r.normal();
+      const bid = Math.max(0, Math.floor((mid - w / 2) * 10) / 10);
+      const ask = Math.ceil((mid + w / 2 + (m.blown && r.uniform() < m.blown ? 3 * w : 0)) * 10) / 10;
+      if (ask > 0) rows.push({ strike: k, type, bid, ask });
+    }
+  }
+  const asOfMs = Date.parse("2026-12-01T18:00:00Z");
+  return { symbol: "NDX", expiryMs: asOfMs + m.days * 86_400_000, asOfMs, rows };
+}
+
+/** How far the fair prices read back off a chain sit from the truth, on brackets `bracket` wide across two standard moves each way. */
+function misses(m: Market, seeds: number[], bracket: number): { typicalAbove: number; worstAbove: number; typicalBracket: number; worstBracket: number; holes: number; windows: number[]; forwardOff: number; rates: number[] } {
+  const c = indexCurve(m);
+  const above: number[] = [];
+  const brackets: number[] = [];
+  const windows: number[] = [];
+  const rates: number[] = [];
+  let holes = 0;
+  let forwardOff = 0;
+  for (const seed of seeds) {
+    const smile = buildSmile(noisyChain(m, seed));
+    assert.ok(smile, `seed ${seed}: the quotes carry a curve`);
+    windows.push(smile.windowMoves as number);
+    rates.push(impliedRate(smile));
+    forwardOff = Math.max(forwardOff, Math.abs(smile.forward - m.forward));
+    // priced at the true forward: what is measured is the curve, not the forward read
+    const at = { ...smile, forward: m.forward };
+    const lo = Math.ceil((m.forward * (1 - 2 * c.scale)) / bracket) * bracket;
+    const ps: number[] = [];
+    for (let level = lo; level <= m.forward * (1 + 2 * c.scale); level += bracket) {
+      const p = probAbove(at, m.forward, level, c.t).p;
+      ps.push(p);
+      above.push(p - c.above(level));
+    }
+    for (let i = 1; i < ps.length; i += 1) {
+      const want = c.above(lo + (i - 1) * bracket) - c.above(lo + i * bracket);
+      brackets.push(ps[i - 1] - ps[i] - want);
+      // a hole: a bracket that should hold two cents or more reads under a quarter of it
+      if (want >= 0.02 && ps[i - 1] - ps[i] < 0.25 * want) holes += 1;
+    }
+  }
+  const rms = (x: number[]): number => Math.sqrt(x.reduce((a, b) => a + b * b, 0) / x.length);
+  const worst = (x: number[]): number => x.reduce((a, b) => Math.max(a, Math.abs(b)), 0);
+  return { typicalAbove: rms(above), worstAbove: worst(above), typicalBracket: rms(brackets), worstBracket: worst(brackets), holes, windows, forwardOff, rates };
+}
+
+const SEEDS = Array.from({ length: 20 }, (_, i) => 1000 + 37 * i);
+const NDX_STEPS: Array<[number, number]> = [[600, 10], [1500, 25], [3500, 50]];
+const NASDAQ: Market = { forward: 26709, days: 1.1, atm: 0.19, steps: NDX_STEPS, width: (p) => 1.5 + 0.06 * p, noise: 0.2 };
+
+test("smile from wide, noisy quotes (Nasdaq 100 options a day out): the fair prices stay within a cent or so, and no bracket loses its chance", () => {
+  const got = misses(NASDAQ, SEEDS, 50);
+  const line = `above a level: typically ${(got.typicalAbove * 100).toFixed(2)}c, worst ${(got.worstAbove * 100).toFixed(2)}c; brackets: typically ${(got.typicalBracket * 100).toFixed(2)}c, worst ${(got.worstBracket * 100).toFixed(2)}c; holes ${got.holes}`;
+  // the code this replaced, on quotes made the same way: 0.9c typical and 4.1c worst above a level, 1.5c and 6.4c on brackets, 30 brackets under a quarter of their chance
+  assert.ok(got.typicalAbove < 0.004 && got.worstAbove < 0.015, line);
+  assert.ok(got.typicalBracket < 0.005 && got.worstBracket < 0.018, line);
+  assert.ok(got.holes <= 1, line);
+  assert.ok(got.forwardOff < 1.5, `forward off by ${got.forwardOff} index points at most`);
+  // quotes this wide are smoothed over more strikes than the least, and never past the most
+  assert.ok(got.windows.every((w) => w > WINDOW_MIN + 0.05 && w <= WINDOW_MAX + 1e-9), `windows ${got.windows.map((w) => w.toFixed(2)).join(" ")}`);
+});
+
+test("smile from quotes read after the close: offers pulled away and wide in-the-money quotes do not put a step in the curve at the forward", () => {
+  const got = misses({ ...NASDAQ, days: 3.1, blown: 0.25 }, SEEDS, 50);
+  const line = `above a level: typically ${(got.typicalAbove * 100).toFixed(2)}c, worst ${(got.worstAbove * 100).toFixed(2)}c; brackets: typically ${(got.typicalBracket * 100).toFixed(2)}c, worst ${(got.worstBracket * 100).toFixed(2)}c; holes ${got.holes}; forward off ${got.forwardOff.toFixed(2)}`;
+  // the code this replaced lost the curve altogether on 30 of 40 such chains and missed by 13c on the rest
+  assert.ok(got.typicalAbove < 0.005 && got.worstAbove < 0.02, line);
+  assert.ok(got.typicalBracket < 0.004 && got.worstBracket < 0.02, line);
+  assert.equal(got.holes, 0, line);
+  assert.ok(got.forwardOff < 4, line);
+  assert.ok(got.rates.every((r) => r >= 0 && r <= MAX_RATE + 1e-12), "a rate read off three days of options is kept in range, whatever the quotes say");
+});
+
+test("smile from tight quotes (S&P 500 options): the narrow window is kept, so the curve's own shape is", () => {
+  const sp: Market = { forward: 7321, days: 32, atm: 0.155, steps: [[600, 5], [1200, 25], [2400, 50]], width: (p) => 0.3 + 0.01 * p, noise: 0.2 };
+  const got = misses(sp, SEEDS.slice(0, 8), 200);
+  const line = `above a level: typically ${(got.typicalAbove * 100).toFixed(2)}c, worst ${(got.worstAbove * 100).toFixed(2)}c; brackets: typically ${(got.typicalBracket * 100).toFixed(2)}c, worst ${(got.worstBracket * 100).toFixed(2)}c`;
+  assert.ok(got.typicalAbove < 0.002 && got.worstAbove < 0.008, line);
+  assert.ok(got.typicalBracket < 0.003 && got.worstBracket < 0.01, line);
+  assert.ok(got.windows.every((w) => Math.abs(w - WINDOW_MIN) < 0.2), `windows ${got.windows.map((w) => w.toFixed(2)).join(" ")}`);
+  // a month of options pins the interest rate: every read within a point of the 4% the quotes were made at
+  assert.ok(got.rates.every((r) => Math.abs(r - 0.04) < 0.01), `rates ${got.rates.map((r) => (r * 100).toFixed(2)).join(" ")}`);
+});
+
+test("smoothing: the window widens with the noise measured, a strike far off the curve is left out, and the curve read back has no corners", () => {
+  const scale = 0.012;
+  const curve = (k: number): number => 0.19 * (1 - 0.09 * (k / scale) + 0.03 * (k / scale) ** 2);
+  const r = rng(7);
+  const strikes = Array.from({ length: 161 }, (_, i) => -0.03 + (0.06 * i) / 160);
+  const quiet = smoothSwings(strikes.map((k) => ({ k, iv: curve(k) + 0.00005 * r.normal(), sd: 0.0002 })), scale);
+  const loud = smoothSwings(strikes.map((k) => ({ k, iv: curve(k) + 0.004 * r.normal(), sd: 0.0002 })), scale);
+  assert.ok(Math.abs(quiet.windowMoves - WINDOW_MIN) < 1e-9 && quiet.noise < 1, `quiet: window ${quiet.windowMoves}, noise ${quiet.noise}`);
+  // quotes that sit twenty times their own width off the curve: the noise is what is measured, not what the widths say
+  assert.ok(loud.windowMoves > 1 && loud.windowMoves <= WINDOW_MAX + 1e-9 && loud.noise > 10, `loud: window ${loud.windowMoves}, noise ${loud.noise}`);
+  assert.deepEqual([WINDOW_MIN, WINDOW_MAX, SLOPE_TOLERANCE], [0.35, 1.5, 0.0025]);
+  // one strike printed four swing points too high
+  const withBad = strikes.map((k, i) => ({ k, iv: curve(k) + (i === 85 ? 0.04 : 0), sd: 0.0002 }));
+  const cleaned = smoothSwings(withBad, scale);
+  assert.equal(cleaned.leftOut, 1);
+  const smile = { points: cleaned.points };
+  assert.ok(Math.abs(ivAt(smile, strikes[85]).iv - curve(strikes[85])) < 0.0005, "the curve goes where its neighbours put it");
+  // between two points the slope changes smoothly: no jump across a point, which a straight line between points would have
+  const pts = [-0.02, -0.01, 0, 0.01, 0.02].map((k) => ({ k, iv: curve(k) }));
+  const s = { points: pts };
+  const slope = (k: number): number => (ivAt(s, k + 1e-6).iv - ivAt(s, k - 1e-6).iv) / 2e-6;
+  for (const node of [-0.01, 0, 0.01]) {
+    assert.ok(Math.abs(slope(node + 1e-5) - slope(node - 1e-5)) < 0.01 * Math.abs(slope(node)) + 1e-3, `slope across ${node}: ${slope(node - 1e-5)} then ${slope(node + 1e-5)}`);
+  }
+  const line = (k: number): number => pts[2].iv + ((k - 0) / 0.01) * (pts[3].iv - pts[2].iv);
+  assert.ok(Math.abs(ivAt(s, 0.005).iv - curve(0.005)) < Math.abs(line(0.005) - curve(0.005)) / 3, "and it follows the bend between them");
+  // points carried in a stored reading (no widths) still read
+  assert.equal(smoothSmile([{ k: -0.01, iv: 0.2 }, { k: 0.01, iv: 0.18 }], scale).length, 2);
+});
+
 test("feed: chains in the written format, rows as lists or as named fields, and words when there are none", () => {
   const doc = {
     source: "  a desk's own feed  ",
@@ -185,6 +374,11 @@ test("feed: chains in the written format, rows as lists or as named fields, and 
   assert.equal(got.chains.length, 2);
   assert.deepEqual(got.chains[0], { symbol: "SPX", expiryMs: EXPIRY, asOfMs: AS_OF, rows: [{ strike: 7400, type: "C", bid: 151.2, ask: 152.0 }, { strike: 7400, type: "P", bid: 228.1, ask: 229.3 }] });
   assert.equal(got.chains[1].asOfMs, Date.parse("2026-11-27T18:00:00Z"), "a chain's own time wins over the document's");
+  // a chain that settles on the morning's opening prices says so, and the curve made from it carries the word
+  const morning = parseFeed({ chains: [{ symbol: "SPX", expiry: "2026-12-31T14:30:00Z", morning: true, rows: [[7400, "C", 1, 2]] }, { symbol: "SPX", expiry: "2026-12-31T21:00:00Z", morning: "yes", rows: [[7400, "C", 1, 2]] }] }, 1);
+  assert.deepEqual(morning.chains.map((c) => c.morning), [true, undefined]);
+  assert.equal(buildSmile(chain(chainOf(), { morning: true }))?.morning, true);
+  assert.equal(buildSmile(chain(chainOf()))?.morning, undefined);
   assert.equal(parseFeed({ chains: [{ symbol: "SPX", expiry: "2026-12-31T21:00:00Z", rows: [[7400, "C", 1, 2]] }] }, 123).chains[0].asOfMs, 123, "with no time given the quotes are taken as made now");
   assert.equal(parseFeed({ chains: [{ symbol: "SPX", expiry: "2026-12-31T21:00:00Z", rows: [[7400, "C", 1, 2]] }] }, 1).source, "a connected option feed");
   for (const bad of [null, {}, { chains: [] }, { chains: [{ symbol: "SPX", expiry: "2026-12-31T21:00:00Z", rows: [] }] }, "text"]) {
@@ -257,6 +451,7 @@ test("Tradier: the token as a header, the 4 PM root where a date has two, and bo
   // a date with only the morning-settled root settles at the open; one option comes back as an object, not a list
   const ndx = await src.read({ symbol: "NDX", pmRoots: ["NDXP"], settleMs: [friday] }, now);
   assert.equal(ndx[0].expiryMs, Date.parse("2026-12-18T14:30:00Z"));
+  assert.deepEqual([ndx[0].morning, spx[0].morning], [true, undefined], "and the chain says it settles in the morning");
   assert.deepEqual(ndx[0].rows, [{ strike: 26700, type: "C", bid: 200, ask: 204 }]);
   assert.ok(asked.every((a) => a.auth === "Bearer tok-123"));
   assert.ok(asked.every((a) => a.url.startsWith("https://sandbox.tradier.com/v1/markets/options/") && !a.url.includes("tok-123")), "the token is never in an address");
@@ -317,7 +512,7 @@ test("carrying the swing: quotes made now for the row's own settlement are used 
   assert.equal(movementYears(s, EXPIRY, EXPIRY), 0);
 });
 
-test("which options a row takes its swing from: the nearest life on the market clock, and none past four times longer or shorter", () => {
+test("which options a row takes its swing from: the nearest life on the market clock; an hourly contract keeps the day's options to its last minutes, and a month is not stretched over a year", () => {
   const now = et(2026, 11, 30, 10);
   const today = flat(0.16, { asOfMs: now - 600_000, expiryMs: et(2026, 11, 30, 16) });
   const friday = flat(0.18, { asOfMs: now - 600_000, expiryMs: et(2026, 12, 4, 16) });
@@ -327,7 +522,12 @@ test("which options a row takes its swing from: the nearest life on the market c
   assert.equal(smileFor(all, now, et(2026, 12, 4, 16)), friday);
   assert.equal(smileFor(all, now, EXPIRY), yearEnd);
   assert.equal(smileFor(all, now, et(2027, 12, 31, 16)), null, "thirteen months against one: no fair price");
-  assert.equal(smileFor(all, now, et(2026, 11, 30, 10, 20)), null, "twenty minutes against six hours: no fair price");
+  assert.equal(smileFor(all, now, et(2027, 3, 31, 16)), yearEnd, "four months against one is within reach");
+  // the hourly contracts: there is no option expiry on the hour, so the day's options serve
+  assert.equal(smileFor(all, now, et(2026, 11, 30, 10, 20)), today, "twenty minutes against six hours");
+  assert.equal(smileFor(all, now, et(2026, 11, 30, 10, 5)), today, "five minutes against six hours: the last reading that is graded");
+  assert.equal(smileFor(all, now, et(2026, 11, 30, 10, 2)), null, "two minutes against six hours is past 128 times");
+  assert.deepEqual([MAX_LIFE_RATIO, MAX_LIFE_STRETCH], [128, 4]);
   assert.equal(smileFor([], now, EXPIRY), null);
   assert.equal(smileFor(all, now, now - 1), null);
 });
@@ -400,7 +600,20 @@ test("swing allowance: 3% with options for the row's own time, 10% more for each
   // the same the other way: options for an hour and a half against a contract six hours out
   const short = flat(0.16, { asOfMs: now, expiryMs: et(2026, 11, 30, 11, 30) });
   assert.ok(Math.abs(swingShare(short, now, et(2026, 11, 30, 16)) - (SWING_BASE + 2 * SWING_PER_DOUBLING)) < 1e-9);
-  assert.deepEqual([SWING_BASE, SWING_PER_DOUBLING], [0.03, 0.1]);
+  assert.deepEqual([SWING_BASE, SWING_PER_DOUBLING, SWING_PER_DAY_OLD, MAX_SWING_SHARE], [0.03, 0.1, 0.06, 0.75]);
+  // the age of the quotes: Friday's 4 PM quotes for Monday's close, read Monday at 9:30 AM, are 22.4 clock units old against a full weekday's 68.6
+  const fridayClose = et(2026, 11, 27, 16);
+  const monday = flat(0.16, { asOfMs: fridayClose, expiryMs: et(2026, 11, 30, 16) });
+  const open = et(2026, 11, 30, 9, 30);
+  const aged = SWING_PER_DAY_OLD * Math.sqrt(clockUnits(fridayClose, open) / DAY_UNITS);
+  assert.ok(Math.abs(DAY_UNITS - 68.6) < 1e-9 && aged > 0.03 && aged < 0.04, `aged ${aged}`);
+  assert.ok(Math.abs(swingShare(monday, open, et(2026, 11, 30, 16)) - (SWING_BASE + SWING_PER_DOUBLING * Math.log2(clockUnits(fridayClose, et(2026, 11, 30, 16)) / 52) + aged)) < 1e-9);
+  // an hourly contract five minutes from settling against the day's options: seven doublings would be 73%, and the allowance stops at 75%
+  const late = swingShare(today, et(2026, 11, 30, 10, 55), et(2026, 11, 30, 11));
+  assert.ok(late > 0.6 && late <= MAX_SWING_SHARE, `late ${late}`);
+  assert.equal(swingShare(flat(0.16, { asOfMs: now - 30 * 86_400_000, expiryMs: et(2026, 11, 30, 16) }), et(2026, 11, 30, 15, 58), et(2026, 11, 30, 16)), MAX_SWING_SHARE);
+  // New York trading hours, which decide whether old option quotes are graded against
+  assert.deepEqual([sessionOpen(et(2026, 11, 30, 9, 29)), sessionOpen(et(2026, 11, 30, 9, 30)), sessionOpen(et(2026, 11, 30, 15, 59)), sessionOpen(et(2026, 11, 30, 16)), sessionOpen(et(2026, 11, 28, 11)), sessionOpen(et(2026, 11, 29, 20))], [false, true, true, false, false, false]);
 
   // the bracket the price sits in barely moves with the price and moves most with the swing: without this its band would be a fraction of a cent
   const s = flat(0.2);
@@ -453,5 +666,10 @@ test("outside the band: an offer under it or a bid over it, after Kalshi's fee, 
   // no price, no size, or a level past the option strikes: nothing
   assert.equal(standoutOf(sp, ladderOf, rowOf({}), fair, "buy"), null);
   assert.equal(standoutOf(sp, ladderOf, rowOf({ askCents: 14, askQty: 0 }), fair, "buy"), null);
+  // Kalshi sizes can be a fraction of a contract: a third of a contract at a price is not a price
+  assert.equal(standoutOf(sp, ladderOf, rowOf({ askCents: 14, askQty: 0.3 }), fair, "buy"), null);
+  assert.equal(standoutOf(sp, ladderOf, rowOf({ bidCents: 27, bidQty: 0.9 }), fair, "sell"), null);
+  assert.ok(standoutOf(sp, ladderOf, rowOf({ askCents: 14, askQty: 1 }), fair, "buy"));
+  assert.equal(MIN_QTY, 1);
   assert.equal(standoutOf(sp, ladderOf, rowOf({ askCents: 14, askQty: 500 }), { ...fair, beyond: true }, "buy"), null);
 });
