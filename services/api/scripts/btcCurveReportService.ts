@@ -95,6 +95,12 @@
  *                               the key gets one line saying the link has expired. It can only
  *                               take away: a time that cannot be read turns the pages off.
  *                               /healthz says "on until <time>", then "off: its key expired".)
+ *                               The same key, sent in a header, opens the feed the firm's own
+ *                               platform reads at /cerious/feed (src/btcCurve/brandFeed.ts).
+ *       CERIOUS_FILLS_KEY       (optional; the key of the one address that takes anything in,
+ *                               POST /cerious/fills: the firm's own fills, after the fact.
+ *                               Unset, that address does not exist. It opens nothing else
+ *                               and may equal no other key here.)
  *       POLY_US_EXTRA_EVENT_SLUGS  comma-separated Polymarket US event slugs to add
  *       POLY_US_REST_BASE / KALSHI_REST_BASE / DERIBIT_REST_BASE / OKX_REST_BASE (relays)
  *
@@ -146,6 +152,7 @@ import { pairsCollectorFromEnv, type PairsCollector } from "../src/btcCurve/pair
 import { pageLinks } from "../src/btcCurve/pageLinks";
 import { accessAnswer } from "../src/btcCurve/accessPage";
 import { CERIOUS, brandFromEnv, brandHealth } from "../src/btcCurve/brand";
+import { brandFeedFromEnv } from "../src/btcCurve/brandFeed";
 import { serveBrand } from "../src/btcCurve/brandRoutes";
 import { Scorecard, daysProblem, routingFrom } from "../src/btcCurve/scorecard";
 import { renderScorecardHtml } from "../src/btcCurve/scorecardHtml";
@@ -176,6 +183,8 @@ export const sports: SportsMount | null = ["off", "0", "false", "no"].includes((
     );
 // the market pages under another firm's name, with a key of their own: on only when that key is set, long enough and no other key of this service
 const BRAND = brandFromEnv(CERIOUS);
+// what that firm's own platform reads, with the key in a header, and the one address that takes its fills in under a key of its own
+const PARTNER_FEED = brandFeedFromEnv(BRAND, process.env, join(DATA_DIR, "partner"));
 const SCORECARD_BASE = "/scorecard";
 // the replays of the pairs cycles and the sports snapshots on one page; off with nothing to replay
 const scorecard: Scorecard | null =
@@ -404,12 +413,13 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
       scorecard: scorecard ? "on" : "off",
       // without a name: /healthz needs no key
       brandPage: brandHealth(BRAND, Date.now()),
+      partner: PARTNER_FEED.health(),
     });
   }
   // a page made for one reader has its own key, checked there; this service's key does not open it
   if (sports?.audience(req, res, url)) return;
   // the pages under another firm's name: their own key again, and neither this service's key nor a reader's opens them
-  if (serveBrand(req, res, url, { brand: BRAND, pairs, sports, indexes, curve: buildReportData, refreshSec: INTERVAL_SEC })) return;
+  if (serveBrand(req, res, url, { brand: BRAND, pairs, sports, indexes, feed: PARTNER_FEED, curve: buildReportData, refreshSec: INTERVAL_SEC })) return;
   if (!authorized(url)) {
     // the key was changed: on this service's own pages the holder of an old link is told so and who to write to, and is shown nothing else
     const answer = accessAnswer(url.pathname, url.searchParams.has("k"), ["/", "/api", PAIRS_BASE, SPORTS_BASE, SCORECARD_BASE, INDEXES_BASE]);
@@ -443,6 +453,13 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
     res.writeHead(view.state === "failed" ? 500 : 200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow" });
     res.end(renderScorecardHtml(view, { links: LINKS }));
     return;
+  }
+  if (url.pathname === "/api/partner-fills") {
+    // the fills a partner has sent, for one UTC day (today when none is named): under this service's key only
+    const day = url.searchParams.get("day") ?? new Date().toISOString().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return sendJson(res, 400, { ok: false, error: "day=YYYY-MM-DD" });
+    const fills = await PARTNER_FEED.day(day);
+    return sendJson(res, 200, { day, count: fills.length, fills });
   }
   if (url.pathname === "/api/report") {
     const data = buildReportData();
@@ -513,6 +530,7 @@ if (process.env.NODE_ENV !== "test") {
       // after the curve's own reload, never beside it: the two reloads are the two peaks of memory
       sports?.start();
       indexes?.start();
+      void PARTNER_FEED.reload();
     });
   // a clean stop ends the pairs page's lock runs still open and writes them; without this they are lost with the process
   if (pairs) {

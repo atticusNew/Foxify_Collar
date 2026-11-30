@@ -11,8 +11,11 @@
  *                     (/fragment) and two for an engine and for Launch (/api/outside for
  *                     every row outside its fair band, /api/row for one contract), and no
  *                     other API
+ *   <base>/feed/...   what the firm's own platform reads, with the key in a header, and
+ *   <base>/fills      the one address that takes anything in, under a key of its own
+ *                     (brandFeed.ts)
  *
- * Every one needs the brand's key (?k=). Without it, with a wrong one, or with the brand off,
+ * Every page needs the brand's key (?k=). Without it, with a wrong one, or with the brand off,
  * the answer is the plain 404 an address that does not exist gets. The right key after its end
  * (brand.ts) gets 410 and one line saying the link has expired, on every address here. `embed=1` is the page for a
  * frame inside the firm's own product and is carried from tab to tab.
@@ -30,6 +33,7 @@ import type { SportsMount } from "../sportsVenues/collector";
 import type { ReportData as SportsReport } from "../sportsVenues/report";
 import { renderReportHtml as renderSportsHtml } from "../sportsVenues/reportHtml";
 import { BRAND_EXPIRED_HTML, brandExpired, brandHref, brandOpens, brandSub, brandWrap, type BrandState, type BrandTab } from "./brand";
+import type { BrandFeed } from "./brandFeed";
 import { renderBrandNote, renderBrandOverview } from "./brandOverview";
 
 export interface BrandHost {
@@ -37,7 +41,9 @@ export interface BrandHost {
   /** null when the service runs without that part */
   pairs: Pick<PairsCollector, "latest" | "launchUrl" | "launchMode" | "handle"> | null;
   sports: Pick<SportsMount, "collector"> | null;
-  indexes?: Pick<MacroCollector, "page" | "handle"> | null;
+  indexes?: Pick<MacroCollector, "page" | "handle" | "feed"> | null;
+  /** the machine side of the address; without it the feed and the fills do not exist */
+  feed?: BrandFeed | null;
   /** the curve report as of the last snapshot; null before the first */
   curve: () => CurveReport | null;
   refreshSec: number;
@@ -72,6 +78,8 @@ export function serveBrand(req: IncomingMessage, res: ServerResponse, url: URL, 
   const { brand } = host;
   const sub = brandSub(brand, url.pathname);
   if (sub === null) return false;
+  // the feed carries its key in a header and the fills have a key of their own: neither is opened by ?k=
+  if (sub === "/feed" || sub.startsWith("/feed/") || sub === "/fills") return host.feed?.serve(req, res, url, sub, { brand, pairs: host.pairs, indexes: host.indexes }) || notFound(res);
   if (!brandOpens(brand, url.searchParams.get("k"))) return notFound(res);
   if ((req.method ?? "GET") !== "GET" && req.method !== "HEAD") return notFound(res);
   if (brandExpired(brand, (host.now ?? Date.now)())) {
@@ -127,7 +135,7 @@ export function serveBrand(req: IncomingMessage, res: ServerResponse, url: URL, 
   if (sub === "/indexes") {
     if (!host.indexes) return notFound(res);
     // under another firm's name the page names no setting of this service
-    const html = host.indexes.page({ operator: false, base: `${brand.base}/indexes`, token: brand.key });
+    const html = host.indexes.page({ operator: false, base: `${brand.base}/indexes`, token: brand.key, feedBase: host.feed ? `${brand.base}/feed` : undefined });
     if (!html) return waiting("indexes", "First reading in progress. This page refreshes itself.");
     return page(200, html, "indexes");
   }

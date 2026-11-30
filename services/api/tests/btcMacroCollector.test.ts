@@ -22,7 +22,9 @@ import { MacroCollector, macroCollectorFromEnv, storedReading } from "../src/btc
 import { et as etWords, offsetWords, openMarkets, rankLadders, renderMacroBody, sizeWords, span, ungraded } from "../src/btcCurve/macro/html";
 import { CERIOUS, brandState, type BrandState } from "../src/btcCurve/brand";
 import { serveBrand, type BrandHost } from "../src/btcCurve/brandRoutes";
+import { BrandFeed, FILLS_MAX_PER_MINUTE, FILLS_MAX_PER_REQUEST, brandFeedFromEnv, checkFill, headerKey, type StoredFill } from "../src/btcCurve/brandFeed";
 import { TABLE_MIN_POINTS, partnerReason } from "../src/btcCurve/macro/feed";
+import { Readable } from "node:stream";
 import { buildSmile, type OptionSource } from "../src/btcCurve/macro/options";
 import type { ChainRow, LadderRow, MacroLadder, MacroSmile, OptionChain, PriceRead, Reference, SettlementGap, Standout } from "../src/btcCurve/macro/types";
 
@@ -1886,4 +1888,188 @@ test("the table: a ladder's fair prices against the futures price, good for a na
   assert.equal(Date.parse(near.validUntil) - Date.parse(near.computedAt), 30_000);
   now = CLOSE - 4 * 60_000;
   assert.equal(feed(`/indexes/ladder?event=${EVENT}`).body.table, null);
+});
+
+const FEED_KEY = "a-cerious-key-0123456789";
+const FILLS_KEY = "a-fills-only-key-0123456789";
+
+/** a request with headers and, for a POST, a body, as the server hands one over */
+function requestOf(path: string, opts: { method?: string; headers?: Record<string, string>; body?: string | Buffer } = {}): IncomingMessage {
+  const body = opts.body === undefined ? [] : [Buffer.isBuffer(opts.body) ? opts.body : Buffer.from(opts.body)];
+  const req = Readable.from(body) as unknown as IncomingMessage;
+  Object.assign(req, { url: path, method: opts.method ?? "GET", headers: { ...(opts.headers ?? {}), ...(opts.body !== undefined ? { "content-length": String(Buffer.byteLength(opts.body)) } : {}) } });
+  return req;
+}
+
+async function brandAsk(h: BrandHost, path: string, opts: Parameters<typeof requestOf>[1] = {}): Promise<{ served: boolean } & Answer> {
+  const { res, out } = respond();
+  const served = serveBrand(requestOf(path, opts), res, new URL(path, "http://localhost"), h);
+  // a POST is answered once its body has been read
+  for (let i = 0; i < 20 && served && out.status === 0; i += 1) await new Promise((r) => setImmediate(r));
+  return { served, ...out };
+}
+
+test("the feed under a firm's name: the key in a header and refused in the address, the same 404 for anyone else, counted on the health check with no name", async () => {
+  const brand = brandState(CERIOUS, FEED_KEY, []) as BrandState;
+  const c = collectorOf(world());
+  const feed = new BrandFeed({ dataDir: mkdtempSync(join(tmpdir(), "partner-")), fillsKey: FILLS_KEY, otherKeys: [FEED_KEY], now: () => NOW, log: () => undefined });
+  const h: BrandHost = { brand, pairs: null, sports: null, indexes: c, feed, curve: () => null, refreshSec: 60 };
+  const bearer = { authorization: `Bearer ${FEED_KEY}` };
+  assert.equal(headerKey({ headers: bearer }), FEED_KEY);
+  assert.equal(headerKey({ headers: { "x-api-key": ` ${FEED_KEY} ` } }), FEED_KEY);
+  assert.equal(headerKey({ headers: { authorization: "Basic abc" } }), null);
+
+  assert.equal((await brandAsk(h, "/cerious/feed/indexes", { headers: bearer })).status, 503, "before the first reading");
+  await c.collectOnce();
+  const index = await brandAsk(h, "/cerious/feed", { headers: bearer });
+  const doc = JSON.parse(index.body);
+  assert.deepEqual([index.served, index.status, doc.type, doc.version], [true, 200, "atticus.feed", 1]);
+  assert.deepEqual(doc.calls.map((x: { get: string }) => x.get), ["/cerious/feed/indexes", "/cerious/feed/indexes/ladder?event=<Kalshi event ticker>", "/cerious/feed/indexes/contract?ticker=<Kalshi ticker>"], "the pairs are not offered where they are not running");
+  assert.equal(doc.fills.post, "/cerious/fills");
+  assert.equal(index.headers["cache-control"], "no-store");
+
+  const ladders = await brandAsk(h, "/cerious/feed/indexes", { headers: { "x-api-key": FEED_KEY } });
+  assert.deepEqual([ladders.status, JSON.parse(ladders.body).type], [200, "atticus.kalshi_ladders"]);
+  const ladder = await brandAsk(h, `/cerious/feed/indexes/ladder?event=${EVENT}`, { headers: bearer });
+  assert.deepEqual([ladder.status, JSON.parse(ladder.body).table.future.symbol], [200, "ESZ26.CME"]);
+  assert.equal(JSON.parse((await brandAsk(h, `/cerious/feed/indexes/contract?ticker=${TICKER}`, { headers: bearer })).body).version, 2);
+  for (const body of [index.body, ladders.body, ladder.body]) assert.ok(!METHOD_WORDS.test(body) && !body.includes(FEED_KEY) && !/Lock in|scorecard|replay/i.test(body));
+
+  // the key in the address: refused in words when it is the right key, and never echoed
+  const inAddress = await brandAsk(h, `/cerious/feed/indexes?k=${FEED_KEY}`);
+  assert.equal(inAddress.status, 400);
+  assert.match(JSON.parse(inAddress.body).error, /send the key in a header, not in the address/);
+  assert.ok(!inAddress.body.includes(FEED_KEY));
+  // anyone else: the 404 of an address that does not exist
+  for (const [path, headers] of [
+    ["/cerious/feed", {}],
+    ["/cerious/feed/indexes", { authorization: "Bearer wrong-key-0123456789" }],
+    ["/cerious/feed/indexes?k=wrong-key-0123456789", {}],
+    ["/cerious/feed/indexes", { authorization: `Bearer ${FILLS_KEY}` }],
+    ["/cerious/feed/pairs", bearer],
+    ["/cerious/feed/indexes/other", bearer],
+    ["/cerious/feed/report", bearer],
+  ] as Array<[string, Record<string, string>]>) {
+    const r = await brandAsk(h, path, { headers });
+    assert.deepEqual([r.served, r.status, r.body], [true, 404, "not found"], path);
+  }
+  assert.equal((await brandAsk(h, "/cerious/feed/indexes", { method: "POST", headers: bearer, body: "{}" })).status, 405);
+  // without the feed mounted the addresses do not exist, and the pages are as they were
+  assert.equal((await brandAsk({ ...h, feed: null }, "/cerious/feed", { headers: bearer })).status, 404);
+  assert.equal((await brandAsk({ ...h, feed: null }, `/cerious/indexes?k=${FEED_KEY}`)).status, 200);
+
+  // the key's end ends the feed with it
+  const ended: BrandHost = { ...h, brand: brandState(CERIOUS, FEED_KEY, [], new Date(NOW - 1000).toISOString()) as BrandState };
+  const gone = await brandAsk(ended, "/cerious/feed/indexes", { headers: bearer });
+  assert.deepEqual([gone.status, JSON.parse(gone.body).error], [410, "this key has expired"]);
+
+  const health = feed.health();
+  assert.deepEqual([(health.feed as { calls: number }).calls, (health.feed as { keySentInAddress: number }).keySentInAddress], [5, 1]);
+  assert.ok(!/cerious/i.test(JSON.stringify(health)) && !JSON.stringify(health).includes(FEED_KEY) && !JSON.stringify(health).includes(FILLS_KEY));
+
+  // the page a person opens names the feed, shows results, and says nothing of how a fair price is made
+  const page = (await brandAsk(h, `/cerious/indexes?k=${FEED_KEY}`)).body;
+  assert.ok(page.includes("<code>GET /cerious/feed/indexes/ladder?event=&lt;Kalshi event&gt;</code>") && page.includes("version: 2"));
+  const words = text(page);
+  assert.match(words, /Fair price\. The chance the market finishes above a level, in cents on the dollar\./);
+  assert.match(words, /Fair prices as of /);
+  assert.ok(!/option|swing|smooth|strike|slope|Yahoo|Tradier|interest rate|standard move|how it is read|judgment/i.test(words), "no method on the partner's page");
+  assert.ok(!page.includes("—") && !/guarantee|risk-free|protect/i.test(words));
+  const fragment = (await brandAsk(h, `/cerious/indexes/fragment?k=${FEED_KEY}`)).body;
+  assert.ok(page.includes(fragment) && !/option|swing/i.test(text(fragment)));
+  // the operator's own page still says how
+  assert.match(text(c.page({ operator: true }) ?? ""), /Reading the option quotes\./);
+});
+
+test("fills: a key of its own for the one address that takes anything in; each fill checked, written once, and nothing else kept", async () => {
+  const brand = brandState(CERIOUS, FEED_KEY, []) as BrandState;
+  const written: Array<{ path: string; data: string }> = [];
+  let now = NOW;
+  const feed = new BrandFeed({ dataDir: mkdtempSync(join(tmpdir(), "partner-")), fillsKey: FILLS_KEY, otherKeys: [FEED_KEY], now: () => now, log: () => undefined, keeper: { appendImpl: (path, data) => written.push({ path, data }) } });
+  const h: BrandHost = { brand, pairs: null, sports: null, indexes: null, feed, curve: () => null, refreshSec: 60 };
+  const key = { authorization: `Bearer ${FILLS_KEY}` };
+  const at = new Date(NOW - 5_000).toISOString();
+  const good = { id: "ord-1:1", ticker: TICKER, side: "buy", priceCents: 13, qty: 250, at, feeCents: 197.5, quoteAt: new Date(NOW - 6_000).toISOString(), note: "not kept", account: "not kept" };
+  const post = (fills: unknown, headers: Record<string, string> = key) => brandAsk(h, "/cerious/fills", { method: "POST", headers, body: typeof fills === "string" ? fills : JSON.stringify(fills) });
+
+  const first = await post({ fills: [good, { ...good, id: "ord-2", side: "sell", contract: "no", priceCents: 86.5, qty: 10 }] });
+  assert.deepEqual([first.status, JSON.parse(first.body)], [200, { ok: true, accepted: 2, duplicates: 0, rejected: [], notWritten: 0 }]);
+  assert.equal(written.length, 2);
+  assert.match(written[0].path, /fills-2026-11-30\.jsonl$/);
+  const kept = JSON.parse(written[0].data) as StoredFill;
+  assert.deepEqual(kept, { v: 1, receivedAt: new Date(NOW).toISOString(), id: "ord-1:1", ticker: TICKER, side: "buy", contract: "yes", priceCents: 13, qty: 250, at, feeCents: 197.5, quoteAt: new Date(NOW - 6_000).toISOString() }, "only the fields asked for are kept");
+  // sent again: counted, not written; a bare list is taken too
+  const again = await post([good, { ...good, id: "ord-3" }]);
+  assert.deepEqual(JSON.parse(again.body), { ok: true, accepted: 1, duplicates: 1, rejected: [], notWritten: 0 });
+  assert.equal(written.length, 3);
+
+  // each fill is checked and a bad one says why; the good ones beside it are still kept
+  const mixed = await post({ fills: [{ ...good, id: "ord-4" }, { ...good, id: "bad id!" }, { ...good, id: "ord-5", ticker: "lowercase" }, { ...good, id: "ord-6", side: "long" }, { ...good, id: "ord-7", priceCents: 100 }, { ...good, id: "ord-8", qty: 0 }, { ...good, id: "ord-9", at: "yesterday" }, { ...good, id: "ord-10", at: new Date(NOW + 3_600_000).toISOString() }, { ...good, id: "ord-11", contract: "maybe" }, "text"] });
+  const said = JSON.parse(mixed.body);
+  assert.deepEqual([mixed.status, said.accepted, said.rejected.length], [200, 1, 9]);
+  assert.deepEqual(said.rejected.map((r: { index: number; why: string }) => [r.index, r.why.split(":")[0]]), [[1, "id"], [2, "ticker"], [3, "side"], [4, "priceCents"], [5, "qty"], [6, "at"], [7, "at"], [8, "contract"], [9, "not an object"]]);
+  assert.equal(typeof checkFill({ ...good, feeCents: -1 }, NOW), "string");
+  assert.equal(typeof checkFill({ ...good, quoteAt: 5 }, NOW), "string");
+  assert.equal(typeof checkFill({ ...good, at: new Date(NOW - 8 * 86_400_000).toISOString() }, NOW), "string");
+
+  // what is not a list of fills, too many, or too large
+  assert.equal((await post("not json")).status, 400);
+  assert.equal((await post({ orders: [] })).status, 400);
+  assert.equal((await post({ fills: Array.from({ length: FILLS_MAX_PER_REQUEST + 1 }, (_, i) => ({ ...good, id: `many-${i}` })) })).status, 413);
+  assert.equal((await post({ fills: [{ ...good, id: "big", note: "x".repeat(70_000) }] })).status, 413);
+  assert.equal(written.length, 4, "nothing of those was written");
+
+  // the count a sender checks against
+  const count = await brandAsk(h, "/cerious/fills", { headers: key });
+  assert.deepEqual([count.status, JSON.parse(count.body)], [200, { ok: true, day: "2026-11-30", acceptedToday: 4, lastAt: new Date(NOW).toISOString() }]);
+  assert.equal((await brandAsk(h, "/cerious/fills", { method: "DELETE", headers: key })).status, 405);
+
+  // the feed's key does not open the fills, nor the fills' key in the address, nor no key: the address does not exist
+  for (const [path, headers] of [
+    ["/cerious/fills", { authorization: `Bearer ${FEED_KEY}` }],
+    [`/cerious/fills?k=${FILLS_KEY}`, {}],
+    [`/cerious/fills?k=${FEED_KEY}`, {}],
+    ["/cerious/fills", {}],
+  ] as Array<[string, Record<string, string>]>) {
+    const r = await brandAsk(h, path, { method: "POST", headers, body: JSON.stringify({ fills: [{ ...good, id: "nope" }] }) });
+    assert.deepEqual([r.status, r.body], [404, "not found"], path);
+  }
+  assert.equal(written.length, 4);
+
+  // more requests in a minute than one sender needs are turned away, and taken again the next minute
+  now = NOW + 120_000;
+  let last = 0;
+  for (let i = 0; i <= FILLS_MAX_PER_MINUTE; i += 1) last = (await post({ fills: [] })).status;
+  assert.equal(last, 429);
+  now += 61_000;
+  assert.equal((await post({ fills: [] })).status, 200);
+
+  const health = feed.health().fills as { accepted: number; duplicates: number; rejected: number };
+  assert.deepEqual([health.accepted, health.duplicates, health.rejected], [4, 1, 9]);
+
+  // off unless its key is set, long enough, and no other key of the service
+  const off = (fillsKey: string | undefined, otherKeys: string[] = [FEED_KEY]): string | null => new BrandFeed({ dataDir: mkdtempSync(join(tmpdir(), "partner-")), fillsKey, otherKeys, log: () => undefined }).fillsOff;
+  assert.deepEqual([off(undefined), off("short"), off(FEED_KEY), off(FILLS_KEY)], ["its key is not set", "its key is shorter than 16 characters", "its key is the same as another key of this service", null]);
+  const none = new BrandFeed({ dataDir: mkdtempSync(join(tmpdir(), "partner-")), log: () => undefined });
+  assert.equal((await brandAsk({ ...h, feed: none }, "/cerious/fills", { method: "POST", headers: key, body: "{}" })).status, 404);
+  assert.equal(none.health().fills, "off: its key is not set");
+  const env = { CERIOUS_PAGE_KEY: FEED_KEY, BTC_CURVE_TOKEN: "the-curve-key-0123456789" } as NodeJS.ProcessEnv;
+  const dir = mkdtempSync(join(tmpdir(), "partner-"));
+  assert.equal(brandFeedFromEnv(brand, { ...env, CERIOUS_FILLS_KEY: FEED_KEY }, dir).fillsOff, "its key is the same as another key of this service");
+  assert.equal(brandFeedFromEnv(brand, { ...env, CERIOUS_FILLS_KEY: "the-curve-key-0123456789" }, dir).fillsOff, "its key is the same as another key of this service");
+  assert.equal(brandFeedFromEnv(brand, { ...env, CERIOUS_FILLS_KEY: FILLS_KEY }, dir).fillsOff, null);
+});
+
+test("fills on the disk: read back by day, and one sent again after a restart is still written once", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "partner-"));
+  const make = (): BrandFeed => new BrandFeed({ dataDir: dir, fillsKey: FILLS_KEY, otherKeys: [FEED_KEY], now: () => NOW, log: () => undefined });
+  const fill = (id: string) => ({ id, ticker: TICKER, side: "buy", priceCents: 13, qty: 1, at: new Date(NOW - 1000).toISOString() });
+  const a = make();
+  assert.deepEqual([a.keep([fill("a"), fill("b")], NOW).accepted, a.keep([fill("a")], NOW).duplicates], [2, 1]);
+  assert.deepEqual((await a.day("2026-11-30")).map((f) => [f.id, f.contract, f.priceCents]), [["a", "yes", 13], ["b", "yes", 13]]);
+  assert.deepEqual(await a.day("2026-11-29"), []);
+  const b = make();
+  await b.reload();
+  assert.deepEqual(b.keep([fill("a"), fill("b"), fill("c")], NOW), { ok: true, accepted: 1, duplicates: 2, rejected: [], notWritten: 0 });
+  assert.equal((await b.day("2026-11-30")).length, 3);
 });

@@ -474,8 +474,25 @@ test("on the curve service: /cerious opens with its own key only, that key opens
     // the brand's key is not the service's: its own pages answer it as they answer any key that is not theirs
     for (const path of [`/?k=${KEY}`, `/pairs?k=${KEY}`, `/sports?k=${KEY}`, `/api/report?k=${KEY}`]) assert.equal((await ask(path)).status, 401, path);
     assert.equal((await ask(`/prospect?k=${KEY}`)).status, 404);
+    // the feed for the firm's own platform: the same key in a header, refused in the address; the fills address is off until it has a key of its own
+    const withKey = async (path: string, headers: Record<string, string>, method = "GET"): Promise<Answer> => {
+      const { res, out } = respond();
+      await handle({ url: path, method, headers } as IncomingMessage, res);
+      return out;
+    };
+    const fed = await withKey("/cerious/feed", { authorization: `Bearer ${KEY}` });
+    assert.deepEqual([fed.status, JSON.parse(fed.body).type, JSON.parse(fed.body).fills], [200, "atticus.feed", null]);
+    assert.equal((await withKey("/cerious/feed/pairs", { "x-api-key": KEY })).status, 503, "no reading yet");
+    assert.equal((await ask(`/cerious/feed?k=${KEY}`)).status, 400);
+    assert.deepEqual([(await ask("/cerious/feed")).status, (await withKey("/cerious/feed", { authorization: `Bearer ${CURVE}` })).status, (await withKey("/cerious/fills", { authorization: `Bearer ${KEY}` }, "POST")).status], [404, 404, 404]);
+    // what a partner has sent is read under the service's own key only
+    const sent = await ask(`/api/partner-fills?k=${CURVE}&day=2026-11-30`);
+    assert.deepEqual([sent.status, JSON.parse(sent.body)], [200, { day: "2026-11-30", count: 0, fills: [] }]);
+    assert.equal((await ask(`/api/partner-fills?k=${CURVE}&day=today`)).status, 400);
+    assert.equal((await ask(`/api/partner-fills?k=${KEY}`)).status, 401);
     const health = await ask("/healthz");
     assert.equal(JSON.parse(health.body).brandPage, "on");
+    assert.deepEqual([JSON.parse(health.body).partner.feed.calls, JSON.parse(health.body).partner.feed.keySentInAddress, JSON.parse(health.body).partner.fills], [2, 1, "off: its key is not set"]);
     assert.ok(!/cerious/i.test(health.body) && !health.body.includes(KEY), "/healthz needs no key, so it names no one");
   } finally {
     for (const k of Object.keys(process.env)) if (!(k in before)) delete process.env[k];
