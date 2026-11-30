@@ -56,15 +56,19 @@ import {
   type Whoami,
 } from "../eventCollar/crossVenue/aggregatorMarkets";
 import { shareBook, sxOutcomeBook, type SxOutcome } from "./books";
-import { VENUES, byVenue, type Coverage, type FeedDiagnostics, type FeedHealth, type GameRow, type OutcomeBook, type Snapshot, type Venue, type VenueBooks, type VenueQuote, type WinnerShape } from "./types";
+import { VENUES, byVenue, type Coverage, type EmptyCatalogRun, type FeedDiagnostics, type FeedHealth, type GameRow, type OutcomeBook, type RawAnswer, type Snapshot, type Venue, type VenueBooks, type VenueQuote, type WinnerShape } from "./types";
 
 export interface FeedSource {
   whoami(): Promise<Whoami>;
   time(): Promise<number>;
   listSports(): Promise<Sport[]>;
   listCompetitions(): Promise<Competition[]>;
-  /** the same list with what the answer was, so a list missing from the answer is not read as an empty catalog; without it the list is taken as given */
-  competitionsAnswer?(): Promise<CompetitionsAnswer>;
+  /**
+   * The same list with what the answer was, so a list missing from the answer is not read as an
+   * empty catalog; without it the list is taken as given. `raw` is the answer as received, given
+   * when the list is missing or empty so it can be kept (EmptyCatalogRun).
+   */
+  competitionsAnswer?(): Promise<CompetitionsAnswer & { raw?: RawAnswer | null }>;
   /** the request limits the partner's answers state, by header name */
   statedLimits?(): Record<string, string>;
   listEvents(competitionId: string): Promise<SportEvent[]>;
@@ -566,6 +570,8 @@ export class OnchainFeed {
   private passClockMs = 0;
   private firstReadMs: number | null = null;
   private gamesLastSeenMs: number | null = null;
+  /** the last run of reads whose competition list came back missing or empty, kept after the list is back */
+  private emptyRun: EmptyCatalogRun | null = null;
   private readonly marketsCache = new Map<string, { at: number; winner: Market | null; listed: boolean; drawApart: boolean; name: string; competition: string; shape: EventShape }>();
   private readonly quietCompetitions = new Map<string, number>();
   private found: FoundGame[] = [];
@@ -647,10 +653,16 @@ export class OnchainFeed {
       await this.turn();
       const sports = new Map((await this.source.listSports()).map((s) => [s.id, s.name]));
       await this.turn();
-      const answer: CompetitionsAnswer = this.source.competitionsAnswer ? await this.source.competitionsAnswer() : { competitions: await this.source.listCompetitions(), listed: true, fields: [] };
+      const answer: CompetitionsAnswer & { raw?: RawAnswer | null } = this.source.competitionsAnswer ? await this.source.competitionsAnswer() : { competitions: await this.source.listCompetitions(), listed: true, fields: [] };
       const competitions = answer.competitions;
       health.competitions = competitions.length;
       health.catalog = { sports: sports.size, competitionsListed: answer.listed, fields: answer.fields };
+      // a list that comes back without a competition: when, how often, and the answer itself, kept after the list is back
+      const at = new Date(nowMs).toISOString();
+      if (!competitions.length) {
+        const run = this.emptyRun && this.emptyRun.backAt === null ? this.emptyRun : null;
+        this.emptyRun = { reads: (run?.reads ?? 0) + 1, firstAt: run?.firstAt ?? at, lastAt: at, backAt: null, listed: answer.listed, fields: answer.fields, sports: sports.size, answer: answer.raw ?? null };
+      } else if (this.emptyRun && this.emptyRun.backAt === null) this.emptyRun = { ...this.emptyRun, backAt: at };
       if (!answer.listed) notes.push("the partner's catalog answered without a list of competitions: its answer may have changed, and no game can be read from it");
       else if (!competitions.length) notes.push("the partner's catalog lists no competitions: no game can be read from it");
 
@@ -800,6 +812,7 @@ export class OnchainFeed {
       health.readingSince = new Date(this.firstReadMs).toISOString();
       health.gamesLastSeenAt = this.gamesLastSeenMs === null ? null : new Date(this.gamesLastSeenMs).toISOString();
       health.restingUntil = this.restUntilMs > nowMs ? new Date(this.restUntilMs).toISOString() : null;
+      health.emptyCatalog = this.emptyRun;
       const limits = this.source.statedLimits?.() ?? {};
       if (Object.keys(limits).length) health.partnerLimits = limits;
       this.health = health;

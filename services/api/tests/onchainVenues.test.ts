@@ -18,7 +18,7 @@ import { notAFullSet } from "../src/onchainVenues/fullSet";
 import { OnchainFeed, alikeTeam, drawListedApart, eventShape, isLimitlessSports, joinWinner, pairOutcomes, limitlessGame, parseLimitlessTitle, sameTeam, teamsOf, winnerMarket, type FeedSource } from "../src/onchainVenues/feed";
 import { groupToMarkets, readLimitlessPublicGames, readLimitlessPublicSingles, singleToMarket } from "../src/onchainVenues/limitlessPublic";
 import { VENUE_FACTS, renderOnchainHtml } from "../src/onchainVenues/html";
-import { OnchainVenuesService, PAGE_KEY_MIN, keyMatches, onchainSourceFromEnv } from "../src/onchainVenues/service";
+import { KEPT_BODY_CHARS, LOGGED_BODY_CHARS, OnchainVenuesService, PAGE_KEY_MIN, keepingAnswerTo, keyMatches, onchainSourceFromEnv } from "../src/onchainVenues/service";
 import type { GameRow, Snapshot, Venue } from "../src/onchainVenues/types";
 
 const near = (a: number | null | undefined, b: number, eps = 1e-9): void => assert.ok(typeof a === "number" && Math.abs(a - b) < eps, `${a} is not ${b}`);
@@ -492,6 +492,147 @@ test("onchain feed: when the catalog empties, the page says when a read last fou
   const page = pageOf(s);
   assert.match(page, /No game is on the board: the partner&#39;s catalog answered without a list of competitions \(its answer was empty\), so its answer may have changed\. The catalog last had a game inside the window on the read of Nov 13, 7:00 AM ET\./);
   assert.ok(!page.includes("—") && !page.includes("&mdash;"));
+});
+
+// ── the answer itself, when the competition list comes back without one ───────
+
+test("onchain feed: the partner's answer to the competition list is kept as it was received, that path only, and keeping it never stops the read", async () => {
+  const long = `{"competitions":[],"pad":"${"x".repeat(5_000)}"}`;
+  const answers: Record<string, () => Response> = {
+    "/v1/sports/competitions": () => new Response(long, { status: 200, headers: { "content-type": "application/json; charset=utf-8", "x-request-id": "req-123", "cf-ray": "ray-9" } }),
+    "/v1/sports": () => new Response('{"sports":[]}', { status: 200 }),
+  };
+  const asked: string[] = [];
+  const inner = (async (url: string) => (asked.push(String(url)), answers[new URL(String(url)).pathname]())) as unknown as typeof fetch;
+  const kept = keepingAnswerTo(inner, "/v1/sports/competitions");
+  assert.equal(kept.last(), null, "nothing before the first answer");
+
+  await (await kept.fetch("https://partner.test/v1/sports")).text();
+  assert.equal(kept.last(), null, "another path is not kept");
+
+  const r = await kept.fetch("https://partner.test/v1/sports/competitions?sport=spt_soccer");
+  assert.equal(await r.text(), long, "the reader below still gets the whole body");
+  assert.deepEqual(kept.last(), {
+    url: "https://partner.test/v1/sports/competitions?sport=spt_soccer",
+    status: 200,
+    contentType: "application/json; charset=utf-8",
+    requestId: "x-request-id: req-123",
+    bytes: long.length,
+    body: long.slice(0, KEPT_BODY_CHARS),
+  });
+  assert.equal(KEPT_BODY_CHARS, 2_000);
+
+  // an answer with nothing in it, and no header to trace it by
+  answers["/v1/sports/competitions"] = () => new Response(null, { status: 200 });
+  await kept.fetch("https://partner.test/v1/sports/competitions");
+  assert.deepEqual(kept.last(), { url: "https://partner.test/v1/sports/competitions", status: 200, contentType: null, requestId: null, bytes: 0, body: "" });
+
+  // an answer that cannot be read a second time: the read goes on, and the one before it is not passed off as this one
+  answers["/v1/sports/competitions"] = () => ({ ok: true, status: 200, headers: new Headers(), text: async () => "{}" }) as unknown as Response;
+  const plain = await kept.fetch("https://partner.test/v1/sports/competitions");
+  assert.equal(await plain.text(), "{}");
+  assert.equal(kept.last(), null);
+});
+
+test("onchain service: the competition list is asked with no query, and an answer without a competition goes on with what was received; a full one does not", async () => {
+  const SEED = "11".repeat(32);
+  const env = { AGGREGATOR_KEY_ID: "feed-key", AGGREGATOR_PRIVATE_KEY_HEX: SEED, AGGREGATOR_API_HOST: "https://partner.test" };
+  let body = '{"competitions":[]}';
+  const sent: { url: string; headers: Record<string, string> }[] = [];
+  const fetchImpl = (async (url: string, init?: RequestInit) => {
+    sent.push({ url: String(url), headers: (init?.headers ?? {}) as Record<string, string> });
+    return new Response(body, { status: 200, headers: { "content-type": "application/json" } });
+  }) as unknown as typeof fetch;
+  const { source } = onchainSourceFromEnv(env, fetchImpl)!;
+
+  // the list is there and empty
+  const empty = await source.competitionsAnswer!();
+  assert.deepEqual(sent.map((x) => x.url), ["https://partner.test/v1/sports/competitions"], "no sport filter and no other query");
+  assert.deepEqual([empty.listed, empty.competitions.length, empty.fields], [true, 0, ["competitions"]]);
+  assert.deepEqual(empty.raw, { url: "https://partner.test/v1/sports/competitions", status: 200, contentType: "application/json", requestId: null, bytes: 19, body: '{"competitions":[]}' });
+  // what is kept is the answer: nothing of the key that signed the request
+  assert.ok(sent[0].headers["PX-Signature"] && !JSON.stringify(empty.raw).includes(sent[0].headers["PX-Signature"]));
+  assert.ok(!JSON.stringify(empty.raw).includes(SEED) && !JSON.stringify(empty.raw).includes("feed-key"));
+
+  // a 200 that is not the partner's JSON at all: read as no list, and the page it was is kept
+  body = "<html><body>Service is starting</body></html>";
+  const page = await source.competitionsAnswer!();
+  assert.deepEqual([page.listed, page.fields, page.raw?.body], [false, [], body]);
+
+  // a list with a competition in it: nothing is carried on
+  body = '{"competitions":[{"id":"cmp_1","name":"NBA","sportId":"spt_basketball"}]}';
+  const full = await source.competitionsAnswer!();
+  assert.equal(full.competitions.length, 1);
+  assert.ok(!("raw" in full));
+});
+
+test("onchain feed: a competition list that comes back without one is kept with when it began and ended, behind the key, after the list is back, and said in the log when it begins, changes and ends", async () => {
+  const raw = (body: string) => ({ url: "https://partner.test/v1/sports/competitions", status: 200, contentType: "application/json", requestId: "x-request-id: req-7", bytes: body.length, body });
+  const full = { competitions: [{ id: "mlb", name: "MLB", sportId: "baseball" }], listed: true, fields: ["competitions"] };
+  const padded = `{"data":[],\n  "total":0,"pad":"${"y".repeat(600)}"}`;
+  let answer: Awaited<ReturnType<NonNullable<FeedSource["competitionsAnswer"]>>> = full;
+  const lines: string[] = [];
+  const service = new OnchainVenuesService({ feed: feedOf(standIn({ competitionsAnswer: async () => answer }).source), key: KEY, log: (line) => lines.push(line) });
+  // a catalog read after the first runs beside the cycle: one cycle starts it, the next has what it read
+  const read = async (minutes: number): Promise<Record<string, unknown>> => {
+    await service.cycle(NOW + minutes * 60_000);
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+    await service.cycle(NOW + minutes * 60_000 + 1_000);
+    return service.diagnostics();
+  };
+  const min = (m: number): string => new Date(NOW + m * 60_000).toISOString();
+
+  let d = await read(0);
+  assert.equal(d.emptyCatalog, null, "nothing to keep while the list has competitions");
+  assert.equal(lines.length, 0);
+
+  // the list comes back empty, twice
+  answer = { competitions: [], listed: true, fields: ["competitions"], raw: raw('{"competitions":[]}') };
+  d = await read(10);
+  assert.deepEqual(d.emptyCatalog, { reads: 1, firstAt: min(10), lastAt: min(10), backAt: null, listed: true, fields: ["competitions"], sports: 2, answer: raw('{"competitions":[]}') });
+  // one line in the log, with the address, the status and how the answer began
+  assert.deepEqual([...lines], [`[onchain-venues] the partner's competition list came back empty at ${min(10)}: GET https://partner.test/v1/sports/competitions answered 200, application/json, 19 bytes, x-request-id: req-7. It began: {"competitions":[]}`]);
+  d = await read(20);
+  assert.deepEqual([(d.emptyCatalog as { reads: number }).reads, (d.emptyCatalog as { lastAt: string }).lastAt], [2, min(20)]);
+  assert.equal(lines.length, 1, "the same answer again is not said again");
+  // then without a list at all: the same run, and the last answer is the one kept
+  answer = { competitions: [], listed: false, fields: ["data", "total"], raw: raw(padded) };
+  d = await read(30);
+  assert.deepEqual(d.emptyCatalog, { reads: 3, firstAt: min(10), lastAt: min(30), backAt: null, listed: false, fields: ["data", "total"], sports: 2, answer: raw(padded) });
+  assert.ok(d.emptyBoard, "the board is empty beside it");
+  // an answer that changed is said, on one line, with the first of a long body only
+  assert.equal(lines.length, 2);
+  assert.ok(lines[1].startsWith(`[onchain-venues] the partner's competition list came back without a list at ${min(30)}: GET https://partner.test/v1/sports/competitions answered 200, application/json, ${padded.length} bytes, x-request-id: req-7. It began: `));
+  const began = lines[1].split("It began: ")[1];
+  assert.equal(began.length, LOGGED_BODY_CHARS);
+  assert.ok(began.startsWith('{"data":[], "total":0,"pad":"yyy') && !lines[1].includes("\n"));
+  // the open check has none of it
+  const open = JSON.stringify(service.health());
+  for (const text of ["partner.test", "req-7", "emptyCatalog", '"total"', "competitions\\\":[]"]) assert.ok(!open.includes(text), text);
+
+  // the list is back: what was kept stays, with when it came back
+  answer = full;
+  d = await read(40);
+  assert.equal(d.emptyBoard, null);
+  assert.deepEqual(d.emptyCatalog, { reads: 3, firstAt: min(10), lastAt: min(30), backAt: min(40), listed: false, fields: ["data", "total"], sports: 2, answer: raw(padded) });
+  assert.equal(lines.length, 3);
+  assert.equal(lines[2], `[onchain-venues] the partner's competition list is back at ${min(40)}: it was without a list on 3 reads from ${min(10)} to ${min(30)}`);
+  d = await read(50);
+  assert.equal((d.emptyCatalog as { backAt: string }).backAt, min(40), "the first read that had it again");
+  assert.equal(lines.length, 3, "and nothing more is said while it stays");
+
+  // it happens again with the very same answer: a new run takes the place of the old one, and it is said again
+  answer = { competitions: [], listed: false, fields: ["data", "total"], raw: raw(padded) };
+  d = await read(60);
+  assert.deepEqual([(d.emptyCatalog as { reads: number }).reads, (d.emptyCatalog as { firstAt: string }).firstAt, (d.emptyCatalog as { backAt: unknown }).backAt], [1, min(60), null]);
+  assert.equal(lines.length, 4);
+  assert.ok(lines[3].startsWith(`[onchain-venues] the partner's competition list came back without a list at ${min(60)}: `));
+
+  // a source that cannot give the answer as received still has the run and its times
+  const bare = new OnchainVenuesService({ feed: feedOf(standIn({ competitionsAnswer: async () => ({ competitions: [], listed: true, fields: ["competitions"] }) }).source), key: KEY, log: (line) => lines.push(line) });
+  await bare.cycle(NOW);
+  assert.deepEqual((bare.diagnostics().emptyCatalog as { reads: number; answer: unknown }).answer, null);
+  assert.ok(lines.at(-1)!.endsWith(`came back empty at ${min(0)}: the answer was not kept`));
 });
 
 // ── the pace of the catalog read ──────────────────────────────────────────────
