@@ -404,7 +404,7 @@ test("a ladder is shown and not graded: a price too old, or minutes from settlin
   assert.ok(old.rows.every((r) => !r.buy && !r.sell) && old.rows.filter((r) => r.fair).length === 4, "fair prices are still shown");
   assert.equal(GRADE_MAX_PRICE_AGE_SEC, 1800);
   // the limit can be moved by a setting
-  assert.equal(gradeLadder(sp, spLadder(cheap), spRef(NOW - 31 * 60_000), [smile], NOW, { maxPriceAgeSec: 3600 }).notGraded, null);
+  assert.notEqual(gradeLadder(sp, spLadder(cheap), spRef(NOW - 31 * 60_000), [smile], NOW, { maxPriceAgeSec: 3600 }).notGradedFor, "price");
   // four minutes from settling, with options quoted ten minutes before
   const late = CLOSE - 240_000;
   const lateSmile: MacroSmile = { symbol: "SPX", expiryMs: CLOSE, asOfMs: late - 600_000, forward: FWD, discount: 1, points: [-0.02, -0.01, 0, 0.01, 0.02].map((k) => ({ k, iv: 0.14 })) };
@@ -1944,11 +1944,27 @@ test("a delayed price that the market has left behind: Kalshi's whole ladder to 
   assert.equal(one.notGradedFor, null);
   assert.deepEqual(one.rows.filter((r) => r.buy).map((r) => r.label), ["7,330 or above"]);
 
-  // books too wide to say where Kalshi has the market: not checked, as before
+  // books too wide to say where Kalshi has the market, and nothing outside a band: graded, with both middles unread
   const wide: Record<number, [number, number]> = {};
-  for (let level = 7240; level <= 7380; level += 10) wide[level] = [10, 90];
+  for (let level = 7240; level <= 7380; level += 10) wide[level] = [1, 99];
   const blind = gradeLadder(sp, levelLadder(FWD * 0.994, wide), tenMinutes, [smile], NOW);
-  assert.deepEqual([blind.notGradedFor, blind.kalshiMiddle, blind.fairMiddle], [null, null, null]);
+  assert.deepEqual([blind.notGradedFor, blind.kalshiMiddle, blind.fairMiddle, outside(blind)], [null, null, null, 0]);
+
+  // The same wide books with bids left resting on three levels above the money, as when the market has just risen.
+  // Against the price ten minutes old each reads as a bid to sell to. One move of the market fits all three: not graded.
+  const fairAt = (level: number): number => (agree.rows.find((r) => r.lower === level - 0.01)?.fair?.p ?? 0) * 100;
+  const risen = { ...wide };
+  for (const level of [7320, 7330, 7340]) risen[level] = [Math.round(fairAt(level - 10)), 99];
+  const before = gradeLadder(sp, levelLadder(FWD, risen), spRef(), [smile], NOW);
+  assert.deepEqual([before.notGradedFor, before.rows.filter((r) => r.sell).length], [null, 3], "against a live price the three are marked");
+  const after = gradeLadder(sp, levelLadder(FWD, risen), tenMinutes, [smile], NOW);
+  assert.equal(after.notGradedFor, "level");
+  assert.match(after.notGraded ?? "", /^All \d contracts on this ladder that read as outside the band come back inside it with the market 0\.\d\d% higher than the price read, which printed 10 minutes ago\. A market moves that far in that time often enough that this is the likelier reading: shown, not graded\.$/);
+  assert.deepEqual([outside(after), after.roomBoth, after.score, after.pick], [0, 0, null, null]);
+  // a bid no move of that size explains stays marked: 60 cents for a level the fair price puts under 10
+  const far = gradeLadder(sp, levelLadder(FWD, { ...wide, 7350: [60, 99] }), tenMinutes, [smile], NOW);
+  assert.ok(fairAt(7350) < 10, `${fairAt(7350)}`);
+  assert.deepEqual([far.notGradedFor, far.rows.filter((r) => r.sell).map((r) => r.label)], [null, ["7,350 or above"]]);
   // gold keeps its own check against the price read
   assert.equal(gradeLadder(assetSpec("gold"), goldLadder(3668.5), goldRef(), [gldSmile], NOW).notGradedFor, "standIn");
 });

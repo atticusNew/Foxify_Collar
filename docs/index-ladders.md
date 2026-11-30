@@ -418,11 +418,23 @@ Kalshi's own prices put an even chance (`kalshiMiddle`) against where the fair p
 the band plus a tenth of one standard move to settlement, the ladder is shown and not graded,
 and says so. One contract off on its own does not move Kalshi's middle, so it still stands
 out. A price under two minutes old (the index itself in New York hours) is not checked: a
-whole ladder to one side of a live price is a real disagreement, and is graded. Kalshi books
-too wide to say where the market is leave the ladder unchecked, as before.
+whole ladder to one side of a live price is a real disagreement, and is graded.
+
+Where Kalshi's books are too wide to say where it has the market, the same question is asked
+of the contracts that read as outside their bands: would one move of the whole market put
+every one of them back inside, and push no other contract out? The move is tried at half a
+standard move of the delay, then one, one and a half and two, up and down
+(`LEVEL_SHIFT_MOVES`). When one fits, the ladder is shown and not graded, and says how far
+and which way. Gold is included in this part. Measured at 9:58 AM New York time on 30
+November 2026: seven gold contracts on the 11 AM ladder read as bids to sell to, 20 to 29
+cents against fair prices of 2 to 7, on books 50 cents wide or more. The future had printed
+$12.70 higher at 9:52 AM than at 9:38 AM, and the price read at 9:58 AM was the 9:48 AM print. A contract off on its own beside tight books is not explained this way,
+since the move that fits it pushes its neighbours out, and it stays marked. So does a price
+no move of that size explains.
 
 What this costs: on a ladder in that state nothing is listed, scored or given room until the
-next print catches up. What it does not fix: the fair prices on the page are still as old as
+next print catches up, and on a ladder with under an hour to run a delayed price marks very
+little, because ten minutes is a large part of what is left. What it does not fix: the fair prices on the page are still as old as
 the price. The table (below) is what fixes that, and it is still given for such a ladder.
 
 Gold gets no fair price at all while its gap is not measured (above).

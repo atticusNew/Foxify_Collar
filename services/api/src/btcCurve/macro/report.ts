@@ -36,6 +36,12 @@ export const STAND_IN_MOVES = 0.1;
  * ten minutes late; the cash index in New York hours is a few seconds old and is not checked.
  */
 export const LEVEL_CHECK_AGE_SEC = 120;
+/**
+ * With a delayed price, the contracts that read as outside their bands are tried again with the
+ * market moved by these many standard moves of the delay, nearest first. The band already
+ * allows for one; two more is as far as a market goes in that time about 99 readings in 100.
+ */
+export const LEVEL_SHIFT_MOVES: readonly number[] = [0.5, -0.5, 1, -1, 1.5, -1.5, 2, -2];
 
 export interface RowView extends LadderRow {
   fair: RowFair | null;
@@ -409,6 +415,36 @@ export function gradeLadder(asset: AssetSpec, ladder: MacroLadder, refr: Referen
     if (row.room && row.room.bidUpToCents !== null && row.room.offerFromCents !== null) view.roomBoth += 1;
     if (row.clean !== null && (!best || row.clean > (best.clean as number))) best = row;
     for (const s of [row.buy, row.sell]) if (s && s.pastBandCents >= (opts.minPastBandCents ?? 0) && (!top || s.dollarsAtSize > top.dollarsAtSize)) top = s;
+  }
+  // The same question where Kalshi's books are too wide to say where it has the market: would one move
+  // of the whole market, no further than it goes in the time the price is old, put every contract that
+  // reads as outside its band back inside it? Then the move is the likelier reading, and nothing is marked.
+  // A contract off on its own beside tight books is not explained that way: the move that fits it pushes
+  // its neighbours out.
+  const flagged = grade && ageSec > LEVEL_CHECK_AGE_SEC ? view.rows.filter((r) => r.buy || r.sell) : [];
+  if (flagged.length) {
+    const oneMove = atmIv(smile) * Math.sqrt(movementYears(smile, Math.min(refr.read.atMs, nowMs), nowMs));
+    const quiet = (row: RowView, forward: number): boolean => {
+      const fair = fairRow(smile, row, forward, tYears, band, discount, swing);
+      return fair.beyond || (!standoutOf(asset, ladder, row, fair, "buy") && !standoutOf(asset, ladder, row, fair, "sell"));
+    };
+    const rest = view.rows.filter((r) => r.fair && !flagged.includes(r));
+    for (const moves of oneMove > 0 ? LEVEL_SHIFT_MOVES : []) {
+      const forward = view.forward * (1 + moves * oneMove);
+      if (!flagged.every((r) => quiet(r, forward)) || !rest.every((r) => quiet(r, forward))) continue;
+      view.notGradedFor = "level";
+      view.notGraded = `${flagged.length === 1 ? "The one contract on this ladder that reads as outside the band comes" : `All ${flagged.length} contracts on this ladder that read as outside the band come`} back inside it with the market ${(Math.abs(moves * oneMove) * 100).toFixed(2)}% ${moves > 0 ? "higher" : "lower"} than the price read, which printed ${ageWords(ageSec)} ago. A market moves that far in that time often enough that this is the likelier reading: shown, not graded.`;
+      for (const row of view.rows) {
+        row.buy = null;
+        row.sell = null;
+        row.clean = null;
+        row.room = null;
+      }
+      view.roomBoth = 0;
+      best = null;
+      top = null;
+      break;
+    }
   }
   view.score = best ? (best.clean as number) : null;
   view.cleanest = best && (best.clean as number) >= CLEAN_MIN_PICK ? best.ticker : null;
