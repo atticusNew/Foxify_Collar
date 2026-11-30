@@ -151,6 +151,10 @@ export interface MacroSmile {
   windowMoves?: number;
   /** these options settle on the morning's opening prices, not at the 4 PM close */
   morning?: boolean;
+  /** how far the swing near the money may be off, as a share of itself, given the width of the quotes it was read from (options.ts) */
+  quoteShare?: number;
+  /** whose day the market clock counts for this curve (model.ts); absent, the one flat clock */
+  clock?: AssetId;
 }
 
 /** The fair price of one row. */

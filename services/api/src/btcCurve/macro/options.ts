@@ -54,7 +54,7 @@
 
 import { readFile } from "node:fs/promises";
 import { black76Call, normCdf } from "../model";
-import { etToUtcMs } from "./contracts";
+import { etParts, etToUtcMs } from "./contracts";
 import type { ChainRow, MacroSmile, OptionChain } from "./types";
 
 const YEAR_MS = 365 * 86_400_000;
@@ -513,7 +513,7 @@ export function smileYears(smile: Pick<MacroSmile, "expiryMs" | "asOfMs">): numb
 }
 
 /** One side's swing at a strike, and how far it may be off given the width of its quote. */
-function sideSwing(q: Quote | undefined, type: "C" | "P", strike: number, forward: number, discount: number, t: number): { iv: number; sd: number } | null {
+function sideSwing(q: Quote | undefined, type: "C" | "P", strike: number, forward: number, discount: number, t: number): { iv: number; sd: number; width: number } | null {
   if (!q) return null;
   const intrinsic = discount * (type === "C" ? Math.max(forward - strike, 0) : Math.max(strike - forward, 0));
   const timeValue = q.mid - intrinsic;
@@ -524,7 +524,29 @@ function sideSwing(q: Quote | undefined, type: "C" | "P", strike: number, forwar
   const d1 = (Math.log(forward / strike) + 0.5 * iv * iv * t) / (iv * Math.sqrt(t));
   const vega = forward * normPdf(d1) * Math.sqrt(t);
   if (!(vega > 0)) return null;
-  return { iv, sd: Math.max(q.half, WIDTH_FLOOR * strike) / discount / vega };
+  // `sd` is what the strike counts for in the curve, with a floor so no quote counts as exact; `width` is the quote as it stood
+  return { iv, sd: Math.max(q.half, WIDTH_FLOOR * strike) / discount / vega, width: q.half / discount / vega };
+}
+
+/** the width of the quotes is never taken to leave the swing unknown by more than this share */
+export const MAX_QUOTE_SHARE = 0.5;
+
+/**
+ * How far the swing near the money may be off, as a share of itself, given how wide the quotes
+ * it was read from were. Each strike's swing is known to half its quote's width; the figure is
+ * the lower quartile of that over the strikes within one standard move of the forward, so a
+ * quarter of them were at least that tight, and never less than a third of the typical one, so
+ * one quote printed with no width does not speak for the rest (the smoothing holds it to the
+ * same floor). With the option market open it is a fraction of a percent; before the open, on
+ * indicative quotes several dollars wide, it is tens of percent, and the band says so.
+ */
+export function quoteShareOf(points: SwingPoint[], scale: number): number {
+  const near = points.filter((p) => Math.abs(p.k) <= scale && p.sd !== undefined && p.sd >= 0 && p.iv > 0);
+  const use = near.length >= 3 ? near : points.filter((p) => p.sd !== undefined && p.sd >= 0 && p.iv > 0);
+  if (!use.length) return 0;
+  const shares = use.map((p) => (p.sd as number) / p.iv).sort((x, y) => x - y);
+  const quartile = shares[Math.floor(shares.length / 4)];
+  return Math.min(MAX_QUOTE_SHARE, Math.max(quartile, median(shares) / 3));
 }
 
 /** One expiry's quotes as a smoothed swing curve; null when the quotes cannot carry one. */
@@ -551,6 +573,7 @@ export function buildSmile(chain: OptionChain): MacroSmile | null {
   }
   if (!(scale > 0)) return null;
   const raw: SwingPoint[] = [];
+  const widths: SwingPoint[] = [];
   for (const s of sides) {
     // the put counts in full below the forward and fades above it, the call the other way, both by how tight they are
     const x = s.k / scale;
@@ -560,6 +583,7 @@ export function buildSmile(chain: OptionChain): MacroSmile | null {
     const iv = (wp * (s.put?.iv ?? 0) + wc * (s.call?.iv ?? 0)) / (wp + wc);
     const sd = Math.sqrt((wp * wp * (s.put?.sd ?? 0) ** 2 + wc * wc * (s.call?.sd ?? 0) ** 2) / (wp + wc) ** 2);
     raw.push({ k: s.k, iv, sd });
+    widths.push({ k: s.k, iv, sd: Math.sqrt((wp * wp * (s.put?.width ?? 0) ** 2 + wc * wc * (s.call?.width ?? 0) ** 2) / (wp + wc) ** 2) });
   }
   if (raw.length < 5 || !(raw[0].k < 0) || !(raw[raw.length - 1].k > 0)) return null;
   // strikes more than twelve standard moves away say nothing a ladder needs and would thin the grid
@@ -577,6 +601,7 @@ export function buildSmile(chain: OptionChain): MacroSmile | null {
     points: sound.points,
     strikes: used.length - smooth.leftOut,
     windowMoves: smooth.windowMoves,
+    quoteShare: quoteShareOf(widths, scale),
     ...(chain.morning ? { morning: true } : {}),
   };
 }
@@ -631,6 +656,8 @@ interface TradierOption {
   root_symbol?: string;
   bid_date?: number;
   ask_date?: number;
+  bidsize?: number | null;
+  asksize?: number | null;
 }
 
 /** "2026-12-31" as the instant of a New York wall-clock time on that day. */
@@ -639,11 +666,69 @@ function dateAtEt(date: string, hh: number, mm: number): number | null {
   return m ? etToUtcMs(Number(m[1]), Number(m[2]), Number(m[3]), hh, mm) : null;
 }
 
+/** stamps this close together across a chain are one batch, not quoting */
+const BATCH_SPREAD_MS = 2_000;
+/** and a batch this old, outside option hours, is taken as the last close's quotes */
+const BATCH_MIN_AGE_MS = 30 * 60_000;
+/** outside option hours, a chain with size on fewer of its two-sided quotes than this is not being quoted */
+export const MIN_SIZED_SHARE = 0.5;
+
+/** True inside the hours listed options quote, 9:30 AM to 4:15 PM New York on a weekday. Holidays are not known. */
+function optionHours(ms: number): boolean {
+  const p = etParts(ms);
+  const min = p.hh * 60 + p.mm;
+  return p.dow >= 1 && p.dow <= 5 && min >= 9 * 60 + 30 && min < 16 * 60 + 15;
+}
+
+/** The last 4 PM New York close on a weekday at or before `ms`. Holidays and early closes are not known. */
+export function lastClose(ms: number): number {
+  for (let back = 0; back < 8; back += 1) {
+    const p = etParts(ms - back * 86_400_000);
+    const close = etToUtcMs(p.y, p.m, p.d, 16, 0);
+    if (p.dow >= 1 && p.dow <= 5 && close <= ms) return close;
+  }
+  return ms;
+}
+
+/**
+ * When a chain's quotes were made, from the time stamped on each two-sided quote.
+ *
+ * The middle stamp, not the newest: one quote refreshed a second ago does not make the rest of
+ * the chain current.
+ *
+ * A chain whose stamps all fall within two seconds of each other, more than half an hour ago
+ * and outside option hours, was stamped in one batch by the exchange's feed and has not been
+ * quoted since. Measured on 30 November 2026 before the New York open: every Nasdaq-100 quote
+ * carried one 3 AM stamp and every oil-fund quote one 6:30 AM stamp, and in both the forward
+ * the prices implied was the last session's close, not that morning's market. Such a chain is
+ * taken as quoted at the last 4 PM close before its stamp, so its swing is spread over the
+ * whole time since and its age is counted from then.
+ *
+ * The half hour is there because live quoting also stamps a whole chain inside a second, and
+ * it leaves a hole: a batch is read as live for its first half hour. Measured the same morning
+ * at 8:15 AM New York: the feed stamped every Nasdaq-100 quote again, the swing read off them
+ * went from 0.25 to 0.76 for that half hour, and 144 contracts were listed outside a band that
+ * was wrong. What told the two apart was size: every quote of that batch carried no size on
+ * either side, and every live quote (S&P 500 in its night session, the gold fund before the
+ * open) carried size on both. So where the source says how many of the quotes carry size
+ * (`sized`, a share from 0 to 1), a chain with size on under half of them outside option hours
+ * is the last close's quotes at once, whatever its stamps say.
+ */
+export function quotedAt(stamps: number[], nowMs: number, sized?: number): number {
+  const s = stamps.filter((x) => x > 0).map((x) => Math.min(x, nowMs)).sort((x, y) => x - y);
+  if (!s.length) return nowMs;
+  const mid = s[Math.floor(s.length / 2)];
+  if (optionHours(mid)) return mid;
+  if (sized !== undefined && sized < MIN_SIZED_SHARE) return lastClose(mid);
+  const batch = s[Math.floor((3 * s.length) / 4)] - s[Math.floor(s.length / 4)] <= BATCH_SPREAD_MS;
+  return batch && nowMs - mid > BATCH_MIN_AGE_MS ? lastClose(mid) : mid;
+}
+
 /**
  * Tradier's market data API (https://documentation.tradier.com/brokerage-api/markets): the
  * expiry dates of an underlying, then the chain of each date wanted. GET only; the token is
- * sent as a header and is never logged. Written to Tradier's published format; it has not
- * been run against a live token (none was available when this was built).
+ * sent as a header and is never logged. Written to Tradier's published format and since run
+ * against the live service.
  */
 export class TradierSource implements OptionSource {
   readonly kind = "tradier" as const;
@@ -698,15 +783,26 @@ export class TradierSource implements OptionSource {
       const morning = want.pmRoots.length > 0 && pm.length === 0;
       const expiryMs = morning ? (dateAtEt(date, 9, 30) as number) : ms;
       const rows: ChainRow[] = [];
-      let quoted = 0;
+      const stamps: number[] = [];
+      // a quote somebody stands behind has size on both sides; one the feed only stamped again has none
+      let sized = 0;
+      let sizesTold = false;
       for (const o of use) {
         const strike = Number(o.strike);
         const type = o.option_type === "call" ? "C" : o.option_type === "put" ? "P" : null;
         if (!(strike > 0) || !type) continue;
-        rows.push({ strike, type, bid: Number(o.bid ?? 0) || 0, ask: Number(o.ask ?? 0) || 0 });
-        quoted = Math.max(quoted, Number(o.bid_date ?? 0) || 0, Number(o.ask_date ?? 0) || 0);
+        const row: ChainRow = { strike, type, bid: Number(o.bid ?? 0) || 0, ask: Number(o.ask ?? 0) || 0 };
+        rows.push(row);
+        // only a quote with both sides is used for the swing, so only those say when the chain was quoted
+        if (row.bid > 0 && row.ask >= row.bid) {
+          stamps.push(Math.max(Number(o.bid_date ?? 0) || 0, Number(o.ask_date ?? 0) || 0));
+          if (typeof o.bidsize === "number" || typeof o.asksize === "number") sizesTold = true;
+          if (Number(o.bidsize) > 0 && Number(o.asksize) > 0) sized += 1;
+        }
       }
-      if (rows.length) chains.push({ symbol: want.symbol, expiryMs, asOfMs: quoted > 0 && quoted <= nowMs ? quoted : nowMs, rows, ...(morning ? { morning: true } : {}) });
+      // a source that sends no sizes at all says nothing either way, and the stamps alone decide
+      const sizedShare = sizesTold && stamps.length ? sized / stamps.length : undefined;
+      if (rows.length) chains.push({ symbol: want.symbol, expiryMs, asOfMs: quotedAt(stamps, nowMs, sizedShare), rows, ...(morning ? { morning: true } : {}) });
     }
     return chains;
   }

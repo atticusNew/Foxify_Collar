@@ -1424,6 +1424,26 @@ test("settings: on unless switched off, with its own data folder inside the serv
   assert.deepEqual([set.maxOptionAgeSec, set.launchUrl, set.launchMode], [300, "https://engine.example/kalshi-fair", "open"], "option quotes are given five minutes at the least");
   assert.equal(GRADE_MAX_OPTION_AGE_SEC, 2700);
   assert.deepEqual([macroCollectorFromEnv({ MACRO_INTERVAL_SEC: "abc", MACRO_MIN_PAST_BAND_CENTS: "" }, { dataDir: "/tmp/x" })?.intervalSec], [60]);
+  // each market's measured clock unless the flat one is asked for by name
+  assert.deepEqual([c.marketClock, set.marketClock, macroCollectorFromEnv({ MACRO_CLOCK: " Flat " }, { dataDir: "/tmp/x" })?.marketClock, macroCollectorFromEnv({ MACRO_CLOCK: "other" }, { dataDir: "/tmp/x" })?.marketClock], ["measured", "measured", "flat", "measured"]);
+});
+
+test("a reading carries each market's own clock and the width of its option quotes into the record", async () => {
+  const measured = await collectorOf(world()).collectOnce();
+  const sp = measured.assets[0];
+  assert.ok(sp.options.state === "read" && (sp.options.quoteShare ?? -1) >= 0 && (sp.options.quoteShare ?? 1) < 0.01, JSON.stringify(sp.options));
+  const stored = JSON.parse(JSON.stringify(storedReading(measured))) as { markets: Array<{ id: string; options: { asOf: string; atm: number; width: number } }> };
+  assert.deepEqual(Object.keys(stored.markets[0].options), ["asOf", "atm", "width"]);
+  assert.equal(stored.markets[0].options.width, Math.round((sp.options.state === "read" ? sp.options.quoteShare ?? 0 : 0) * 10000) / 10000);
+  // the same world on the flat clock: the same ladder, and the fair prices differ because the afternoon is not worth the same share of the day
+  const w = world();
+  const flatOne = new MacroCollector({ dataDir: mkdtempSync(join(tmpdir(), "macro-flat-")), intervalSec: 60, optionSource: spxSource([]), fetchImpl: worldFetch(w), prices: { base: "https://prices.test" }, clock: () => NOW, log: () => undefined, keeper: { appendImpl: () => undefined }, marketClock: "flat" });
+  const flatRead = await flatOne.collectOnce();
+  const a = sp.ladders[0].rows.filter((r) => r.fair).map((r) => r.fair!.p);
+  const b = flatRead.assets[0].ladders[0].rows.filter((r) => r.fair).map((r) => r.fair!.p);
+  assert.ok(a.length > 0 && a.length === b.length);
+  // options for the ladder's own close, quoted ten minutes before: the clocks differ only over those ten minutes, so the fair prices differ by a hair and no more
+  assert.ok(a.some((p, i) => p !== b[i]) && a.every((p, i) => Math.abs(p - b[i]) < 0.01), `${a} against ${b}`);
 });
 
 test("page words: a span of time, a size that may be a fraction, a date with its year when it is not this one, and the offsetting trade", () => {

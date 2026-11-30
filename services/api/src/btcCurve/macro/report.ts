@@ -219,7 +219,7 @@ export const BOOK_ROWS_EACH_SIDE = 6;
 
 export type OptionState =
   | { state: "none" }
-  | { state: "read"; label: string; asOf: string; expiries: number; atmIv: number }
+  | { state: "read"; label: string; asOf: string; expiries: number; atmIv: number; /** how far the width of the nearest expiry's quotes leaves its swing unknown, as a share of it */ quoteShare?: number }
   | { state: "old"; label: string; asOf: string; hours: number }
   | { state: "failed"; label: string; detail: string };
 

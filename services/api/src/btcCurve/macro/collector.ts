@@ -54,6 +54,8 @@ export interface MacroCollectorOptions {
   maxPriceAgeSec?: number;
   /** in New York trading hours, option quotes older than this many seconds are shown and not graded against */
   maxOptionAgeSec?: number;
+  /** "flat" counts time on the one flat clock for every market instead of each market's measured day (model.ts) */
+  marketClock?: "measured" | "flat";
   /** the engine address the page's Launch starts with; the reader can change it on the page */
   launchUrl?: string;
   launchMode?: "send" | "open";
@@ -90,6 +92,7 @@ export class MacroCollector {
   private readonly optionsMaxAgeMs: number;
   private readonly confirmTop: number;
   private readonly deadlineMs: number;
+  readonly marketClock: "measured" | "flat";
   private readonly optionSource: OptionSource | null;
   private readonly keeper: DayKeeper;
   private readonly fees = new FeeCache();
@@ -121,6 +124,7 @@ export class MacroCollector {
     this.minPastBandCents = Math.max(0, opts.minPastBandCents ?? 0.5);
     this.maxPriceAgeSec = Math.max(60, opts.maxPriceAgeSec ?? GRADE_MAX_PRICE_AGE_SEC);
     this.maxOptionAgeSec = Math.max(300, opts.maxOptionAgeSec ?? GRADE_MAX_OPTION_AGE_SEC);
+    this.marketClock = opts.marketClock === "flat" ? "flat" : "measured";
     this.launchUrl = opts.launchUrl ?? "";
     this.launchMode = opts.launchMode === "open" ? "open" : "send";
     this.deadlineMs = Math.max(5_000, opts.sourceDeadlineMs ?? 45_000);
@@ -214,11 +218,11 @@ export class MacroCollector {
     if (held && nowMs - held.atMs < this.optionsEveryMs) return this.aged(held, nowMs);
     try {
       const chains = await this.within(`${asset.options.symbol} options`, () => src.read({ symbol: asset.options.symbol, pmRoots: asset.options.pmRoots, settleMs: ladders.map((l) => Date.parse(l.settlesAt)) }, nowMs));
-      const smiles = chains.flatMap((c) => buildSmile(c) ?? []);
+      const smiles = chains.flatMap((c) => buildSmile(c) ?? []).map((s) => (this.marketClock === "measured" ? { ...s, clock: asset.id } : s));
       if (!smiles.length) throw new Error(chains.length ? "the quotes read could not carry a swing curve (no two-sided quotes near the money)" : `no ${asset.options.symbol} option expiry was returned`);
       const asOfMs = Math.min(...smiles.map((s) => s.asOfMs));
       const nearest = smiles.reduce((a, s) => (s.expiryMs < a.expiryMs ? s : a), smiles[0]);
-      const next: HeldSmiles = { atMs: nowMs, smiles, state: { state: "read", label: src.label, asOf: new Date(asOfMs).toISOString(), expiries: smiles.length, atmIv: atmIv(nearest) } };
+      const next: HeldSmiles = { atMs: nowMs, smiles, state: { state: "read", label: src.label, asOf: new Date(asOfMs).toISOString(), expiries: smiles.length, atmIv: atmIv(nearest), quoteShare: nearest.quoteShare ?? 0 } };
       this.held.set(asset.id, next);
       return this.aged(next, nowMs);
     } catch (err) {
@@ -431,7 +435,7 @@ export function storedReading(d: MacroReport): Record<string, unknown> {
     markets: d.assets.map((a) => ({
       id: a.id,
       price: a.reference ? { symbol: a.reference.read.symbol, px: a.reference.read.price, printedAt: new Date(a.reference.read.atMs).toISOString(), carry: a.reference.carryPerYear, gap: a.reference.gap ? Math.round(a.reference.gap.ratio * 1e6) / 1e6 : undefined } : null,
-      options: a.options.state === "read" ? { asOf: a.options.asOf, atm: Math.round(a.options.atmIv * 10000) / 10000 } : a.options.state,
+      options: a.options.state === "read" ? { asOf: a.options.asOf, atm: Math.round(a.options.atmIv * 10000) / 10000, width: Math.round((a.options.quoteShare ?? 0) * 10000) / 10000 } : a.options.state,
     })),
     ladders: d.assets.flatMap((a) =>
       a.ladders.map((l) => ({
@@ -467,6 +471,7 @@ export function macroCollectorFromEnv(env: NodeJS.ProcessEnv, defaults: { dataDi
     minPastBandCents: numberOr(env.MACRO_MIN_PAST_BAND_CENTS, 0.5),
     maxPriceAgeSec: numberOr(env.MACRO_MAX_PRICE_AGE_SEC, GRADE_MAX_PRICE_AGE_SEC),
     maxOptionAgeSec: numberOr(env.MACRO_MAX_OPTION_AGE_SEC, GRADE_MAX_OPTION_AGE_SEC),
+    marketClock: (env.MACRO_CLOCK ?? "").trim().toLowerCase() === "flat" ? "flat" : "measured",
     launchUrl: (env.MACRO_LAUNCH_URL ?? "").trim(),
     launchMode: (env.MACRO_LAUNCH_MODE ?? "").trim().toLowerCase() === "open" ? "open" : "send",
     optionSource: optionSourceFromEnv(env),
