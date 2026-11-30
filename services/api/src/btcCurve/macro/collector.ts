@@ -29,7 +29,7 @@ import { FeeCache, readAssetLadders } from "./kalshi";
 import { atmIv, buildSmile, optionSourceFromEnv, type OptionSource } from "./options";
 import { PriceBook, referenceFor, type ReadOptions } from "./prices";
 import { GapKeeper } from "./settlementGap";
-import { indexesFeed, ladderFeed, partnerOutside, partnerRow, type LadderFeed } from "./feed";
+import { indexesFeed, ladderFeed, partnerOutside, partnerRow, readingGoodUntilMs, type LadderFeed } from "./feed";
 import { GRADE_MAX_OPTION_AGE_SEC, GRADE_MAX_PRICE_AGE_SEC, buildMacroReport, nearRows, rowPayload, stepRuns, summariseEpisodes, type AssetRead, type MacroReport, type OpenRun, type OptionState } from "./report";
 import type { AssetId, Episode, MacroLadder, MacroSmile, Reference } from "./types";
 
@@ -383,6 +383,9 @@ export class MacroCollector {
    * ladder with its table against the futures price) and `/indexes/contract?ticker=` (one
    * contract). Null when the path is not one of these.
    *
+   * A reading is current for a few of its own intervals (readingGoodUntilMs). After that every
+   * call here answers 503 until a cycle succeeds again.
+   *
    * A ladder's table is worked out when it is asked for, as of that moment, and kept for
    * TABLE_HOLD_MS: an engine polling one ladder costs one table every few seconds, not one a call.
    */
@@ -390,8 +393,10 @@ export class MacroCollector {
     if (path !== "/indexes" && path !== "/indexes/ladder" && path !== "/indexes/contract") return null;
     const d = this.latest;
     if (!d) return { status: 503, body: { ok: false, error: "warming up: the first reading is in progress" } };
-    if (path === "/indexes") return { status: 200, body: indexesFeed(d) };
     const nowMs = this.clock();
+    // a reading that has stopped being renewed is not handed on as if it were current (feed.ts, readingGoodUntilMs)
+    if (nowMs > readingGoodUntilMs(d)) return { status: 503, body: { ok: false, error: `no new reading since ${d.at}: nothing here is current. Ask again in a minute.`, lastReadingAt: d.at } };
+    if (path === "/indexes") return { status: 200, body: indexesFeed(d) };
     const ladder = (event: string): LadderFeed | null => {
       const key = `${d.at}|${Math.floor(nowMs / TABLE_HOLD_MS)}`;
       const had = this.tables.get(event);

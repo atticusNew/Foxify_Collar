@@ -22,8 +22,8 @@ import { MacroCollector, macroCollectorFromEnv, storedReading } from "../src/btc
 import { et as etWords, offsetWords, openMarkets, rankLadders, renderMacroBody, sizeWords, span, ungraded } from "../src/btcCurve/macro/html";
 import { CERIOUS, brandState, type BrandState } from "../src/btcCurve/brand";
 import { serveBrand, type BrandHost } from "../src/btcCurve/brandRoutes";
-import { BrandFeed, FILLS_MAX_PER_MINUTE, FILLS_MAX_PER_REQUEST, brandFeedFromEnv, checkFill, headerKey, type StoredFill } from "../src/btcCurve/brandFeed";
-import { TABLE_MIN_POINTS, indexesFeed, ladderFeed, partnerReason, partnerRow } from "../src/btcCurve/macro/feed";
+import { BrandFeed, FEED_MAX_PER_MINUTE, FILLS_MAX_PER_MINUTE, FILLS_MAX_PER_REQUEST, brandFeedFromEnv, checkFill, headerKey, type StoredFill } from "../src/btcCurve/brandFeed";
+import { READING_GOOD_FOR_INTERVALS, READING_GOOD_FOR_MIN_SEC, TABLE_MIN_POINTS, indexesFeed, ladderFeed, partnerReason, partnerRow, readingGoodUntilMs } from "../src/btcCurve/macro/feed";
 import { Readable } from "node:stream";
 import { buildSmile, type OptionSource } from "../src/btcCurve/macro/options";
 import type { ChainRow, LadderRow, MacroLadder, MacroSmile, OptionChain, PriceRead, Reference, SettlementGap, Standout } from "../src/btcCurve/macro/types";
@@ -1860,7 +1860,8 @@ test("the feed counts a contract as outside its band by one rule: a ladder's cou
 
 test("the table: a ladder's fair prices against the futures price, good for a named time, worked out when asked and held three seconds; none for a ladder that is not graded", async () => {
   let now = NOW;
-  const c = collectorOf(world(), { clock: () => now });
+  const w = world();
+  const c = collectorOf(w, { clock: () => now });
   const feed = (path: string): { status: number; body: any } => {
     const url = new URL(path, "http://localhost");
     return c.feed(url.pathname, url) as { status: number; body: any };
@@ -1929,11 +1930,57 @@ test("the table: a ladder's fair prices against the futures price, good for a na
   now = NOW + 33_000;
   assert.equal(feed(`/indexes/ladder?event=${EVENT}`).body.table.computedAt, new Date(NOW + 33_000).toISOString());
   // close to settlement a table is good for seconds, and inside five minutes there is none
-  now = CLOSE - 30 * 60_000;
+  // (a new reading each time, with prices that printed as long before it: a reading that is not renewed is not handed on)
+  const printed = { ...w.prices };
+  const readAt = async (ms: number): Promise<void> => {
+    now = ms;
+    for (const [symbol, v] of Object.entries(printed)) if (typeof v !== "number") w.prices[symbol] = { ...v, atMs: v.atMs + (ms - NOW) };
+    await c.collectOnce();
+  };
+  await readAt(CLOSE - 30 * 60_000);
   const near = feed(`/indexes/ladder?event=${EVENT}`).body.table;
   assert.equal(Date.parse(near.validUntil) - Date.parse(near.computedAt), 30_000);
-  now = CLOSE - 4 * 60_000;
+  await readAt(CLOSE - 4 * 60_000);
   assert.equal(feed(`/indexes/ladder?event=${EVENT}`).body.table, null);
+});
+
+test("a reading that has stopped being renewed: the list says how long it is current, a table does not outlive it, and past it the feed gives nothing", async () => {
+  let now = NOW;
+  const c = collectorOf(world(), { clock: () => now });
+  const feed = (path: string): { status: number; body: any } => {
+    const url = new URL(path, "http://localhost");
+    return c.feed(url.pathname, url) as { status: number; body: any };
+  };
+  const d = (await c.collectOnce())!;
+  // three of its own intervals, and never less than three minutes
+  const end = NOW + 180_000;
+  assert.equal(readingGoodUntilMs(d), end);
+  assert.equal(readingGoodUntilMs({ at: d.at, intervalSec: 20 }), NOW + READING_GOOD_FOR_MIN_SEC * 1000);
+  assert.equal(readingGoodUntilMs({ at: d.at, intervalSec: 300 }), NOW + READING_GOOD_FOR_INTERVALS * 300_000);
+  const all = feed("/indexes").body;
+  assert.deepEqual([all.at, all.goodUntil], [new Date(NOW).toISOString(), new Date(end).toISOString()]);
+  // the ladder says what its fair prices were set against and when that printed
+  const one = feed(`/indexes/ladder?event=${EVENT}`).body;
+  assert.deepEqual(Object.keys(one.reference), ["symbol", "name", "price", "printedAt", "forward"]);
+  assert.deepEqual(one.reference, feed(`/indexes/contract?ticker=${TICKER}`).body.reference);
+
+  // no new reading comes. A table asked for late is good to the end of the reading, not a minute past it
+  now = NOW + 150_000;
+  const late = feed(`/indexes/ladder?event=${EVENT}`);
+  assert.deepEqual([late.status, late.body.table.computedAt, late.body.table.validUntil], [200, new Date(now).toISOString(), new Date(end).toISOString()]);
+  now = end;
+  assert.equal(feed("/indexes").status, 200, "to the end, and no further");
+  now = end + 1;
+  for (const path of ["/indexes", `/indexes/ladder?event=${EVENT}`, `/indexes/contract?ticker=${TICKER}`]) {
+    const got = feed(path);
+    assert.deepEqual([got.status, got.body.ok, got.body.lastReadingAt], [503, false, new Date(NOW).toISOString()], path);
+    assert.match(got.body.error, /nothing here is current/);
+    assert.ok(!("table" in got.body) && !("ladders" in got.body), "nothing of the old reading is handed on");
+  }
+  // the next reading that succeeds brings it back
+  await c.collectOnce();
+  assert.deepEqual([feed("/indexes").status, feed("/indexes").body.at], [200, new Date(now).toISOString()]);
+  assert.equal(feed(`/indexes/ladder?event=${EVENT}`).body.table.computedAt, new Date(now).toISOString());
 });
 
 const HOURLY = "KXINXU-26NOV30H1600";
@@ -2075,6 +2122,34 @@ async function brandAsk(h: BrandHost, path: string, opts: Parameters<typeof requ
   for (let i = 0; i < 20 && served && out.status === 0; i += 1) await new Promise((r) => setImmediate(r));
   return { served, ...out };
 }
+
+test("the feed has a limit of calls a minute: past it a 429 that says when to come back, counted on the health check, and a caller without the key cannot use it up", async () => {
+  let now = NOW;
+  const brand = brandState(CERIOUS, FEED_KEY, []) as BrandState;
+  const c = collectorOf(world(), { clock: () => now });
+  const feed = new BrandFeed({ dataDir: mkdtempSync(join(tmpdir(), "partner-")), fillsKey: FILLS_KEY, otherKeys: [FEED_KEY], now: () => now, log: () => undefined });
+  const h: BrandHost = { brand, pairs: null, sports: null, indexes: c, feed, curve: () => null, refreshSec: 60 };
+  const bearer = { authorization: `Bearer ${FEED_KEY}` };
+  await c.collectOnce();
+  // calls with no key or the wrong one are not counted against the holder of the key
+  for (let i = 0; i < FEED_MAX_PER_MINUTE + 50; i += 1) assert.equal((await brandAsk(h, "/cerious/feed/indexes", i % 2 ? {} : { headers: { authorization: "Bearer not-the-key-0123456789" } })).status, 404);
+  for (let i = 0; i < FEED_MAX_PER_MINUTE; i += 1) {
+    now = NOW + i * 50;
+    assert.equal((await brandAsk(h, i % 3 ? "/cerious/feed/indexes" : `/cerious/feed/indexes/ladder?event=${EVENT}`, { headers: bearer })).status, 200, `call ${i + 1}`);
+  }
+  now = NOW + 40_000;
+  const over = await brandAsk(h, "/cerious/feed/indexes", { headers: bearer });
+  assert.deepEqual([over.status, over.headers["retry-after"], JSON.parse(over.body).ok], [429, "20", false]);
+  assert.match(JSON.parse(over.body).error, /more than 600 calls in a minute/);
+  assert.ok(!METHOD_WORDS.test(over.body) && !over.body.includes(FEED_KEY));
+  assert.deepEqual([feed.health().feed.calls, feed.health().feed.refusedOverTheLimit], [FEED_MAX_PER_MINUTE, 1]);
+  // the fills have their own count, and the next minute starts clean
+  assert.equal((await brandAsk(h, "/cerious/fills", { headers: { authorization: `Bearer ${FILLS_KEY}` } })).status, 200);
+  now = NOW + 60_000;
+  assert.equal((await brandAsk(h, "/cerious/feed/indexes", { headers: bearer })).status, 200);
+  const notes = JSON.parse((await brandAsk(h, "/cerious/feed", { headers: bearer })).body).notes.join(" ");
+  assert.ok(notes.includes("goodUntil") && notes.includes("validUntil") && notes.includes(`No more than ${FEED_MAX_PER_MINUTE} calls a minute`));
+});
 
 test("the feed under a firm's name: the key in a header and refused in the address, the same 404 for anyone else, counted on the health check with no name", async () => {
   const brand = brandState(CERIOUS, FEED_KEY, []) as BrandState;
