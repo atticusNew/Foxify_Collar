@@ -115,8 +115,18 @@ services:
       - key: ONCHAIN_DEMO
         value: "on"
       # Seconds between book reads, minutes between catalog reads, and how far ahead
-      # a game may start. The catalog is read slowly on purpose (ONCHAIN_VENUES_PACE_MS,
-      # 400 by default): the partner's request budget is shared with the event services.
+      # a game may start. The catalog is read at a set pace: three requests side by
+      # side (ONCHAIN_VENUES_PARALLEL), their starts 250 ms apart or more
+      # (ONCHAIN_VENUES_PACE_MS), so 4 a second at the most, and up to 600 games a
+      # pass (ONCHAIN_VENUES_READS_PER_PASS). Those three are the code's defaults and
+      # are not set here. The partner allows 10 requests a second (its answer of 30
+      # November 2026) and that budget is shared with the event services. When it
+      # asks for fewer (a 429) the catalog rests for the wait it names, a minute at
+      # the least, and /healthz says until when (catalog.restingUntil).
+      # An empty board says why on /healthz (catalog.state): no_list (the partner's
+      # answer carried no list of competitions), no_competitions, no_games_in_window,
+      # reading, none_on_these_venues, or ok; catalog.gamesLastSeenAt is the last read
+      # that found a game inside the window.
       - key: ONCHAIN_VENUES_INTERVAL_SEC
         value: "60"
       - key: ONCHAIN_VENUES_DISCOVER_MIN
