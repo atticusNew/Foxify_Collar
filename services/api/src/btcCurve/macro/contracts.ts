@@ -9,9 +9,13 @@
  *   S&P 500, Nasdaq 100   the index value itself at the stated time (10 AM to 4 PM ET), not a
  *                          futures price. CME's futures are the offset and the price out of
  *                          hours; they sit a known financing-less-dividends amount away.
- *   Gold                   the one-minute close of Pyth's 1-ounce gold index at 5 PM ET. Pyth's
- *                          prices need a key we do not hold, so the price here is the active COMEX gold
- *                          future (the centre of Kalshi's own ladder matched it on 29 Nov 2026).
+ *   Gold                   the close of the one-minute candle of Pyth's 1-ounce gold index at the
+ *                          stated time. Pyth's prices need a key we do not hold, and the index is
+ *                          not a COMEX future: measured against Kalshi's own settlement values from
+ *                          23 to 29 November 2026 it sat 0.69% to 0.82% under the February future
+ *                          (25 to 30 dollars), closing by about 0.02% a day, and within 0.25% of
+ *                          the December future. So the price here is the active COMEX future less
+ *                          a gap that is measured, not assumed (settlementGap.ts).
  *   WTI oil                the daily settlement price of the front WTI futures contract, the
  *                          month named in each contract's rule, as ICE publishes it. Read here
  *                          from the same month on NYMEX.
@@ -30,8 +34,13 @@ export interface SeriesSpec {
 export type ReferenceSpec =
   /** a cash index with quarterly futures on it */
   | { kind: "index"; cash: string; cashName: string; futuresRoot: string; futuresSuffix: string; futuresName: string }
-  /** one futures symbol, the same for every ladder */
-  | { kind: "future"; symbol: string; name: string }
+  /**
+   * The active futures month, the same for every ladder, with the distance between it and the
+   * value Kalshi settles on measured from Kalshi's own settlements (settlementGap.ts).
+   * `months` are the contract months that trade actively, 1 to 12; `measureFrom` the series
+   * whose settlements the distance is measured from, the most frequent first.
+   */
+  | { kind: "measured"; root: string; suffix: string; months: number[]; name: string; measureFrom: string[] }
   /** the futures month each contract's own rule names */
   | { kind: "ruleMonth"; root: string; suffix: string; name: string };
 
@@ -50,9 +59,9 @@ export interface AssetSpec {
   /** why that is */
   basisNote: string;
   /**
-   * The price read is not the settlement source and cannot be checked against it here. Its
-   * ladders are checked against where Kalshi's own prices put the middle of the market, and
-   * are not graded when the two sit further apart than the allowance (report.ts).
+   * The price read is not the settlement source. Its ladders are checked against where
+   * Kalshi's own prices put the middle of the market, and are not graded when the two sit
+   * further apart than the allowance (report.ts).
    */
   standIn?: boolean;
   options: {
@@ -118,13 +127,13 @@ export const ASSETS: readonly AssetSpec[] = [
       { ticker: "KXGOLDD", tenor: "daily" },
       { ticker: "KXGOLDH", tenor: "hourly" },
     ],
-    settlesOn: "The one-minute close of Pyth's 1-ounce gold index at the stated time.",
-    // Checked 29 November 2026: Kalshi's weekly ladder was centred on 3,668, the active (February) future, which is
-    // what GC=F returned (3,668.5); the December future stood at 3,639.6 and April at 3,698.5. So the index follows
-    // the active month, financing included, and nothing is taken out of the future here.
-    reference: { kind: "future", symbol: "GC=F", name: "active COMEX gold future" },
+    settlesOn: "The close of the one-minute candle of Pyth's 1-ounce gold index at the stated time. Not a futures price.",
+    // Measured 23 to 29 November 2026 against 77 of Kalshi's own settlement values: the index sat 0.69% to 0.82% under
+    // the February future and within 0.25% of December. An earlier note here said the index follows the active future;
+    // that came from setting a weekend Kalshi ladder against Friday's close, and it was wrong by about 25 dollars.
+    reference: { kind: "measured", root: "GC", suffix: ".CMX", months: [2, 4, 6, 8, 12], name: "COMEX gold future", measureFrom: ["KXGOLDH", "KXGOLDD"] },
     basisBand: 0.001,
-    basisNote: "Kalshi settles on Pyth's index, which needs a key this service does not hold. The active COMEX future stands in for it: the index follows that month, and can sit a few dollars away, more when the active month changes. Each ladder is checked against where Kalshi's own prices put the middle.",
+    basisNote: "Kalshi settles on Pyth's index, which needs a key this service does not hold, and which is not a futures price. The active COMEX future is read and the gap between the two is measured from Kalshi's own settlement values, hour by hour. The band carries 0.1% of the price for what is left, plus how far the last settlements sat from each other. Each ladder is also checked against where Kalshi's own prices put the middle.",
     standIn: true,
     options: { symbol: "GLD", pmRoots: [], what: "options on the gold fund GLD, carried over by distance from the money" },
     offset: { name: "Micro gold future (MGC, 10 ounces)", short: "MGC", dollarsPerUnit: 10, per: "$10 for each $1 an ounce" },
@@ -200,6 +209,28 @@ export interface FuturesMonth {
 }
 
 const SHORT_MONTH = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** a futures month stops being the active one this many days before its own month begins: by then trading has moved to the next */
+export const ACTIVE_ROLL_DAYS = 10;
+
+/**
+ * The active month of a future that trades actively in `months` only (gold: February, April,
+ * June, August, December): the nearest of them whose own month begins more than
+ * ACTIVE_ROLL_DAYS from now. `expiryMs` is the start of that month in New York.
+ */
+export function activeFuture(root: string, suffix: string, months: readonly number[], nowMs: number): FuturesMonth | null {
+  const start = etParts(nowMs);
+  for (let i = 0; i < 24; i += 1) {
+    const m0 = start.m - 1 + i;
+    const y = start.y + Math.floor(m0 / 12);
+    const m = (m0 % 12) + 1;
+    if (!months.includes(m)) continue;
+    const expiryMs = etToUtcMs(y, m, 1, 0);
+    if (expiryMs - nowMs <= ACTIVE_ROLL_DAYS * 86_400_000) continue;
+    return { symbol: `${root}${monthCode(m)}${String(y % 100).padStart(2, "0")}${suffix}`, expiryMs, label: `${SHORT_MONTH[m - 1]} ${String(y % 100).padStart(2, "0")}` };
+  }
+  return null;
+}
 
 /** The next `count` quarterly index futures still trading at `nowMs`, nearest first. */
 export function quarterlyFutures(root: string, suffix: string, nowMs: number, count = 2): FuturesMonth[] {

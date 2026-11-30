@@ -3,7 +3,8 @@
  *
  * Every cycle (60 seconds by default):
  *   1. every open ladder of every market, from Kalshi's public listing;
- *   2. the price each ladder is graded against;
+ *   2. the price each ladder is graded against; for gold, whose settlement index is not a
+ *      future, the gap between the two as Kalshi's own settlements measure it;
  *   3. option quotes, re-read every few minutes when a source is connected; the reading's one
  *      interest rate is read off the longest-dated index options among them;
  *   4. every row graded; the rows outside their fair band after fees ranked by dollars at the
@@ -27,6 +28,7 @@ import { renderMacroBody, renderMacroHtml } from "./html";
 import { FeeCache, readAssetLadders } from "./kalshi";
 import { atmIv, buildSmile, optionSourceFromEnv, type OptionSource } from "./options";
 import { PriceBook, referenceFor, type ReadOptions } from "./prices";
+import { GapKeeper } from "./settlementGap";
 import { GRADE_MAX_OPTION_AGE_SEC, GRADE_MAX_PRICE_AGE_SEC, buildMacroReport, nearRows, rowPayload, stepRuns, summariseEpisodes, type AssetRead, type MacroReport, type OpenRun, type OptionState } from "./report";
 import type { AssetId, Episode, MacroLadder, MacroSmile, Reference } from "./types";
 
@@ -96,6 +98,8 @@ export class MacroCollector {
   private readonly clock: () => number;
   private readonly log: (line: string) => void;
   private readonly held = new Map<AssetId, HeldSmiles>();
+  private readonly gaps = new Map<AssetId, GapKeeper>();
+  private readonly gapSaid = new Map<AssetId, string>();
   private readonly open = new Map<string, OpenRun>();
   private finished: Episode[] = [];
   private lastStoredMs = 0;
@@ -126,6 +130,7 @@ export class MacroCollector {
     this.priceOpts = opts.prices ?? {};
     this.clock = opts.clock ?? Date.now;
     this.log = opts.log ?? ((line) => console.log(line));
+    for (const asset of ASSETS) if (asset.reference.kind === "measured") this.gaps.set(asset.id, new GapKeeper(asset, { fetchImpl: this.fetchImpl, prices: this.priceOpts }));
   }
 
   /** Reload the episodes of the last three days, then start the cycle. */
@@ -237,15 +242,30 @@ export class MacroCollector {
   }
 
   private async readAsset(asset: AssetSpec, book: PriceBook, nowMs: number): Promise<AssetRead> {
+    const gaps = this.gaps.get(asset.id);
     const { ladders, failed } = await readAssetLadders(asset, { fetchImpl: this.fetchImpl, fees: this.fees, nowMs });
+    // after the listing, not beside it: Kalshi limits how fast it is asked
+    if (gaps) {
+      await gaps.refresh(nowMs);
+      this.sayGap(asset, gaps, nowMs);
+    }
     const references = new Map<string, Reference | null>();
     await Promise.all(
       ladders.map(async (l) => {
-        references.set(l.event, await referenceFor(asset, l, book, nowMs));
+        references.set(l.event, await referenceFor(asset, l, book, nowMs, gaps));
       }),
     );
     const held = ladders.length ? await this.smilesFor(asset, ladders, nowMs) : { atMs: nowMs, smiles: [], state: { state: "none" } as OptionState };
     return { ladders, failed, references, smiles: held.smiles, options: this.optionSource ? held.state : { state: "none" } };
+  }
+
+  /** One log line when a market's gap is first measured, moves to another futures month, stops being measured, or its read starts failing. */
+  private sayGap(asset: AssetSpec, gaps: GapKeeper, nowMs: number): void {
+    const st = gaps.state(nowMs);
+    const line = st.measured ? `measured against ${st.future}` : `not measured${st.lastError ? `: ${st.lastError}` : ""}`;
+    if (this.gapSaid.get(asset.id) === line) return;
+    this.gapSaid.set(asset.id, line);
+    this.log(`[indexes] ${asset.name}: the gap between Kalshi's settlement index and the future is ${line}${st.measured ? ` (index ${st.indexOverFuture} of the future over ${st.settlementsUsed} settlements, newest ${st.newestSettlement})` : "; no fair price until it is"}`);
   }
 
   async collectOnce(): Promise<MacroReport> {
@@ -323,7 +343,7 @@ export class MacroCollector {
       cycles: this.cycles,
       intervalSec: this.intervalSec,
       optionSource: this.optionSource ? this.optionSource.kind : "none connected: no fair prices are shown",
-      markets: d ? Object.fromEntries(d.assets.map((a) => [a.id, { ladders: a.ladders.length, price: a.reference ? "read" : "not read", options: a.options.state, seriesNotAnswering: a.failed.length }])) : undefined,
+      markets: d ? Object.fromEntries(d.assets.map((a) => [a.id, { ladders: a.ladders.length, price: a.reference ? "read" : "not read", options: a.options.state, seriesNotAnswering: a.failed.length, ...(this.gaps.has(a.id) ? { settlementGap: this.gaps.get(a.id)?.state(this.clock()) } : {}) }])) : undefined,
       outsideBand: d?.standouts.length ?? 0,
       episodesLast24h: d?.episodes.count ?? 0,
       pricesNotAnswering: d?.pricesFailed.length ?? 0,
@@ -410,7 +430,7 @@ export function storedReading(d: MacroReport): Record<string, unknown> {
     v: 1,
     markets: d.assets.map((a) => ({
       id: a.id,
-      price: a.reference ? { symbol: a.reference.read.symbol, px: a.reference.read.price, printedAt: new Date(a.reference.read.atMs).toISOString(), carry: a.reference.carryPerYear } : null,
+      price: a.reference ? { symbol: a.reference.read.symbol, px: a.reference.read.price, printedAt: new Date(a.reference.read.atMs).toISOString(), carry: a.reference.carryPerYear, gap: a.reference.gap ? Math.round(a.reference.gap.ratio * 1e6) / 1e6 : undefined } : null,
       options: a.options.state === "read" ? { asOf: a.options.asOf, atm: Math.round(a.options.atmIv * 10000) / 10000 } : a.options.state,
     })),
     ladders: d.assets.flatMap((a) =>

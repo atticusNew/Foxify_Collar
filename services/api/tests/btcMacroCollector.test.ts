@@ -13,16 +13,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { black76Call, normCdf } from "../src/btcCurve/model";
-import { assetSpec, etToUtcMs } from "../src/btcCurve/macro/contracts";
+import { ACTIVE_ROLL_DAYS, activeFuture, assetSpec, etToUtcMs } from "../src/btcCurve/macro/contracts";
 import { joinBrackets, laddersFromMarkets, rowFromMarket, type RawMacroMarket } from "../src/btcCurve/macro/kalshi";
-import { PriceBook, READER_NAME, carriedClose, cashIsLive, forwardAt, readPrice, referenceFor } from "../src/btcCurve/macro/prices";
+import { PriceBook, READER_NAME, carriedClose, cashIsLive, forwardAt, gapRatioAt, readPrice, referenceFor } from "../src/btcCurve/macro/prices";
+import { GAP_MAX_AGE_MS, GAP_MIN, GAP_WANT, GapKeeper, gapAllowance, gapFrom, priceAtMinute, readMinutes, readSettlements, type GapSample } from "../src/btcCurve/macro/settlementGap";
 import { CLEAN_MIN_PICK, GRADE_MAX_OPTION_AGE_SEC, GRADE_MAX_PRICE_AGE_SEC, ROOM_MIN_CENTS, cleanScore, gradeLadder, kalshiMiddle, moneyRateOf, nearRows, quoteRoom, rowPayload, stepRuns, summariseEpisodes, type AssetView, type LadderView, type MacroReport, type OpenRun, type RowView } from "../src/btcCurve/macro/report";
 import { MacroCollector, macroCollectorFromEnv, storedReading } from "../src/btcCurve/macro/collector";
 import { et as etWords, offsetWords, openMarkets, rankLadders, renderMacroBody, sizeWords, span, ungraded } from "../src/btcCurve/macro/html";
 import { CERIOUS, brandState, type BrandState } from "../src/btcCurve/brand";
 import { serveBrand, type BrandHost } from "../src/btcCurve/brandRoutes";
 import { buildSmile, type OptionSource } from "../src/btcCurve/macro/options";
-import type { ChainRow, LadderRow, MacroLadder, MacroSmile, OptionChain, PriceRead, Standout } from "../src/btcCurve/macro/types";
+import type { ChainRow, LadderRow, MacroLadder, MacroSmile, OptionChain, PriceRead, Reference, SettlementGap, Standout } from "../src/btcCurve/macro/types";
 
 const et = (y: number, m: number, d: number, hh: number, mm = 0): number => etToUtcMs(y, m, d, hh, mm);
 /** Monday 30 November 2026, 11:00 AM in New York: the index is printing */
@@ -92,10 +93,40 @@ test("Kalshi listing: brackets written a cent apart are joined, so one ladder co
 
 /* ---- the price a ladder is set against ---- */
 
+/**
+ * Kalshi's own hourly gold settlements and the February 2027 COMEX future at each of those
+ * minutes, as both stood on 27 and 29 November 2026: the contract, when it settled, the value
+ * it settled on, the close of the future's minute before and the open of the minute that
+ * starts there. The 2 PM contract on the 27th settled in a minute the future did not trade.
+ */
+const GOLD_SETTLED: Array<{ event: string; atMs: number; value: number; before: number | null; at: number | null }> = [
+  { event: "KXGOLDH-26NOV2710", atMs: Date.UTC(2026, 10, 27, 15), value: 3637.09, before: 3664.4, at: 3663.2 },
+  { event: "KXGOLDH-26NOV2711", atMs: Date.UTC(2026, 10, 27, 16), value: 3627.84, before: 3654.1, at: 3654.1 },
+  { event: "KXGOLDH-26NOV2712", atMs: Date.UTC(2026, 10, 27, 17), value: 3634.55, before: 3661.0, at: 3661.0 },
+  { event: "KXGOLDH-26NOV2713", atMs: Date.UTC(2026, 10, 27, 18), value: 3649.21, before: 3674.6, at: 3674.6 },
+  { event: "KXGOLDH-26NOV2714", atMs: Date.UTC(2026, 10, 27, 19), value: 3641.98, before: null, at: null },
+  { event: "KXGOLDH-26NOV2919", atMs: Date.UTC(2026, 10, 30, 0), value: 3694.44, before: 3720.4, at: 3719.8 },
+  { event: "KXGOLDH-26NOV2920", atMs: Date.UTC(2026, 10, 30, 1), value: 3690.5, before: 3717.4, at: 3716.3 },
+];
+/** the future's one-minute history around those settlements: [start of the minute, open, close] */
+const GOLD_MINUTES: Array<[number, number, number]> = GOLD_SETTLED.flatMap((g) => [...(g.before !== null ? [[g.atMs - 60_000, g.before - 0.4, g.before] as [number, number, number]] : []), ...(g.at !== null ? [[g.atMs, g.at, g.at - 1.1] as [number, number, number]] : [])]);
+const GOLD_FUTURE = "GCG27.CMX";
+/** the February future's own month begins, in New York */
+const FEB = et(2027, 2, 1, 0);
+/** One contract of a settled event as Kalshi's settled listing gives it. */
+const settledMarket = (g: { event: string; atMs: number; value: number }): Record<string, unknown> => ({ ticker: `${g.event}-T3717.99`, event_ticker: g.event, status: "finalized", close_time: iso(g.atMs), expiration_value: g.value.toFixed(2), result: "no" });
+/** Kalshi's settled listing for a series, asked the way the gap reader asks: the newest one closing between two instants. */
+function settledAnswer(url: string, settled: Record<string, Array<{ event: string; atMs: number; value: number }>>): Response | null {
+  const m = /\/markets\?series_ticker=([^&]+)&status=settled&min_close_ts=(\d+)&max_close_ts=(\d+)&limit=1$/.exec(url);
+  if (!m) return null;
+  const hit = (settled[decodeURIComponent(m[1])] ?? []).filter((g) => g.atMs >= Number(m[2]) * 1000 && g.atMs <= Number(m[3]) * 1000).sort((a, b) => b.atMs - a.atMs)[0];
+  return new Response(JSON.stringify({ markets: hit ? [settledMarket(hit)] : [], cursor: "" }), { status: 200 });
+}
+
 const read = (symbol: string, price: number, atMs: number): PriceRead => ({ symbol, name: symbol, price, atMs, fetchedAtMs: atMs });
 
 /** A price as the source gives it: the price and its time, and where a test needs them the session's low and high and the last close. */
-type TestPrice = { price: number; atMs: number; lo?: number; hi?: number; last?: number };
+type TestPrice = { price: number; atMs: number; lo?: number; hi?: number; last?: number; minutes?: Array<[number, number, number]> };
 
 function chartFetch(prices: Record<string, TestPrice | number>, asked: string[] = []): typeof fetch {
   return (async (url: string, init?: RequestInit) => {
@@ -106,6 +137,13 @@ function chartFetch(prices: Record<string, TestPrice | number>, asked: string[] 
     const p = prices[symbol];
     if (p === undefined) return new Response("{}", { status: 404 });
     if (typeof p === "number") return new Response("no", { status: p });
+    if (String(url).includes("interval=1m")) {
+      // the one-minute history between the two instants asked for: [start of the minute, open, close]
+      const from = Number(/period1=(\d+)/.exec(String(url))?.[1]) * 1000;
+      const to = Number(/period2=(\d+)/.exec(String(url))?.[1]) * 1000;
+      const rows = (p.minutes ?? []).filter(([ms]) => ms >= from && ms <= to);
+      return new Response(JSON.stringify({ chart: { result: [{ meta: {}, timestamp: rows.map(([ms]) => ms / 1000), indicators: { quote: [{ open: rows.map((r) => r[1]), close: rows.map((r) => r[2]) }] } }] } }), { status: 200 });
+    }
     return new Response(JSON.stringify({ chart: { result: [{ meta: { regularMarketPrice: p.price, regularMarketTime: Math.round(p.atMs / 1000), regularMarketDayLow: p.lo, regularMarketDayHigh: p.hi, chartPreviousClose: p.last } }] } }), { status: 200 });
   }) as unknown as typeof fetch;
 }
@@ -204,7 +242,7 @@ test("price read: the last session's close under a fresh time is not taken for a
     "^GSPC": { price: 7297.49, atMs: FRI, lo: 7211.46, hi: 7304.1, last: 7182.78 },
     "ESZ26.CME": { price: 7308.25, atMs: fresh, lo: 7309.5, hi: 7324.25, last: 7308.25 },
     "ESH27.CME": { price: 7376, atMs: fresh, lo: 7378.5, hi: 7390.25, last: 7376 },
-    "GC=F": { price: 3668.5, atMs: fresh, lo: 3675.7, hi: 3694.2, last: 3668.5 },
+    "GCG27.CMX": { price: 3668.5, atMs: fresh, lo: 3675.7, hi: 3694.2, last: 3668.5 },
     "CLF27.NYM": { price: 83.08, atMs: fresh, lo: 82.9, hi: 83.47, last: 83.08 },
   };
   await assert.rejects(readPrice("ESZ26.CME", "E-mini", { fetchImpl: chartFetch(carried), base: "https://prices.test" }), /^Error: ESZ26\.CME: price 7308\.25 is outside its session's range, 7309\.5 to 7324\.25: the last close, not a trade$/);
@@ -217,8 +255,8 @@ test("price read: the last session's close under a fresh time is not taken for a
   const oilRule = { rule: "If the daily settlement price for WTI crude oil(January 2027 contract) on November 30, 2026 is above 82.99 USD/Bbl, then the market resolves to Yes." } as MacroLadder;
   assert.equal(await referenceFor(assetSpec("oil"), oilRule, oilBook, SUN), null);
   assert.deepEqual(oilBook.failed, [{ symbol: "CLF27.NYM", detail: "CLF27.NYM: price 83.08 is the last close to the cent while the session has traded 82.9 to 83.47: not a trade yet" }]);
-  assert.deepEqual(book.failed.map((f) => f.symbol).sort(), ["ESH27.CME", "ESZ26.CME", "GC=F"]);
-  assert.match(book.failed.find((f) => f.symbol === "GC=F")?.detail ?? "", /^GC=F: price 3668\.5 is outside its session's range, 3675\.7 to 3694\.2: the last close, not a trade$/);
+  assert.deepEqual(book.failed.map((f) => f.symbol).sort(), ["ESH27.CME", "ESZ26.CME", "GCG27.CMX"]);
+  assert.match(book.failed.find((f) => f.symbol === "GCG27.CMX")?.detail ?? "", /^GCG27\.CMX: price 3668\.5 is outside its session's range, 3675\.7 to 3694\.2: the last close, not a trade$/);
 
   // a whole reading at that moment: nothing is graded against Friday's close, and the page says the prices are old, not that anything stands outside a band
   const w = world();
@@ -229,7 +267,7 @@ test("price read: the last session's close under a fresh time is not taken for a
   assert.equal(ungraded(d), "price");
   const t = text(renderMacroBody(d, { operator: false }));
   assert.match(t, /The prices read are too old, so nothing is graded right now\./);
-  assert.match(t, /Prices not read on this reading: ESZ26\.CME, ESH27\.CME, GC=F\./);
+  assert.match(t, /Prices not read on this reading: ESZ26\.CME, ESH27\.CME, GCG27\.CMX\./);
   assert.match(t, /Price not read the price source gave no trade price on this reading/);
 
   // the next reading, with the first trades through: the same symbols are read and graded against
@@ -239,10 +277,30 @@ test("price read: the last session's close under a fresh time is not taken for a
   assert.equal(d2.assets[0].reference?.read.price, 7316.5);
 });
 
-test("gold and oil prices: gold against the active future, oil against the month its own rule names", async () => {
-  const gold = await referenceFor(assetSpec("gold"), null, new PriceBook({ fetchImpl: chartFetch({ "GC=F": { price: 3668.5, atMs: NOW - 600_000 } }) }), NOW);
-  assert.ok(gold && gold.read.symbol === "GC=F" && gold.carryPerYear === 0);
-  assert.equal(forwardAt(gold, NOW + 30 * 86_400_000, NOW), 3668.5);
+test("gold and oil prices: gold against the active future less its measured gap, oil against the month its own rule names", async () => {
+  const goldBook = () => new PriceBook({ fetchImpl: chartFetch({ [GOLD_FUTURE]: { price: 3668.5, atMs: NOW - 600_000 } }) });
+  const measured: SettlementGap = { symbol: GOLD_FUTURE, ratio: 0.9931, samples: 5, newestAt: iso(NOW - 3_600_000), spread: 0.0002, closesAtMs: FEB };
+  const gold = await referenceFor(assetSpec("gold"), null, goldBook(), NOW, { current: (symbol) => (symbol === GOLD_FUTURE ? measured : null), why: () => "unused" });
+  assert.ok(gold && gold.read.symbol === GOLD_FUTURE && gold.carryPerYear === 0 && gold.noForward === undefined);
+  assert.match(gold.what, /^the COMEX gold future for Feb 27, the active month$/);
+  assert.deepEqual(gold.gap, measured);
+  // the value expected at a settlement: the future less the gap as it will stand then. Settling now, the whole gap; a month on, about half; once the future's own month begins, none
+  assert.ok(Math.abs(forwardAt(gold, NOW, NOW) - 3668.5 * 0.9931) < 1e-9);
+  const month = forwardAt(gold, NOW + 31 * 86_400_000, NOW);
+  assert.ok(month > 3655.5 && month < 3656.5, `a month on ${month}`);
+  assert.equal(forwardAt(gold, FEB + 86_400_000, NOW), 3668.5);
+  // with nothing measured the price is still returned, with why no value at settlement is worked from it: the future is never used on its own
+  const blind = await referenceFor(assetSpec("gold"), null, goldBook(), NOW, { current: () => null, why: () => "the gap has not been measured" });
+  assert.deepEqual([blind?.read.price, blind?.gap, blind?.noForward], [3668.5, null, "the gap has not been measured"]);
+  const none = await referenceFor(assetSpec("gold"), null, goldBook(), NOW);
+  assert.deepEqual([none?.read.price, none?.gap], [3668.5, null]);
+  assert.match(gradeLadder(assetSpec("gold"), goldLadder(3668.5), none, [gldSmile], NOW).noFair ?? "", /^Kalshi settles gold on an index that is not the future read here, and the gap between the two has not been measured\. No fair price is given until it is measured\.$/);
+  // the month read is the nearest active one whose own month is more than ten days off: December stops being it on 21 November
+  const g = assetSpec("gold").reference;
+  assert.ok(g.kind === "measured" && ACTIVE_ROLL_DAYS === 10);
+  const active = (ms: number): string | undefined => activeFuture(g.root, g.suffix, g.months, ms)?.symbol;
+  assert.deepEqual([active(et(2026, 11, 20, 12)), active(et(2026, 11, 21, 12)), active(NOW), active(et(2027, 1, 21, 12)), active(et(2027, 1, 22, 12)), active(et(2027, 8, 30, 12))], ["GCZ26.CMX", "GCG27.CMX", "GCG27.CMX", "GCG27.CMX", "GCJ27.CMX", "GCZ27.CMX"]);
+  assert.deepEqual([activeFuture(g.root, g.suffix, g.months, NOW)?.expiryMs, activeFuture(g.root, g.suffix, g.months, NOW)?.label], [FEB, "Feb 27"]);
   const oilLadder = { rule: "If the daily settlement price for WTI crude oil(January 2027 contract) on November 30, 2026 is above 82.99 USD/Bbl, then the market resolves to Yes." } as MacroLadder;
   const asked: string[] = [];
   const oil = await referenceFor(assetSpec("oil"), oilLadder, new PriceBook({ fetchImpl: chartFetch({ "CLF27.NYM": { price: 83.08, atMs: NOW - 600_000 } }, asked) }), NOW);
@@ -513,33 +571,329 @@ function goldLadder(centre: number): MacroLadder {
   }
   return laddersFromMarkets(g, g.series.find((x) => x.ticker === "KXGOLDD") ?? g.series[0], markets, 0.07, NOW)[0];
 }
-const goldRef = (price = 3668.5) => ({ asset: "gold" as const, read: read("GC=F", price, NOW - 600_000), what: "active COMEX gold future", carryPerYear: 0, carryNote: "", reads: [] });
+/** the gap as measured on 29 November 2026: the index 0.69% under the February future */
+const GOLD_GAP: SettlementGap = { symbol: GOLD_FUTURE, ratio: 0.9931, samples: 5, newestAt: iso(NOW - 3_600_000), spread: 0.0002, closesAtMs: FEB };
+const goldRef = (price = 3668.5, gap: SettlementGap | null = GOLD_GAP): Reference => ({ asset: "gold" as const, read: read(GOLD_FUTURE, price, NOW - 600_000), what: "the COMEX gold future for Feb 27, the active month", carryPerYear: 0, carryNote: "", reads: [], gap });
 /** options on the gold fund for today's close, quoted ten minutes ago: 16% a year at every strike */
 const gldSmile: MacroSmile = { symbol: "GLD", expiryMs: CLOSE, asOfMs: NOW - 600_000, forward: 338.2, discount: 1, points: [-0.05, -0.025, 0, 0.025, 0.05].map((k) => ({ k, iv: 0.16 })) };
 
-test("gold is set against a stand-in price: the ladder is graded while Kalshi's own prices agree with it, and shown ungraded when they sit apart", () => {
+test("gold is set against the future less its measured gap: graded while Kalshi's own prices agree with that, shown ungraded when they sit apart, and given no fair price with no gap", () => {
   const gold = assetSpec("gold");
   assert.equal(gold.standIn, true);
   assert.ok(!assetSpec("sp500").standIn && !assetSpec("nasdaq100").standIn);
-  // Kalshi's ladder centred on the active future, as it was on 29 November 2026
-  const agree = gradeLadder(gold, goldLadder(3668.5), goldRef(), [gldSmile], NOW);
-  assert.ok(agree.kalshiMiddle !== null && Math.abs(agree.kalshiMiddle - 3668.5) < 1.5, `Kalshi's middle ${agree.kalshiMiddle}`);
-  assert.deepEqual([agree.forward, agree.notGraded, agree.noFair], [3668.5, null, null]);
+  // the future at 3,668.50 and the index 0.69% under it: 3,643.29 expected at 5 PM, and Kalshi's ladder centred there
+  const agree = gradeLadder(gold, goldLadder(3643.3), goldRef(), [gldSmile], NOW);
+  assert.ok(agree.forward !== null && Math.abs(agree.forward - 3643.29) < 0.01, `forward ${agree.forward}`);
+  assert.ok(agree.kalshiMiddle !== null && Math.abs(agree.kalshiMiddle - 3643.3) < 1.5, `Kalshi's middle ${agree.kalshiMiddle}`);
+  assert.deepEqual([agree.notGraded, agree.noFair, agree.gap], [null, null, GOLD_GAP]);
   assert.ok(agree.rows.filter((r) => r.fair).length >= 10 && agree.rows.some((r) => r.clean !== null), "graded, and its rows scored");
-  // the same future with Kalshi's ladder centred $28.50 lower, as it would be if the index followed the month before
-  const apart = gradeLadder(gold, goldLadder(3640), goldRef(), [gldSmile], NOW);
-  assert.ok(apart.kalshiMiddle !== null && Math.abs(apart.kalshiMiddle - 3640) < 1.5, `Kalshi's middle ${apart.kalshiMiddle}`);
-  assert.match(apart.notGraded ?? "", /^Kalshi's own prices put the middle of this market at 3,6(39|40|41)\.\d\d, and the price read puts it at 3,668\.50\. That is further apart than a stand-in price is allowed to sit \(\d\.\d\d\), so the price read may not be following what these contracts settle on: shown, not graded\.$/);
+  // the band: 0.1% of the price, ten minutes of movement, and how far the settlements sat from their middle (0.02%); six hours of the gap closing adds next to nothing
+  const noSpread = gradeLadder(gold, goldLadder(3643.3), goldRef(3668.5, { ...GOLD_GAP, spread: 0 }), [gldSmile], NOW);
+  assert.ok(agree.band !== null && noSpread.band !== null && Math.abs(agree.band - noSpread.band - 0.0002) < 2e-6, `${agree.band} against ${noSpread.band}`);
+  // Kalshi's ladder centred on the future itself, $25 over the index: what this page did before the gap was measured
+  const apart = gradeLadder(gold, goldLadder(3668.5), goldRef(), [gldSmile], NOW);
+  assert.ok(apart.kalshiMiddle !== null && Math.abs(apart.kalshiMiddle - 3668.5) < 1.5, `Kalshi's middle ${apart.kalshiMiddle}`);
+  assert.match(apart.notGraded ?? "", /^Kalshi's own prices put the middle of this market at 3,6(67|68|69)\.\d\d, and the price read puts it at 3,643\.29\. That is further apart than a stand-in price is allowed to sit \(\d\.\d\d\), so the price read may not be following what these contracts settle on: shown, not graded\.$/);
   assert.ok(apart.rows.some((r) => r.fair) && apart.rows.every((r) => !r.buy && !r.sell && r.clean === null), "every row would stand out; none is listed");
   assert.deepEqual([apart.cleanest, apart.pick], [null, null]);
-  // the allowance: 0.1% of the price for the stand-in, and a tenth of one standard move to settlement. $4 apart is inside it; $8 is not.
-  assert.equal(gradeLadder(gold, goldLadder(3664.5), goldRef(), [gldSmile], NOW).notGraded, null);
-  assert.match(gradeLadder(gold, goldLadder(3660.5), goldRef(), [gldSmile], NOW).notGraded ?? "", /further apart than a stand-in price is allowed to sit/);
+  // the allowance: 0.1% of the price, and a tenth of one standard move to settlement. $4 apart is inside it; $8 is not.
+  assert.equal(gradeLadder(gold, goldLadder(3639.3), goldRef(), [gldSmile], NOW).notGraded, null);
+  assert.match(gradeLadder(gold, goldLadder(3635.3), goldRef(), [gldSmile], NOW).notGraded ?? "", /further apart than a stand-in price is allowed to sit/);
   // a ladder whose prices do not say where the middle is gets graded as before
-  const oneSided = goldLadder(3668.5);
+  const oneSided = goldLadder(3643.3);
   for (const r of oneSided.rows) r.bidQty = 0.4;
   const blind = gradeLadder(gold, oneSided, goldRef(), [gldSmile], NOW);
   assert.deepEqual([blind.kalshiMiddle, blind.notGraded], [null, null]);
+  // no gap measured: the future is shown and nothing is set against it, whoever built the reference
+  for (const refr of [goldRef(3668.5, null), { ...goldRef(3668.5, null), noForward: "Kalshi settles gold on an index that is not the future read here, and the gap between the two has not been measured: none of Kalshi's settlements in the last 4 days could be set against the future's price at the same minute, and 3 are needed. No fair price is given until it is measured." }]) {
+    const bare = gradeLadder(gold, goldLadder(3668.5), refr, [gldSmile], NOW);
+    assert.deepEqual([bare.forward, bare.swingFrom, bare.pick, bare.rows.filter((r) => r.fair || r.buy || r.sell).length], [null, null, null, 0]);
+    assert.match(bare.noFair ?? "", /^Kalshi settles gold on an index that is not the future read here, and the gap between the two has not been measured.* No fair price is given until it is measured\.$/);
+    assert.equal(bare.read?.price, 3668.5);
+  }
+});
+
+/* ---- gold: the gap between Kalshi's settlement index and the future, measured ---- */
+
+/** A fetch that answers Kalshi's settled listing and the future's one-minute history, and notes every request. */
+function gapFetch(settled: Array<{ event: string; atMs: number; value: number }>, minutes: Array<[number, number, number]>, asked: string[], broken: { kalshi?: number; minutes?: number } = {}): typeof fetch {
+  const chart = chartFetch({ [GOLD_FUTURE]: { price: 3668.5, atMs: NOW - 600_000, minutes }, "GCJ27.CMX": { price: 3700, atMs: NOW - 600_000, minutes: [] } });
+  return (async (input: string, init?: RequestInit) => {
+    const url = String(input);
+    asked.push(`${init?.method ?? "GET"} ${url.replace(/^https:\/\/[^/]+/, "")}`);
+    if (url.includes("/v8/finance/chart/")) return broken.minutes ? new Response("no", { status: broken.minutes }) : chart(url, init);
+    if (broken.kalshi) return new Response("no", { status: broken.kalshi });
+    const hit = settledAnswer(url, { KXGOLDH: settled.filter((g) => g.event.startsWith("KXGOLDH")), KXGOLDD: settled.filter((g) => g.event.startsWith("KXGOLDD")) });
+    if (!hit) throw new Error(`unexpected address ${url}`);
+    return hit;
+  }) as unknown as typeof fetch;
+}
+
+test("gold gap: Kalshi's settlements are read newest first, one small request each, and each is set against the future at the minute it settled", async () => {
+  const asked: string[] = [];
+  const fetchImpl = gapFetch(GOLD_SETTLED, GOLD_MINUTES, asked);
+  // the three newest that closed after Friday 11 AM New York, as of Monday 11 AM
+  const three = await readSettlements("KXGOLDH", { afterMs: Date.UTC(2026, 10, 27, 16), beforeMs: NOW, max: 3, fetchImpl });
+  assert.deepEqual(three.settled, [
+    { event: "KXGOLDH-26NOV2920", atMs: Date.UTC(2026, 10, 30, 1), value: 3690.5 },
+    { event: "KXGOLDH-26NOV2919", atMs: Date.UTC(2026, 10, 30, 0), value: 3694.44 },
+    { event: "KXGOLDH-26NOV2714", atMs: Date.UTC(2026, 10, 27, 19), value: 3641.98 },
+  ]);
+  // it stopped at the three asked for, with more to walk below 2 PM on Friday
+  assert.deepEqual([three.ended, three.reachedMs, three.error], [false, Date.UTC(2026, 10, 27, 19), undefined]);
+  const sec = (ms: number): number => ms / 1000;
+  assert.deepEqual(asked, [
+    `GET /trade-api/v2/markets?series_ticker=KXGOLDH&status=settled&min_close_ts=${sec(Date.UTC(2026, 10, 27, 16)) + 1}&max_close_ts=${sec(NOW)}&limit=1`,
+    `GET /trade-api/v2/markets?series_ticker=KXGOLDH&status=settled&min_close_ts=${sec(Date.UTC(2026, 10, 27, 16)) + 1}&max_close_ts=${sec(Date.UTC(2026, 10, 30, 1)) - 1}&limit=1`,
+    `GET /trade-api/v2/markets?series_ticker=KXGOLDH&status=settled&min_close_ts=${sec(Date.UTC(2026, 10, 27, 16)) + 1}&max_close_ts=${sec(Date.UTC(2026, 10, 30, 0)) - 1}&limit=1`,
+  ]);
+  // it stops where the listing has no more, and at what it was told is already in hand
+  const all = await readSettlements("KXGOLDH", { afterMs: Date.UTC(2026, 10, 27, 16), beforeMs: NOW, max: 20, fetchImpl });
+  assert.deepEqual([all.settled.length, all.ended, all.reachedMs], [5, true, Date.UTC(2026, 10, 27, 17)]);
+  assert.deepEqual(await readSettlements("KXGOLDH", { afterMs: Date.UTC(2026, 10, 30, 1), beforeMs: NOW, max: 20, fetchImpl }), { settled: [], ended: true, reachedMs: NOW });
+  assert.deepEqual((await readSettlements("KXGOLDD", { afterMs: 0, beforeMs: NOW, max: 2, fetchImpl })).settled, []);
+  // a listing that answers with something other than what was asked for is not walked: a contract that closed after the instant asked about, or one with no value
+  const wrong = (async () => new Response(JSON.stringify({ markets: [settledMarket({ event: "KXGOLDH-27JAN0110", atMs: NOW + 3_600_000, value: 3700 })] }), { status: 200 })) as unknown as typeof fetch;
+  assert.deepEqual(await readSettlements("KXGOLDH", { afterMs: 0, beforeMs: NOW, max: 5, fetchImpl: wrong }), { settled: [], ended: true, reachedMs: NOW });
+  const blank = (async () => new Response(JSON.stringify({ markets: [{ ...settledMarket({ event: "KXGOLDH-26NOV3010", atMs: NOW - 3_600_000, value: 1 }), expiration_value: "" }] }), { status: 200 })) as unknown as typeof fetch;
+  assert.deepEqual((await readSettlements("KXGOLDH", { afterMs: NOW - 2 * 3_600_000, beforeMs: NOW, max: 5, fetchImpl: blank })).settled, []);
+  // a request that fails ends the walk with what it has and says why; nothing is thrown
+  assert.deepEqual(await readSettlements("KXGOLDH", { afterMs: 0, beforeMs: NOW, max: 5, fetchImpl: gapFetch([], [], [], { kalshi: 502 }) }), { settled: [], ended: false, reachedMs: NOW, error: "Kalshi answered 502 for the settled KXGOLDH contracts" });
+  let n = 0;
+  const twoThenDown = (async (u: string, i?: RequestInit) => ((n += 1) > 2 ? new Response("no", { status: 500 }) : fetchImpl(u, i))) as unknown as typeof fetch;
+  const part = await readSettlements("KXGOLDH", { afterMs: 0, beforeMs: NOW, max: 5, fetchImpl: twoThenDown });
+  assert.deepEqual([part.settled.map((x) => x.event), part.ended, part.reachedMs, part.error], [["KXGOLDH-26NOV2920", "KXGOLDH-26NOV2919"], false, Date.UTC(2026, 10, 30, 0), "Kalshi answered 500 for the settled KXGOLDH contracts"]);
+  // turned away for asking too fast (as on 30 November 2026, with three copies of the service starting at once): the same request is put once more
+  let turned = 0;
+  const busyOnce = (async (u: string, i?: RequestInit) => ((turned += 1) === 1 ? new Response("slow down", { status: 429 }) : fetchImpl(u, i))) as unknown as typeof fetch;
+  assert.equal((await readSettlements("KXGOLDH", { afterMs: 0, beforeMs: NOW, max: 2, fetchImpl: busyOnce, pauseMs: 1 })).settled.length, 2);
+  const busy = (async () => new Response("slow down", { status: 429 })) as unknown as typeof fetch;
+  assert.equal((await readSettlements("KXGOLDH", { afterMs: 0, beforeMs: NOW, max: 2, fetchImpl: busy, pauseMs: 1 })).error, "Kalshi answered 429 for the settled KXGOLDH contracts");
+
+  // the future's one-minute history: finished minutes only, under this program's name
+  asked.length = 0;
+  const seven = Date.UTC(2026, 10, 30, 0);
+  const live: Array<[number, number, number]> = [...GOLD_MINUTES, [seven + 60_000 + 37_000, 3712.4, 3712.9]];
+  const minutes = await readMinutes(GOLD_FUTURE, seven - 180_000, seven + 120_000, { fetchImpl: gapFetch([], live, asked), base: "https://prices.test" });
+  assert.deepEqual(asked, [`GET /v8/finance/chart/GCG27.CMX?interval=1m&period1=${sec(seven) - 180}&period2=${sec(seven) + 120}`]);
+  assert.deepEqual([...minutes.keys()], [seven - 60_000, seven], "the minute still trading, stamped off the minute, is left out");
+  // Kalshi's rule: the candle stamped 6:59 closes at 7:00:00. The 7 PM contract settled on 3,694.44 with the future at 3,720.40 and 3,719.80 either side of that instant
+  assert.equal(priceAtMinute(minutes, seven), (3720.4 + 3719.8) / 2);
+  assert.equal(priceAtMinute(new Map([[seven - 60_000, { open: 3719.2, close: 3720.4 }]]), seven), 3720.4);
+  assert.equal(priceAtMinute(new Map([[seven, { open: 3719.8, close: 3709.7 }]]), seven), 3719.8);
+  assert.equal(priceAtMinute(minutes, seven + 3_600_000 * 5), null, "a minute that did not trade gives no price");
+  await assert.rejects(readMinutes(GOLD_FUTURE, seven, seven, { fetchImpl: gapFetch([], [], [], { minutes: 429 }), base: "https://prices.test" }), /^Error: GCG27\.CMX: the price source answered 429 for its one-minute prices$/);
+});
+
+test("gold gap: the middle of the last five settlements, brought to now along the line it closes on; none on fewer than three or on old ones", () => {
+  const month = { symbol: GOLD_FUTURE, expiryMs: FEB };
+  const sample = (hoursAgo: number, ratio: number): GapSample => ({ event: `E${hoursAgo}`, atMs: NOW - hoursAgo * 3_600_000, value: 3690 * ratio, future: 3690, ratio });
+  // five an hour apart: the middle one, and how far the furthest sits from it
+  const five = gapFrom([sample(1, 0.99291), sample(2, 0.9931), sample(3, 0.99309), sample(4, 0.99278), sample(5, 0.99281), sample(6, 0.97)], month, NOW);
+  assert.ok(five && five.samples === GAP_WANT && five.symbol === GOLD_FUTURE && five.closesAtMs === FEB && five.newestAt === iso(NOW - 3_600_000));
+  assert.ok(Math.abs(five.ratio - 0.99291) < 0.00001 && Math.abs(five.spread - 0.00019) < 0.00002, `${five.ratio} ± ${five.spread}`);
+  // the sixth, older and far off, is not among the five; one bad print among them moves the middle by nothing much
+  const bad = gapFrom([sample(1, 0.99291), sample(2, 0.9931), sample(3, 0.975), sample(4, 0.99278), sample(5, 0.99281)], month, NOW);
+  assert.ok(bad && Math.abs(bad.ratio - 0.99281) < 0.00004 && bad.spread > 0.017, "the band widens by how far the samples sit apart");
+  // the gap closes with time: Friday's 0.72% under is 0.69% under by Sunday evening, which is what Sunday's own settlements said (0.69%)
+  assert.ok(Math.abs(gapRatioAt(0.99279, Date.UTC(2026, 10, 27, 17), Date.UTC(2026, 10, 30, 0), FEB) - 0.99304) < 0.00001);
+  assert.equal(gapRatioAt(0.9931, NOW, FEB, FEB), 1);
+  assert.equal(gapRatioAt(0.9931, NOW, FEB + 86_400_000, FEB), 1);
+  assert.equal(gapRatioAt(0.9931, NOW, NOW, FEB), 0.9931);
+  assert.equal(gapRatioAt(0.9931, FEB + 1, FEB + 2, FEB), 0.9931, "past the future's own month nothing is moved");
+  // fewer than three, or three that are too old, give no gap
+  assert.equal(GAP_MIN, 3);
+  assert.equal(gapFrom([sample(1, 0.993), sample(2, 0.993)], month, NOW), null);
+  assert.ok(gapFrom([sample(94, 0.993), sample(95, 0.993), sample(96, 0.993)], month, NOW));
+  assert.equal(gapFrom([sample(95, 0.993), sample(96, 0.993), sample(97, 0.993)], month, NOW), null);
+  assert.equal(GAP_MAX_AGE_MS, 96 * 3_600_000);
+  assert.equal(gapFrom([sample(-1, 0.993), sample(1, 0.993), sample(2, 0.993)], month, NOW), null, "a settlement stamped after now is not one");
+  // what the gap adds to the band: how far the samples sat from their middle, and half of what the closing rule moves the price by to settlement
+  assert.equal(gapAllowance({ gap: null }, NOW + 86_400_000, NOW), 0);
+  assert.equal(gapAllowance({}, NOW + 86_400_000, NOW), 0);
+  assert.ok(Math.abs(gapAllowance({ gap: GOLD_GAP }, NOW, NOW) - 0.0002) < 1e-12);
+  const monthOn = gapAllowance({ gap: GOLD_GAP }, NOW + 31 * 86_400_000, NOW);
+  assert.ok(monthOn > 0.0002 + 0.0016 && monthOn < 0.0002 + 0.0018, `a month on ${monthOn}`);
+});
+
+test("gold gap kept up: measured on the first reading, asked for again only when a settlement can be new, and started again when the futures month changes", async () => {
+  const asked: string[] = [];
+  const settled = [...GOLD_SETTLED];
+  const minutes = [...GOLD_MINUTES];
+  const gold = assetSpec("gold");
+  const keeper = new GapKeeper(gold, { fetchImpl: gapFetch(settled, minutes, asked), prices: { base: "https://prices.test" } });
+  const hits = (needle: string): number => asked.filter((a) => a.includes(needle)).length;
+  assert.equal(keeper.current(GOLD_FUTURE, NOW), null);
+  assert.match(keeper.why(NOW), /^Kalshi settles gold on an index that is not the future read here, and the gap between the two has not been measured: none of Kalshi's settlements in the last 4 days could be set against the future's price at the same minute, and 3 are needed\. No fair price is given until it is measured\.$/);
+
+  // Monday 11 AM: seven settlements in the last four days, one in a minute the future did not trade; the five newest of the rest are used
+  await keeper.refresh(NOW);
+  const gap = keeper.current(GOLD_FUTURE, NOW);
+  assert.ok(gap && gap.samples === 5 && gap.newestAt === "2026-11-30T01:00:00.000Z" && gap.closesAtMs === FEB);
+  // 0.9929 to 0.9931 as measured, each brought to Monday 11 AM: the index 0.69% under the future, $25.16 on 3,668.50
+  assert.ok(Math.abs(gap.ratio - 0.993142) < 0.000005, `ratio ${gap.ratio}`);
+  assert.ok(Math.abs(3668.5 * (1 - gap.ratio) - 25.16) < 0.02);
+  assert.ok(Math.abs(gap.spread - 0.000255) < 0.00001, `spread ${gap.spread}`);
+  assert.equal(keeper.current("GCZ26.CMX", NOW), null, "a gap is against the month it was measured on, and no other");
+  assert.ok(asked.every((a) => a.startsWith("GET ")));
+  assert.deepEqual([hits("KXGOLDH"), hits("KXGOLDD"), hits("interval=1m")], [8, 1, 1]);
+  assert.deepEqual(keeper.state(NOW), { future: GOLD_FUTURE, measured: true, indexOverFuture: 0.993141, settlementsUsed: 5, newestSettlement: "2026-11-30T01:00:00.000Z", newest: { event: "KXGOLDH-26NOV2920", settledOn: 3690.5, future: 3716.85 }, widestFromMiddle: 0.000256, reads: 1, lastError: undefined });
+
+  // the next readings ask nothing: no settlement can be new until a quarter past the hour
+  asked.length = 0;
+  for (const min of [1, 5, 14]) await keeper.refresh(NOW + min * 60_000);
+  assert.deepEqual(asked, []);
+  // a quarter past: asked, and the 11 AM contract is not there yet (its minute's futures price runs ten minutes behind), so it is asked for again five minutes on
+  const eleven = NOW;
+  settled.push({ event: "KXGOLDH-26NOV3011", atMs: eleven, value: 3646.91, before: null, at: null });
+  await keeper.refresh(NOW + 15 * 60_000);
+  assert.deepEqual([hits("KXGOLDH"), hits("interval=1m")], [2, 1]);
+  assert.equal(keeper.current(GOLD_FUTURE, NOW + 15 * 60_000)?.newestAt, "2026-11-30T01:00:00.000Z");
+  await keeper.refresh(NOW + 17 * 60_000);
+  assert.equal(hits("KXGOLDH"), 2, "not before five minutes are up");
+  minutes.push([eleven - 60_000, 3672.0, 3672.4], [eleven, 3672.2, 3671.0]);
+  await keeper.refresh(NOW + 20 * 60_000);
+  const next = keeper.current(GOLD_FUTURE, NOW + 20 * 60_000);
+  assert.deepEqual([next?.samples, next?.newestAt], [5, iso(eleven)]);
+  assert.ok(next && Math.abs(next.ratio - 0.99314) < 0.00006, `ratio ${next?.ratio}`);
+  // with the newest in hand nothing is asked until a quarter past the next hour
+  asked.length = 0;
+  for (const min of [21, 40, 59, 74]) await keeper.refresh(NOW + min * 60_000);
+  assert.deepEqual(asked, []);
+  await keeper.refresh(NOW + 75 * 60_000);
+  assert.ok(hits("KXGOLDH") > 0);
+
+  // a read that fails: said, tried again in five minutes, and the gap in hand goes on serving
+  const failing = new GapKeeper(gold, { fetchImpl: gapFetch(settled, minutes, [], { kalshi: 503 }) });
+  await failing.refresh(NOW);
+  assert.equal(failing.lastError, "Kalshi answered 503 for the settled KXGOLDH contracts");
+  assert.equal(failing.current(GOLD_FUTURE, NOW), null);
+  assert.match(failing.why(NOW), /has not been measured: the last read of Kalshi's settlement values and of the future's one-minute prices failed\. No fair price is given until it is measured\.$/);
+  const noMinutes = new GapKeeper(gold, { fetchImpl: gapFetch(settled, minutes, [], { minutes: 500 }), prices: { base: "https://prices.test" } });
+  await noMinutes.refresh(NOW);
+  assert.equal(noMinutes.lastError, "GCG27.CMX: the price source answered 500 for its one-minute prices");
+  assert.equal(noMinutes.current(GOLD_FUTURE, NOW), null);
+
+  // a read cut short after two settlements: the two are kept, a minute on the walk goes on below them, and the gap is measured without starting again
+  const cut: string[] = [];
+  let left = 2;
+  const inner = gapFetch(GOLD_SETTLED, GOLD_MINUTES, cut);
+  const short = new GapKeeper(gold, { fetchImpl: (async (u: string, i?: RequestInit) => (String(u).includes("status=settled") && (left -= 1) === -1 ? new Response("no", { status: 500 }) : inner(u, i))) as unknown as typeof fetch, prices: { base: "https://prices.test" } });
+  await short.refresh(NOW);
+  assert.deepEqual([short.current(GOLD_FUTURE, NOW), short.lastError, short.state(NOW).newest], [null, "Kalshi answered 500 for the settled KXGOLDH contracts", { event: "KXGOLDH-26NOV2920", settledOn: 3690.5, future: 3716.85 }]);
+  assert.match(short.why(NOW), /the last read of Kalshi's settlement values and of the future's one-minute prices failed/);
+  cut.length = 0;
+  await short.refresh(NOW + 30_000);
+  assert.equal(cut.length, 0, "not before a minute is up");
+  await short.refresh(NOW + 60_000);
+  // one request finds nothing newer than the two in hand; the rest walk on from Sunday 7 PM downwards
+  assert.ok(cut[0].endsWith(`min_close_ts=${Date.UTC(2026, 10, 30, 1) / 1000 + 1}&max_close_ts=${(NOW + 60_000) / 1000}&limit=1`), cut[0]);
+  assert.ok(cut[1].endsWith(`max_close_ts=${Date.UTC(2026, 10, 30, 0) / 1000 - 1}&limit=1`), cut[1]);
+  assert.deepEqual([short.current(GOLD_FUTURE, NOW + 60_000)?.samples, short.lastError], [5, ""]);
+  assert.ok(Math.abs((short.current(GOLD_FUTURE, NOW)?.ratio ?? 0) - 0.993141) < 0.000002);
+
+  // a print 5% from the future is the wrong minute or a bad print, not a gap
+  const wild = new GapKeeper(gold, { fetchImpl: gapFetch([...GOLD_SETTLED.slice(0, 4), { event: "KXGOLDH-26NOV2920", atMs: Date.UTC(2026, 10, 30, 1), value: 3530.5 }], GOLD_MINUTES, []), prices: { base: "https://prices.test" } });
+  await wild.refresh(NOW);
+  assert.deepEqual([wild.current(GOLD_FUTURE, NOW)?.samples, wild.current(GOLD_FUTURE, NOW)?.newestAt], [4, "2026-11-27T18:00:00.000Z"]);
+
+  // the samples age out: with nothing settled since Monday 1 AM UTC, Friday's are gone by Tuesday afternoon and the gap with them
+  const idle = new GapKeeper(gold, { fetchImpl: gapFetch(GOLD_SETTLED, GOLD_MINUTES, []), prices: { base: "https://prices.test" } });
+  await idle.refresh(NOW);
+  assert.ok(idle.current(GOLD_FUTURE, NOW + 24 * 3_600_000));
+  assert.equal(idle.current(GOLD_FUTURE, NOW + 30 * 3_600_000), null);
+  assert.match(idle.why(NOW + 30 * 3_600_000), /: only 2 of Kalshi's settlements in the last 4 days could be set against the future's price at the same minute, and 3 are needed\./);
+
+  // 22 January 2027: the active month is April. What was measured against February is dropped and measured again against April
+  const JAN22 = et(2027, 1, 22, 11);
+  const later = [3, 2, 1].map((h) => ({ event: `KXGOLDH-27JAN22${String(11 - h).padStart(2, "0")}`, atMs: JAN22 - h * 3_600_000, value: 3900 - h }));
+  const rolled: string[] = [];
+  const both = new GapKeeper(gold, {
+    fetchImpl: (async (input: string, init?: RequestInit) => {
+      const url = String(input);
+      rolled.push(url);
+      const hit = settledAnswer(url, { KXGOLDH: [...GOLD_SETTLED, ...later] });
+      if (hit) return hit;
+      const symbol = decodeURIComponent(/chart\/([^?]+)/.exec(url)?.[1] ?? "");
+      const rows: Array<[number, number, number]> = symbol === "GCJ27.CMX" ? later.map((g) => [g.atMs, g.value / 0.985, g.value / 0.985]) : symbol === GOLD_FUTURE ? GOLD_MINUTES : [];
+      return chartFetch({ [symbol]: { price: 1, atMs: 1, minutes: rows } })(url, init);
+    }) as unknown as typeof fetch,
+    prices: { base: "https://prices.test" },
+  });
+  await both.refresh(NOW);
+  assert.equal(both.current(GOLD_FUTURE, NOW)?.samples, 5);
+  await both.refresh(JAN22);
+  assert.equal(both.current(GOLD_FUTURE, JAN22), null);
+  const april = both.current("GCJ27.CMX", JAN22);
+  assert.ok(april && april.samples === 3 && april.closesAtMs === et(2027, 4, 1, 0) && Math.abs(april.ratio - 0.985) < 0.0001, JSON.stringify(april));
+  assert.ok(rolled.some((u) => u.includes("/chart/GCJ27.CMX?interval=1m")));
+});
+
+test("gold on a reading and on the page: the gap is shown with the price, and with no gap measured gold is listed with no fair price and the reason", async () => {
+  // a GLD option feed as well, so gold is graded end to end
+  const source: OptionSource = { kind: "feed", label: "a test feed", read: async (want) => (want.symbol === "SPX" ? [todayChain(NOW - 600_000)] : want.symbol === "GLD" ? [{ symbol: "GLD", root: "GLD", expiryMs: CLOSE, asOfMs: NOW - 600_000, spot: 338.2, rows: [300, 310, 320, 325, 330, 335, 340, 345, 350, 360, 370].flatMap((k) => { const c = black76Call(338.2, k, 0.16, 5 / 8760); const pp = c - 338.2 + k; return [{ strike: k, type: "C" as const, bid: Math.max(0.01, c - 0.02), ask: c + 0.02 }, { strike: k, type: "P" as const, bid: Math.max(0.01, pp - 0.02), ask: pp + 0.02 }]; }) }] : []) };
+  const w = world(false);
+  const level = (k: number, bid: string, ask: string) => market("KXGOLDD-26NOV30", `T${k}`, { strike_type: "greater", floor_strike: k, close_time: iso(et(2026, 11, 30, 17)), yes_sub_title: `$${k.toLocaleString("en-US")} or above`, yes_bid_dollars: bid, yes_ask_dollars: ask, yes_bid_size_fp: "200.00", yes_ask_size_fp: "200.00", rules_primary: `If the close price of the 1-minute candlestick for gold on November 30, 2026 at 5:00 PM EST is above ${k} USD/t.oz, then the market resolves to Yes.` });
+  // Kalshi's ladder centred on 3,643, where the index stands; the future is at 3,668.50
+  w.markets.KXGOLDD = [level(3620, "0.7600", "0.7900"), level(3630, "0.6600", "0.6800"), level(3640, "0.5400", "0.5600"), level(3650, "0.4100", "0.4300"), level(3660, "0.2900", "0.3100"), level(3670, "0.1900", "0.2100")];
+  const c = collectorOf(w, { source });
+  const d = await c.collectOnce();
+  const gold = d.assets[2];
+  const l = gold.ladders[0];
+  assert.ok(l.forward !== null && Math.abs(l.forward - 3643.3) < 0.15, `forward ${l.forward}`);
+  assert.ok(l.kalshiMiddle !== null && Math.abs(l.kalshiMiddle - 3642.5) < 2, `Kalshi's middle ${l.kalshiMiddle}`);
+  assert.deepEqual([l.noFair, l.notGraded, l.gap?.samples], [null, null, 5]);
+  const at3640 = l.rows.find((r) => r.lower === 3640);
+  // against the index the 3,640 level is a little better than even, as Kalshi has it, and nothing on the ladder stands outside its band
+  assert.ok(at3640?.fair && at3640.fair.p > 0.5 && at3640.fair.p < 0.6, `fair ${at3640?.fair?.p}`);
+  assert.ok(l.rows.every((r) => r.fair && !r.buy && !r.sell) && l.score !== null);
+  assert.equal(d.standouts.filter((s) => s.asset === "gold").length, 0);
+  // the same ladder against the future on its own, as it was before the gap was measured: 3,640 would be worth over 75 cents, and the ladder is not graded because Kalshi's own middle is $25 away
+  const bare = gradeLadder(assetSpec("gold"), w.markets.KXGOLDD && laddersFromMarkets(assetSpec("gold"), assetSpec("gold").series[2], w.markets.KXGOLDD, 0.07, NOW)[0], goldRef(3668.5, { ...GOLD_GAP, ratio: 1, spread: 0 }), [gldSmile], NOW);
+  assert.ok((bare.rows.find((r) => r.lower === 3640)?.fair?.p ?? 0) > 0.75);
+  assert.equal(bare.notGradedFor, "standIn");
+  const body = renderMacroBody(d);
+  const t = text(body);
+  assert.match(t, /Price 3,668\.50 the COMEX gold future for Feb 27, the active month · printed/);
+  assert.match(t, /Kalshi's index 25\.16 under \(0\.69%\) against this future, measured · the middle of Kalshi's last 5 settlements, newest Sun, Nov 29, 8:00 PM ET · none more than 0\.03% from it/);
+  assert.match(t, /Expected at settlement 3,643\.\d\d · Kalshi's own prices put the middle at 3,64\d\.\d\d/);
+  assert.match(t, /The expected value is worked from COMEX gold future, Feb 27, moved by the measured gap to Kalshi's index as it will stand at settlement: 25\.06 under \(0\.68%\)/);
+  // the page's own account of gold says what was measured, and no longer says the index follows the future
+  const help = text(c.page({ operator: false }) ?? "");
+  assert.match(help, /Gold\. Kalshi settles on Pyth(&#39;|')s 1-ounce gold index, which is not a futures price: over the week of 23 November 2026 it sat 0\.7% to 0\.8% under the active COMEX gold future/);
+  assert.match(help, /With fewer than 3 settlements in the last 4 days to measure it from, gold gets no fair price\./);
+  assert.ok(!/follows the active COMEX gold future/.test(help));
+  // the stored line carries the gap beside the price
+  const stored = storedReading(d) as { markets: Array<{ id: string; price: { symbol: string; gap?: number } | null }> };
+  assert.deepEqual(stored.markets.map((m) => [m.id, m.price?.symbol ?? null, m.price?.gap ?? null]), [["sp500", "^GSPC", null], ["nasdaq100", null, null], ["gold", GOLD_FUTURE, 0.993141], ["oil", null, null]]);
+
+  // Kalshi's settled listing answers nothing: the future is still shown, and gold has no fair price, with the reason once on its line and under its ladder
+  const w2 = world(false);
+  w2.markets.KXGOLDD = w.markets.KXGOLDD;
+  w2.settled = {};
+  const log: string[] = [];
+  const c2 = collectorOf(w2, { source, log });
+  const d2 = await c2.collectOnce();
+  const g2 = d2.assets[2];
+  assert.deepEqual([g2.reference?.read.price, g2.reference?.gap, g2.ladders[0].forward, g2.ladders[0].swingFrom, g2.ladders[0].rows.filter((r) => r.fair).length], [3668.5, null, null, null, 0]);
+  assert.equal(d2.standouts.filter((s) => s.asset === "gold").length, 0);
+  const body2 = renderMacroBody(d2);
+  const t2 = text(body2).replace(/&#39;/g, "'");
+  assert.match(t2, /Gold 3,668\.50 no fair price: the gap to Kalshi's index is not measured · 1 ladder/);
+  assert.match(t2, /Kalshi's index gap not measured the index is not this future, so no fair price is given until it is/);
+  assert.match(t2, /Kalshi settles gold on an index that is not the future read here, and the gap between the two has not been measured: none of Kalshi's settlements in the last 4 days could be set against the future's price at the same minute, and 3 are needed\. No fair price is given until it is measured\./);
+  const row2 = rowPayload(d2, "KXGOLDD-26NOV30-T3640");
+  assert.deepEqual([row2?.reference, row2?.fair, row2?.graded], [null, null, false]);
+  assert.match(row2?.notGraded ?? "", /the gap between the two has not been measured/);
+  assert.deepEqual(log.filter((x) => /the gap between/.test(x)), ["[indexes] Gold: the gap between Kalshi's settlement index and the future is not measured; no fair price until it is"]);
+  const health = (c2.health().markets as Record<string, { settlementGap?: Record<string, unknown> }>).gold.settlementGap;
+  assert.deepEqual([health?.future, health?.measured, health?.settlementsUsed], [GOLD_FUTURE, false, 0]);
+  // and the log says once when it is measured
+  const log1: string[] = [];
+  const c3 = collectorOf(w, { source, log: log1 });
+  await c3.collectOnce();
+  await c3.collectOnce();
+  assert.deepEqual(log1.filter((x) => /the gap between/.test(x)), ["[indexes] Gold: the gap between Kalshi's settlement index and the future is measured against GCG27.CMX (index 0.993141 of the future over 5 settlements, newest 2026-11-30T01:00:00.000Z)"]);
 });
 
 test("clean score: how tight and deep Kalshi's book is and how well the fair price is pinned; the cleanest row, and what Launch sends by default", () => {
@@ -667,6 +1021,8 @@ interface World {
   markets: Record<string, RawMacroMarket[]>;
   books: Record<string, { yes: Array<[string, string]>; no: Array<[string, string]> }>;
   prices: Record<string, TestPrice | number>;
+  /** Kalshi's settled contracts by series, for the gap between its gold index and the future */
+  settled?: Record<string, Array<{ event: string; atMs: number; value: number }>>;
   asked: string[];
 }
 
@@ -683,6 +1039,8 @@ function worldFetch(w: World): typeof fetch {
     }
     const series = /\/series\/([^/?]+)/.exec(url);
     if (series) return new Response(JSON.stringify({ series: { ticker: series[1], fee_type: "quadratic", fee_multiplier: 1 } }), { status: 200 });
+    const settled = settledAnswer(url, w.settled ?? {});
+    if (settled) return settled;
     const list = /\/markets\?series_ticker=([^&]+)/.exec(url);
     if (list) return new Response(JSON.stringify({ markets: w.markets[decodeURIComponent(list[1])] ?? [], cursor: "" }), { status: 200 });
     throw new Error(`unexpected address ${url}`);
@@ -726,7 +1084,8 @@ function world(cheap = true): World {
     },
     // the live book: the offer the listing showed at 12 cents is 13 cents for 250 by the time it is read
     books: { [TICKER]: { yes: [["0.1000", "120.00"], ["0.0900", "300.00"]], no: [["0.8700", "250.00"], ["0.8500", "900.00"]] } },
-    prices: { "^GSPC": { price: FWD, atMs: NOW - 60_000 }, "ESZ26.CME": { price: 7325, atMs: NOW - 600_000 }, "ESH27.CME": { price: 7398, atMs: NOW - 600_000 }, "GC=F": { price: 3668.5, atMs: NOW - 600_000 } },
+    prices: { "^GSPC": { price: FWD, atMs: NOW - 60_000 }, "ESZ26.CME": { price: 7325, atMs: NOW - 600_000 }, "ESH27.CME": { price: 7398, atMs: NOW - 600_000 }, [GOLD_FUTURE]: { price: 3668.5, atMs: NOW - 600_000, minutes: GOLD_MINUTES } },
+    settled: { KXGOLDH: GOLD_SETTLED },
     asked: [],
   };
 }
@@ -745,7 +1104,10 @@ test("a reading: every market read, the standout confirmed on the live order boo
   assert.equal(sp.reference?.read.symbol, "^GSPC");
   assert.equal(sp.referenceAgeSec, 60);
   const gold = d.assets[2];
-  assert.ok(gold.reference?.read.price === 3668.5 && gold.ladders[0].forward === 3668.5 && gold.ladders[0].rows[0].fair === null, "gold shows its ladder and price, and no fair price without its options");
+  // gold: the February future, and the value expected at settlement 0.69% under it, by Kalshi's last five settlements that had a futures price
+  assert.deepEqual([gold.reference?.read.symbol, gold.reference?.read.price, gold.reference?.gap?.samples, gold.reference?.gap?.newestAt, gold.reference?.noForward], [GOLD_FUTURE, 3668.5, 5, "2026-11-30T01:00:00.000Z", undefined]);
+  assert.ok(Math.abs((gold.reference?.gap?.ratio ?? 0) - 0.99314) < 0.00002, `ratio ${gold.reference?.gap?.ratio}`);
+  assert.ok(Math.abs((gold.ladders[0].forward ?? 0) - 3668.5 * 0.99314) < 0.1 && gold.ladders[0].noFair === null && gold.ladders[0].rows[0].fair === null, "gold shows its ladder and the value expected at settlement, and no fair price without its options");
 
   assert.equal(d.standouts.length, 1);
   const s = d.standouts[0];
@@ -772,6 +1134,10 @@ test("a reading: every market read, the standout confirmed on the live order boo
   // a contract with no fair price is handed over as not graded
   const goldRow = rowPayload(d, "KXGOLDD-26NOV30-T3700");
   assert.ok(goldRow && goldRow.fair === null && goldRow.graded === false && goldRow.clean === null);
+  // the gap is handed over with the price, so an engine can see what the forward was worked through; the indexes carry none
+  assert.deepEqual([goldRow.reference?.symbol, goldRow.reference?.price, goldRow.reference?.forward, goldRow.reference?.settlementGap?.settlementsUsed, goldRow.reference?.settlementGap?.newestSettlement], [GOLD_FUTURE, 3668.5, gold.ladders[0].forward, 5, "2026-11-30T01:00:00.000Z"]);
+  assert.ok(Math.abs((goldRow.reference?.settlementGap?.indexOverPrice ?? 0) - 0.99314) < 0.00002 && Math.abs((goldRow.reference?.settlementGap?.widestFromMiddle ?? 0) - 0.00026) < 0.00002);
+  assert.equal(p.reference?.settlementGap, null);
   // the reading as a whole: the cleanest contract on it, the limits it was graded under, and no reading-wide interest rate from one day of options
   assert.deepEqual([d.cleanest?.asset, d.cleanest?.event, d.cleanest?.ticker, d.cleanest?.settlesAt], ["sp500", EVENT, d.assets[0].ladders[0].cleanest, iso(CLOSE)]);
   assert.equal(d.cleanest?.score, d.assets[0].ladders[0].rows.find((r) => r.ticker === d.cleanest?.ticker)?.clean);
@@ -781,6 +1147,10 @@ test("a reading: every market read, the standout confirmed on the live order boo
   const h = c.health();
   assert.deepEqual([h.warm, h.cycles, h.optionSource, h.outsideBand, h.pricesNotAnswering], [true, 1, "feed", 1, 0]);
   assert.deepEqual((h.markets as Record<string, unknown>).sp500, { ladders: 1, price: "read", options: "read", seriesNotAnswering: 0 });
+  // the health line carries gold's gap, so it can be checked on a deployed service with no key
+  const goldHealth = (h.markets as Record<string, { settlementGap?: Record<string, unknown> }>).gold.settlementGap;
+  assert.deepEqual([goldHealth?.future, goldHealth?.measured, goldHealth?.settlementsUsed, goldHealth?.newestSettlement, goldHealth?.reads, goldHealth?.lastError], [GOLD_FUTURE, true, 5, "2026-11-30T01:00:00.000Z", 1, undefined]);
+  assert.deepEqual(goldHealth?.newest, { event: "KXGOLDH-26NOV2920", settledOn: 3690.5, future: 3716.85 });
 });
 
 test("a reading over time: the run is counted while it lasts, written when it ends, and the ladders are stored every few minutes", async () => {
@@ -1134,7 +1504,7 @@ test("what a ladder says of itself: its best score, how wide Kalshi's books are 
   const lateSmile: MacroSmile = { symbol: "SPX", expiryMs: CLOSE, asOfMs: late - 600_000, forward: FWD, discount: 1, points: [-0.02, -0.01, 0, 0.01, 0.02].map((k) => ({ k, iv: 0.14 })) };
   assert.equal(gradeLadder(sp, spLadder(), spRef(late - 30_000), [lateSmile], late).notGradedFor, "settling");
   assert.equal(gradeLadder(sp, spLadder(), spRef(), [smileOf(todayChain(NOW - 50 * 60_000))], NOW).notGradedFor, "options");
-  assert.equal(gradeLadder(assetSpec("gold"), goldLadder(3640), goldRef(), [gldSmile], NOW).notGradedFor, "standIn");
+  assert.equal(gradeLadder(assetSpec("gold"), goldLadder(3668.5), goldRef(), [gldSmile], NOW).notGradedFor, "standIn");
   // no fair price at all: nothing but the books
   const bare = gradeLadder(sp, spLadder(), spRef(), [], NOW);
   assert.deepEqual([bare.notGradedFor, bare.score, bare.roomBoth, bare.spreadCents], [null, null, 0, 2]);
