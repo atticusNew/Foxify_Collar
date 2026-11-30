@@ -447,7 +447,10 @@ order. Then, over the rows that had a fair price on a reading that graded their 
 - **Squared error.** The mean of (price − result)², result 1 for a contract that paid and 0 for
   one that did not, for the fair price and for Kalshi's own middle price on the same rows.
   Lower is better. The difference of the two is the plain answer to "was the fair price closer
-  than the market".
+  than the market". Only rows where Kalshi's book is 10¢ wide or less are compared. Measured
+  before the open on 30 November 2026, the hourly ladders past the next one stood about 10 bid,
+  90 offered; the middle of a book like that is not a price, and set against it any fair price
+  looks good.
 - **Share of the gap.** Where the fair price and Kalshi's middle disagreed, how much of the
   disagreement the settlement gave to the fair price: Σ(fair − mid)(result − mid) over
   Σ(fair − mid)². 1 means the settlements sided fully with the fair price, 0 means Kalshi's

@@ -4,7 +4,7 @@
  */
 
 import { pageLinksHtml, type PageLink } from "./pageLinks";
-import { FEW_LADDERS, verdictOf, type FlaggedCut, type GradeCut, type IndexGrade } from "./macro/grade";
+import { FEW_LADDERS, KALSHI_TIGHT_CENTS, verdictOf, type FlaggedCut, type GradeCut, type IndexGrade } from "./macro/grade";
 import type { CutRow, RoutingRead, ScoreCut, ScorePath, ScoreRow, ScorecardData, ScorecardView } from "./scorecard";
 
 const esc = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -107,7 +107,7 @@ function gradeHtml(g: IndexGrade | { error: string } | null): string {
   const what = `<p>Not a replay of a trade. Every stored reading of the index page holds a fair price beside each Kalshi price. When a ladder settles, Kalshi's own result says which contracts paid, and each fair price is marked against it. Measured, from Kalshi's public results.</p>`;
   const lead = `<p class="lead"><b>${count(g.ladders.settled)}</b> ladders settled, of ${count(g.ladders.seen)} seen on ${count(g.readings)} stored readings (${esc(stamp(g.firstAt))} to ${esc(stamp(g.lastAt))}). ${count(g.ladders.waiting)} ${g.ladders.waiting === 1 ? "is past its close" : "are past their close"} with no result read yet and ${count(g.ladders.open)} ${g.ladders.open === 1 ? "has" : "have"} not closed.</p>`;
   const notes = g.notes.length ? `<p class="q">${g.notes.map(esc).join(" ")}</p>` : "";
-  if (!g.all.rows) return `<section>${title}${what}${lead}<p class="q">Nothing to grade yet: no settled ladder has a stored reading with a fair price and a two-sided Kalshi book.</p>${notes}</section>`;
+  if (!g.all.rows) return `<section>${title}${what}${lead}<p class="q">Nothing to grade yet: no settled ladder has a stored reading with a fair price and a tight Kalshi book.</p>${notes}</section>`;
 
   const head = `<thead><tr><th></th><th>Ladders</th><th>Rows</th><th>Squared error, fair price</th><th>Squared error, Kalshi's middle</th><th>Difference</th><th>Share of the gap the settlement gave the fair price</th><th>Kalshi's middle inside the band</th></tr></thead>`;
   const group = (name: string, rows: string[]): string => (rows.length ? `<tr><th colspan="8" class="grp">${esc(name)}</th></tr>${rows.join("")}` : "");
@@ -124,7 +124,7 @@ function gradeHtml(g: IndexGrade | { error: string } | null): string {
     "By the UTC day the ladder settled",
     g.byDay.map((c) => gradeRow(c.day, c)),
   )}</tbody></table>`;
-  const read = `<p class="q">How to read it. Squared error is the mean of (price minus result) squared, with the result 1 for a contract that paid and 0 for one that did not: lower is better, and a price of 50¢ on everything scores 0.25. Difference is the fair price's error minus Kalshi's: under 0 the fair price was the closer of the two. The share of the gap is 1 when the settlements sided fully with the fair price where the two disagreed, and 0 when Kalshi's own price was right and the gap was noise. The figure after ± is one error, worked out over ladders, because the rows of a ladder share one settlement. Ladders that settle the same day still lean on the same move, so the true error is wider than the one shown. Rows on a reading that did not grade its ladder (${count(g.rowsNotGraded)}) are left out.</p>`;
+  const read = `<p class="q">How to read it. Squared error is the mean of (price minus result) squared, with the result 1 for a contract that paid and 0 for one that did not: lower is better, and a price of 50¢ on everything scores 0.25. Difference is the fair price's error minus Kalshi's: under 0 the fair price was the closer of the two. The share of the gap is 1 when the settlements sided fully with the fair price where the two disagreed, and 0 when Kalshi's own price was right and the gap was noise. The figure after ± is one error, worked out over ladders, because the rows of a ladder share one settlement. Ladders that settle the same day still lean on the same move, so the true error is wider than the one shown. Rows on a reading that did not grade its ladder (${count(g.rowsNotGraded)}) are left out. So are rows where Kalshi's own book was wider than ${KALSHI_TIGHT_CENTS}¢ or had one side only (${count(g.rowsWideBook)}): the middle of a book that wide is not a price, and set against it any fair price looks good. Those rows are still in the table of how often contracts paid.</p>`;
   const verdict = `<p><b>${esc(verdictOf(g.all))}</b></p>`;
 
   const calRows = g.calibration

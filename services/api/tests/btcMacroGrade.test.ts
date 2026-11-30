@@ -44,7 +44,7 @@ const markets = [
 /**
  * Three readings five minutes apart.
  *   14:00  both ladders graded, every row two-sided; T1 listed to buy at 64 and T2 to sell at 30
- *   14:05  both graded; gold's row has no bid; T1 still listed, T2 not
+ *   14:05  both graded; gold's row is 5 bid, 95 offered, and a second gold row has no bid; T1 still listed, T2 not
  *   14:10  the S&P ladder shows no fair price; gold's ladder is shown and not graded; T2 listed again, at 31
  */
 const LINES = [
@@ -58,7 +58,7 @@ const LINES = [
       [`${A}-T2`, "sell", 30, 5, 6, 1],
     ],
   },
-  { at: at("14:05"), v: 1, markets, ladders: [ladder(A, at("15:00"), [T1, T2]), ladder(B, at("22:00"), [["T3", 0, 44, 0, 10, 50, 45, 55]])], outside: [[`${A}-T1`, "buy", 64, 10, 2, 1]] },
+  { at: at("14:05"), v: 1, markets, ladders: [ladder(A, at("15:00"), [T1, T2]), ladder(B, at("22:00"), [["T3", 5, 95, 10, 10, 50, 45, 55], ["T4", 0, 14, 0, 10, 12, 8, 16]])], outside: [[`${A}-T1`, "buy", 64, 10, 2, 1]] },
   { at: at("14:10"), v: 1, markets, ladders: [ladder(A, at("15:00"), [noFair(T1), noFair(T2)]), ladder(B, at("22:00"), [T3], { g: 0, fee: 0.07 })], outside: [[`${A}-T2`, "sell", 31, 4, 7, 1]] },
 ];
 
@@ -76,7 +76,10 @@ const SETTLED: Record<string, Array<{ ticker: string; result: string; expiration
     { ticker: "KXINXU-26NOV20H1100-T1", result: "yes" },
     { ticker: `${A}-T9`, result: "" },
   ],
-  [B]: [{ ticker: `${B}-T3`, result: "yes", expiration_value: "3611.5" }],
+  [B]: [
+    { ticker: `${B}-T3`, result: "yes", expiration_value: "3611.5" },
+    { ticker: `${B}-T4`, result: "no", expiration_value: "3611.5" },
+  ],
 };
 
 /** Kalshi's public listing as a function: what it was asked, and what it answers. */
@@ -104,7 +107,7 @@ test("a ladder's result off Kalshi's listing: which contracts paid and the value
 
   // asked to slow down once: asked again after the pause, and the answer is read
   const slow = kalshi(SETTLED, { status: (_e, n) => (n === 1 ? 429 : 200) });
-  assert.deepEqual((await readEventResult(B, { fetchImpl: slow.fetchImpl, pauseMs: 0 }))?.rows, { T3: 1 });
+  assert.deepEqual((await readEventResult(B, { fetchImpl: slow.fetchImpl, pauseMs: 0 }))?.rows, { T3: 1, T4: 0 });
   assert.deepEqual(slow.asked, [B, B]);
 
   // still refused, or an error: thrown with the status, never read as no result
@@ -146,7 +149,7 @@ test("the results are asked for once: only ladders ten minutes past their close,
   assert.equal((await book.fill(events, close + 20 * 60_000)).asked, 1);
   const again = kalshi();
   const restarted = new ResultBook(dir, { fetchImpl: again.fetchImpl, pauseMs: 0 });
-  assert.deepEqual(restarted.get(B)?.rows, { T3: 1 });
+  assert.deepEqual(restarted.get(B)?.rows, { T3: 1, T4: 0 });
   await restarted.fill(events, close + 30 * 60_000);
   assert.deepEqual(again.asked, [WAITING]);
 
@@ -181,10 +184,11 @@ test("the grade: squared error of the fair price and of Kalshi's middle on the s
   assert.deepEqual(g.ladders, { seen: 4, settled: 2, waiting: 1, open: 1 });
   assert.deepEqual(k.asked.sort(), [A, B, WAITING].sort(), "one request a ladder, and none for the open one");
   assert.deepEqual(g.results, { asked: 3, read: 2, notYet: 1, failed: 0, left: 0 });
-  // priced: T1 and T2 twice, T3 twice (once with no bid). Not graded: T3 at 14:10. The rows with no fair price at 14:10 are in neither.
-  assert.deepEqual([g.rowsPriced, g.rowsNotGraded, g.readingsGradedInferred], [6, 1, 0]);
+  // priced: T1 and T2 twice, T3 twice (once on a book 90 cents wide), T4 once (no bid). Not graded: T3 at 14:10.
+  // The rows with no fair price at 14:10 are in neither.
+  assert.deepEqual([g.rowsPriced, g.rowsNotGraded, g.rowsWideBook, g.readingsGradedInferred], [7, 1, 2, 0]);
 
-  // The five rows with a two-sided book. T1 paid: fair 70, middle 62. T2 did not: fair 20, middle 32. T3 paid: fair 50, middle 42.
+  // The five rows with a tight Kalshi book. The middle of 5 bid, 95 offered is 50 and says nothing: it is not one of them. T1 paid: fair 70, middle 62. T2 did not: fair 20, middle 32. T3 paid: fair 50, middle 42.
   //   fair:   2 x 0.30² + 2 x 0.20² + 0.50² = 0.51, over 5 = 0.102
   //   Kalshi: 2 x 0.38² + 2 x 0.32² + 0.58² = 0.83, over 5 = 0.166
   assert.deepEqual([g.all.rows, g.all.ladders, g.all.brierFair, g.all.brierKalshi, g.all.kalshiInsideBand], [5, 2, 0.102, 0.166, 0]);
@@ -209,8 +213,9 @@ test("the grade: squared error of the fair price and of Kalshi's middle on the s
   assert.deepEqual(g.byTimeLeft.map((c) => [c.timeLeft, c.rows]), [["15 to 60 minutes", 2], ["1 to 6 hours", 2], ["6 to 24 hours", 1]]);
   assert.deepEqual([299, 300, 899, 900, 3599, 3600, 21_599, 21_600, 86_399, 86_400].map(timeLeftOf), ["5 to 15 minutes", "5 to 15 minutes", "5 to 15 minutes", "15 to 60 minutes", "15 to 60 minutes", "1 to 6 hours", "1 to 6 hours", "6 to 24 hours", "6 to 24 hours", "over a day"]);
 
-  // calibration: every priced row, with or without a two-sided book; Kalshi's mean is over the two-sided ones
+  // calibration: every priced row, whatever its Kalshi book; Kalshi's mean is over the tight ones
   assert.deepEqual(g.calibration.filter((c) => c.rows > 0), [
+    { from: 10, to: 20, rows: 1, ladders: 1, meanFairCents: 12, paidCents: 0, meanKalshiCents: null },
     { from: 20, to: 35, rows: 2, ladders: 1, meanFairCents: 20, paidCents: 0, meanKalshiCents: 32 },
     { from: 50, to: 65, rows: 2, ladders: 1, meanFairCents: 50, paidCents: 100, meanKalshiCents: 42 },
     { from: 65, to: 80, rows: 2, ladders: 1, meanFairCents: 70, paidCents: 100, meanKalshiCents: 62 },
@@ -315,6 +320,7 @@ test("on the scorecard: the grade is read with the card, laid out in its own sec
   assert.ok(html.includes(cells("S&amp;P 500", "1", "4", "0.0650", "0.1234", "-0.0584", "3.31", "0.0%")), "one ladder: no error is shown");
   assert.ok(html.includes(cells("On the hour", "1", "4", "0.0650", "0.1234", "-0.0584", "3.31", "0.0%")));
   assert.ok(html.includes(cells("15 to 60 minutes", "1", "2", "0.0650", "0.1234", "-0.0584", "3.31", "0.0%")));
+  assert.ok(text.includes("So are rows where Kalshi's own book was wider than 10¢ or had one side only (2): the middle of a book that wide is not a price, and set against it any fair price looks good."));
   // two ladders say nothing, and the page says that in place of a verdict
   assert.ok(text.includes("Too few ladders (2) to read anything into this yet: under 30 it is a count, not a result."));
   assert.ok(html.includes(cells("65¢ to 80¢", "2", "1", "70.0¢", "100.0¢", "62.0¢")));
@@ -329,7 +335,7 @@ test("on the scorecard: the grade is read with the card, laid out in its own sec
   const waiting = await buildScorecard({ pairs: null, sports: null, indexes: { dir: dirWith(LINES) } }, 2, { nowMs: NOW, fetchImpl: kalshi({}).fetchImpl, pauseMs: 0 });
   const none = renderScorecardHtml({ state: "ready", card: waiting, ageSec: 0, refreshing: false });
   assert.ok(words(none).includes("0 ladders settled, of 4 seen on 3 stored readings"));
-  assert.ok(words(none).includes("Nothing to grade yet: no settled ladder has a stored reading with a fair price and a two-sided Kalshi book."));
+  assert.ok(words(none).includes("Nothing to grade yet: no settled ladder has a stored reading with a fair price and a tight Kalshi book."));
   assert.ok(!none.includes("<table>"));
 
   // the service gives the dir as a question asked when the card is built: the index page is set up after the scorecard is

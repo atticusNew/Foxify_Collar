@@ -9,7 +9,8 @@
  *
  *   Calibration   of the rows we priced near 30 cents, did about 30 in 100 pay?
  *   Against Kalshi  the squared error of our fair price and of Kalshi's own middle price on
- *                 the same rows (lower is better), and the difference between the two.
+ *                 the same rows (lower is better), and the difference between the two. Only
+ *                 where Kalshi's book is tight: the middle of a wide book is not a price.
  *   Who was right  where the two disagreed, how much of the disagreement the settlement
  *                 gave to us: 1 is all of it, 0 is none (Kalshi's middle was the better
  *                 price and our gap to it was noise), below 0 is worse than none.
@@ -50,6 +51,13 @@ const GIVE_UP_MS = 3 * 86_400_000;
 export const RESULTS_PER_BUILD = 400;
 /** Kalshi's taker fee coefficient, used for a line stored before the fee was stored with it */
 const FEE_FALLBACK = 0.07;
+/**
+ * Kalshi's middle price is only a price where its book is this tight, cents. Measured before
+ * the New York open on 30 November 2026: the hourly ladders past the next one stood about 10
+ * bid, 90 offered, and the middle of that says nothing about what Kalshi thought. Set against
+ * a book like that any fair price looks good, so those rows are kept out of the comparison.
+ */
+export const KALSHI_TIGHT_CENTS = 10;
 /** under this many ladders a figure is given with no reading of what it means */
 export const FEW_LADDERS = 30;
 
@@ -259,7 +267,7 @@ class CutSum {
 }
 
 export interface GradeCut {
-  /** rows with a fair price, a two-sided Kalshi book and a result */
+  /** rows with a fair price, a Kalshi book no wider than KALSHI_TIGHT_CENTS and a result */
   rows: number;
   /** ladders those rows belong to: what the errors are worked out over */
   ladders: number;
@@ -313,7 +321,7 @@ export interface CalibrationRow {
   /** the mean fair price in the bucket, and the share that paid, in cents on the dollar */
   meanFairCents: number | null;
   paidCents: number | null;
-  /** Kalshi's mean middle price on the rows of the bucket that had a two-sided book */
+  /** Kalshi's mean middle price on the rows of the bucket whose book was tight enough to have one */
   meanKalshiCents: number | null;
 }
 
@@ -375,6 +383,8 @@ export interface IndexGrade {
   /** rows with a fair price and a result, on readings that graded their ladder; and the rows left out because the reading did not */
   rowsPriced: number;
   rowsNotGraded: number;
+  /** priced rows left out of the comparison with Kalshi's middle: its book was wider than KALSHI_TIGHT_CENTS, or had one side only */
+  rowsWideBook: number;
   /** how many readings said for themselves whether a ladder was graded; the rest are worked out from the ages stored with them */
   readingsGradedInferred: number;
   all: GradeCut;
@@ -466,6 +476,7 @@ export async function gradeIndexes(dir: string, days: number, opts: GradeOptions
   let gapSum = 0;
   let rowsPriced = 0;
   let rowsNotGraded = 0;
+  let rowsWideBook = 0;
   let inferred = 0;
   let listedBefore = new Set<string>();
 
@@ -504,7 +515,7 @@ export async function gradeIndexes(dir: string, days: number, opts: GradeOptions
           continue;
         }
         rowsPriced += 1;
-        const twoSided = bid > 0 && ask < 100 && ask > bid && bidQty >= MIN_QTY && askQty >= MIN_QTY;
+        const tight = bid > 0 && ask < 100 && ask > bid && ask - bid <= KALSHI_TIGHT_CENTS && bidQty >= MIN_QTY && askQty >= MIN_QTY;
         const mid = (bid + ask) / 2;
         let b = 0;
         while (b < calib.length - 1 && fair >= FAIR_EDGES[b + 1]) b += 1;
@@ -513,7 +524,8 @@ export async function gradeIndexes(dir: string, days: number, opts: GradeOptions
         c.fair += fair;
         c.paid += y;
         c.events.add(l.e);
-        if (twoSided) {
+        if (!tight) rowsWideBook += 1;
+        else {
           c.mid += mid;
           c.mids += 1;
           const inBand = lo !== null && hi !== null && mid >= lo && mid <= hi;
@@ -588,6 +600,7 @@ export async function gradeIndexes(dir: string, days: number, opts: GradeOptions
     results,
     rowsPriced,
     rowsNotGraded,
+    rowsWideBook,
     readingsGradedInferred: inferred,
     all: cutOf(all),
     byMarket: cutRows(byMarket).map(([id, c]) => ({ id, name: ASSETS.find((a) => a.id === id)?.name ?? id, ...c })),
