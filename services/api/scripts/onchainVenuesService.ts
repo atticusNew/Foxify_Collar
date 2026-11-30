@@ -8,10 +8,13 @@
  * would lock instead.
  *
  * It also serves the on-chain demo at /demo, open without a key: a venue's own positions page
- * with one Lock in button on each row, in a phone and a desktop view, for each of the three
- * venues as the host, in that venue's colours. The demo carries the row and three amounts (what
- * it is worth now, what the lock pays, the difference): no book, no level, and no venue named
- * but the one the position is held on. The event site passes /onchain through to it.
+ * with a Lock in button on every row and two rules to set under it (stake back and a stop
+ * loss), in a phone and a desktop view, for each of the three venues as the host, in that
+ * venue's colours. The demo carries the row and its amounts (what it is worth now, what the
+ * lock pays and when, and each rule's level and what it returns): no book, no level of a book,
+ * and no venue named but the one the position is held on. The page runs a rule itself, against
+ * the prices it reads, while it is open: nothing is placed and nothing a reader sets is kept
+ * here. The event site passes /onchain through to it.
  *
  * Nothing here trades: no order code is loaded. The feed key is the partner's DATA key (discovery
  * and the stream). The event lane's trading key must never be set on this service. The one trade

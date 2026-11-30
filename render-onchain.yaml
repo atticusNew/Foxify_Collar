@@ -110,8 +110,9 @@ services:
       # The page's key. Render makes it. 16 characters or more, or the page is off.
       - key: ONCHAIN_VENUES_KEY
         generateValue: true
-      # The open demo at /demo (a positions list with the Lock in line; amounts only,
-      # no book and no venue named but the host). "off" takes it away.
+      # The open demo at /demo (a positions list with Lock in on every row and two
+      # rules to set, stake back and a stop loss; amounts only, no book and no venue
+      # named but the host). "off" takes it away.
       - key: ONCHAIN_DEMO
         value: "on"
       # Seconds between book reads, minutes between catalog reads, and how far ahead
