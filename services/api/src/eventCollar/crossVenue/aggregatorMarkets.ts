@@ -255,6 +255,25 @@ export class AggregatorApiError extends Error {
   }
 }
 
+/** What GET /v1/sports/competitions answered (AggregatorClient.competitionsAnswer). */
+export interface CompetitionsAnswer {
+  competitions: Competition[];
+  /** false when the answer carried no list of competitions */
+  listed: boolean;
+  /** the names of the fields the answer carried */
+  fields: string[];
+}
+
+/** The rate-limit headers of an answer as sent, by name in lower case. A stand-in's headers may not list themselves: then none. */
+function limitHeaders(headers: Headers): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (typeof headers?.forEach !== "function") return out;
+  headers.forEach((value, name) => {
+    if (/rate-?limit/i.test(name) && Object.keys(out).length < 8) out[name.toLowerCase().slice(0, 40)] = String(value).slice(0, 60);
+  });
+  return out;
+}
+
 export interface AggregatorClientConfig {
   host: string;
   signer: AggregatorSigner;
@@ -271,6 +290,8 @@ export class AggregatorClient {
   private readonly maxRetryAfterSec: number;
   /** server clock minus ours, from GET /v1/time; zero until measured */
   private offsetSec = 0;
+  /** the request limits as the partner's last answer stated them in its headers, by header name; empty until one does */
+  private stated: Record<string, string> = {};
 
   constructor(private readonly cfg: AggregatorClientConfig) {
     this.fetchImpl = cfg.fetchImpl ?? fetch;
@@ -280,6 +301,11 @@ export class AggregatorClient {
 
   get clockOffsetSec(): number {
     return this.offsetSec;
+  }
+
+  /** The request limits the partner's last answer stated (its rate-limit headers, as sent). Empty when it has stated none. */
+  get statedLimits(): Record<string, string> {
+    return { ...this.stated };
   }
 
   private async request<T>(method: string, path: string, query = "", retried = false): Promise<T> {
@@ -292,6 +318,8 @@ export class AggregatorClient {
     } catch {
       json = null;
     }
+    const limits = limitHeaders(r.headers);
+    if (Object.keys(limits).length) this.stated = limits;
     if (r.ok) return json as T;
     const retryAfter = Number(r.headers.get("retry-after"));
     const retryAfterSec = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : null;
@@ -322,8 +350,19 @@ export class AggregatorClient {
   }
 
   async listCompetitions(sportId?: string): Promise<Competition[]> {
+    return (await this.competitionsAnswer(sportId)).competitions;
+  }
+
+  /**
+   * The competitions, with what the answer was. `listed` is false when the answer carried no
+   * list of competitions at all, which reads the same as an empty catalog unless it is told
+   * apart; `fields` are the names of what it did carry (names only, never a value).
+   */
+  async competitionsAnswer(sportId?: string): Promise<CompetitionsAnswer> {
     const b = await this.request<{ competitions?: Competition[] }>("GET", "/v1/sports/competitions", sportId ? `sport=${encodeURIComponent(sportId)}` : "");
-    return Array.isArray(b?.competitions) ? b.competitions : [];
+    const listed = Array.isArray(b?.competitions);
+    const fields = b && typeof b === "object" && !Array.isArray(b) ? Object.keys(b).slice(0, 12).map((k) => k.slice(0, 40)) : [];
+    return { competitions: listed ? (b.competitions as Competition[]) : [], listed, fields };
   }
 
   async listEvents(competitionId: string): Promise<SportEvent[]> {
