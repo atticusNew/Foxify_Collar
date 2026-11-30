@@ -97,6 +97,20 @@ export interface FeedHealth {
   /** what the last discovery could not read, in words */
   notes: string[];
   competitions: number;
+  /**
+   * What the partner's competition list answered on this read: how many sports it listed
+   * beside it, whether the answer carried a list of competitions at all, and the names of the
+   * fields it did carry. Absent when the read stopped before the list was asked for.
+   */
+  catalog?: { sports: number; competitionsListed: boolean; fields: string[] };
+  /** the last catalog read that found a game inside the window; null when none has since this service's first read */
+  gamesLastSeenAt?: string | null;
+  /** this service's first catalog read: how far back "none since" reaches */
+  readingSince?: string | null;
+  /** the request limits as the partner's answers state them: its rate-limit headers, as sent */
+  partnerLimits?: Record<string, string>;
+  /** the partner asked for fewer requests (a 429): no catalog read starts before this */
+  restingUntil?: string | null;
   eventsInHorizon: number;
   /** of those, games whose markets have been read */
   eventsRead: number;

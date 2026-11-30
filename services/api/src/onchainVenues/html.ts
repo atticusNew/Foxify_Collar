@@ -1,6 +1,7 @@
 /** Server-rendered page. No framework, no external assets. */
 
 import type { Board, BoardGame, BoardOutcome, Cell, CoverLeg, Lock } from "./board";
+import { whyNoGames } from "./feed";
 import { FEE_WORDS } from "./fees";
 import { VENUES, VENUE_NAME, VENUE_SHORT, type Coverage, type FeedHealth, type Venue } from "./types";
 
@@ -52,8 +53,16 @@ interface Fact {
   fee: string;
   partner: string;
   source: string;
+  /** what the venue does with a game that is cancelled, as far as it has been read, and what has not been */
+  cancelled: string;
+  /** where that was read, and when */
+  rulesSource: string;
 }
-/** Read from each venue's own pages and the partner's on 12 and 13 November 2026. A venue can change any of it. */
+/**
+ * Read from each venue's own pages and the partner's on 12 and 13 November 2026. A venue can change any of it.
+ * The cancelled-game line is from the source each names: the partner's answer of 30 November 2026, and the
+ * rules of one NFL game read on Limitless and on Polymarket on 21 November 2026.
+ */
 export const VENUE_FACTS: Fact[] = [
   {
     venue: "polymarket",
@@ -63,6 +72,8 @@ export const VENUE_FACTS: Fact[] = [
     fee: "Takers pay shares × 0.05 × p × (1 − p) on sports, at the trade, since 10 July 2026. Makers pay nothing.",
     partner: "In the partner's mapping, outcome by outcome. Books on the stream. Orders are supported.",
     source: "docs.polymarket.com/trading/fees",
+    cancelled: "Pays 50-50: 50¢ a share on each side. On the one NFL game whose rules were read, that is for a game cancelled or not played by its set date; a tie pays 50-50 too, and overtime counts.",
+    rulesSource: "ParlayX's answer, 30 November 2026. One NFL game's rules, read 21 November 2026. Each market carries its own rules.",
   },
   {
     venue: "sx_bet",
@@ -72,6 +83,8 @@ export const VENUE_FACTS: Fact[] = [
     fee: "Nothing at the trade. 1% of the profit of a winning taker bet, at settlement. 5% on a parlay. Its rates can differ by account.",
     partner: "In the partner's mapping, with which outcome is which. Books on the stream. Orders are supported, except parlays and quarter lines.",
     source: "docs.sx.bet/developers/fees",
+    cancelled: "Void: the bet is off and the stake is returned. What it does with overtime and with a postponed game has not been read: ParlayX was asked and has not answered that part.",
+    rulesSource: "ParlayX's answer, 30 November 2026. Not read from SX Bet's own rules.",
   },
   {
     venue: "limitless",
@@ -81,15 +94,17 @@ export const VENUE_FACTS: Fact[] = [
     fee: "Takers pay 5% × (1 − p) of the dollars traded, which is shares × 0.05 × p × (1 − p), on its current markets. Markets made before that change keep an older schedule (0.40% to 3.00% on a buy, 0.42% to 1.50% on an exit), which this page does not apply.",
     partner: "Not in the partner's mapping, by the partner's own page. Found from a list of its markets and tied to a game here by team names. Books on the stream. Orders are supported.",
     source: "docs.limitless.exchange/user-guide/fees",
+    cancelled: "On the one NFL game whose rules were read, word for word Polymarket's: 50-50 for a game cancelled or not played by its set date, 50-50 for a tie, overtime counts. The rules of its football groups have not been read.",
+    rulesSource: "That game's rules on Limitless, read 21 November 2026. ParlayX's answer does not cover Limitless.",
   },
 ];
 
 function factsHtml(): string {
   const rows = VENUE_FACTS.map(
     (f) =>
-      `<tr><td class="n"><b>${esc(V(f.venue))}</b></td><td>${esc(f.chain)}</td><td>${esc(f.held)}</td><td>${esc(f.out)}</td><td>${esc(f.fee)}</td><td>${esc(f.partner)}</td><td class="n dim">${esc(f.source)}</td></tr>`,
+      `<tr><td class="n"><b>${esc(V(f.venue))}</b></td><td>${esc(f.chain)}</td><td>${esc(f.held)}</td><td>${esc(f.out)}</td><td>${esc(f.fee)}</td><td class="wrap">${esc(f.cancelled)}<small>${esc(f.rulesSource)}</small></td><td>${esc(f.partner)}</td><td class="n dim">${esc(f.source)}</td></tr>`,
   ).join("");
-  return `<div class="tbl"><table><thead><tr><th>Venue</th><th>Chain and money</th><th>What is held</th><th>Getting out before the result</th><th>Taker fee</th><th>Through the partner</th><th>Fee source</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  return `<div class="tbl"><table><thead><tr><th>Venue</th><th>Chain and money</th><th>What is held</th><th>Getting out before the result</th><th>Taker fee</th><th>If the game is cancelled</th><th>Through the partner</th><th>Fee source</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -185,6 +200,19 @@ function coverageHtml(coverage: Coverage[]): string {
   return `<div class="tbl"><table><thead><tr><th>Competition</th><th>Games read</th><th>With a winner market</th>${VENUES.map((v) => `<th>On ${esc(S(v))}</th>`).join("")}<th>On two or more</th><th>On all three</th></tr></thead><tbody>${row("All competitions", "", all, true)}${listed.map((x) => row(x.competition, x.sport, x)).join("")}</tbody></table></div>${bare ? `<p class="dim">${bare} more competition${bare === 1 ? "" : "s"} with games in the window and no winner market on any of the three.</p>` : ""}`;
 }
 
+/** When a catalog read last found a game inside the window, in words; empty before the first read. */
+function lastSeen(f: FeedHealth): string {
+  if (f.gamesLastSeenAt) return f.gamesLastSeenAt === f.discoveredAt ? "" : `The catalog last had a game inside the window on the read of ${et(f.gamesLastSeenAt)}.`;
+  return f.readingSince ? `No catalog read has found a game inside the window since this service began reading, ${et(f.readingSince)}.` : "";
+}
+
+/** Why the board has no games, for the top of the page and the board section; empty when it has some or nothing is read yet. */
+function emptyBoardWords(d: PageData): string {
+  if (!d.board || d.board.games.length) return "";
+  const why = whyNoGames(d.feed);
+  return why ? `No game is on the board: ${esc(why)}. ${lastSeen(d.feed)}`.trim() : "";
+}
+
 function feedHtml(f: FeedHealth, hasFeed: boolean): string {
   if (!hasFeed) return `<p class="note w">The feed key is not set on this service (AGGREGATOR_KEY_ID and AGGREGATOR_PRIVATE_KEY_HEX), so nothing is read.</p>`;
   const lim =
@@ -209,10 +237,21 @@ function feedHtml(f: FeedHealth, hasFeed: boolean): string {
     .map(([code, n]) => `${esc(code)} ${n}`)
     .join(", ");
   return `<ul class="limits">
-<li><b>Catalog</b> ${f.discoveredAt ? `read ${et(f.discoveredAt)} in ${Math.round((f.discoveryMs ?? 0) / 1000)}s` : "first read under way"}. ${f.competitions} competitions, ${f.eventsInHorizon} games live or starting inside the window, ${f.eventsRead} of them read${f.eventsPending ? ` and <b>${f.eventsPending} still to read</b> (a pass reads a part of the catalog, soonest games first, so the board fills in over the first passes)` : ""}${f.eventsOverCap ? `. ${f.eventsOverCap} games on these venues are left off because the board holds ${f.boardCap ?? "a set number of"} games: games on two or more of the venues take their places first, then games on one, the three venues in turn, soonest first${f.comparableOverCap ? `. <b>${f.comparableOverCap} of the games left off are on two or more venues</b>` : ". Every game on two or more venues is on the board"}` : ""}.</li>
+<li><b>Catalog</b> ${f.discoveredAt ? `read ${et(f.discoveredAt)} in ${Math.round((f.discoveryMs ?? 0) / 1000)}s` : "first read under way"}. ${f.catalog ? `${f.catalog.sports} sport${f.catalog.sports === 1 ? "" : "s"}, ` : ""}${f.catalog && !f.catalog.competitionsListed ? `<b class="bad">no list of competitions in the partner's answer</b>${f.catalog.fields.length ? ` (it carried: ${esc(f.catalog.fields.join(", "))})` : ""}` : `${f.competitions} competitions`}, ${f.eventsInHorizon} games live or starting inside the window, ${f.eventsRead} of them read${f.eventsPending ? ` and <b>${f.eventsPending} still to read</b> (a pass reads a part of the catalog, soonest games first, so the board fills in over the first passes)` : ""}${f.eventsOverCap ? `. ${f.eventsOverCap} games on these venues are left off because the board holds ${f.boardCap ?? "a set number of"} games: games on two or more of the venues take their places first, then games on one, the three venues in turn, soonest first${f.comparableOverCap ? `. <b>${f.comparableOverCap} of the games left off are on two or more venues</b>` : ". Every game on two or more venues is on the board"}` : ""}.</li>
 <li><b>Books</b> ${f.books.asked} asked for, ${f.books.read} read${f.books.empty ? ` (${f.books.empty} empty)` : ""}${f.books.ms !== null ? ` in ${(f.books.ms / 1000).toFixed(1)}s` : ""}${errs ? `. Not read: ${errs}` : ""}.</li>
 <li><b>Limitless</b> ${lim}.</li>
-<li><b>Key</b> ${f.capabilities.length ? `can: ${esc(f.capabilities.join(", "))}` : "capabilities not read"}.</li>
+<li><b>Key</b> ${f.capabilities.length ? `can: ${esc(f.capabilities.join(", "))}` : "capabilities not read"}.</li>${lastSeen(f) ? `
+<li><b>Games in the window</b> ${lastSeen(f)}</li>` : ""}${
+    f.restingUntil ? `
+<li class="bad"><b>Resting.</b> The partner asked for fewer requests, so no catalog read starts before ${et(f.restingUntil)}. The books are still read.</li>` : ""
+  }${
+    f.partnerLimits && Object.keys(f.partnerLimits).length
+      ? `
+<li><b>Request limits the partner's answers state</b> ${Object.entries(f.partnerLimits)
+          .map(([name, value]) => `${esc(name)} ${esc(value)}`)
+          .join(", ")}.</li>`
+      : ""
+  }
 ${f.notes.map((n) => `<li class="bad">${esc(n)}</li>`).join("")}
 </ul>`;
 }
@@ -231,7 +270,8 @@ export function renderOnchainHtml(d: PageData, opts: { refreshSec?: number } = {
   const b = d.board;
   const both = b ? b.games.filter((g) => g.venues.length >= 2) : [];
   const single = b ? b.games.filter((g) => g.venues.length === 1) : [];
-  const waiting = !b ? `<p class="note w">${d.hasFeed ? "The first read is under way. The catalog is read slowly on purpose, so the first board can take a few minutes." : "Nothing to show: the feed key is not set."}</p>` : "";
+  const noGames = emptyBoardWords(d);
+  const waiting = noGames ? `<p class="note w">${noGames}</p>` : !b ? `<p class="note w">${d.hasFeed ? "The first read is under way. The catalog is read at a set pace, so the first board can take a few minutes." : "Nothing to show: the feed key is not set."}</p>` : "";
   const names = d.feed.limitless.matched > 0 || (b?.games.some((g) => g.outcomes.some((o) => VENUES.some((v) => o.cells[v]?.matchedBy === "names"))) ?? false);
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">${opts.refreshSec ? `<meta http-equiv="refresh" content="${opts.refreshSec}">` : ""}
@@ -243,7 +283,7 @@ ${PAGE_STYLE}</style></head><body><main>
 <div class="strip"><span>As of <b>${b ? et(b.at) : NONE}</b> <small>books every ${d.intervalSec}s</small></span><span>Games on the board <b>${b ? b.games.length : 0}</b> <small>on at least one of the three · live or starting within ${d.horizonHours} hours</small></span><span>On two venues or more <b>${b ? b.comparable : 0}</b> <small>the games that can be compared</small></span><span>Books read <b>${d.feed.books.read}</b> <small>of ${d.feed.books.asked} asked for</small></span></div>
 ${waiting}
 <h2>1 · The three venues</h2>
-<p>What each one is, in its own published terms, read on 12 and 13 November 2026. The fee column is what this page applies.</p>
+<p>What each one is, in its own published terms, read on 12 and 13 November 2026. The fee column is what this page applies. The cancelled-game column says where each line was read and when: it is the one result rule read so far.</p>
 ${factsHtml()}
 
 <h2>2 · What is on each venue right now</h2>
@@ -256,7 +296,7 @@ ${b ? bestHtml(b) : ""}
 <ul class="limits">
 <li><b>Best level only.</b> Every figure is at the best price, for the shares resting there. The last column is the size it holds for.</li>
 <li><b>A cover is held to the result.</b> Leaving pays now. A cover pays when the game settles, and the money for it sits on the other venue, on another chain, until then.</li>
-<li><b>Result rules are not checked yet.</b> A cover across two venues holds only if both settle the game the same way, including a game that is postponed, abandoned or void. That has not been read venue by venue.</li>
+<li><b>The venues do not settle a cancelled game the same way.</b> A cover across two venues pays $1 only if both settle the game the same way. On a cancelled game ${esc(V("polymarket"))} pays 50¢ a share on each side and ${esc(V("sx_bet"))} returns the stake (ParlayX's answer of 30 November 2026). So a cover with a leg on each does not pay $1 if the game is cancelled: it pays 50¢ on the ${esc(S("polymarket"))} leg and what was staked on the ${esc(S("sx_bet"))} leg, which can be less. No figure on this page allows for that. Postponed and abandoned games and overtime have not been read venue by venue.</li>
 <li><b>SX Bet's fee is counted at its most.</b> 1% of the profit as if the bet wins. Its fee on a refund of freed stake is not counted.</li>
 <li><b>Only the outcome tokens the mapping gives.</b> On a three-way game the cover is the other two outcomes. A "No" on the held outcome, where a venue has one (on SX Bet, the other side of the held outcome's own market), is not read as a cover.</li>
 </ul>
@@ -264,7 +304,7 @@ ${b ? bestHtml(b) : ""}
 <h2>4 · The board</h2>
 <p>One game, one row for each outcome. Bid / ask in cents for $1 paid when the outcome wins, the shares at each, and the same two prices with the venue's fee in. SX Bet's offers at odds are turned into that shape. Fees: ${VENUES.map((v) => `${esc(S(v))} ${esc(FEE_WORDS[v])}`).join("; ")}.</p>
 ${names ? `<p class="note w">Rows tagged <i class="tag w">by names</i> were tied here by team names, not by the partner's mapping: a Limitless market tied to its game by the two team names and the start time, or a venue's listing brought in from a winner market of its own under the same game, each outcome to the team of the same name. Check the pairing before relying on such a row.</p>` : ""}
-${b ? boardHtml(both) || `<p class="dim">No game is on two of the three venues right now.</p>` : ""}
+${b ? boardHtml(both) || `<p class="dim">${noGames || "No game is on two of the three venues right now."}</p>` : ""}
 ${single.length ? `<details><summary>${single.length} game${single.length === 1 ? "" : "s"} on one venue only</summary>${boardHtml(single)}</details>` : ""}
 
 <h2>5 · Where the three overlap</h2>

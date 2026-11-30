@@ -37,9 +37,13 @@
  *       ONCHAIN_VENUES_MAX_GAMES      (default 240) the most games on the board: games on two or more
  *                                     of the venues first, then games on one, the venues in turn,
  *                                     soonest first
- *       ONCHAIN_VENUES_READS_PER_PASS (default 150) the most games whose markets one catalog read asks for
- *       ONCHAIN_VENUES_PACE_MS        (default 400) the wait between two catalog requests; the
- *                                     partner's request budget is shared with the other services
+ *       ONCHAIN_VENUES_READS_PER_PASS (default 600) the most games whose markets one catalog read asks for
+ *       ONCHAIN_VENUES_PACE_MS        (default 250) the least time between the starts of two catalog
+ *                                     requests: 4 a second at the most. The partner allows 10 a
+ *                                     second (its answer of 30 November 2026), shared with the
+ *                                     other services that hold a key of the same organisation
+ *       ONCHAIN_VENUES_PARALLEL       (default 3) catalog requests in flight side by side, 8 at the
+ *                                     most; the pace above still holds between their starts
  *       AGGREGATOR_API_HOST / AGGREGATOR_STREAM_URL   (the partner's defaults)
  *       ONCHAIN_LIMITLESS_KEY_ID, ONCHAIN_LIMITLESS_PRIVATE_KEY_HEX   optional: a second key, asked
  *                                     only for the partner's Limitless list, which the partner gives

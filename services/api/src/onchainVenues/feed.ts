@@ -28,14 +28,23 @@
  * connection (their cap), a few connections side by side. A snapshot is the book as the venue
  * last published it; the stream stamps how old that is.
  *
- * The request budget is shared with every other service that holds a key of the same
- * organisation (10 a second, their figure), so discovery is paced well under it.
+ * THE PACE. The partner allows 10 requests a second with a burst of 20 (its answer of 30
+ * November 2026), and that budget is shared with every other service that holds a key of the
+ * same organisation. The catalog is read a few requests side by side with a set gap between
+ * two starts (250 ms as the service sets it: 4 a second at the most), up to a set number of
+ * games a pass. When the partner asks for fewer (a 429), the pass stops where it is, what was
+ * read before it stays, and no catalog read starts until the wait it names is over.
+ *
+ * AN EMPTY CATALOG IS SAID, WITH WHY. A list of competitions that is missing from the answer,
+ * one that is there and empty, and one with no game inside the window all leave the board with
+ * no games; each is told apart (whyNoGames) with the last time a read found a game.
  */
 
 import {
   AggregatorApiError,
   streamKey,
   type Competition,
+  type CompetitionsAnswer,
   type LimitlessMarket,
   type Outcome,
   type Listing,
@@ -54,6 +63,10 @@ export interface FeedSource {
   time(): Promise<number>;
   listSports(): Promise<Sport[]>;
   listCompetitions(): Promise<Competition[]>;
+  /** the same list with what the answer was, so a list missing from the answer is not read as an empty catalog; without it the list is taken as given */
+  competitionsAnswer?(): Promise<CompetitionsAnswer>;
+  /** the request limits the partner's answers state, by header name */
+  statedLimits?(): Record<string, string>;
   listEvents(competitionId: string): Promise<SportEvent[]>;
   listEventMarkets(eventId: string): Promise<Market[]>;
   listLimitlessMarkets(pageToken?: string): Promise<{ markets: LimitlessMarket[]; nextPageToken: string | null }>;
@@ -77,8 +90,14 @@ export interface FeedOptions {
   maxReadsPerPass?: number;
   /** how long the answer is kept for a game none of the three lists */
   bareTtlMs?: number;
-  /** the wait between two catalog requests */
+  /** the least time between the starts of two catalog requests */
   paceMs?: number;
+  /** catalog requests in flight side by side; the pace still holds between their starts */
+  catalogParallel?: number;
+  /** the least wait after the partner asks for fewer requests, when it names none or a shorter one */
+  restMs?: number;
+  /** the clock the pace is kept by */
+  clock?: () => number;
   marketsTtlMs?: number;
   /** a competition with no game inside the horizon is asked again only after this */
   quietCompetitionTtlMs?: number;
@@ -461,6 +480,67 @@ const emptyHealth = (): FeedHealth => ({
 });
 
 const words160 = (err: unknown): string => String(err instanceof Error ? err.message : err).slice(0, 160);
+const refusedKey = (err: unknown): boolean => err instanceof AggregatorApiError && (err.status === 401 || err.status === 403);
+const askedToSlow = (err: unknown): err is AggregatorApiError => err instanceof AggregatorApiError && err.status === 429;
+
+/** Thrown inside a pass when the partner asks for fewer requests while the games in the window are still being listed: the pass cannot go on from half a list. */
+class SlowDown extends Error {
+  constructor(public readonly asked: AggregatorApiError) {
+    super("the partner asked for fewer requests");
+  }
+}
+
+/**
+ * Each item in turn, a few side by side. The first failure stops any item not yet begun and is
+ * thrown once the ones under way have ended; `stop()` ends the run the same way without one.
+ */
+async function sideBySide<T>(items: T[], workers: number, each: (item: T, stop: () => void) => Promise<void>): Promise<void> {
+  let next = 0;
+  let failed: { err: unknown } | null = null;
+  const stop = (): void => {
+    next = items.length;
+  };
+  const run = async (): Promise<void> => {
+    while (next < items.length) {
+      const item = items[next];
+      next += 1;
+      try {
+        await each(item, stop);
+      } catch (err) {
+        failed ??= { err };
+        stop();
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(workers, items.length)) }, run));
+  if (failed) throw (failed as { err: unknown }).err;
+}
+
+/**
+ * Why the board has no games, in words, from the last catalog read; null while the first read
+ * is under way. Only meant for a board with none: it does not look at the board.
+ */
+export function whyNoGames(f: FeedHealth): string | null {
+  if (!f.discoveredAt) return null;
+  const c = f.catalog;
+  if (!c) return f.notes[0] ?? "the partner's catalog was not read";
+  if (!c.competitionsListed) return `the partner's catalog answered without a list of competitions${c.fields.length ? ` (its answer carried: ${c.fields.join(", ")})` : " (its answer was empty)"}, so its answer may have changed`;
+  if (!f.competitions) return `the partner's catalog lists no competitions${c.sports ? ` (and ${c.sports} sport${c.sports === 1 ? "" : "s"})` : " and no sports"}`;
+  if (!f.eventsInHorizon) return `the partner's catalog lists ${f.competitions} competition${f.competitions === 1 ? "" : "s"} and no game that is live or starts inside the window`;
+  if (f.eventsPending) return `${f.eventsPending} of the ${f.eventsInHorizon} games inside the window are still to read`;
+  return `none of the ${f.eventsInHorizon} games inside the window has a winner market on one of the three venues`;
+}
+
+/** The state of the catalog in one word, for the open check: no name and no field of the partner's answer. */
+export function catalogState(f: FeedHealth, games: number): "first_read" | "not_read" | "no_list" | "no_competitions" | "no_games_in_window" | "reading" | "none_on_these_venues" | "ok" {
+  if (!f.discoveredAt) return "first_read";
+  if (!f.catalog) return "not_read";
+  if (!f.catalog.competitionsListed) return "no_list";
+  if (!f.competitions) return "no_competitions";
+  if (!f.eventsInHorizon) return "no_games_in_window";
+  if (games > 0) return "ok";
+  return f.eventsPending ? "reading" : "none_on_these_venues";
+}
 
 export class OnchainFeed {
   private readonly source: FeedSource;
@@ -475,6 +555,17 @@ export class OnchainFeed {
   private readonly quietTtlMs: number;
   private readonly maxReadsPerPass: number;
   private readonly bareTtlMs: number;
+  private readonly catalogParallel: number;
+  private readonly restMs: number;
+  private readonly clock: () => number;
+  /** the earliest the next catalog request may start: the pace, kept across the requests side by side */
+  private nextStartMs = 0;
+  /** no catalog read starts before this: set when the partner asks for fewer requests */
+  private restUntilMs = 0;
+  /** the clock when the pass under way began */
+  private passClockMs = 0;
+  private firstReadMs: number | null = null;
+  private gamesLastSeenMs: number | null = null;
   private readonly marketsCache = new Map<string, { at: number; winner: Market | null; listed: boolean; drawApart: boolean; name: string; competition: string; shape: EventShape }>();
   private readonly quietCompetitions = new Map<string, number>();
   private found: FoundGame[] = [];
@@ -488,10 +579,13 @@ export class OnchainFeed {
     this.readBooks = opts.readBooks;
     this.horizonMs = opts.horizonMs ?? 48 * 3_600_000;
     this.maxEvents = Math.max(1, opts.maxEvents ?? 240);
-    this.paceMs = opts.paceMs ?? 350;
+    this.paceMs = opts.paceMs ?? 250;
     this.marketsTtlMs = opts.marketsTtlMs ?? 2 * 3_600_000;
-    this.maxReadsPerPass = Math.max(1, opts.maxReadsPerPass ?? 150);
+    this.maxReadsPerPass = Math.max(1, opts.maxReadsPerPass ?? 600);
     this.bareTtlMs = opts.bareTtlMs ?? 6 * 3_600_000;
+    this.catalogParallel = Math.max(1, Math.min(8, Math.floor(opts.catalogParallel ?? 3)));
+    this.restMs = Math.max(0, opts.restMs ?? 60_000);
+    this.clock = opts.clock ?? Date.now;
     this.quietTtlMs = opts.quietCompetitionTtlMs ?? 60 * 60_000;
     this.maxPerConnection = Math.max(1, Math.min(200, opts.maxPerConnection ?? 200));
     this.parallel = Math.max(1, opts.parallelConnections ?? 3);
@@ -511,10 +605,35 @@ export class OnchainFeed {
     return this.health.eventsPending;
   }
 
+  /** the partner asked for fewer requests: no catalog read is to start before this (0 when it has not) */
+  get restUntil(): number {
+    return this.restUntilMs;
+  }
+
+  /** Waits for this request's turn: starts are at least the pace apart, however many are asked side by side. */
+  private async turn(): Promise<void> {
+    const now = this.clock();
+    const at = Math.max(now, this.nextStartMs);
+    this.nextStartMs = at + this.paceMs;
+    if (at > now) await this.sleep(at - now);
+  }
+
+  /**
+   * The partner asked for fewer requests: how long the catalog rests, in whole seconds. The
+   * rest runs from now, not from the start of the pass, which can be minutes back.
+   */
+  private rest(err: AggregatorApiError, passStartMs: number): number {
+    const waitMs = Math.max(this.restMs, (err.retryAfterSec ?? 0) * 1000);
+    const nowMs = passStartMs + Math.max(0, this.clock() - this.passClockMs);
+    this.restUntilMs = Math.max(this.restUntilMs, nowMs + waitMs);
+    return Math.round(waitMs / 1000);
+  }
+
   /** One pass over the catalog. It never throws: what could not be read is kept in words for the page. */
   async discover(nowMs = Date.now()): Promise<void> {
     if (this.discovering) return;
     this.discovering = true;
+    this.passClockMs = this.clock();
     const t0 = Date.now();
     const notes: string[] = [];
     const health = emptyHealth();
@@ -525,59 +644,88 @@ export class OnchainFeed {
       } catch (err) {
         notes.push(`the key check did not pass: ${words160(err)}`);
       }
+      await this.turn();
       const sports = new Map((await this.source.listSports()).map((s) => [s.id, s.name]));
-      await this.sleep(this.paceMs);
-      const competitions = await this.source.listCompetitions();
+      await this.turn();
+      const answer: CompetitionsAnswer = this.source.competitionsAnswer ? await this.source.competitionsAnswer() : { competitions: await this.source.listCompetitions(), listed: true, fields: [] };
+      const competitions = answer.competitions;
       health.competitions = competitions.length;
+      health.catalog = { sports: sports.size, competitionsListed: answer.listed, fields: answer.fields };
+      if (!answer.listed) notes.push("the partner's catalog answered without a list of competitions: its answer may have changed, and no game can be read from it");
+      else if (!competitions.length) notes.push("the partner's catalog lists no competitions: no game can be read from it");
 
       // every game inside the horizon, with its competition
       const inHorizon: { event: SportEvent; competition: Competition }[] = [];
       let failedCompetitions = 0;
-      for (const c of competitions) {
+      // set when the partner asks for fewer requests (a 429 that outlasted the client's one wait)
+      const slow: { err: AggregatorApiError | null } = { err: null };
+      const asked = competitions.filter((c) => {
         const quietAt = this.quietCompetitions.get(c.id);
-        if (quietAt !== undefined && nowMs - quietAt < this.quietTtlMs) continue;
-        await this.sleep(this.paceMs);
+        return quietAt === undefined || nowMs - quietAt >= this.quietTtlMs;
+      });
+      await sideBySide(asked, this.catalogParallel, async (c, stop) => {
+        await this.turn();
         try {
-          const before = inHorizon.length;
+          let kept = 0;
           for (const e of await this.source.listEvents(c.id)) {
             const start = Date.parse(e.startTime ?? "");
             if (!Number.isFinite(start)) continue;
             // a game the feed still calls scheduled a few hours after its start is kept: the status can lag
-            if (e.status === "LIVE" || (start <= nowMs + this.horizonMs && start >= nowMs - 4 * 3_600_000)) inHorizon.push({ event: e, competition: c });
+            if (e.status === "LIVE" || (start <= nowMs + this.horizonMs && start >= nowMs - 4 * 3_600_000)) {
+              inHorizon.push({ event: e, competition: c });
+              kept += 1;
+            }
           }
-          if (inHorizon.length === before) this.quietCompetitions.set(c.id, nowMs);
+          if (!kept) this.quietCompetitions.set(c.id, nowMs);
           else this.quietCompetitions.delete(c.id);
         } catch (err) {
+          if (refusedKey(err)) throw err;
+          if (askedToSlow(err)) {
+            slow.err ??= err;
+            stop();
+            return;
+          }
           failedCompetitions += 1;
-          if (err instanceof AggregatorApiError && (err.status === 401 || err.status === 403)) throw err;
         }
-      }
+      });
+      // half a list of games would empty the board of the rest: what was read before stays
+      if (slow.err) throw new SlowDown(slow.err);
       if (failedCompetitions) notes.push(`${failedCompetitions} of ${competitions.length} competitions did not answer`);
       inHorizon.sort((a, b) => Date.parse(a.event.startTime ?? "") - Date.parse(b.event.startTime ?? ""));
       health.eventsInHorizon = inHorizon.length;
 
-      // the winner market of each, from what is remembered when that is fresh; a bounded number of new reads a pass
+      // the winner market of each, from what is remembered when that is fresh; a bounded number of new reads a pass, soonest first
+      const toRead = inHorizon
+        .filter(({ event }) => {
+          const entry = this.marketsCache.get(event.id);
+          return entry === undefined || nowMs - entry.at >= (entry.listed ? this.marketsTtlMs : this.bareTtlMs);
+        })
+        .slice(0, this.maxReadsPerPass);
+      let failedEvents = 0;
+      await sideBySide(toRead, this.catalogParallel, async ({ event, competition }, stop) => {
+        await this.turn();
+        try {
+          const markets = await this.source.listEventMarkets(event.id);
+          const winner = joinWinner(markets).winner;
+          this.marketsCache.set(event.id, { at: nowMs, winner, listed: winner !== null && venuesListed(winner).size > 0, drawApart: drawListedApart(markets, winner), name: event.name, competition: competition.name, shape: eventShape(markets) });
+        } catch (err) {
+          if (refusedKey(err)) throw err;
+          if (askedToSlow(err)) {
+            // the games not read stay to read: the next pass starts where this one stopped
+            slow.err ??= err;
+            stop();
+            return;
+          }
+          failedEvents += 1;
+        }
+      });
+      if (slow.err) notes.push(`the partner asked for fewer requests (429) while the games were being read: the rest wait, and no catalog read starts for ${this.rest(slow.err, nowMs)} seconds`);
+
       const found: FoundGame[] = [];
       const coverage = new Map<string, Coverage>();
-      let failedEvents = 0;
-      let reads = 0;
       for (const { event, competition } of inHorizon) {
-        let entry = this.marketsCache.get(event.id);
-        const fresh = entry !== undefined && nowMs - entry.at < (entry.listed ? this.marketsTtlMs : this.bareTtlMs);
-        if (!fresh && reads < this.maxReadsPerPass) {
-          reads += 1;
-          await this.sleep(this.paceMs);
-          try {
-            const markets = await this.source.listEventMarkets(event.id);
-            const winner = joinWinner(markets).winner;
-            entry = { at: nowMs, winner, listed: winner !== null && venuesListed(winner).size > 0, drawApart: drawListedApart(markets, winner), name: event.name, competition: competition.name, shape: eventShape(markets) };
-            this.marketsCache.set(event.id, entry);
-          } catch (err) {
-            failedEvents += 1;
-            if (err instanceof AggregatorApiError && (err.status === 401 || err.status === 403)) throw err;
-          }
-        }
-        // never read, and this pass had no room for it: the next pass starts where this one stopped
+        const entry = this.marketsCache.get(event.id);
+        // never read, and this pass had no room for it
         if (!entry) {
           health.eventsPending += 1;
           continue;
@@ -636,13 +784,24 @@ export class OnchainFeed {
       this.coverage = [...coverage.values()].sort((a, b) => b.onTwo - a.onTwo || b.events - a.events || a.competition.localeCompare(b.competition));
       this.unmatched = unmatched;
     } catch (err) {
-      const refused = err instanceof AggregatorApiError && (err.status === 401 || err.status === 403);
-      notes.push(refused ? `the partner refused the key (${(err as AggregatorApiError).status} ${(err as AggregatorApiError).code}): nothing was read` : `discovery stopped: ${words160(err)}`);
+      const slow = err instanceof SlowDown ? err.asked : askedToSlow(err) ? err : null;
+      if (slow) {
+        // the board of the last whole read stays, so its counts stay beside it
+        Object.assign(health, this.health, { capabilities: health.capabilities });
+        notes.push(`the partner asked for fewer requests (429): this catalog read stopped, what was read before it stays, and no catalog read starts for ${this.rest(slow, nowMs)} seconds`);
+      } else notes.push(refusedKey(err) ? `the partner refused the key (${(err as AggregatorApiError).status} ${(err as AggregatorApiError).code}): nothing was read` : `discovery stopped: ${words160(err)}`);
     } finally {
+      this.firstReadMs ??= nowMs;
+      if (health.eventsInHorizon > 0) this.gamesLastSeenMs = nowMs;
       health.discoveredAt = new Date(nowMs).toISOString();
       health.discoveryMs = Date.now() - t0;
       health.notes = notes;
       health.books = this.health.books;
+      health.readingSince = new Date(this.firstReadMs).toISOString();
+      health.gamesLastSeenAt = this.gamesLastSeenMs === null ? null : new Date(this.gamesLastSeenMs).toISOString();
+      health.restingUntil = this.restUntilMs > nowMs ? new Date(this.restUntilMs).toISOString() : null;
+      const limits = this.source.statedLimits?.() ?? {};
+      if (Object.keys(limits).length) health.partnerLimits = limits;
       this.health = health;
       this.discovering = false;
     }
@@ -660,7 +819,7 @@ export class OnchainFeed {
       const seen = new Set<string>();
       let pageToken: string | undefined;
       for (let page = 0; page < 40; page += 1) {
-        await this.sleep(this.paceMs);
+        await this.turn();
         const r = await this.source.listLimitlessMarkets(pageToken);
         for (const m of r.markets) {
           if (seen.has(m.marketSlug)) continue;
@@ -688,7 +847,7 @@ export class OnchainFeed {
       all.length = 0;
       try {
         if (!this.source.listLimitlessPublic) throw new Error("no other list to read");
-        await this.sleep(this.paceMs);
+        await this.turn();
         all.push(...(await this.source.listLimitlessPublic((n) => notes.push(n))));
         source = "venue";
         notes.push(`${why}; its game markets were read from Limitless's own public list instead`);
@@ -705,7 +864,7 @@ export class OnchainFeed {
     let partnerOnly: Set<string> | null = null;
     if (source === "partner" && this.source.listLimitlessPublic) {
       try {
-        await this.sleep(this.paceMs);
+        await this.turn();
         const own = await this.source.listLimitlessPublic((n) => notes.push(n));
         const ownSlugs = new Set(own.map((m) => m.marketSlug));
         const rest = all.filter((m) => !ownSlugs.has(m.marketSlug));
@@ -950,7 +1109,8 @@ export class OnchainFeed {
       ...(g.drawApart ? { drawApart: true } : {}),
       outcomes: g.outcomes.map((o) => ({ name: o.name, side: o.side, quotes: o.listings.map(quote) })),
     }));
-    this.health = { ...this.health, books: { asked: asked.length, read, empty, errors, ms: Date.now() - t0, byVenue: perVenue } };
+    // a rest that is over is no longer said
+    this.health = { ...this.health, restingUntil: this.restUntilMs > nowMs ? new Date(this.restUntilMs).toISOString() : null, books: { asked: asked.length, read, empty, errors, ms: Date.now() - t0, byVenue: perVenue } };
     return { at: new Date(nowMs).toISOString(), games, coverage: this.coverage, unmatchedLimitless: this.unmatched, feed: this.health };
   }
 }

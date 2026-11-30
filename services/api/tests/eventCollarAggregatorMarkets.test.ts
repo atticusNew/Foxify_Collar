@@ -147,6 +147,10 @@ interface FakeState {
   rateLimitOnce: boolean;
   serverOffsetSec: number;
   capability: "data" | "trade";
+  /** what GET /v1/sports/competitions answers instead of its list, when set */
+  competitionsBody?: unknown;
+  /** headers sent on every answer, when set */
+  extraHeaders?: Record<string, string>;
 }
 
 /** close() alone waits on fetch's keep-alive sockets; drop them so the test process can exit */
@@ -160,7 +164,7 @@ function startFakeRest(state: FakeState): Promise<{ server: Server; host: string
     const u = new URL(req.url ?? "/", "http://x");
     const query = u.search.slice(1);
     const send = (status: number, body: unknown, headers: Record<string, string> = {}) => {
-      res.writeHead(status, { "content-type": "application/json", ...headers });
+      res.writeHead(status, { "content-type": "application/json", ...(state.extraHeaders ?? {}), ...headers });
       res.end(JSON.stringify(body));
     };
     const auth = (): string | null => {
@@ -196,6 +200,7 @@ function startFakeRest(state: FakeState): Promise<{ server: Server; host: string
     if (u.pathname === "/v1/time") return send(200, { time: Math.floor(Date.now() / 1000) + state.serverOffsetSec });
     if (u.pathname === "/v1/sports") return send(200, { sports: [{ id: "spt_football", name: "Football" }, { id: "spt_baseball", name: "Baseball" }] });
     if (u.pathname === "/v1/sports/competitions") {
+      if (state.competitionsBody !== undefined) return send(200, state.competitionsBody);
       const all = [{ id: "cmp_nfl", name: "NFL", sportId: "spt_football" }, { id: "cmp_mlb", name: "MLB", sportId: "spt_baseball" }];
       const sport = u.searchParams.get("sport");
       return send(200, { competitions: sport ? all.filter((c) => c.sportId === sport) : all });
@@ -280,6 +285,44 @@ test("aggregator client: whoami, time (offset applied), discovery, the lookup al
     assert.ok(state.calls.every((c) => c.ok), `every request verified: ${JSON.stringify(state.calls.filter((c) => !c.ok))}`);
     assert.equal(state.calls.filter((c) => c.path === "/v1/sports/events").length, 2, "one 429 then one success");
     assert.ok(state.calls.some((c) => c.path === "/v1/markets" && c.query === "ticker=KXNFLGAME-26OCT18TENIND-IND"));
+  } finally {
+    stop(server);
+  }
+});
+
+test("aggregator client: an answer with no list of competitions is told apart from an empty list, by the names of what it carried; the limits the partner states in its headers are kept as sent", async () => {
+  const state: FakeState = { calls: [], rateLimitOnce: false, serverOffsetSec: 0, capability: "data" };
+  const { server, host } = await startFakeRest(state);
+  try {
+    const client = new AggregatorClient({ host, signer: signerFromSecret(KEY_ID, keypair.seedHex) });
+    assert.deepEqual(client.statedLimits, {}, "none until the partner states one");
+
+    const full = await client.competitionsAnswer();
+    assert.deepEqual([full.listed, full.competitions.map((c) => c.name), full.fields], [true, ["NFL", "MLB"], ["competitions"]]);
+
+    // the list is there and empty: an empty catalog
+    state.competitionsBody = { competitions: [] };
+    const none = await client.competitionsAnswer();
+    assert.deepEqual([none.listed, none.competitions, none.fields], [true, [], ["competitions"]]);
+
+    // the list is not in the answer: the answer changed, which is not an empty catalog
+    state.competitionsBody = { data: [{ id: "cmp_nfl", name: "NFL" }], total: 1 };
+    const moved = await client.competitionsAnswer();
+    assert.deepEqual([moved.listed, moved.competitions, moved.fields], [false, [], ["data", "total"]], "the names of what it carried, never a value");
+    assert.deepEqual(await client.listCompetitions(), [], "the plain list reads as before for its other callers");
+
+    for (const body of [null, [], "ok"]) {
+      state.competitionsBody = body;
+      const odd = await client.competitionsAnswer();
+      assert.deepEqual([odd.listed, odd.competitions, odd.fields], [false, [], []], `an answer that is ${JSON.stringify(body)} carries no list`);
+    }
+
+    state.extraHeaders = { "X-RateLimit-Limit": "10", "X-RateLimit-Remaining": "7", "X-Request-Id": "abc" };
+    await client.listSports();
+    assert.deepEqual(client.statedLimits, { "x-ratelimit-limit": "10", "x-ratelimit-remaining": "7" }, "only the rate-limit headers");
+    state.extraHeaders = undefined;
+    await client.listSports();
+    assert.deepEqual(client.statedLimits, { "x-ratelimit-limit": "10", "x-ratelimit-remaining": "7" }, "an answer that states none leaves the last stated");
   } finally {
     stop(server);
   }
