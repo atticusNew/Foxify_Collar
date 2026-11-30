@@ -50,6 +50,11 @@ export const FILLS_FAMILY = "fills";
 export const FILLS_MAX_BYTES = 64 * 1024;
 export const FILLS_MAX_PER_REQUEST = 200;
 export const FILLS_MAX_PER_MINUTE = 120;
+/**
+ * Feed calls answered in a minute, under the right key. Reading every ladder each time its table
+ * runs out is well under this; a client stuck in a loop is not, and this service is small.
+ */
+export const FEED_MAX_PER_MINUTE = 600;
 /** ids remembered, so one sent twice is written once */
 const FILL_IDS_KEPT = 50_000;
 const FILL_RELOAD_DAYS = 3;
@@ -182,7 +187,8 @@ export class BrandFeed {
   private readonly now: () => number;
   private readonly log: (line: string) => void;
   private readonly seen = new Set<string>();
-  private readonly use = { calls: 0, lastAt: null as string | null, keyInAddress: 0, byPath: {} as Record<string, number> };
+  private readonly use = { calls: 0, lastAt: null as string | null, keyInAddress: 0, overTheLimit: 0, byPath: {} as Record<string, number> };
+  private feedWindow = { startMs: 0, n: 0 };
   private readonly fills = { requests: 0, accepted: 0, duplicates: 0, rejected: 0, lastAt: null as string | null, today: { day: "", accepted: 0 } };
   private window = { startMs: 0, n: 0 };
 
@@ -236,7 +242,7 @@ export class BrandFeed {
   /** What /healthz says of the feed and the fills, naming no firm. */
   health(): { feed: Record<string, unknown>; fills: string | (Record<string, unknown> & { data: DataHealth }) } {
     return {
-      feed: { calls: this.use.calls, lastAt: this.use.lastAt, byPath: this.use.byPath, keySentInAddress: this.use.keyInAddress },
+      feed: { calls: this.use.calls, lastAt: this.use.lastAt, byPath: this.use.byPath, keySentInAddress: this.use.keyInAddress, refusedOverTheLimit: this.use.overTheLimit },
       fills: this.fillsKey ? { requests: this.fills.requests, accepted: this.fills.accepted, duplicates: this.fills.duplicates, rejected: this.fills.rejected, lastAt: this.fills.lastAt, data: this.keeper.health(this.now()) } : `off: ${this.fillsOff}`,
     };
   }
@@ -279,6 +285,13 @@ export class BrandFeed {
     }
     if (method !== "GET" && method !== "HEAD") return json(405, { ok: false, error: "the feed is read with GET" }, { allow: "GET" });
     if (brandExpired(brand, nowMs)) return json(410, { ok: false, error: "this key has expired" });
+    if (nowMs - this.feedWindow.startMs >= 60_000) this.feedWindow = { startMs: nowMs, n: 0 };
+    this.feedWindow.n += 1;
+    if (this.feedWindow.n > FEED_MAX_PER_MINUTE) {
+      this.use.overTheLimit += 1;
+      const waitSec = Math.max(1, Math.ceil((this.feedWindow.startMs + 60_000 - nowMs) / 1000));
+      return json(429, { ok: false, error: `more than ${FEED_MAX_PER_MINUTE} calls in a minute: read a ladder once each time its table runs out, not on every tick` }, { "retry-after": String(waitSec) });
+    }
     const path = sub.slice("/feed".length) || "/";
     const count = (): void => {
       this.use.calls += 1;
@@ -321,7 +334,7 @@ export class BrandFeed {
       fills: this.fillsKey
         ? { post: at("/fills"), key: "A separate key, for this address only, sent the same way.", what: `Your own fills, after the fact: {"fills":[{"id","ticker","side":"buy"|"sell","contract":"yes"|"no","priceCents","qty","at","feeCents","quoteAt"}]}. Up to ${FILLS_MAX_PER_REQUEST} a call. An id sent twice is kept once.` }
         : null,
-      notes: ["Prices are in cents of one dollar. Times are UTC.", "Nothing here places an order or holds a key to a trading account.", "A ladder that is not graded is shown and nothing on it is marked: its fair prices are not to be traded on as they stand. It carries no table, with one exception: where the reason given is that our own price is delayed, the table is still there and is read with your live price.", "Our own futures prices print about ten minutes late; reference.printedAt on a ladder says when. The fair price in a message is as of that print. The table read with your live price is as of now."],
+      notes: ["Prices are in cents of one dollar. Times are UTC.", "Nothing here places an order or holds a key to a trading account.", "A ladder that is not graded is shown and nothing on it is marked: its fair prices are not to be traded on as they stand. It carries no table, with one exception: where the reason given is that our own price is delayed, the table is still there and is read with your live price.", "Our own futures prices print about ten minutes late; reference.printedAt on a ladder or a contract says when. The fair price in a message is as of that print. The table read with your live price is as of now.", "The list of ladders is current until its goodUntil, and a table until its validUntil. Past either, or on any answer other than 200, show nothing as current.", `No more than ${FEED_MAX_PER_MINUTE} calls a minute. Past that the answer is 429 with a retry-after header.`],
     };
   }
 

@@ -49,6 +49,19 @@ const TABLE_REACH_MAX = 0.03;
 export const TABLE_VALID_MIN_SEC = 5;
 export const TABLE_VALID_MAX_SEC = 60;
 
+/**
+ * How long a reading is current. A cycle that fails leaves the last reading in place, and a table
+ * worked from it would still be stamped with the time it was asked for: an engine that pulls on a
+ * timer would go on trading old inputs under a new stamp. So a reading has an end: this many of
+ * its own intervals, and never less than this long. Past it the feed gives nothing.
+ */
+export const READING_GOOD_FOR_INTERVALS = 3;
+export const READING_GOOD_FOR_MIN_SEC = 180;
+
+export function readingGoodUntilMs(report: Pick<MacroReport, "at" | "intervalSec">): number {
+  return Date.parse(report.at) + Math.max(READING_GOOD_FOR_MIN_SEC, READING_GOOD_FOR_INTERVALS * report.intervalSec) * 1000;
+}
+
 /** Why a ladder is not graded or has no fair price, in words that say nothing of how the fair price is made. */
 export function partnerReason(l: Pick<LadderView, "noFair" | "notGraded" | "notGradedFor">, priced: boolean): string | null {
   if (l.noFair || !priced) return "No fair price is given for this ladder on this reading.";
@@ -103,8 +116,12 @@ function outsideOf(r: RowView, min: number): Outside[] {
   return [r.buy, r.sell].flatMap((s) => (s && s.pastBandCents >= min ? [{ side: s.side, priceCents: s.priceCents, qty: s.qty, feeCents: c2(s.feeCents), pastBandCents: c2(s.pastBandCents), pastFairCents: c2(s.pastFairCents), dollarsAtSize: c2(s.dollarsAtSize) }] : []));
 }
 
-function partnerRowOf(report: MacroReport, a: MacroReport["assets"][number], l: LadderView, r: RowView): PartnerRow {
+function referenceOf(l: LadderView): PartnerRow["reference"] {
   const read = l.read;
+  return read && l.forward !== null ? { symbol: read.symbol, name: read.name, price: read.price, printedAt: new Date(read.atMs).toISOString(), forward: Number(l.forward.toFixed(4)) } : null;
+}
+
+function partnerRowOf(report: MacroReport, a: MacroReport["assets"][number], l: LadderView, r: RowView): PartnerRow {
   return {
     type: "atticus.kalshi_fair",
     version: 2,
@@ -115,7 +132,7 @@ function partnerRowOf(report: MacroReport, a: MacroReport["assets"][number], l: 
     label: r.label,
     settlesAt: l.settlesAt,
     kalshi: { bidCents: r.bidCents, askCents: r.askCents, bidQty: r.bidQty, askQty: r.askQty, feeTheta: l.feeTheta, fromOrderBook: r.bookAtMs !== undefined },
-    reference: read && l.forward !== null ? { symbol: read.symbol, name: read.name, price: read.price, printedAt: new Date(read.atMs).toISOString(), forward: Number(l.forward.toFixed(4)) } : null,
+    reference: referenceOf(l),
     fair: r.fair ? { cents: c2(r.fair.p * 100), bandLowCents: c2(r.fair.lo * 100), bandHighCents: c2(r.fair.hi * 100) } : null,
     graded: r.fair !== null && l.notGraded === null,
     notGraded: partnerReason(l, r.fair !== null),
@@ -270,6 +287,8 @@ export interface LadderFeed {
   settlesAt: string;
   secondsLeft: number;
   feeTheta: number;
+  /** the price the fair prices in this message were set against, and when it printed; the table does not depend on it */
+  reference: PartnerRow["reference"];
   graded: boolean;
   notGraded: string | null;
   /** how to read `table`, in one line */
@@ -313,7 +332,10 @@ export function ladderFeed(report: MacroReport, reads: Map<AssetId, AssetRead> |
   // The one exception is a ladder left ungraded because our own delayed price has fallen behind the market:
   // the table is read with the partner's live price, which is the cure for exactly that.
   const tabled = graded || (l.notGradedFor === "level" && l.noFair === null && l.rows.some((r) => r.fair));
-  const table = tabled && read ? ladderTable(assetSpec(a.id), l, read.references.get(l.event) ?? null, read.smiles, nowMs, report.moneyRate?.perYear ?? null) : null;
+  const goodUntilMs = readingGoodUntilMs(report);
+  const made = tabled && read && nowMs <= goodUntilMs ? ladderTable(assetSpec(a.id), l, read.references.get(l.event) ?? null, read.smiles, nowMs, report.moneyRate?.perYear ?? null) : null;
+  // a table does not outlive the reading it was worked from
+  const table = made && Date.parse(made.validUntil) > goodUntilMs ? { ...made, validUntil: new Date(goodUntilMs).toISOString() } : made;
   const priced = l.rows.some((r) => r.fair);
   return {
     type: "atticus.kalshi_ladder",
@@ -326,6 +348,7 @@ export function ladderFeed(report: MacroReport, reads: Map<AssetId, AssetRead> |
     settlesAt: l.settlesAt,
     secondsLeft: Math.max(0, Math.round((Date.parse(l.settlesAt) - nowMs) / 1000)),
     feeTheta: l.feeTheta,
+    reference: referenceOf(l),
     graded,
     notGraded: graded ? null : partnerReason(l, priced),
     use: TABLE_USE,
@@ -345,6 +368,8 @@ export interface IndexesFeed {
   at: string;
   /** seconds between readings */
   everySec: number;
+  /** this list is current until then; a new one is due every `everySec`. Past it, show nothing here as current */
+  goodUntil: string;
   markets: Array<{ id: AssetId; name: string; price: { symbol: string; name: string; price: number; printedAt: string } | null }>;
   ladders: Array<{
     event: string;
@@ -382,6 +407,7 @@ export function indexesFeed(report: MacroReport): IndexesFeed {
     version: 1,
     at: report.at,
     everySec: report.intervalSec,
+    goodUntil: new Date(readingGoodUntilMs(report)).toISOString(),
     markets: report.assets.map((a) => ({ id: a.id, name: a.name, price: a.reference ? { symbol: a.reference.read.symbol, name: a.reference.read.name, price: a.reference.read.price, printedAt: new Date(a.reference.read.atMs).toISOString() } : null })),
     ladders: report.assets.flatMap((a) =>
       a.ladders.map((l) => {

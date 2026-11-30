@@ -557,6 +557,38 @@ instant with no call to this service.
 | No entry | `null` where the contract's level would be past what a fair price can be worked from with the future at that price. Outside the table, after `validUntil`, or beside a `null`, there is no fair price and none should be assumed |
 | No table | A ladder that is not graded (price too old, inputs too old, within five minutes of settling, no fair price) is listed with its Kalshi books and `table: null`. What is not graded is not to be traded on. One exception: a ladder left ungraded because our delayed price has fallen behind the market (`graded: false`, with a reason that says so) keeps its table, since the table is read with the partner's live price |
 
+**A reading has an end.** A cycle that fails leaves the last reading in place, and a table
+worked from it would still carry the time it was asked for. A platform that pulls on a timer and
+puts a trade button beside the result would go on trading old inputs under a new stamp. So a
+reading is current for three of its own intervals and never less than three minutes. The list of
+ladders says when that is (`goodUntil`), a table's `validUntil` is never later than it, and past
+it the three calls for ladders (the list, a ladder, a contract) answer 503 with `lastReadingAt`
+until a cycle succeeds again. The list of calls itself still answers, since it holds no price. The rule
+for a platform is one line: past `goodUntil`, past `validUntil`, or on any answer other than 200,
+nothing is current.
+
+**A limit of calls.** 600 feed calls a minute under the right key; past that a 429 with a
+`retry-after` header, counted on `/healthz` as `refusedOverTheLimit`. Reading every ladder each
+time its table runs out is well under it. A caller without the key is not counted, so it cannot
+use the limit up. The proxy in front of the service compresses an answer for a caller that asks
+for it (`Accept-Encoding`): a 32 KB ladder came back as 7 KB, measured on production on
+30 November 2026.
+
+**The manual a partner is sent** is `docs/partner/atticus-feed-manual.html`: one file with no
+method in it. A test holds it to the feed both ways: a field it names that the feed does not
+send fails, and so does a field the feed sends that it leaves out. The same test checks the
+limits and reasons it quotes, the arithmetic of its worked example, that its example fill is one
+the intake takes, and that no key is in the file. So a change to the feed's shape is a change to
+the manual in the same commit.
+
+To send it: open the file in a browser. A yellow panel at the top has a box for the feed key (the
+value after `k=` in the partner's page link, or the whole link pasted in) and one for the fills
+key. A key typed there appears in the "Your keys" box and in every example; a box left empty
+makes the manual say that key is sent separately. "Save as PDF" prints the manual without the
+panel. Nothing typed is stored or sent: the page is allowed no network call at all, and a reload
+empties the boxes. The file in the repository never holds a key, and a saved copy with keys in
+it opens the feed for whoever holds it.
+
 The table is worked out when it is asked for, as of that moment, and kept for three seconds, so
 an engine polling one ladder costs one table every three seconds and not one a call. Measured
 on a local run against live data on 30 November 2026: a table took 12 ms on average to work out
@@ -566,8 +598,8 @@ ladder's answer was 20 to 38 KB (the largest 128 KB); the list of every ladder w
 | Call | Answer |
 |---|---|
 | `GET /cerious/feed` | What can be asked, in one answer (`atticus.feed`) |
-| `GET /cerious/feed/indexes` | `atticus.kalshi_ladders`: each market's price read, one line per ladder (graded or why not, contracts priced, how many outside the band by at least `minPastBandCents` after the fee, which is the one rule the ladder count, a row's own `outside` and the list all use, the best clean score, Kalshi's spread near the money), and up to 60 rows outside their band as version 2 messages |
-| `GET /cerious/feed/indexes/ladder?event=<Kalshi event>` | `atticus.kalshi_ladder`: the ladder's contracts with Kalshi's book, fair price, band, room to quote, clean score and offset, and for each contract in the table `fairAt`, `lowAt` and `highAt` |
+| `GET /cerious/feed/indexes` | `atticus.kalshi_ladders`: when the list stops being current (`goodUntil`), each market's price read, one line per ladder (graded or why not, contracts priced, how many outside the band by at least `minPastBandCents` after the fee, which is the one rule the ladder count, a row's own `outside` and the list all use, the best clean score, Kalshi's spread near the money), and up to 60 rows outside their band as version 2 messages |
+| `GET /cerious/feed/indexes/ladder?event=<Kalshi event>` | `atticus.kalshi_ladder`: the price read the message's fair prices were set against and when it printed (`reference`), the ladder's contracts with Kalshi's book, fair price, band, room to quote, clean score and offset, and for each contract in the table `fairAt`, `lowAt` and `highAt` |
 | `GET /cerious/feed/indexes/contract?ticker=<Kalshi ticker>` | One contract as a version 2 message with its own row of the table |
 | `GET /cerious/feed/pairs` | `atticus.btc_pairs`: the BTC contracts matched across Kalshi and Polymarket US, both ids, both books, and what holding both sides costs after both fees |
 
