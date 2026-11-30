@@ -1191,6 +1191,10 @@ test("a reading over time: the run is counted while it lasts, written when it en
   assert.equal(line.outside[0][0], TICKER);
   const stored = line.ladders.find((l: { e: string }) => l.e === EVENT);
   assert.equal(stored.rows.length, 8);
+  // the line says for itself whether this reading graded the ladder, and the fee it was graded at: what the grading against settlements reads
+  assert.deepEqual([stored.g, stored.fee], [1, 0.07]);
+  const shown: MacroReport = { ...second, assets: second.assets.map((a) => ({ ...a, ladders: a.ladders.map((l) => ({ ...l, notGraded: "Within five minutes of settling: shown, not graded." })) })) };
+  assert.ok(JSON.parse(JSON.stringify(storedReading(shown))).ladders.every((l: { g: number }) => l.g === 0), "a ladder shown and not graded is stored as not graded");
   const row = stored.rows.find((r: unknown[]) => r[0] === "B7337");
   assert.deepEqual(row.slice(0, 5), ["B7337", 10, 13, 120, 250]);
   assert.ok(row[6] < row[5] && row[5] < row[7]);

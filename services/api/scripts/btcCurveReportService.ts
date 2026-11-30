@@ -128,10 +128,12 @@
  * boundary: a fault in it is a line on /healthz.
  *
  * /scorecard is the edge scorecard (src/btcCurve/scorecard.ts): the pairs replay and the sports
- * crossings replay over the day files this process already writes, on one page, with its JSON
- * at /api/scorecard. Under this service's token only: no reader's key and no brand key opens
- * it. It reads the disk off the request, one read at a time, and adds no service and no call
- * to any venue.
+ * crossings replay over the day files this process already writes, and the index, gold and oil
+ * fair prices graded against Kalshi's settlements (src/btcCurve/macro/grade.ts), on one page,
+ * with its JSON at /api/scorecard. Under this service's token only: no reader's key and no
+ * brand key opens it. It reads the disk off the request, one read at a time, and adds no
+ * service. The one thing it asks of a venue is Kalshi's public result for each index ladder
+ * that has settled, once: the answers are kept in settled.jsonl beside the index day files.
  */
 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -188,12 +190,15 @@ const PARTNER_FEED = brandFeedFromEnv(BRAND, process.env, join(DATA_DIR, "partne
 const SCORECARD_BASE = "/scorecard";
 // the replays of the pairs cycles and the sports snapshots on one page; off with nothing to replay
 const scorecard: Scorecard | null =
-  ["off", "0", "false", "no"].includes((process.env.BTC_CURVE_SCORECARD ?? "").trim().toLowerCase()) || (!pairs && !sports?.collector)
+  ["off", "0", "false", "no"].includes((process.env.BTC_CURVE_SCORECARD ?? "").trim().toLowerCase()) ||
+  (!pairs && !sports?.collector && ["off", "0", "false", "no"].includes((process.env.BTC_CURVE_INDEXES ?? "").trim().toLowerCase()))
     ? null
     : new Scorecard({
         pairs: pairs ? { dir: pairs.dataDir, intervalSec: pairs.intervalSec } : null,
         sports: sports?.collector ? { dir: sports.collector.dataDir, intervalSec: sports.collector.intervalSec } : null,
         routing: () => routingFrom(sports?.collector?.reportData()?.window, sports?.collector?.windowHours),
+        // read when a card is built: the index page is set up below, and its stored fair prices are graded against Kalshi's settlements
+        indexes: () => (indexes ? { dir: indexes.dataDir } : null),
       });
 const INDEXES_BASE = "/indexes";
 // Kalshi's index, gold and oil contracts against futures and options; a fault building it leaves the service's other pages as they were

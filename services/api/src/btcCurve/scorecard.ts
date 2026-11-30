@@ -4,11 +4,21 @@
  * there after a delay, and dollars (at a fixed size, and at the size on the book). It adds no
  * measurement of its own: the Bitcoin row is pairsReplay.ts over the pairs cycles and the
  * sports row is sportsVenues/crossReplay.ts over the sports snapshots, each at its default
- * rule, at four delays, over the last N UTC days.
+ * rule, at four delays, over the last N UTC days. Beside them it carries the grading of the
+ * index, gold and oil fair prices against Kalshi's settlements (macro/grade.ts), which is not
+ * a replay of a trade and is laid out on its own.
  *
- * Paper only. Nothing here calls a venue, loads a credential or sends an order: it reads the
- * day files this service already writes. A path with no replay is listed as not counted, in
+ * Paper only. Nothing here loads a credential or sends an order: it reads the day files this
+ * service already writes. The one thing it asks of a venue is Kalshi's public result for each
+ * index ladder that has settled, once. A path with no replay is listed as not counted, in
  * words, and never given a number.
+ *
+ * What a row is honest about. The delay in a row's name is the delay asked for; the fill is
+ * the first stored reading at or after it, so each row also carries the delay that was really
+ * replayed. "Not known" is given as a share of the signals beside the share still there of
+ * those known, because a high share still there over few known outcomes says little. Each
+ * path is also cut by what a trader can know when the signal fires (how old the reads were,
+ * how long to the close, in play or not, which two venues), at one delay.
  *
  * Reading a week of sports snapshots is hundreds of megabytes of JSON, so the card is built
  * off the request: the first view starts the read and is told to come back, the card is kept
@@ -16,9 +26,11 @@
  */
 
 import { utcDay } from "./dayFiles";
-import { DEFAULT_RULE, type ReplayResult } from "./pairsReplay";
+import { gradeIndexes, type IndexGrade } from "./macro/grade";
+import { DEFAULT_RULE, type ReplayResult, type ReplaySummary } from "./pairsReplay";
 import { firstDayOf, replayDays, type ReplayRun } from "./pairsReplayLoader";
-import { DEFAULT_CROSS_RULE, type CrossResult } from "../sportsVenues/crossReplay";
+import { DEFAULT_CROSS_RULE, type CrossResult, type CrossSummary } from "../sportsVenues/crossReplay";
+import { VENUE_NAME } from "../sportsVenues/types";
 import { crossReplayDays, type CrossRun } from "../sportsVenues/crossReplayLoader";
 import type { WindowTally } from "../sportsVenues/analytics";
 
@@ -26,6 +38,9 @@ export const SCORECARD_DAYS = { fallback: 7, max: 14 } as const;
 /** Seconds from signal to fill, per path. The pairs cycles are 10 seconds apart and the sports snapshots a minute, so the delays differ. */
 export const PAIRS_LAGS = [0, 10, 30, 60] as const;
 export const SPORTS_LAGS = [0, 60, 120, 300] as const;
+/** The delay each path's cuts are given at: the shortest one a person or a program could meet. */
+export const PAIRS_CUT_LAG = 10;
+export const SPORTS_CUT_LAG = 60;
 /** How long one read may take before it is stopped and the path says so. */
 const READ_MAX_MS = 10 * 60_000;
 /** A kept card is served as it is for this long; after that the next view starts a new one. */
@@ -48,6 +63,28 @@ export interface ScoreRow {
   /** milli-cents, the captured trades at the whole of the thinner best level */
   capturedAtBookMc: number;
   largestAtBookMc: number | null;
+  /** seconds from the signal to the stored reading the fill was judged on, over the signals that reached one; null with none */
+  fillDelaySec: { median: number; max: number } | null;
+  /** the share of the signals whose outcome is not known; null with no signal */
+  unknownShare: number | null;
+}
+
+/** One line of a cut: the same counts as a row, for the signals that fall in it. */
+export interface CutRow {
+  label: string;
+  signals: number;
+  captured: number;
+  gone: number;
+  unknown: number;
+  survivedShare: number | null;
+  capturedMc: number;
+}
+
+export interface ScoreCut {
+  /** what the signals are cut by, in words */
+  by: string;
+  rows: CutRow[];
+  note?: string;
 }
 
 export interface ScorePath {
@@ -74,6 +111,9 @@ export interface ScorePath {
   shownMc: number;
   shownAtBookMc: number;
   rows: ScoreRow[];
+  /** the signals cut by what was known when they fired, at `cutLagSec`; empty when that delay was not replayed */
+  cutLagSec: number | null;
+  cuts: ScoreCut[];
   notes: string[];
   assumptions: readonly string[];
   /** set when the path could not be read; the rows are then empty */
@@ -103,7 +143,7 @@ export const NOT_COUNTED: readonly NotCounted[] = [
   { name: "Bitcoin contracts against Deribit options", status: "On the BTC curve page as prices beside a model. Not replayed as a trade, so no count here." },
   { name: "On-chain event venues (Polymarket International, SX Bet, Limitless)", status: "The board is built on another service. No replay of its stored books yet." },
   { name: "ETH and BTC options, Deribit against Derive", status: "Started. No result to quote." },
-  { name: "Index futures against index contracts (S&P 500, Nasdaq)", status: "Not built." },
+  { name: "Index, gold and oil contracts on Kalshi: a quote resting beside the fair price", status: "The index page says where a quote could rest outside the fair band. Whether such a quote is filled, and what it makes, needs a trader's own fills. None are stored yet, so no count here." },
   { name: "Tokenized assets on regulated venues", status: "Not built." },
 ];
 
@@ -114,6 +154,8 @@ export interface ScorecardData {
   toDay: string;
   tookMs: number;
   paths: ScorePath[];
+  /** the index, gold and oil fair prices against Kalshi's settlements; null when that page is off; an error when it could not be read */
+  indexes: IndexGrade | { error: string } | null;
   routing: RoutingRead | null;
   notCounted: readonly NotCounted[];
 }
@@ -124,6 +166,56 @@ const hoursBetween = (first: string | null, last: string | null): number | null 
   return Number.isFinite(h) && h > 0 ? Math.round(h * 100) / 100 : null;
 };
 const perDay = (signals: number, hours: number | null): number | null => (hours !== null && hours >= 1 ? Math.round((signals / hours) * 24) : null);
+
+type AnySummary = Pick<ReplaySummary | CrossSummary, "signals" | "captured" | "capturedMc" | "survivedShare"> & { gone: { total: number }; unknown: { total: number } };
+
+const cutRow = (label: string, s: AnySummary): CutRow => ({ label, signals: s.signals, captured: s.captured, gone: s.gone.total, unknown: s.unknown.total, survivedShare: s.survivedShare, capturedMc: s.capturedMc });
+
+/** Several cuts as one line: the counts add, and the share still there is worked out again from the sums. */
+function cutSum(label: string, parts: AnySummary[]): CutRow {
+  const sum = (f: (s: AnySummary) => number) => parts.reduce((a, s) => a + f(s), 0);
+  const captured = sum((s) => s.captured);
+  const gone = sum((s) => s.gone.total);
+  return { label, signals: sum((s) => s.signals), captured, gone, unknown: sum((s) => s.unknown.total), survivedShare: captured + gone ? Math.round((captured / (captured + gone)) * 10_000) / 10_000 : null, capturedMc: sum((s) => s.capturedMc) };
+}
+
+const unknownShareOf = (signals: number, unknown: number): number | null => (signals ? Math.round((unknown / signals) * 10_000) / 10_000 : null);
+
+const HORIZON_WORDS: Record<string, string> = { fifteen: "15-minute contracts", hourly: "Contracts on the hour", daily: "Contracts on the day" };
+
+function pairsCuts(r: ReplayResult | undefined): ScoreCut[] {
+  if (!r || !r.total.signals) return [];
+  const some = (rows: CutRow[]): CutRow[] => rows.filter((x) => x.signals > 0);
+  return [
+    { by: "By contract", rows: some(Object.entries(r.byHorizon).map(([h, s]) => cutRow(HORIZON_WORDS[h] ?? h, s as ReplaySummary))) },
+    {
+      by: "By the age of the older of the two reads when the signal fired",
+      rows: r.bySignal.readAge.map((c) => cutRow(c.cut, c.summary)),
+      note: "A gap seen on an old read is more often a quote that has already moved than a price anyone could trade.",
+    },
+    { by: "By which venue's read was the older", rows: r.bySignal.olderRead.map((c) => cutRow(c.cut, c.summary)) },
+    { by: "By the time left to the close when the signal fired", rows: r.bySignal.toClose.map((c) => cutRow(c.cut, c.summary)) },
+  ].filter((c) => c.rows.length > 0);
+}
+
+function sportsCuts(r: CrossResult | undefined): ScoreCut[] {
+  if (!r || !r.total.signals) return [];
+  const phases: CutRow[] = [];
+  if (r.byPhase.before?.signals) phases.push(cutRow("Before the start", r.byPhase.before));
+  if (r.byPhase.live?.signals) phases.push(cutRow("In play", r.byPhase.live));
+  const venues = r.byVenues.filter((v) => v.summary.signals > 0);
+  const without = (venue: string) => venues.filter((v) => !v.venues.includes(venue as (typeof v.venues)[number])).map((v) => v.summary);
+  const withVenue = (venue: string) => venues.filter((v) => v.venues.includes(venue as (typeof v.venues)[number])).map((v) => v.summary);
+  const pairs: CutRow[] = venues.map((v) => cutRow(`${VENUE_NAME[v.venues[0]]} and ${VENUE_NAME[v.venues[1]]}`, v.summary));
+  if (venues.length) {
+    pairs.push(cutSum("Every pair with a Kalshi leg", withVenue("kalshi")));
+    pairs.push(cutSum("Every pair with no Novig leg", without("novig")));
+  }
+  return [
+    { by: "Before the start and in play", rows: phases, note: "In play a price moves with every score, so a pair seen a minute ago is more often gone, and a leg that fills alone is left open to the game." },
+    { by: "By the two venues of the pair", rows: pairs, note: "A pair needs an account on both of its venues. The last two lines add the pairs up by what an account on Kalshi opens, and by what is left with no Novig account." },
+  ].filter((c) => c.rows.length > 0);
+}
 
 const PAIRS_BASE = {
   id: "btc_pairs" as const,
@@ -139,6 +231,7 @@ const SPORTS_BASE = {
 /** The pairs replay's results (one per lag, one rule) as a path of the card. */
 export function pathFromPairs(run: ReplayRun, everySec: number): ScorePath {
   const first: ReplayResult | undefined = run.results[0];
+  const cutAt = run.results.find((r) => r.rule.lagSec === PAIRS_CUT_LAG);
   const rule = first?.rule ?? DEFAULT_RULE;
   const hours = hoursBetween(first?.firstCycleAt ?? null, first?.lastCycleAt ?? null);
   const signals = first?.total.signals ?? 0;
@@ -167,7 +260,11 @@ export function pathFromPairs(run: ReplayRun, everySec: number): ScorePath {
       sentAnywayNotPriced: r.total.sentAnywayNotPriced,
       capturedAtBookMc: r.total.capturedAtBookMc,
       largestAtBookMc: r.total.largestAtBookMc,
+      fillDelaySec: r.total.fillDelaySec,
+      unknownShare: unknownShareOf(r.total.signals, r.total.unknown.total),
     })),
+    cutLagSec: cutAt ? cutAt.rule.lagSec : null,
+    cuts: pairsCuts(cutAt),
     notes: [...run.notes, ...(first?.notes ?? [])],
     assumptions: first?.assumptions ?? [],
   };
@@ -176,6 +273,7 @@ export function pathFromPairs(run: ReplayRun, everySec: number): ScorePath {
 /** The sports crossings replay's results (one per lag, one rule) as a path of the card. */
 export function pathFromCrosses(run: CrossRun, everySec: number): ScorePath {
   const first: CrossResult | undefined = run.results[0];
+  const cutAt = run.results.find((r) => r.rule.lagSec === SPORTS_CUT_LAG);
   const rule = first?.rule ?? DEFAULT_CROSS_RULE;
   const hours = hoursBetween(first?.firstSnapshotAt ?? null, first?.lastSnapshotAt ?? null);
   const signals = first?.total.signals ?? 0;
@@ -204,7 +302,11 @@ export function pathFromCrosses(run: CrossRun, everySec: number): ScorePath {
       sentAnywayNotPriced: r.total.sentAnywayNotPriced,
       capturedAtBookMc: r.total.capturedAtBookMc,
       largestAtBookMc: r.total.largestAtBookMc,
+      fillDelaySec: r.total.fillDelaySec,
+      unknownShare: unknownShareOf(r.total.signals, r.total.unknown.total),
     })),
+    cutLagSec: cutAt ? cutAt.rule.lagSec : null,
+    cuts: sportsCuts(cutAt),
     notes: [...run.notes, ...(first?.notes ?? [])],
     assumptions: first?.assumptions ?? [],
   };
@@ -212,7 +314,7 @@ export function pathFromCrosses(run: CrossRun, everySec: number): ScorePath {
 
 /** A path that could not be read: named, with the reason, and no figure. */
 function pathFailed(base: typeof PAIRS_BASE | typeof SPORTS_BASE, everySec: number, sizeContracts: number, error: string): ScorePath {
-  return { ...base, rule: "", sizeContracts, everySec, stored: 0, firstAt: null, lastAt: null, hoursCovered: null, signals: 0, signalsPerDay: null, shownMc: 0, shownAtBookMc: 0, rows: [], notes: [], assumptions: [], error };
+  return { ...base, rule: "", sizeContracts, everySec, stored: 0, firstAt: null, lastAt: null, hoursCovered: null, signals: 0, signalsPerDay: null, shownMc: 0, shownAtBookMc: 0, rows: [], cutLagSec: null, cuts: [], notes: [], assumptions: [], error };
 }
 
 /** The sports board's window tally as the routing read; null when the board has nothing yet. */
@@ -235,12 +337,14 @@ export interface ScorecardSources {
   sports: { dir: string; intervalSec: number } | null;
   /** the sports board's window, read when the card is built */
   routing?: () => RoutingRead | null;
+  /** the dir of the index page's stored ladder lines, asked for when a card is built; null or absent when that page is off */
+  indexes?: (() => { dir: string } | null) | { dir: string } | null;
 }
 
 const told = (err: unknown): string => String((err as Error)?.message ?? err).slice(0, 200);
 
 /** Read both paths over the last `days` UTC days and assemble the card. A path that fails is on the card with its reason; the other still counts. */
-export async function buildScorecard(sources: ScorecardSources, days: number, opts: { nowMs?: number; progress?: (words: string) => void; maxMs?: number } = {}): Promise<ScorecardData> {
+export async function buildScorecard(sources: ScorecardSources, days: number, opts: { nowMs?: number; progress?: (words: string) => void; maxMs?: number; fetchImpl?: typeof fetch; pauseMs?: number } = {}): Promise<ScorecardData> {
   const nowMs = opts.nowMs ?? Date.now();
   const t0 = Date.now();
   const fromDay = firstDayOf(days, nowMs);
@@ -271,7 +375,14 @@ export async function buildScorecard(sources: ScorecardSources, days: number, op
   } catch {
     // the board's window is a nicety beside the replays: a fault there leaves the section out
   }
-  return { builtAt: new Date(nowMs).toISOString(), days, fromDay, toDay, tookMs: Date.now() - t0, paths, routing, notCounted: NOT_COUNTED };
+  let indexes: ScorecardData["indexes"] = null;
+  try {
+    const from = typeof sources.indexes === "function" ? sources.indexes() : sources.indexes;
+    if (from) indexes = await gradeIndexes(from.dir, days, { nowMs, progress: opts.progress, fetchImpl: opts.fetchImpl, pauseMs: opts.pauseMs });
+  } catch (err) {
+    indexes = { error: told(err) };
+  }
+  return { builtAt: new Date(nowMs).toISOString(), days, fromDay, toDay, tookMs: Date.now() - t0, paths, indexes, routing, notCounted: NOT_COUNTED };
 }
 
 export type ScorecardView =
@@ -303,7 +414,7 @@ export class Scorecard {
 
   constructor(
     private readonly sources: ScorecardSources,
-    opts: { clock?: () => number; keepMs?: number; log?: (line: string) => void } = {},
+    private readonly opts: { clock?: () => number; keepMs?: number; log?: (line: string) => void; fetchImpl?: typeof fetch; pauseMs?: number } = {},
   ) {
     this.clock = opts.clock ?? Date.now;
     this.keepMs = opts.keepMs ?? KEEP_MS;
@@ -318,6 +429,8 @@ export class Scorecard {
     this.running = { days, sinceMs: nowMs, progress: "Starting." };
     this.pending = buildScorecard(this.sources, days, {
       nowMs,
+      fetchImpl: this.opts.fetchImpl,
+      pauseMs: this.opts.pauseMs,
       progress: (words) => {
         if (this.running) this.running.progress = words;
       },

@@ -25,7 +25,7 @@ import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { StoredCycle, StoredLeg, StoredPair } from "../src/btcCurve/pairsCycles";
-import { NOT_COUNTED, PAIRS_LAGS, SCORECARD_DAYS, SPORTS_LAGS, Scorecard, buildScorecard, daysProblem, routingFrom, type ScorePath, type ScorecardData, type ScorecardView } from "../src/btcCurve/scorecard";
+import { NOT_COUNTED, PAIRS_LAGS, SCORECARD_DAYS, SPORTS_LAGS, Scorecard, buildScorecard, daysProblem, routingFrom, type CutRow, type ScorePath, type ScorecardData, type ScorecardView } from "../src/btcCurve/scorecard";
 import { renderScorecardHtml, usd } from "../src/btcCurve/scorecardHtml";
 import { pageLinks } from "../src/btcCurve/pageLinks";
 import type { WindowTally } from "../src/sportsVenues/analytics";
@@ -98,16 +98,27 @@ test("the card: both replays at their default rule and four delays, the same fig
   assert.deepEqual(pairs.rows.map((r) => r.lagSec), [...PAIRS_LAGS]);
   assert.deepEqual(pairs.rows, [
     // at once: both captured at 59; at the size on the book 593 each
-    { lagSec: 0, signals: 2, captured: 2, gone: 0, unknown: 0, survivedShare: 1, capturedMc: 118_000, sentAnywayMc: 118_000, sentAnywayNotPriced: 0, capturedAtBookMc: 1_186_000, largestAtBookMc: 593_000 },
+    { lagSec: 0, signals: 2, captured: 2, gone: 0, unknown: 0, survivedShare: 1, capturedMc: 118_000, sentAnywayMc: 118_000, sentAnywayNotPriced: 0, capturedAtBookMc: 1_186_000, largestAtBookMc: 593_000, fillDelaySec: { median: 0, max: 0 }, unknownShare: 0 },
     // 10 seconds later the cycle at t = 20 shows 18; at the size on the book 189
-    { lagSec: 10, signals: 2, captured: 2, gone: 0, unknown: 0, survivedShare: 1, capturedMc: 36_000, sentAnywayMc: 36_000, sentAnywayNotPriced: 0, capturedAtBookMc: 378_000, largestAtBookMc: 189_000 },
+    { lagSec: 10, signals: 2, captured: 2, gone: 0, unknown: 0, survivedShare: 1, capturedMc: 36_000, sentAnywayMc: 36_000, sentAnywayNotPriced: 0, capturedAtBookMc: 378_000, largestAtBookMc: 189_000, fillDelaySec: { median: 10, max: 10 }, unknownShare: 0 },
     // 30 seconds later the cycle at t = 40 shows -32: gone, and sent at market it is the -32
-    { lagSec: 30, signals: 2, captured: 0, gone: 2, unknown: 0, survivedShare: 0, capturedMc: 0, sentAnywayMc: -64_000, sentAnywayNotPriced: 0, capturedAtBookMc: 0, largestAtBookMc: null },
+    { lagSec: 30, signals: 2, captured: 0, gone: 2, unknown: 0, survivedShare: 0, capturedMc: 0, sentAnywayMc: -64_000, sentAnywayNotPriced: 0, capturedAtBookMc: 0, largestAtBookMc: null, fillDelaySec: { median: 30, max: 30 }, unknownShare: 0 },
     // 60 seconds later there is no cycle (the day's cycles end at t = 40): not known, and in no sum
-    { lagSec: 60, signals: 2, captured: 0, gone: 0, unknown: 2, survivedShare: null, capturedMc: 0, sentAnywayMc: 0, sentAnywayNotPriced: 0, capturedAtBookMc: 0, largestAtBookMc: null },
+    { lagSec: 60, signals: 2, captured: 0, gone: 0, unknown: 2, survivedShare: null, capturedMc: 0, sentAnywayMc: 0, sentAnywayNotPriced: 0, capturedAtBookMc: 0, largestAtBookMc: null, fillDelaySec: null, unknownShare: 1 },
   ]);
   assert.match(pairs.rule, /at least 1¢ per \$1 pair after both venues' fees at 10 contracts/);
   assert.ok(pairs.assumptions.length > 0);
+  // the cuts are of the 10 second row: the same two signals, each in one line of each cut
+  const hourly: CutRow = { label: "Contracts on the hour", signals: 2, captured: 2, gone: 0, unknown: 0, survivedShare: 1, capturedMc: 36_000 };
+  assert.equal(pairs.cutLagSec, 10);
+  assert.deepEqual(pairs.cuts.map((c) => [c.by, c.rows]), [
+    ["By contract", [hourly]],
+    // both reads were 2 seconds old, and the contract closed an hour after the day's first cycle
+    ["By the age of the older of the two reads when the signal fired", [{ ...hourly, label: "2 to 5 seconds" }]],
+    ["By which venue's read was the older", [{ ...hourly, label: "the two reads were the same age" }]],
+    ["By the time left to the close when the signal fired", [{ ...hourly, label: "10 to 60 minutes" }]],
+  ]);
+  assert.equal(card.indexes, null, "no index dir was given");
 
   const sports = pathOf(card, "sports_crossings");
   assert.equal(sports.error, undefined);
@@ -117,15 +128,22 @@ test("the card: both replays at their default rule and four delays, the same fig
   assert.deepEqual([sports.shownMc, sports.shownAtBookMc], [118_000, 1_188_000]);
   assert.deepEqual(sports.rows.map((r) => r.lagSec), [...SPORTS_LAGS]);
   assert.deepEqual(sports.rows, [
-    { lagSec: 0, signals: 2, captured: 2, gone: 0, unknown: 0, survivedShare: 1, capturedMc: 118_000, sentAnywayMc: 118_000, sentAnywayNotPriced: 0, capturedAtBookMc: 1_188_000, largestAtBookMc: 594_000 },
+    { lagSec: 0, signals: 2, captured: 2, gone: 0, unknown: 0, survivedShare: 1, capturedMc: 118_000, sentAnywayMc: 118_000, sentAnywayNotPriced: 0, capturedAtBookMc: 1_188_000, largestAtBookMc: 594_000, fillDelaySec: { median: 0, max: 0 }, unknownShare: 0 },
     // a minute later the snapshot at t = 120 shows 19; at the size on the book 196
-    { lagSec: 60, signals: 2, captured: 2, gone: 0, unknown: 0, survivedShare: 1, capturedMc: 38_000, sentAnywayMc: 38_000, sentAnywayNotPriced: 0, capturedAtBookMc: 392_000, largestAtBookMc: 196_000 },
+    { lagSec: 60, signals: 2, captured: 2, gone: 0, unknown: 0, survivedShare: 1, capturedMc: 38_000, sentAnywayMc: 38_000, sentAnywayNotPriced: 0, capturedAtBookMc: 392_000, largestAtBookMc: 196_000, fillDelaySec: { median: 60, max: 60 }, unknownShare: 0 },
     // two minutes later the snapshot at t = 180 shows -21
-    { lagSec: 120, signals: 2, captured: 0, gone: 2, unknown: 0, survivedShare: 0, capturedMc: 0, sentAnywayMc: -42_000, sentAnywayNotPriced: 0, capturedAtBookMc: 0, largestAtBookMc: null },
+    { lagSec: 120, signals: 2, captured: 0, gone: 2, unknown: 0, survivedShare: 0, capturedMc: 0, sentAnywayMc: -42_000, sentAnywayNotPriced: 0, capturedAtBookMc: 0, largestAtBookMc: null, fillDelaySec: { median: 120, max: 120 }, unknownShare: 0 },
     // five minutes later the day's snapshots have ended
-    { lagSec: 300, signals: 2, captured: 0, gone: 0, unknown: 2, survivedShare: null, capturedMc: 0, sentAnywayMc: 0, sentAnywayNotPriced: 0, capturedAtBookMc: 0, largestAtBookMc: null },
+    { lagSec: 300, signals: 2, captured: 0, gone: 0, unknown: 2, survivedShare: null, capturedMc: 0, sentAnywayMc: 0, sentAnywayNotPriced: 0, capturedAtBookMc: 0, largestAtBookMc: null, fillDelaySec: null, unknownShare: 1 },
   ]);
   assert.match(sports.rule, /no more than 15 seconds apart\. One trade per game at a time\./);
+  // the cuts are of the one minute row; the game starts six hours on, and the pair is Kalshi with Polymarket US
+  const before: CutRow = { label: "Before the start", signals: 2, captured: 2, gone: 0, unknown: 0, survivedShare: 1, capturedMc: 38_000 };
+  assert.equal(sports.cutLagSec, 60);
+  assert.deepEqual(sports.cuts.map((c) => [c.by, c.rows]), [
+    ["Before the start and in play", [before]],
+    ["By the two venues of the pair", [{ ...before, label: "Kalshi and Polymarket US" }, { ...before, label: "Every pair with a Kalshi leg" }, { ...before, label: "Every pair with no Novig leg" }]],
+  ]);
 
   // one day only: 40 seconds of cycles is too little to give a rate a day
   const one = await buildScorecard(sourcesOf(stored()), 1, { nowMs: NOW });
@@ -265,22 +283,30 @@ test("the page: each path with its signals, the four delays, both dollar columns
   assert.ok(text.includes("2 signals in 24.0 hours of stored books (10 readings, stored every 10 seconds). About 2 a day."));
   assert.ok(text.includes("Game winners across Kalshi, Polymarket US, Novig, ProphetX and Crypto.com"));
   assert.ok(text.includes("2 signals in 24.1 hours of stored books (10 readings, stored once a minute). About 2 a day."));
-  // the rows, cell by cell: still there, gone, not known, share, dollars at ten, dollars at the book, largest, sent anyway
+  // the rows, cell by cell: the delay really replayed, still there, gone, not known with its share, share of those known, dollars at ten, sent anyway
   const row = (...cells: string[]) => `<tr><th>${cells[0]}</th>${cells.slice(1).map((c) => `<td>${c}</td>`).join("")}</tr>`;
+  const q = (w: string) => ` <span class="q">(${w})</span>`;
   for (const r of [
-    row("At once (upper bound, nobody achieves it)", "2", "0", "0", "100.0%", "$1.18", "$11.86", "$5.93", "the same"),
-    row("10 seconds later", "2", "0", "0", "100.0%", "$0.36", "$3.78", "$1.89", "$0.36"),
-    row("30 seconds later", "0", "2", "0", "0.0%", "$0.00", "$0.00", "none", "-$0.64"),
-    row("1 minute later", "0", "0", "2", "none known", "$0.00", "$0.00", "none", "$0.00"),
-    row("At once (upper bound, nobody achieves it)", "2", "0", "0", "100.0%", "$1.18", "$11.88", "$5.94", "the same"),
-    row("1 minute later", "2", "0", "0", "100.0%", "$0.38", "$3.92", "$1.96", "$0.38"),
-    row("2 minutes later", "0", "2", "0", "0.0%", "$0.00", "$0.00", "none", "-$0.42"),
-    row("5 minutes later", "0", "0", "2", "none known", "$0.00", "$0.00", "none", "$0.00"),
+    row("At once (upper bound, nobody achieves it)", `0 s${q("longest 0 s")}`, "2", "0", `0${q("0.0% of the signals")}`, "100.0%", "$1.18", "the same"),
+    row("10 seconds later", `10 s${q("longest 10 s")}`, "2", "0", `0${q("0.0% of the signals")}`, "100.0%", "$0.36", "$0.36"),
+    row("30 seconds later", `30 s${q("longest 30 s")}`, "0", "2", `0${q("0.0% of the signals")}`, "0.0%", "$0.00", "-$0.64"),
+    row("1 minute later", "none reached", "0", "0", `2${q("100.0% of the signals")}`, "none known", "$0.00", "$0.00"),
+    row("1 minute later", `60 s${q("longest 60 s")}`, "2", "0", `0${q("0.0% of the signals")}`, "100.0%", "$0.38", "$0.38"),
+    row("2 minutes later", `2.0 min${q("longest 2.0 min")}`, "0", "2", `0${q("0.0% of the signals")}`, "0.0%", "$0.00", "-$0.42"),
+    row("5 minutes later", "none reached", "0", "0", `2${q("100.0% of the signals")}`, "none known", "$0.00", "$0.00"),
   ]) {
     assert.ok(html.includes(r), r);
   }
-  assert.ok(text.includes("What the signal readings showed, before any delay: $1.18 at 10 contracts a trade, $11.86 at the size on the book."));
-  assert.ok(text.includes("What the signal readings showed, before any delay: $1.18 at 10 contracts a trade, $11.88 at the size on the book."));
+  assert.equal(text.split("What the signal readings showed, before any delay: $1.18 at 10 contracts a trade.").length, 3);
+  // the sums at the whole size on the book are out of the table, in one sentence that says what they are
+  assert.ok(!html.includes("<th>Dollars at the size on the book</th>") && !html.includes("<th>Largest single trade in that</th>"));
+  assert.ok(text.includes("A ceiling, not a count of money that was there to take: at the whole size on the book in place of 10 contracts, the trades still there add up to $11.86 at once (largest single trade $5.93); $3.78 10 seconds later (largest single trade $1.89); $0.00 30 seconds later; $0.00 1 minute later."));
+  assert.ok(text.includes("the trades still there add up to $11.88 at once (largest single trade $5.94); $3.92 1 minute later (largest single trade $1.96); $0.00 2 minutes later; $0.00 5 minutes later."));
+  // the cuts: under the table, named for the delay they are of
+  assert.ok(text.includes("The same signals, cut by what was known when they fired (10 seconds later)"));
+  assert.ok(text.includes("The same signals, cut by what was known when they fired (1 minute later)"));
+  for (const r of [row("2 to 5 seconds", "2", "2", "0", "0", "100.0%", "$0.36"), row("10 to 60 minutes", "2", "2", "0", "0", "100.0%", "$0.36"), row("Before the start", "2", "2", "0", "0", "100.0%", "$0.38"), row("Every pair with no Novig leg", "2", "2", "0", "0", "100.0%", "$0.38")]) assert.ok(html.includes(r), r);
+  assert.ok(text.includes('"Delay really replayed" is the delay to the first stored reading at or after the one asked for'));
   assert.equal(html.split("<summary>What this replay does not model</summary>").length, 3, "each path carries its own limits");
 
   // 600 of 2,000 readings is 30.0%
@@ -316,7 +342,7 @@ test("the page while the card is read, when a path failed, and when nothing is s
   const html = renderScorecardHtml({ state: "ready", card: cut, ageSec: 0, refreshing: false });
   assert.ok(words(html).includes("Game winners across Kalshi, Polymarket US, Novig, ProphetX and Crypto.com This path could not be read: This range took longer than"));
   assert.ok(words(html).includes("No figure is shown for it."));
-  assert.equal(html.split("<table>").length, 2, "the path that was read still has its table");
+  assert.equal(html.split("<th>If the orders arrive</th>").length, 2, "the path that was read still has its table");
 
   const empty = await buildScorecard(sourcesOf(dirs), 1, { nowMs: Date.parse("2026-11-25T12:00:00Z") });
   const none = words(renderScorecardHtml({ state: "ready", card: empty, ageSec: 0, refreshing: false }));
@@ -402,7 +428,7 @@ test("on the curve service: /scorecard and its JSON open under the service's key
     const page = await get(`/scorecard?${k}&days=1`);
     assert.equal(page.status, 200);
     assert.match(page.type, /text\/html/);
-    assert.ok(page.text.includes("<h1>Edge scorecard</h1>") && page.text.includes("<td>$0.59</td><td>$5.93</td>") && page.text.includes("<td>$0.59</td><td>$5.94</td>"));
+    assert.ok(page.text.includes("<h1>Edge scorecard</h1>") && page.text.includes("<td>100.0%</td><td>$0.59</td><td>the same</td>") && page.text.includes("add up to $5.93 at once") && page.text.includes("add up to $5.94 at once"));
     assert.ok(page.text.includes(`<a href="/?${k}">BTC curve</a> · <a href="/pairs?${k}">BTC pairs</a> · <a href="/sports?${k}">Sports</a> · <a href="/indexes?${k}">Indexes, gold, oil</a> · <b>Scorecard</b>`));
     assert.ok(!page.text.includes("—"));
     // with no days named it is the default week, which is another card: the page says it is reading and comes back by itself

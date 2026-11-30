@@ -596,6 +596,53 @@ as the service's other files (`MACRO_RETAIN_DAYS`, else `BTC_CURVE_RETAIN_DAYS`)
 - `episodes-YYYY-MM-DD.jsonl`: every run of two readings or more in which one contract stood
   outside its band on one side, with how long it lasted, the most it was outside by and the
   least size on the book. This is what says whether an order could have reached it.
+- `settled.jsonl`: Kalshi's own result for each ladder that has settled, one line a ladder,
+  read once (see below). It is small and is not a day file, so it is kept.
+
+### Graded against the settlements
+
+`src/btcCurve/macro/grade.ts` marks the stored fair prices against what Kalshi settled, and the
+edge scorecard (`/scorecard`, `docs/btc-curve-report.md`) shows it. This is the test of the
+fair price: nothing else on the page says whether it is any good.
+
+Each stored ladder line carries `g` (1 when that reading graded the ladder, 0 when it showed it
+and did not) and `fee` (Kalshi's fee coefficient for the series). For every ladder past its
+close the grader asks Kalshi's public listing once for the result of each contract
+(`GET /markets?event_ticker=...&status=settled`), ten minutes after the close at the earliest,
+one request at a time, and keeps the answer in `settled.jsonl`. It holds no key and places no
+order. Then, over the rows that had a fair price on a reading that graded their ladder:
+
+- **Squared error.** The mean of (price − result)², result 1 for a contract that paid and 0 for
+  one that did not, for the fair price and for Kalshi's own middle price on the same rows.
+  Lower is better. The difference of the two is the plain answer to "was the fair price closer
+  than the market". Only rows where Kalshi's book is 10¢ wide or less are compared. Measured
+  before the open on 30 November 2026, the hourly ladders past the next one stood about 10 bid,
+  90 offered; the middle of a book like that is not a price, and set against it any fair price
+  looks good.
+- **Share of the gap.** Where the fair price and Kalshi's middle disagreed, how much of the
+  disagreement the settlement gave to the fair price: Σ(fair − mid)(result − mid) over
+  Σ(fair − mid)². 1 means the settlements sided fully with the fair price, 0 means Kalshi's
+  price was right and the gap was noise.
+- **Calibration.** In buckets of the fair price, how often the contracts paid, beside the mean
+  fair price and Kalshi's mean middle.
+- **The list.** Every contract the page listed outside its band, taken once at the listed
+  price when it was first listed (again only after a stored reading that did not list it), held
+  to the settlement, after Kalshi's taker fee: cents a contract and how often it made money.
+  Paper only, and it assumes the listed price was still there.
+
+All of it is also given by market, by the kind of ladder, by the time left to the close and by
+the day the ladder settled.
+
+**How sure.** The rows of a ladder share one settlement and readings five minutes apart are
+nearly the same reading, so every error is worked out over ladders, not rows. Ladders that
+settle the same day still lean on the same market move, so the true error is wider than the
+one shown. Under 30 ladders the page gives the figures and says they are a count, not a
+result. After that it reads the share of the gap only as far as two errors allow.
+
+**Limits.** Lines stored before 30 November 2026 do not say what was graded; for those it is
+worked out from the ages on the line, and the page says how many. Lines are five minutes apart,
+so a contract listed and gone between two of them is not in the list. The list is one contract
+a trade at the listed price: it is not a count of fills. Fills need a trader's own record.
 
 ## Settings
 

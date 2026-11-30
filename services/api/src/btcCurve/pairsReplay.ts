@@ -288,6 +288,19 @@ export interface ReplayDay {
   note?: string;
 }
 
+/** How a signal's reads stood when it fired: the cuts a result is also given by. */
+export const READ_AGE_CUTS = ["under 2 seconds", "2 to 5 seconds", "5 to 15 seconds", "15 seconds or more"] as const;
+export const TO_CLOSE_CUTS = ["under 2 minutes to the close", "2 to 10 minutes", "10 to 60 minutes", "over an hour"] as const;
+export const OLDER_READ_CUTS = ["Kalshi's read was the older", "Polymarket US's read was the older", "the two reads were the same age"] as const;
+export type SignalCut = "readAge" | "toClose" | "olderRead";
+
+export function readAgeCut(olderAgeSec: number): (typeof READ_AGE_CUTS)[number] {
+  return olderAgeSec < 2 ? READ_AGE_CUTS[0] : olderAgeSec < 5 ? READ_AGE_CUTS[1] : olderAgeSec < 15 ? READ_AGE_CUTS[2] : READ_AGE_CUTS[3];
+}
+export function toCloseCut(sec: number): (typeof TO_CLOSE_CUTS)[number] {
+  return sec < 120 ? TO_CLOSE_CUTS[0] : sec < 600 ? TO_CLOSE_CUTS[1] : sec < 3600 ? TO_CLOSE_CUTS[2] : TO_CLOSE_CUTS[3];
+}
+
 export interface ReplayResult {
   rule: ReplayRule;
   /** what the lag means for this run */
@@ -295,6 +308,12 @@ export interface ReplayResult {
   units: string;
   total: ReplaySummary;
   byHorizon: Partial<Record<Horizon, ReplaySummary>>;
+  /**
+   * The same signals cut by how they stood when they fired: the age of the older of the two
+   * reads, which venue's read that was, and the time left to the close. Only cuts with a
+   * signal are listed, in the order of the lists above.
+   */
+  bySignal: Record<SignalCut, Array<{ cut: string; summary: ReplaySummary }>>;
   /** days with at least one cycle the replay could read */
   daysCovered: number;
   cyclesRead: number;
@@ -370,6 +389,8 @@ function summaryOf(t: Tally): ReplaySummary {
 }
 
 interface Pending {
+  /** the tallies of the cuts this signal falls in, beside the total and its horizon */
+  cuts: Tally[];
   trade: ReplayTrade;
   signalMs: number;
   /** signal time plus lag: the fill cycle is the first at or after this */
@@ -430,6 +451,21 @@ export function createReplay(rule: ReplayRule, opts: { keepTrades?: number } = {
 
   const total = emptyTally();
   const byHorizon = new Map<Horizon, Tally>(rule.horizons.map((h) => [h, emptyTally()]));
+  const bySignal: Record<SignalCut, Map<string, Tally>> = {
+    readAge: new Map(READ_AGE_CUTS.map((k) => [k, emptyTally()])),
+    toClose: new Map(TO_CLOSE_CUTS.map((k) => [k, emptyTally()])),
+    olderRead: new Map(OLDER_READ_CUTS.map((k) => [k, emptyTally()])),
+  };
+  const cutsOf = (p: StoredPair, atMs: number): Tally[] => {
+    const k = (p.kalshi as StoredLeg).ageSec as number;
+    const q = (p.poly as StoredLeg).ageSec as number;
+    const left = (Date.parse(p.settlesAt) - atMs) / 1000;
+    return [
+      bySignal.readAge.get(readAgeCut(Math.max(k, q))) as Tally,
+      bySignal.olderRead.get(k > q ? OLDER_READ_CUTS[0] : q > k ? OLDER_READ_CUTS[1] : OLDER_READ_CUTS[2]) as Tally,
+      ...(Number.isFinite(left) ? [bySignal.toClose.get(toCloseCut(left)) as Tally] : []),
+    ];
+  };
   const days = new Map<string, DayCount>();
   /** runs whose signal has fired and that no stored cycle has since shown to be gone */
   let held = new Map<string, HeldRun>();
@@ -447,7 +483,7 @@ export function createReplay(rule: ReplayRule, opts: { keepTrades?: number } = {
     }
     return d;
   };
-  const tallies = (h: Horizon): Tally[] => [total, byHorizon.get(h) as Tally];
+  const tallies = (h: Horizon, cuts: Tally[]): Tally[] => [total, byHorizon.get(h) as Tally, ...cuts];
 
   const settle = (p: Pending, outcome: Outcome, why: OutcomeWhy, fillMs: number | null, fill: PricedLock | null, atBook: PricedLock | null = null): void => {
     const t = p.trade;
@@ -458,7 +494,7 @@ export function createReplay(rule: ReplayRule, opts: { keepTrades?: number } = {
     t.capturedMc = outcome === "captured" && fill ? fill.netMc : 0;
     t.capturedAtBookMc = outcome === "captured" && atBook ? atBook.netMc : 0;
     const day = dayOf(p.day);
-    for (const tally of tallies(t.horizon)) {
+    for (const tally of tallies(t.horizon, p.cuts)) {
       if (fillMs !== null) tally.delaysMs.push(fillMs - p.signalMs);
       if (outcome === "captured" && fill) {
         tally.captured += 1;
@@ -570,13 +606,14 @@ export function createReplay(rule: ReplayRule, opts: { keepTrades?: number } = {
         tradeCount += 1;
         if (trades.length < keepTrades) trades.push(trade);
         const atBook = priced(p, yesOn, Math.floor(lock.qty));
-        for (const tally of tallies(p.horizon)) {
+        const cuts = cutsOf(p, t);
+        for (const tally of tallies(p.horizon, cuts)) {
           tally.signals += 1;
           tally.shownAtSignalMc += lock.netMc;
           if (atBook) tally.shownAtBookMc += atBook.netMc;
         }
         day.signals += 1;
-        pending.push({ trade, signalMs: t, dueMs: t + lagMs, lastMs: t + lagMs + Math.round(c.intervalSec * 1000) + toleranceMs, day: utcDay(c.at), sameReadMs: null });
+        pending.push({ cuts, trade, signalMs: t, dueMs: t + lagMs, lastMs: t + lagMs + Math.round(c.intervalSec * 1000) + toleranceMs, day: utcDay(c.at), sameReadMs: null });
       }
     }
     // a held run is re-armed only by a cycle that shows it gone: one that cannot be judged leaves it standing
@@ -607,10 +644,22 @@ export function createReplay(rule: ReplayRule, opts: { keepTrades?: number } = {
       const open = pending.filter((p) => p.sameReadMs === null);
       const totalNow = cloneTally(total);
       const horizonNow = new Map([...byHorizon].map(([h, t]) => [h, cloneTally(t)] as const));
+      // the cuts are cloned once each, and a signal still waiting finds the clone of each of its own
+      const cloneOf = new Map<Tally, Tally>();
+      const signalNow = Object.fromEntries(
+        (Object.keys(bySignal) as SignalCut[]).map((dim) => [
+          dim,
+          [...bySignal[dim]].map(([cut, t]) => {
+            const c = cloneTally(t);
+            cloneOf.set(t, c);
+            return [cut, c] as const;
+          }),
+        ]),
+      ) as Record<SignalCut, Array<readonly [string, Tally]>>;
       const dayNow = new Map([...days].map(([k, d]) => [k, { ...d }] as const));
       for (const p of pending) {
         const why = p.sameReadMs === null ? "noCycle" : "sameRead";
-        for (const tally of [totalNow, horizonNow.get(p.trade.horizon) as Tally]) {
+        for (const tally of [totalNow, horizonNow.get(p.trade.horizon) as Tally, ...p.cuts.map((c) => cloneOf.get(c) as Tally)]) {
           tally[why] += 1;
           if (p.sameReadMs !== null) tally.delaysMs.push(p.sameReadMs - p.signalMs);
         }
@@ -638,6 +687,7 @@ export function createReplay(rule: ReplayRule, opts: { keepTrades?: number } = {
         units: UNITS,
         total: summaryOf(totalNow),
         byHorizon: Object.fromEntries(rule.horizons.map((h) => [h, summaryOf(horizonNow.get(h) as Tally)])) as Partial<Record<Horizon, ReplaySummary>>,
+        bySignal: Object.fromEntries((Object.keys(signalNow) as SignalCut[]).map((dim) => [dim, signalNow[dim].filter(([, t]) => t.signals > 0).map(([cut, t]) => ({ cut, summary: summaryOf(t) }))])) as ReplayResult["bySignal"],
         daysCovered: [...dayNow.values()].filter((d) => d.cyclesRead > 0).length,
         cyclesRead: read,
         cyclesOldFormat: old,

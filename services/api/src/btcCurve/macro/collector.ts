@@ -489,6 +489,9 @@ export function storedReading(d: MacroReport): Record<string, unknown> {
         f: r1(l.forward),
         sym: l.read?.symbol ?? null,
         band: l.band === null ? null : Math.round(l.band * 1e5) / 1e5,
+        // whether this reading graded the ladder, and Kalshi's fee coefficient on it: what grade.ts needs to judge the fair prices later
+        g: l.notGraded === null && l.noFair === null && l.swingFrom !== null ? 1 : 0,
+        fee: l.feeTheta,
         // [ticker after the event, bid, ask, bid size, ask size, fair, band low, band high], cents
         rows: nearRows(l, 12).map((r) => [r.ticker.slice(l.event.length + 1), r.bidCents, r.askCents, Math.round(r.bidQty), Math.round(r.askQty), r1(r.fair ? r.fair.p * 100 : null), r1(r.fair ? r.fair.lo * 100 : null), r1(r.fair ? r.fair.hi * 100 : null)]),
       })),

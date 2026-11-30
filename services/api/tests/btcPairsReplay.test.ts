@@ -21,7 +21,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { lockOf } from "../src/btcCurve/pairs";
 import { parseCycleLine, type StoredCycle, type StoredLeg, type StoredPair } from "../src/btcCurve/pairsCycles";
-import { ASSUMPTIONS, DEFAULT_RULE, createReplay, priceLock, replayPairs, ruleProblem, type ReplayRule } from "../src/btcCurve/pairsReplay";
+import { ASSUMPTIONS, DEFAULT_RULE, createReplay, priceLock, readAgeCut, replayPairs, ruleProblem, toCloseCut, type ReplayRule } from "../src/btcCurve/pairsReplay";
 
 const T0 = Date.parse("2026-11-10T12:00:00Z");
 const K_ID = "KXBTCD-26NOV1013-T73999.99";
@@ -607,6 +607,56 @@ test("the result can be read while lines are still coming, and reading it change
   assert.equal(many.trades.length, 1);
   assert.equal(many.tradesNotListed, 1);
   assert.equal(many.total.signals, 2);
+});
+
+test("the same signals cut by how they stood when they fired: the older read's age, whose read that was, and the time left to the close", () => {
+  // the edges of the cuts: a bound belongs to the cut above it
+  assert.deepEqual([0, 1.9, 2, 4.9, 5, 14.9, 15, 600].map(readAgeCut), ["under 2 seconds", "under 2 seconds", "2 to 5 seconds", "2 to 5 seconds", "5 to 15 seconds", "5 to 15 seconds", "15 seconds or more", "15 seconds or more"]);
+  assert.deepEqual([0, 119, 120, 599, 600, 3599, 3600].map(toCloseCut), ["under 2 minutes to the close", "under 2 minutes to the close", "2 to 10 minutes", "2 to 10 minutes", "10 to 60 minutes", "10 to 60 minutes", "over an hour"]);
+
+  // three contracts lock on the first cycle. One closes in an hour with both reads a second old; one in five
+  // minutes with the Polymarket US read 12 seconds old; one in 90 seconds with the Kalshi read 20 seconds old.
+  // The later cycles read every book a second before: a fill has to be read after the signal.
+  const three = (kAsk: [number, number, number], later = true): StoredPair[] => [
+    pairOf(kalshi(kAsk[0] - 2, kAsk[0], { ageSec: 1 }), poly(50, 52, { ageSec: 1 }), { key: "above:74000", strike: 74000, settlesAt: iso(3600) }),
+    pairOf(kalshi(kAsk[1] - 2, kAsk[1], { ageSec: later ? 1 : 2 }), poly(50, 52, { ageSec: later ? 1 : 12 }), { key: "above:75000", strike: 75000, settlesAt: iso(300) }),
+    pairOf(kalshi(kAsk[2] - 2, kAsk[2], { ageSec: later ? 1 : 20 }), poly(50, 52, { ageSec: later ? 1 : 3 }), { key: "above:76000", strike: 76000, settlesAt: iso(90) }),
+  ];
+  // ten seconds on the first is still there at 44, the second is gone at 49, and the third still there at 44
+  const r = replayPairs([cycleAt(0, three([40, 40, 40], false)), cycleAt(10, three([44, 49, 44])), cycleAt(20, three([52, 52, 52]))], rule({ lagSec: 10 }));
+  assert.deepEqual([r.total.signals, r.total.captured, r.total.gone.total, r.total.unknown.total], [3, 2, 1, 0]);
+  const cut = (rows: Array<{ cut: string; summary: { signals: number; captured: number; gone: { total: number }; capturedMc: number } }>) => rows.map((c) => [c.cut, c.summary.signals, c.summary.captured, c.summary.gone.total, c.summary.capturedMc]);
+  // only the cuts with a signal, in the order of the lists
+  assert.deepEqual(cut(r.bySignal.readAge), [
+    ["under 2 seconds", 1, 1, 0, 18_000],
+    ["5 to 15 seconds", 1, 0, 1, 0],
+    ["15 seconds or more", 1, 1, 0, 18_000],
+  ]);
+  assert.deepEqual(cut(r.bySignal.olderRead), [
+    ["Kalshi's read was the older", 1, 1, 0, 18_000],
+    ["Polymarket US's read was the older", 1, 0, 1, 0],
+    ["the two reads were the same age", 1, 1, 0, 18_000],
+  ]);
+  assert.deepEqual(cut(r.bySignal.toClose), [
+    ["under 2 minutes to the close", 1, 1, 0, 18_000],
+    ["2 to 10 minutes", 1, 0, 1, 0],
+    ["over an hour", 1, 1, 0, 18_000],
+  ]);
+  // every cut adds up to the total
+  for (const dim of ["readAge", "olderRead", "toClose"] as const) {
+    assert.equal(r.bySignal[dim].reduce((a, c) => a + c.summary.signals, 0), r.total.signals, dim);
+    assert.equal(r.bySignal[dim].reduce((a, c) => a + c.summary.capturedMc, 0), r.total.capturedMc, dim);
+  }
+
+  // a signal still waiting for its fill is not known in its cuts either, and reading the result changes nothing
+  const open = createReplay(rule({ lagSec: 10 }));
+  open.push({ kind: "cycle", cycle: cycleAt(0, three([40, 52, 52], false)) });
+  const early = open.result();
+  assert.deepEqual(cut(early.bySignal.readAge), [["under 2 seconds", 1, 0, 0, 0]]);
+  assert.equal(early.bySignal.readAge[0].summary.unknown.total, 1);
+  assert.deepEqual(open.result(), early);
+  open.push({ kind: "cycle", cycle: cycleAt(10, three([44, 52, 52])) });
+  assert.deepEqual(cut(open.result().bySignal.readAge), [["under 2 seconds", 1, 1, 0, 18_000]]);
 });
 
 test("a rule that cannot be read is refused in words, not corrected", () => {
