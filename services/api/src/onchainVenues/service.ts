@@ -20,7 +20,7 @@ import { renderOnchainDemoHtml } from "./demoHtml";
 import { OnchainFeed, catalogState, whyNoGames, type BookReader, type FeedSource } from "./feed";
 import { renderOnchainHtml, type PageData } from "./html";
 import { readLimitlessPublicGames } from "./limitlessPublic";
-import type { FeedHealth, Snapshot } from "./types";
+import type { EmptyCatalogRun, FeedHealth, RawAnswer, Snapshot } from "./types";
 
 /** a key shorter than this can be guessed: the page stays off */
 export const PAGE_KEY_MIN = 16;
@@ -76,6 +76,9 @@ export class OnchainVenuesService {
   private lastDiscoverStart = 0;
   private cycles = 0;
   private lastError: string | null = null;
+  /** the empty answer of the partner's competition list the log has been told of (the run it is in and what kind of answer), and when it was told the list is back */
+  private saidEmpty: string | null = null;
+  private saidBack: string | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
 
@@ -107,10 +110,34 @@ export class OnchainVenuesService {
       const snapshot = await this.feed.snapshot(nowMs);
       this.last = { snapshot, board: buildBoard(snapshot) };
       this.lastError = null;
+      this.sayEmptyCatalog(snapshot.feed.emptyCatalog ?? null);
     } catch (err) {
       this.lastError = String((err as Error).message).slice(0, 200);
     }
     this.cycles += 1;
+  }
+
+  /**
+   * One line in the log when the partner's competition list comes back without a competition,
+   * one more each time that answer changes while it stays so, and one when the list is back.
+   * This service keeps the answer in memory only, and a deploy restarts it: the log is what is
+   * left then. The line has the address, the status and the first of the body; no key and no
+   * signature is in any of them.
+   */
+  private sayEmptyCatalog(run: EmptyCatalogRun | null): void {
+    if (!run) return;
+    const a = run.answer;
+    const said = `${run.firstAt}|${run.listed}|${a?.status ?? ""}|${a?.bytes ?? ""}`;
+    if (this.saidEmpty !== said) {
+      this.saidEmpty = said;
+      this.saidBack = null;
+      const got = a ? `GET ${a.url} answered ${a.status}, ${a.contentType ?? "no content type"}, ${a.bytes} bytes${a.requestId ? `, ${a.requestId}` : ""}. It began: ${a.body.replace(/\s+/g, " ").slice(0, LOGGED_BODY_CHARS) || "(nothing)"}` : "the answer was not kept";
+      this.log(`[onchain-venues] the partner's competition list came back ${run.listed ? "empty" : "without a list"} at ${run.lastAt}: ${got}`);
+    }
+    if (run.backAt && this.saidBack !== run.backAt) {
+      this.saidBack = run.backAt;
+      this.log(`[onchain-venues] the partner's competition list is back at ${run.backAt}: it was ${run.listed ? "empty" : "without a list"} on ${run.reads} read${run.reads === 1 ? "" : "s"} from ${run.firstAt} to ${run.lastAt}`);
+    }
   }
 
   start(): void {
@@ -165,7 +192,8 @@ export class OnchainVenuesService {
     const games = this.last?.board.games.length ?? 0;
     // why the board is empty, with the names of the fields the partner's answer carried, and the limits its answers state
     const empty = f && games === 0 ? { why: whyNoGames(f), answer: f.catalog ?? null, gamesLastSeenAt: f.gamesLastSeenAt ?? null, readingSince: f.readingSince ?? null } : null;
-    return { at: this.last?.snapshot.at ?? null, emptyBoard: empty, partnerLimits: f?.partnerLimits ?? null, restingUntil: f?.restingUntil ?? null, notAFullSet, catalog: f?.diagnostics ?? null, limitless: f?.limitless ?? null, unmatchedLimitless: this.last?.snapshot.unmatchedLimitless ?? [], notes: f?.notes ?? [] };
+    // emptyCatalog: the last time the partner's competition list came back without one, with the answer as received; it stays after the list is back
+    return { at: this.last?.snapshot.at ?? null, emptyBoard: empty, emptyCatalog: f?.emptyCatalog ?? null, partnerLimits: f?.partnerLimits ?? null, restingUntil: f?.restingUntil ?? null, notAFullSet, catalog: f?.diagnostics ?? null, limitless: f?.limitless ?? null, unmatchedLimitless: this.last?.snapshot.unmatchedLimitless ?? [], notes: f?.notes ?? [] };
   }
 
   private pageData(): PageData {
@@ -234,6 +262,47 @@ const positive = (v: string | undefined, fallback: number): number => {
 /** a catalog request that hangs would hold discovery for good */
 const REQUEST_TIMEOUT_MS = 20_000;
 
+/** the most of an answer's body that is kept */
+export const KEPT_BODY_CHARS = 2_000;
+/** the most of it that is written to the log, where it outlasts a restart */
+export const LOGGED_BODY_CHARS = 300;
+/** the headers a partner can trace one request by, the first that is there */
+const TRACE_HEADERS = ["x-request-id", "request-id", "x-amzn-requestid", "x-amz-cf-id", "cf-ray"];
+
+/**
+ * The same fetch, remembering the last answer to one path as it was received: the address
+ * asked, the status, the content type, a trace header, and the first of the body. The partner's
+ * support asks for exactly this when a list comes back empty, and the reader below it keeps
+ * only what it could parse. Keeping it never stops or changes the read.
+ */
+export function keepingAnswerTo(fetchImpl: typeof fetch, path: string): { fetch: typeof fetch; last: () => RawAnswer | null } {
+  let last: RawAnswer | null = null;
+  const kept: typeof fetch = async (input, init) => {
+    const r = await fetchImpl(input, init);
+    try {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      if (url.pathname === path) {
+        // an answer that cannot be kept is never mistaken for the one before it
+        last = null;
+        const text = await r.clone().text();
+        const trace = TRACE_HEADERS.find((name) => r.headers.get(name));
+        last = {
+          url: url.href.slice(0, 300),
+          status: r.status,
+          contentType: r.headers.get("content-type")?.slice(0, 80) ?? null,
+          requestId: trace ? `${trace}: ${String(r.headers.get(trace)).slice(0, 80)}` : null,
+          bytes: Buffer.byteLength(text),
+          body: text.slice(0, KEPT_BODY_CHARS),
+        };
+      }
+    } catch {
+      // the read goes on without it
+    }
+    return r;
+  };
+  return { fetch: kept, last: () => last };
+}
+
 /** "set": both halves are there and make a key. "unusable": they are there and do not, or only one is. Never the key itself. */
 export type LimitlessKeyState = "set" | "unusable" | "not set";
 
@@ -256,7 +325,8 @@ export function onchainSourceFromEnv(env: NodeJS.ProcessEnv = process.env, fetch
   if (!cfg) return null;
   const timed: typeof fetch = (input, init) => fetchImpl(input, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
   const signer = signerFromSecret(cfg.keyId, cfg.secret);
-  const client = new AggregatorClient({ host: cfg.host, signer, fetchImpl: timed });
+  const competitionList = keepingAnswerTo(timed, "/v1/sports/competitions");
+  const client = new AggregatorClient({ host: cfg.host, signer, fetchImpl: competitionList.fetch });
   let listLimitlessMarkets: FeedSource["listLimitlessMarkets"] = (pageToken) => client.listLimitlessMarkets(pageToken);
   let limitlessKey: LimitlessKeyState = "not set";
   let limitlessWhoami: FeedSource["limitlessWhoami"];
@@ -290,7 +360,11 @@ export function onchainSourceFromEnv(env: NodeJS.ProcessEnv = process.env, fetch
       time: () => client.time(),
       listSports: () => client.listSports(),
       listCompetitions: () => client.listCompetitions(),
-      competitionsAnswer: () => client.competitionsAnswer(),
+      // a list that is missing or empty goes on with the answer as received, so it can be kept and sent to the partner
+      competitionsAnswer: async () => {
+        const answer = await client.competitionsAnswer();
+        return answer.listed && answer.competitions.length ? answer : { ...answer, raw: competitionList.last() };
+      },
       statedLimits: () => client.statedLimits,
       listEvents: (id) => client.listEvents(id),
       listEventMarkets: (id) => client.listEventMarkets(id),

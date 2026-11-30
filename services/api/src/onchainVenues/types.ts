@@ -89,6 +89,36 @@ export interface Coverage {
   onThree: number;
 }
 
+/** One answer of the partner's, as it was received: what its own support asks for when a list comes back empty. */
+export interface RawAnswer {
+  /** the address asked, with its query; the key and the signature travel in headers and are not in it */
+  url: string;
+  status: number;
+  contentType: string | null;
+  /** the header the partner can trace the request by, as "name: value"; null when the answer carried none */
+  requestId: string | null;
+  /** the length of the whole body */
+  bytes: number;
+  /** the body as received, its first characters only (KEPT_BODY_CHARS) */
+  body: string;
+}
+
+/** Catalog reads, one after another, whose competition list came back missing or empty. */
+export interface EmptyCatalogRun {
+  /** how many reads */
+  reads: number;
+  firstAt: string;
+  lastAt: string;
+  /** the first read after them that listed a competition; null while none has */
+  backAt: string | null;
+  /** of the last of them: whether the answer carried a list at all, the names of its fields, and how many sports were listed beside it */
+  listed: boolean;
+  fields: string[];
+  sports: number;
+  /** the last of those answers as received; null when it could not be kept */
+  answer: RawAnswer | null;
+}
+
 export interface FeedHealth {
   /** the key's capabilities as the partner reports them */
   capabilities: string[];
@@ -103,6 +133,8 @@ export interface FeedHealth {
    * fields it did carry. Absent when the read stopped before the list was asked for.
    */
   catalog?: { sports: number; competitionsListed: boolean; fields: string[] };
+  /** the last run of catalog reads that came back without a competition, kept after the list is back; absent when none has since this service started */
+  emptyCatalog?: EmptyCatalogRun | null;
   /** the last catalog read that found a game inside the window; null when none has since this service's first read */
   gamesLastSeenAt?: string | null;
   /** this service's first catalog read: how far back "none since" reaches */
