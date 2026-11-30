@@ -549,7 +549,8 @@ that hangs can hold a cycle for up to its timeout (8 seconds, `EVENT_FETCH_TIMEO
 
 **Both sides, cheapest.** Yes at venue A's ask plus No at 100 minus venue B's Yes bid, plus both
 taker fees (`Θ·p·(1−p)` per $1: Kalshi 0.07 times the series multiplier, Polymarket US the
-market's own coefficient, 0.095 at Tier 1). Both directions are priced; the cheaper is shown.
+market's own coefficient, read from the market each cycle: 0.11 on the BTC markets on 30 November
+2026, where this page used to say 0.095). Both directions are priced; the cheaper is shown.
 Under 100¢ is a cross and locks the difference whichever way BRTI settles, when both books show
 size at the prices taken. Size is the thinner of the two levels taken. With no size at one of
 them the page shows the cost, says "no size at that price, so not a lock", and does not use the
