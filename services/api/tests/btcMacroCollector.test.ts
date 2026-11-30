@@ -1965,6 +1965,9 @@ test("a delayed price that the market has left behind: Kalshi's whole ladder to 
   const far = gradeLadder(sp, levelLadder(FWD, { ...wide, 7350: [60, 99] }), tenMinutes, [smile], NOW);
   assert.ok(fairAt(7350) < 10, `${fairAt(7350)}`);
   assert.deepEqual([far.notGradedFor, far.rows.filter((r) => r.sell).map((r) => r.label)], [null, ["7,350 or above"]]);
+  // a ladder of brackets is not put to the test of the two middles: the sum of many middles is not a level
+  const brackets = gradeLadder(sp, spLadder(), tenMinutes, [smile], NOW);
+  assert.deepEqual([brackets.notGradedFor, brackets.kalshiMiddle, brackets.fairMiddle], [null, null, null]);
   // gold keeps its own check against the price read
   assert.equal(gradeLadder(assetSpec("gold"), goldLadder(3668.5), goldRef(), [gldSmile], NOW).notGradedFor, "standIn");
 });

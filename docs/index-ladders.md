@@ -412,7 +412,7 @@ band. None of them is: the fair prices are ten minutes old. Measured on 30 Novem
 84.60 while Kalshi's contracts put an even chance near 84.05, and all 22 oil contracts listed
 as outside their band in the next hour sat on ladders in that state.
 
-So for a price older than two minutes (`LEVEL_CHECK_AGE_SEC`), each ladder is checked: where
+So for a price older than two minutes (`LEVEL_CHECK_AGE_SEC`), each ladder of levels is checked: where
 Kalshi's own prices put an even chance (`kalshiMiddle`) against where the fair prices put it
 (`fairMiddle`, the same level read off the fair prices). When the two sit further apart than
 the band plus a tenth of one standard move to settlement, the ladder is shown and not graded,
@@ -420,7 +420,12 @@ and says so. One contract off on its own does not move Kalshi's middle, so it st
 out. A price under two minutes old (the index itself in New York hours) is not checked: a
 whole ladder to one side of a live price is a real disagreement, and is graded.
 
-Where Kalshi's books are too wide to say where it has the market, the same question is asked
+A ladder of brackets is not checked that way: its even chance is a sum of many middles, and
+wide books on the cheap brackets pull that sum to one side (seen on the Nasdaq weekly ladder
+on 30 November 2026, where the middles added up to 125).
+
+Where Kalshi's books are too wide to say where it has the market, or the ladder is one of
+brackets, the same question is asked
 of the contracts that read as outside their bands: would one move of the whole market put
 every one of them back inside, and push no other contract out? The move is tried at half a
 standard move of the delay, then one, one and a half and two, up and down

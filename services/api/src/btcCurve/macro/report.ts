@@ -378,7 +378,9 @@ export function gradeLadder(asset: AssetSpec, ladder: MacroLadder, refr: Referen
   // A delayed price is one standard move behind the market about one reading in three, and the band
   // only allows for one. Kalshi's whole ladder sitting to one side of the fair prices is how that
   // shows: every contract on it then reads as outside its band, and none of them is.
-  const delayed = !asset.standIn && ageSec > LEVEL_CHECK_AGE_SEC;
+  // Only on a ladder of levels, where the even chance is read straight off two contracts. On a ladder of
+  // brackets it is a sum of many middles, and wide books on the cheap ones pull it to one side.
+  const delayed = !asset.standIn && ageSec > LEVEL_CHECK_AGE_SEC && ladder.rows.every((r) => r.kind !== "range");
   if (delayed) {
     view.kalshiMiddle = kalshiMiddle(ladder.rows);
     view.fairMiddle = view.kalshiMiddle !== null ? fairMiddle(smile, view.forward, tYears) : null;
