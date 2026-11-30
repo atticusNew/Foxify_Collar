@@ -1,6 +1,7 @@
 /**
- * The on-chain demo page: a venue's own positions page with our Lock in button on every row,
- * in two shells (a phone and a desktop table), for each of the three venues as the host.
+ * The on-chain demo page: a venue's own positions page with our Lock in button on every row
+ * and two rules a holder can set under it (stake back and a stop loss), in two shells (a phone
+ * and a desktop table), for each of the three venues as the host.
  *
  * Each host is drawn in its own colours and its own words, read from its public site on
  * 13 November 2026: Polymarket a white page with a blue button and prices in cents, SX Bet a
@@ -13,12 +14,22 @@
  * What a reader sees is a position, what it is worth now, and what Lock in pays. How that is
  * arrived at is not on the page.
  *
- * A tap on Lock in runs a short progress (a spinner and three words, a few seconds) before the
- * row reads locked. Nothing is priced or placed in that time: it is the wait a real lock has.
+ * Every row has a live Lock in button with its amount and, under it, when that is paid: now,
+ * or when the game settles (then the line says how much more than closing now it is).
  *
- * A locked row has the same Details toggle. It opens a receipt of what was done: the amount
- * locked, that it is paid at settlement and is the same if the pick wins or loses, what closing
- * paid at that moment, the difference, and when. Nothing in it says how the lock was made.
+ * "Set a rule" under the button opens two rules in the row. Stake back: a switch; it runs when
+ * the price is there, takes the stake out and leaves the rest riding. Stop loss: three levels to
+ * pick from; it closes the position when the price falls to the one picked. A rule that is set
+ * is one line under the button. The page runs the rules itself, against the figures each read
+ * brings, while it is open: nothing is staged, so a rule set on a quiet game waits. A rule whose
+ * price is already there runs at once.
+ *
+ * A tap on Lock in, or a rule that runs, shows a short progress (a spinner and three words, a
+ * few seconds) before the row reads done. Nothing is priced or placed in that time: it is the
+ * wait a real one has.
+ *
+ * A row that is done has the same Details toggle. It opens a receipt of what was done: the
+ * amounts, when it is paid, and when it ran. Nothing in it says how it was made.
  *
  * The founder's contact (email and Telegram) is on the page: beside the screen on a desktop,
  * under it on a phone, with a "Talk to us" link at the top of a phone that jumps to it.
@@ -34,15 +45,16 @@
  * font makes them wider than the row, fit() steps the figures of every row down together until
  * they are inside it.
  *
- * The desktop table needs a window 1280 points wide or more to hold its columns. On a narrower
- * window the page is the phone alone: the Mobile and Desktop switch is not shown and
- * ?view=desktop is not followed.
+ * The desktop table needs a window 1280 points wide or more to hold its columns: at that width
+ * the largest figure a cell can hold is inside its column, and so is the line under the
+ * button. On a narrower window the page is the phone alone: the Mobile and Desktop switch is
+ * not shown and ?view=desktop is not followed.
  */
 
 import { VENUES, VENUE_SHORT, type Venue } from "./types";
 
 export const DEMO_REFRESH_SEC = 30;
-/** the words the Lock in button shows while a lock runs, in order */
+/** the words the button shows while a lock or a rule runs, in order */
 export const DEMO_LOCK_STAGES = ["Pricing", "Executing", "Confirming"] as const;
 /** how long each word stays, in milliseconds, before a little jitter */
 export const DEMO_STAGE_MS = 800;
@@ -84,7 +96,7 @@ export function renderOnchainDemoHtml(): string {
 <meta name="robots" content="noindex">
 <link rel="icon" href="data:,">
 <title>Lock in · on-chain venues · demonstration</title>
-<meta name="description" content="One tap. Any on-chain market. A Lock in button on every open position, on the venue's own page. Demonstration: positions are simulated, prices are live.">
+<meta name="description" content="One tap. Any on-chain market. Lock in on every open position, with stake back and a stop loss that run on their own, on the venue's own page. Demonstration: positions are simulated, prices are live.">
 <style>
 :root{--stage:#eceef2;--stage-ink:#0f1115;--stage-dim:#5f6775;--gold:#C9A227}
 [data-host="polymarket"]{--bg:#fff;--card:#fff;--card2:#f4f5f7;--line:#e6e8ec;--ink:#23272d;--dim:#6b7280;--faint:#9aa1ad;--accent:#2e5cff;--accent-ink:#fff;--tab:#23272d;--up:#1a9d57;--down:#e23c3c;--upwash:rgba(26,157,87,.08);--r:9px;--font:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
@@ -143,7 +155,6 @@ button{font:inherit}
 .go svg{width:14px;height:14px;flex:none}
 .go:hover{filter:brightness(1.06)}
 [data-host="sx_bet"] .go{background:linear-gradient(90deg,#182342,#1a2e33) padding-box,linear-gradient(90deg,#418fd5,#35c9a0) border-box;color:#f0f3f9}
-.go.off{background:var(--card2);color:var(--faint);border-color:var(--line);cursor:default;filter:none}
 .go.done{background:var(--upwash);color:var(--up);border-color:var(--up);cursor:default;filter:none}
 .go.busy{cursor:progress;filter:none}
 .spin{width:14px;height:14px;flex:none;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;animation:spin .7s linear infinite}
@@ -151,11 +162,29 @@ button{font:inherit}
 @media (prefers-reduced-motion:reduce){.spin{animation-duration:2.4s}}
 .tg{appearance:none;flex:none;width:40px;border:1px solid var(--line);border-radius:var(--r);background:transparent;color:var(--dim);cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
 .tg svg{width:14px;height:14px;transition:transform .15s}
-.pos.open .tg svg{transform:rotate(180deg)}
+.pos.open.d .tg svg{transform:rotate(180deg)}
 .sub{margin-top:6px;font-size:12px;color:var(--dim);display:flex;gap:10px;justify-content:space-between;font-variant-numeric:tabular-nums;white-space:nowrap}
 .sub span{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .sub .more{color:var(--up);font-weight:600}
-.sub a{color:var(--dim);cursor:pointer;text-decoration:underline;text-underline-offset:2px}
+.sub a{flex:none;color:var(--dim);cursor:pointer;text-decoration:underline;text-underline-offset:2px}
+.sub .set{color:var(--ink);font-weight:600}
+.sub .set:before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--up);margin-right:6px;vertical-align:1px}
+.rules{margin-top:12px;padding:4px 12px 10px;border-radius:var(--r);background:var(--card2);font-size:13px;font-variant-numeric:tabular-nums}
+.rl{padding:10px 0;border-bottom:1px solid var(--line)}
+.rt{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:28px}
+.rt b{font-size:13.5px;font-weight:650;color:var(--ink);white-space:nowrap}
+.rl p{margin-top:4px;color:var(--dim);font-size:12.5px;line-height:1.45}
+.sw{appearance:none;flex:none;position:relative;width:40px;height:24px;border-radius:999px;border:1px solid var(--line);background:var(--card);cursor:pointer;padding:0}
+.sw:before{content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:var(--faint);transition:transform .15s}
+.sw[aria-checked="true"]{background:var(--up);border-color:var(--up)}
+.sw[aria-checked="true"]:before{background:#fff;transform:translateX(16px)}
+.sw:disabled{cursor:default;opacity:.5}
+.chips{display:inline-flex;gap:6px;flex:none}
+.chips button{appearance:none;border:1px solid var(--line);border-radius:999px;background:var(--card);color:var(--ink);font-size:12.5px;font-weight:600;padding:4px 10px;cursor:pointer;white-space:nowrap;font-variant-numeric:tabular-nums}
+.chips button[aria-pressed="true"]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.chips button:disabled{color:var(--faint);cursor:default}
+.rules .fine{padding-top:8px;color:var(--faint);font-size:11.5px;line-height:1.5}
+.rules .pow{padding-top:6px;font-size:11.5px;color:var(--faint)}
 .det{margin-top:12px;padding:10px 12px;border-radius:var(--r);background:var(--card2);font-size:13px;font-variant-numeric:tabular-nums}
 .det div{display:flex;justify-content:space-between;gap:12px;padding:5px 0;border-bottom:1px solid var(--line);color:var(--dim)}
 .det dt{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -218,7 +247,7 @@ button{font:inherit}
   .shell[data-view="desktop"] .nav span{padding:6px 0}
   .shell[data-view="desktop"] .ttl{padding:22px 24px 6px}
   .shell[data-view="desktop"] .ttl h2{font-size:24px}
-  .shell[data-view="desktop"] .thead,.shell[data-view="desktop"] .row{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,1.05fr) minmax(0,.85fr) minmax(0,.85fr) minmax(0,.95fr) 214px;gap:14px;align-items:center}
+  .shell[data-view="desktop"] .thead,.shell[data-view="desktop"] .row{display:grid;grid-template-columns:minmax(0,2.9fr) minmax(0,1.15fr) minmax(0,.85fr) minmax(0,.85fr) minmax(0,.95fr) 246px;gap:10px;align-items:center}
   .shell[data-view="desktop"] .stats{display:contents}
   .shell[data-view="desktop"] .stats .c.f{min-width:0;text-align:left}
   .shell[data-view="desktop"] .wn{margin-left:0}
@@ -229,7 +258,7 @@ button{font:inherit}
   .shell[data-view="desktop"] .c.f b{font-size:14px;font-weight:500}
   .shell[data-view="desktop"] .go{padding:9px 10px;font-size:13.5px}
   .shell[data-view="desktop"] .tg{width:34px}
-  .shell[data-view="desktop"] .det{margin-left:auto;max-width:440px}
+  .shell[data-view="desktop"] .det,.shell[data-view="desktop"] .rules{margin-left:auto;max-width:440px}
   .toast{bottom:40px}
 }
 /* the table's columns need this much window; under it the page is the phone alone */
@@ -247,9 +276,10 @@ button{font:inherit}
 <aside class="pitch">
   <div class="wm">Atticus</div>
   <h1>One tap. Any on-chain market.</h1>
-  <p class="lede">Lock in sits on every open position, on your own page. One tap fixes what the position pays, win or lose, and your trader never leaves.</p>
-  <p class="try">Tap <b>Lock in</b> on any row. Switch the venue<span class="vw"> or the view</span> above the screen.</p>
-  <p class="small">Demonstration. Positions are simulated at live prices and nothing is bought. Atticus's fee is not included. Not affiliated with or endorsed by any venue.</p>
+  <p class="lede">Lock in sits on every open position, on your own page. One tap fixes what the position pays, and your trader never leaves.</p>
+  <p class="lede">Two rules run on their own once set. Stake back takes the stake out and leaves the rest riding. A stop loss closes the position at the level picked.</p>
+  <p class="try">Tap <b>Lock in</b> on any row, or <b>Set a rule</b> under it. Switch the venue<span class="vw"> or the view</span> above the screen.</p>
+  <p class="small">Demonstration. Positions are simulated at live prices and nothing is bought. A rule runs while this page is open. Atticus's fee is not included. Not affiliated with or endorsed by any venue.</p>
   ${contactHtml("")}
 </aside>
 <main class="demo">
@@ -276,7 +306,9 @@ button{font:inherit}
   var HOSTS=${hosts};
   var API=location.pathname.replace(/\\/+$/,'')+'/api/positions';
   var STAGES=${JSON.stringify(DEMO_LOCK_STAGES)};
-  var S={data:null,home:null,asked:false,view:'mobile',open:null,locked:{},busy:{},failed:false};
+  /* open: the row whose panel is open; tab: its details ('d') or its rules ('r'). locked: what was done on a row, by id,
+     with its kind (lock, back or stop). rules: what is set on a row and has not run: {back, stop (the level, cents), p (the row as last read)} */
+  var S={data:null,home:null,asked:false,view:'mobile',open:null,tab:'d',locked:{},busy:{},rules:{},failed:false};
   var $=function(id){return document.getElementById(id)};
   var esc=function(s){return String(s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})};
   var usd=function(c){var n=Math.abs(c),d=Math.floor(n/100),r=String(n%100);if(r.length<2)r='0'+r;return (c<0?'-':'')+'$'+String(d).replace(/\\B(?=(\\d{3})+(?!\\d))/g,',')+'.'+r};
@@ -290,9 +322,32 @@ button{font:inherit}
     for(var i=0;i<hs.length;i++)if(hs[i].venue===v)for(var j=0;j<hs[i].positions.length;j++){var p=hs[i].positions[j];seen[p.id]=1;out.push(p)}
     /* a locked position, or one a lock is running on, stays on the list after its game leaves the feed */
     for(var id in S.locked)if(!seen[id]&&id.indexOf(v+':')===0){seen[id]=1;out.push(S.locked[id])}
-    for(var bid in S.busy)if(!seen[bid]&&bid.indexOf(v+':')===0)out.push(S.busy[bid].p);
+    for(var bid in S.busy)if(!seen[bid]&&bid.indexOf(v+':')===0){seen[bid]=1;out.push(S.busy[bid].p)}
+    /* and so does one with a rule set, as it was last read */
+    for(var rid in S.rules)if(!seen[rid]&&rid.indexOf(v+':')===0)out.push(S.rules[rid].p);
     return out;
   }
+  /* a row as the last read has it, whichever venue it is on; null when its game has left the feed */
+  function live(id){
+    var hs=S.data?S.data.homes:[];
+    for(var i=0;i<hs.length;i++)for(var j=0;j<hs[i].positions.length;j++)if(hs[i].positions[j].id===id)return hs[i].positions[j];
+    return null;
+  }
+  function copy(p){return JSON.parse(JSON.stringify(p))}
+  /* a level in the venue's own terms: a price in cents, or decimal odds */
+  function lvl(h,c){return h.odds?(100/c).toFixed(2):c+'\\u00a2'}
+  function stopOf(p,at){for(var i=0;i<p.stops.length;i++)if(p.stops[i].atCents===at)return p.stops[i];return null}
+  /* the rules set on a row, in one line */
+  function ruleWords(h,r,p){
+    var w=[];
+    if(r.back&&p.back)w.push('Stake back '+lvl(h,p.back.atCents));
+    if(r.stop!==null)w.push('Stop '+lvl(h,r.stop));
+    return w.join(' \\u00b7 ');
+  }
+  /* what a run pays, by its kind */
+  function amount(kind,p){return kind==='back'?p.back.now.cashCents:kind==='stop'?p.valueCents:p.lockCents}
+  var RUN={lock:'Lock in',back:'Stake back',stop:'Stop loss'};
+  var DONE={lock:'Locked',back:'Stake back',stop:'Stopped'};
   function when(iso){
     var t=Date.parse(iso);if(!isFinite(t))return '';
     if(t<=Date.now())return '<em>Live</em>';
@@ -310,23 +365,49 @@ button{font:inherit}
     return p.entryCents+'\\u00a2 \\u2192 '+Math.round(p.nowCents)+'\\u00a2';
   }
   function action(p){
-    var lk=S.locked[p.id],bz=S.busy[p.id];
-    if(bz)return '<div class="btns"><button type="button" class="go busy" disabled aria-busy="true"><i class="spin"></i>'+STAGES[bz.i]+'\u2026</button></div><div class="sub"><span>Lock in '+usd(bz.p.lockCents)+'</span></div>';
-    if(lk)return '<div class="btns"><button type="button" class="go done" disabled>'+CHECK+'Locked '+usd(lk.lockCents)+'</button><button type="button" class="tg" data-act="details" aria-label="Details" aria-expanded="'+(S.open===p.id)+'">'+CHEV+'</button></div><div class="sub"><span>Paid when the game settles</span><a data-act="undo">Undo</a></div>';
-    if(p.lockCents===null)return '<div class="btns"><button type="button" class="go off" disabled>'+SHIELD+'Lock in</button></div><div class="sub"><span>Not available right now</span></div>';
-    return '<div class="btns"><button type="button" class="go" data-act="lock">'+SHIELD+'Lock in '+usd(p.lockCents)+'</button><button type="button" class="tg" data-act="details" aria-label="Details" aria-expanded="'+(S.open===p.id)+'">'+CHEV+'</button></div><div class="sub"><span class="more">'+usd(p.moreCents)+' more than closing now</span></div>';
+    var h=hostOf(S.home),lk=S.locked[p.id],bz=S.busy[p.id],r=S.rules[p.id];
+    var tg='<button type="button" class="tg" data-act="details" aria-label="Details" aria-expanded="'+(S.open===p.id&&S.tab==='d')+'">'+CHEV+'</button>';
+    if(bz)return '<div class="btns"><button type="button" class="go busy" disabled aria-busy="true"><i class="spin"></i>'+STAGES[bz.i]+'\\u2026</button></div><div class="sub"><span>'+RUN[bz.kind]+' '+usd(amount(bz.kind,bz.p))+'</span></div>';
+    if(lk){
+      var said=lk.kind==='back'?usd(lk.back.now.rideCents)+' more if it wins':lk.kind==='lock'&&lk.lockPaid==='settled'?'Paid when the game settles':'Paid now';
+      return '<div class="btns"><button type="button" class="go done" disabled>'+CHECK+DONE[lk.kind]+' '+usd(amount(lk.kind,lk))+'</button>'+tg+'</div><div class="sub"><span>'+said+'</span><a data-act="undo">Undo</a></div>';
+    }
+    var under=r?'<span class="set">'+ruleWords(h,r,p)+'</span>':p.moreCents>0?'<span class="more">'+usd(p.moreCents)+' more than closing now</span>':'<span>Paid now</span>';
+    return '<div class="btns"><button type="button" class="go" data-act="lock">'+SHIELD+'Lock in '+usd(p.lockCents)+'</button>'+tg+'</div><div class="sub">'+under+'<a data-act="rules" aria-expanded="'+(S.open===p.id&&S.tab==='r')+'">'+(r?'Edit':'Set a rule')+'</a></div>';
   }
   function details(h,p){
-    return '<dl class="det"><div><dt>Close now on '+esc(h.name)+'</dt><dd>'+usd(p.valueCents)+'</dd></div><div><dt>Lock in</dt><dd>'+usd(p.lockCents)+'</dd></div><div><dt>Difference</dt><dd class="up">+'+usd(p.moreCents)+'</dd></div>'+
-      '<p>Lock in pays '+usd(p.lockCents)+' when the game settles, win or lose.</p><p class="pow">Powered by <b>Atticus</b></p></dl>';
+    return '<dl class="det"><div><dt>Close now on '+esc(h.name)+'</dt><dd>'+usd(p.valueCents)+'</dd></div><div><dt>Lock in</dt><dd>'+usd(p.lockCents)+'</dd></div>'+
+      (p.moreCents>0?'<div><dt>Difference</dt><dd class="up">+'+usd(p.moreCents)+'</dd></div>':'')+
+      '<p>Lock in pays '+usd(p.lockCents)+(p.lockPaid==='settled'?' when the game settles, win or lose.':' now.')+'</p><p class="pow">Powered by <b>Atticus</b></p></dl>';
   }
-  /* what was done, for a locked row: the amounts and the time, and nothing of how */
+  /* the two rules of a row: what each does on this position, in amounts, and nothing of how */
+  function rules(h,p){
+    var r=S.rules[p.id]||{back:false,stop:null},b=p.back,on=r.back&&!!b,st=r.stop!==null?stopOf(p,r.stop):null;
+    var backSays=!b?'Not available on this position.':
+      b.now?'Ready now. '+usd(b.now.cashCents)+' comes out, and the rest still pays '+usd(b.now.rideCents)+' if '+esc(p.pick)+' wins.':
+      'Runs at '+(h.odds?'odds of ':'')+lvl(h,b.atCents)+'. Your '+usd(p.stakeCents)+' stake comes out and the rest keeps riding.';
+    var chips='';
+    for(var i=0;i<p.stops.length;i++){var x=p.stops[i],picked=r.stop===x.atCents;chips+='<button type="button" data-act="stop" data-at="'+x.atCents+'" aria-pressed="'+picked+'"'+(x.hit&&!picked?' disabled':'')+'>'+lvl(h,x.atCents)+'</button>'}
+    var stopSays=!p.stops.length?'Not available on this position.':
+      st?'Closes the position at '+(h.odds?'odds of '+lvl(h,st.atCents)+' or longer':lvl(h,st.atCents)+' or under')+'. About '+usd(st.aboutCents)+' back.':
+      'Pick a level. The position closes if the price falls to it.';
+    return '<div class="rules">'+
+      '<div class="rl"><div class="rt"><b>Stake back</b><button type="button" class="sw" role="switch" data-act="back" aria-label="Stake back" aria-checked="'+on+'"'+(b?'':' disabled')+'></button></div><p>'+backSays+'</p></div>'+
+      '<div class="rl"><div class="rt"><b>Stop loss</b><span class="chips">'+chips+'</span></div><p>'+stopSays+'</p></div>'+
+      '<p class="fine">A rule runs on its own while this page is open, and the first to run ends the other. A level is a price: a fast move can close for less.</p>'+
+      '<p class="pow">Powered by <b>Atticus</b></p></div>';
+  }
+  /* what was done, for a row that is done: the amounts and the time, and nothing of how */
   function receipt(h,lk){
     var at='';try{at=new Date(lk.lockedAt).toLocaleString([], {weekday:'short',hour:'numeric',minute:'2-digit'})}catch(e){}
-    return '<dl class="det"><div><dt>Locked in</dt><dd>'+usd(lk.lockCents)+'</dd></div><div><dt>If your pick wins</dt><dd>'+usd(lk.lockCents)+'</dd></div><div><dt>If your pick loses</dt><dd>'+usd(lk.lockCents)+'</dd></div>'+
-      '<div><dt>Paid</dt><dd>When the game settles</dd></div><div><dt>Closing on '+esc(h.name)+' paid</dt><dd>'+usd(lk.valueCents)+'</dd></div><div><dt>Difference</dt><dd class="up">+'+usd(lk.moreCents)+'</dd></div>'+
-      (at?'<div><dt>Locked</dt><dd>'+esc(at)+'</dd></div>':'')+
-      '<p>Demonstration: nothing was bought.</p><p class="pow">Powered by <b>Atticus</b></p></dl>';
+    var line=function(dt,dd,up){return '<div><dt>'+dt+'</dt><dd'+(up?' class="up"':'')+'>'+dd+'</dd></div>'};
+    var rows;
+    if(lk.kind==='back')rows=line('Stake back',usd(lk.back.now.cashCents))+line('Your stake',usd(lk.stakeCents))+line('Paid','Now')+line('If your pick wins','+'+usd(lk.back.now.rideCents),true)+line('If your pick loses','Nothing more to lose')+(at?line('Ran',esc(at)):'');
+    else if(lk.kind==='stop')rows=line('Stopped',usd(lk.valueCents))+line('Your stake',usd(lk.stakeCents))+line('Level',lvl(h,lk.stopAt))+line('Paid','Now')+(at?line('Ran',esc(at)):'');
+    else if(lk.lockPaid==='settled')rows=line('Locked in',usd(lk.lockCents))+line('If your pick wins',usd(lk.lockCents))+line('If your pick loses',usd(lk.lockCents))+
+      line('Paid','When the game settles')+line('Closing on '+esc(h.name)+' paid',usd(lk.valueCents))+line('Difference','+'+usd(lk.moreCents),true)+(at?line('Locked',esc(at)):'');
+    else rows=line('Locked in',usd(lk.lockCents))+line('Paid','Now')+(at?line('Locked',esc(at)):'');
+    return '<dl class="det">'+rows+'<p>Demonstration: nothing was bought.</p><p class="pow">Powered by <b>Atticus</b></p></dl>';
   }
   function render(){
     var h=hostOf(S.home),shell=$('shell');
@@ -348,9 +429,9 @@ button{font:inherit}
     if(!rows.length){$('total').innerHTML='';$('list').innerHTML='<div class="empty">No open positions on '+esc(h.name)+' right now.</div>';return}
     var html='',total=0;
     for(var k=0;k<rows.length;k++){
-      var p=rows[k],pl=p.valueCents-p.stakeCents,lk=S.locked[p.id],open=S.open===p.id&&!S.busy[p.id]&&(!!lk||p.lockCents!==null),at=when(p.startsAt);
+      var p=rows[k],pl=p.valueCents-p.stakeCents,lk=S.locked[p.id],open=S.open===p.id&&!S.busy[p.id],at=when(p.startsAt);
       total+=p.valueCents;
-      html+='<div class="pos'+(open?' open':'')+'" data-id="'+esc(p.id)+'"><div class="row">'+
+      html+='<div class="pos'+(open?' open '+(lk?'d':S.tab):'')+'" data-id="'+esc(p.id)+'"><div class="row">'+
         '<div class="c name"><div class="nm"><b>'+esc(p.pick)+'</b>'+(at?'<span class="wn">'+at+'</span>':'')+'</div>'+
         '<span class="meta"><span class="g">'+esc(versus(p))+'</span><span class="k">\u00a0· '+esc(p.competition)+'</span></span></div>'+
         '<div class="stats">'+
@@ -359,7 +440,7 @@ button{font:inherit}
         '<div class="c f"><label>'+esc(h.cols[3])+'</label><b>'+usd(p.payoutCents)+'</b></div>'+
         '<div class="c f"><label>'+esc(h.cols[4])+'</label><b>'+usd(p.valueCents)+'</b><i class="'+(pl<0?'down':'up')+'">'+(pl<0?'':'+')+usd(pl)+'</i></div>'+
         '</div>'+
-        '<div class="c act">'+action(p)+'</div></div>'+(open?(lk?receipt(h,lk):details(h,p)):'')+'</div>';
+        '<div class="c act">'+action(p)+'</div></div>'+(open?(lk?receipt(h,lk):S.tab==='r'?rules(h,p):details(h,p)):'')+'</div>';
     }
     $('total').innerHTML=rows.length+' open · <b>'+usd(total)+'</b>';
     $('list').innerHTML=html;
@@ -402,17 +483,29 @@ button{font:inherit}
   var toastT=null;
   function toast(head,text){var t=$('toast');t.innerHTML='<b>'+esc(head)+'</b>'+esc(text);t.className='toast on';clearTimeout(toastT);toastT=setTimeout(function(){t.className='toast'},2400)}
 
-  /* the lock, in stages the button reports in words; the amount is the one that was on the button when it was tapped */
-  function startLock(id,p){
-    var b={i:0,p:JSON.parse(JSON.stringify(p))};b.p.lockedAt=Date.now();
-    S.busy[id]=b;if(S.open===id)S.open=null;
+  /* a lock or a rule, in stages the button reports in words; the amounts are the ones the row had when it began */
+  function start(id,p,kind){
+    var b={i:0,kind:kind,p:copy(p)};b.p.kind=kind;b.p.lockedAt=Date.now();
+    if(kind==='stop')b.p.stopAt=S.rules[id].stop;
+    S.busy[id]=b;delete S.rules[id];if(S.open===id)S.open=null;
     var t=setInterval(function(){
       b.i++;
       if(b.i<STAGES.length){render();return}
       clearInterval(t);delete S.busy[id];S.locked[id]=b.p;
-      toast('Locked in '+usd(b.p.lockCents),'Demonstration: nothing was bought.');
+      toast((kind==='back'?'Stake back ':kind==='stop'?'Stop loss ran: ':'Locked in ')+usd(amount(kind,b.p)),'Demonstration: nothing was bought.');
       render();
     },${DEMO_STAGE_MS}+Math.floor(Math.random()*250));
+  }
+  /* the rules that are set, against the last read: stake back when the price is there, else the stop when the price is at or under it */
+  function check(){
+    for(var id in S.rules){
+      var r=S.rules[id],p=live(id);
+      if(!p||S.busy[id]||S.locked[id])continue;
+      r.p=copy(p);
+      if(r.back&&p.back&&p.back.now){start(id,p,'back');continue}
+      var st=r.stop!==null?stopOf(p,r.stop):null;
+      if(st&&st.hit)start(id,p,'stop');
+    }
   }
 
   $('list').addEventListener('click',function(e){
@@ -422,9 +515,17 @@ button{font:inherit}
     if(!row)return;
     var id=row.getAttribute('data-id'),p=find(id),act=el.getAttribute('data-act');
     if(!p)return;
-    if(act==='lock'&&p.lockCents!==null&&!S.busy[id]&&!S.locked[id]){startLock(id,p)}
+    var idle=!S.busy[id]&&!S.locked[id];
+    if(act==='lock'&&idle){start(id,p,'lock')}
     else if(act==='undo'){delete S.locked[id];if(S.open===id)S.open=null}
-    else if(act==='details'){S.open=S.open===id?null:id}
+    else if(act==='details'||act==='rules'){var tab=act==='rules'?'r':'d';if(S.open===id&&S.tab===tab)S.open=null;else{S.open=id;S.tab=tab}}
+    else if((act==='back'||act==='stop')&&idle){
+      var r=S.rules[id]||{back:false,stop:null,p:copy(p)};
+      if(act==='back')r.back=!r.back&&!!p.back;
+      else{var at=Number(el.getAttribute('data-at'));r.stop=r.stop===at?null:at}
+      if(r.back||r.stop!==null)S.rules[id]=r;else delete S.rules[id];
+      check();
+    }
     render();
   });
   document.querySelector('.ctl').addEventListener('click',function(e){
@@ -438,6 +539,7 @@ button{font:inherit}
   function load(){
     fetch(API,{cache:'no-store'}).then(function(r){if(!r.ok)throw new Error(String(r.status));return r.json()}).then(function(d){
       S.data=d;S.failed=false;
+      check();
       /* the first venue with positions, unless the link or a tap chose one */
       if(!S.asked&&!rowsOf(S.home).length)for(var i=0;i<HOSTS.length;i++)if(rowsOf(HOSTS[i].venue).length){S.home=HOSTS[i].venue;break}
       render();

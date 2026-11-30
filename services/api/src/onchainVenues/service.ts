@@ -6,8 +6,9 @@
  * shows the last read and keeps no history.
  *
  * The demo (/demo and /demo/api/positions) is the one thing open without the key. It carries
- * a position's row and three amounts (its value now, what the lock pays, the difference): no
- * book, no level, no cost, and no venue named but the one a position is held on.
+ * a position's row and its amounts (its value now, what the lock pays and when, and the level
+ * and return of each rule a holder can set): no book, no level of a book, no cost, and no venue
+ * named but the one a position is held on.
  */
 
 import { timingSafeEqual } from "node:crypto";
