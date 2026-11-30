@@ -128,6 +128,12 @@ services:
       # answer carried no list of competitions), no_competitions, no_games_in_window,
       # reading, none_on_these_venues, or ok; catalog.gamesLastSeenAt is the last read
       # that found a game inside the window.
+      # When the partner's competition list comes back missing or empty, the answer
+      # is kept as received (the address asked, the status, the first 2,000
+      # characters of the body) with when that began and when the list came back,
+      # at /api/diagnostics?k= under emptyCatalog. It stays there after the list is
+      # back, until the service restarts; one line in the log, with the first 300
+      # characters, outlasts a restart. That is what the partner's support asks for.
       - key: ONCHAIN_VENUES_INTERVAL_SEC
         value: "60"
       - key: ONCHAIN_VENUES_DISCOVER_MIN
