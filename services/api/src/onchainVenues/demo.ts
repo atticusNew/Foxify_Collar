@@ -1,26 +1,41 @@
 /**
- * The demo's figures: a venue's own positions page, with one Lock in button on each row.
+ * The demo's figures: a venue's own positions page, with Lock in on every row and two rules a
+ * holder can set on it, stake back and a stop loss.
  *
  * A position is a count of $1 shares of one outcome of a game, held on one of the three
  * venues (its home). It is simulated: the pick, the size and the price it was bought at come
  * from the game's id, never from how the game prices. What is real is what it is worth now.
- * Two amounts are worked out for the whole position, from the books as they were read:
+ * Every amount is for the whole position, from the books as they were read:
  *
- *   VALUE   what the home venue's bids pay for all of it now, level by level, its fee out.
- *   LOCK    the payout ($1 a share) less what the same count of every other outcome costs
- *           today, each share from whichever venue asks least with its fee in. That is paid
- *           when the game settles, whichever outcome it settles on.
+ *   VALUE        what the home venue's bids pay for all of it now, level by level, its fee out.
+ *   LOCK         the most of two things. The value, paid now. Or the payout ($1 a share) less
+ *                what the same count of every other outcome costs today, each share from
+ *                whichever venue asks least with its fee in: that is paid when the game
+ *                settles, whichever outcome it settles on, and it is the lock only when it is
+ *                at least $1 above the value. So every row has a lock, and the row says when
+ *                it is paid.
+ *   STAKE BACK   the price at which closing four fifths of the position or less on the home
+ *                venue returns everything it cost, and, when the home bids do that now, what
+ *                comes out and what the rest still pays if the pick wins.
+ *   STOP LOSS    three levels: the prices at which the whole position, closed on the home
+ *                venue, is worth two thirds, a half and a third of what it cost; about what
+ *                comes back at each; and whether the home bid is at or under it now. A level
+ *                is a price, not a promise: what a stop pays is the value at the read it ran.
  *
- * The button is on offer when the lock is at least $1 above the value. Otherwise the row has
- * the button greyed, and no reason is given.
+ * The two rules are the engine's own (sportsVenues/standing.ts), worked out here from the home
+ * book so that this service imports nothing of the regulated lanes. A rule's level is a whole
+ * cent from 5 to 95: outside that the result is all but known.
+ *
+ * The page sets and runs the rules itself, in the reader's browser, against these figures as
+ * each read brings them. Nothing is kept here of what a reader set.
  *
  * Which games: on two of the three venues or more, and a whole set (fullSet.ts): a game whose
  * outcomes are not every way it can end has no lock, so it is no position here. Which rows: at
  * most ten a venue, better known leagues first and the soonest game first, no more than four
  * from one league. The order never looks at a price.
  *
- * What goes out is the row and these amounts. No book, no level, what the other side cost,
- * how many venues were read, or any venue but the home one.
+ * What goes out is the row and these amounts. No book, no level of a book, what the other side
+ * cost, how many venues were read, how many shares a rule closes, or any venue but the home one.
  *
  * Money is whole cents: a value is rounded down and a cost is rounded up.
  */
@@ -37,11 +52,35 @@ export const DEMO_WANTED = [500, 1_000, 2_000, 1_000, 500, 200] as const;
 export const DEMO_MAX_POSITIONS = 10;
 /** and the most of them from one league */
 export const DEMO_MAX_PER_LEAGUE = 4;
-/** the button is on offer when the lock is at least this far above the value */
+/** the lock paid at settlement is the one shown when it is at least this far above the value; under that the lock is the value, paid now */
 export const DEMO_MIN_GAIN_CENTS = 100;
 /** a position is one whose pick is priced inside these, in cents: a 1¢ or 99¢ pick is not a position anyone locks */
 export const DEMO_PRICE_MIN_CENTS = 10;
 export const DEMO_PRICE_MAX_CENTS = 90;
+/** stake back runs at the first price where closing this share of the position or less returns the stake, percent */
+export const DEMO_BACK_MOST_PERCENT = 80;
+/** the stop levels on offer: the share of the stake the whole position is worth at each, percent, nearest first */
+export const DEMO_STOP_PERCENTS = [67, 50, 33] as const;
+/** a rule's level is a price inside these, whole cents; a position once shown stays a position while its price is inside them */
+export const DEMO_RULE_MIN_CENTS = 5;
+export const DEMO_RULE_MAX_CENTS = 95;
+
+/** Stake back on a position. */
+export interface DemoBack {
+  /** the home price, whole cents, at or over which it runs */
+  atCents: number;
+  /** when the home bids do it now: what comes out (the stake or a little more), and what the rest pays if the pick wins */
+  now: { cashCents: number; rideCents: number } | null;
+}
+/** One stop level on a position. */
+export interface DemoStop {
+  /** the home price, whole cents, at or under which it runs */
+  atCents: number;
+  /** what closing the whole position at that price pays, its fee out: about, since a price can pass the level */
+  aboutCents: number;
+  /** the home bid is at or under the level on this read */
+  hit: boolean;
+}
 
 export interface DemoPosition {
   id: string;
@@ -62,10 +101,16 @@ export interface DemoPosition {
   payoutCents: number;
   /** what closing the whole position on the home venue pays now, its fee out */
   valueCents: number;
-  /** what the lock pays when the game settles; null when the button is not on offer */
-  lockCents: number | null;
-  /** the lock less the value; null with it */
-  moreCents: number | null;
+  /** what Lock in pays for the whole position: the value, or the lock paid at settlement when that is at least $1 more */
+  lockCents: number;
+  /** when the lock is paid: now, or when the game settles */
+  lockPaid: "now" | "settled";
+  /** the lock less the value; 0 when the lock is the value */
+  moreCents: number;
+  /** null when no price inside the range returns the stake */
+  back: DemoBack | null;
+  /** nearest level first; none when every level is under the range */
+  stops: DemoStop[];
 }
 
 export interface DemoHome {
@@ -137,6 +182,37 @@ export function cheapestAcross(outcome: OutcomeRow, shares: number): number | nu
   return left > EPS ? null : cents;
 }
 
+/** The lowest whole-cent price on `venue` at which closing `most` shares, its fee out, returns `stakeCents`; null when none inside the range does. */
+export function backLevel(venue: Venue, stakeCents: number, most: number): number | null {
+  if (most < 1) return null;
+  for (let c = DEMO_RULE_MIN_CENTS; c <= DEMO_RULE_MAX_CENTS; c += 1) if (most * allInBidCents(venue, c / 100) >= stakeCents - EPS) return c;
+  return null;
+}
+
+/** The fewest whole shares the home bids take, best level first, whose pay with the fee out is `stakeCents` or more; null when `most` shares do not return it. */
+export function fewestToReturn(book: OutcomeBook | null, venue: Venue, stakeCents: number, most: number): { shares: number; cents: number } | null {
+  if (!book || crossed(book)) return null;
+  let shares = 0;
+  let cents = 0;
+  for (const l of book.bids) {
+    const room = Math.min(Math.floor(l.size + EPS), most - shares);
+    if (most - shares <= 0) break;
+    const each = allInBidCents(venue, l.price);
+    if (room <= 0 || !(each > 0)) continue;
+    const need = Math.ceil((stakeCents - cents) / each - EPS);
+    if (need <= room) return { shares: shares + need, cents: Math.floor(cents + need * each + EPS) };
+    shares += room;
+    cents += room * each;
+  }
+  return null;
+}
+
+/** The highest whole-cent price on `venue` at which a share, closed with the fee out, is worth `percent` of `entryCents` or less; null when it is under the range. */
+export function stopLevel(venue: Venue, entryCents: number, percent: number): number | null {
+  for (let c = DEMO_RULE_MAX_CENTS; c >= DEMO_RULE_MIN_CENTS; c -= 1) if (allInBidCents(venue, c / 100) <= (entryCents * percent) / 100 + EPS) return c;
+  return null;
+}
+
 export interface DemoQuote {
   /** what closing all of it at home pays, fee out; null when the home book does not take all of it */
   valueCents: number | null;
@@ -168,8 +244,13 @@ function gameName(game: GameRow): string {
   return teams.length === 2 ? `${teams[0]} vs ${teams[1]}` : game.name;
 }
 
-/** The price a share was bought at: a few cents from where the pick stands when the position is first seen, four in five below it. */
+/**
+ * The price a share was bought at, from where the pick stands when the position is first seen.
+ * One in three was bought well under it (55% to 72% of it): a position that has run, where
+ * stake back has room. The rest a few cents from it, four in five below.
+ */
 function entryOf(h: number, nowCents: number): number {
+  if ((h >>> 20) % 3 === 0) return Math.min(97, Math.max(3, Math.round((nowCents * (55 + ((h >>> 24) % 18))) / 100)));
   const step = 2 + ((h >>> 16) % 9);
   const above = (h >>> 12) % 5 === 0;
   const entry = Math.round(above ? nowCents + 1 + (step % 5) : nowCents - step);
@@ -187,12 +268,13 @@ function positionOf(game: GameRow, home: Venue, memo?: DemoMemo): DemoPosition |
   const bid = pick.book.bids[0].price;
   const ask = pick.book.asks[0]?.price;
   const nowCents = Math.round((ask === undefined ? bid : (bid + ask) / 2) * 1000) / 10;
-  if (nowCents < DEMO_PRICE_MIN_CENTS || nowCents > DEMO_PRICE_MAX_CENTS) return null;
+  const id = `${home}:${game.eventId}:${pick.i}`;
+  const was = memo?.get(id);
+  // a position once shown stays one while a rule could still run on it
+  if (nowCents < (was ? DEMO_RULE_MIN_CENTS : DEMO_PRICE_MIN_CENTS) || nowCents > (was ? DEMO_RULE_MAX_CENTS : DEMO_PRICE_MAX_CENTS)) return null;
 
   // the size it was given when first seen, while the home book still closes all of it; else the
   // largest size at or under the one its id names that the home book closes
-  const id = `${home}:${game.eventId}:${pick.i}`;
-  const was = memo?.get(id);
   const wanted = DEMO_WANTED[(h >>> 8) % DEMO_WANTED.length];
   const sizes = [...(was ? [was.shares] : []), ...DEMO_SIZES.filter((s) => s <= (was?.shares ?? wanted))];
   let shares = 0;
@@ -208,8 +290,20 @@ function positionOf(game: GameRow, home: Venue, memo?: DemoMemo): DemoPosition |
   const entryCents = was?.entryCents ?? entryOf(h, nowCents);
   memo?.set(id, { eventId: game.eventId, shares, entryCents });
 
+  // the lock paid at settlement only when it is worth the wait; otherwise the lock is the value, paid now
   const more = quote.lockCents === null ? null : quote.lockCents - quote.valueCents;
-  const offered = more !== null && more >= DEMO_MIN_GAIN_CENTS;
+  const settled = more !== null && more >= DEMO_MIN_GAIN_CENTS;
+
+  const stakeCents = shares * entryCents;
+  const most = Math.floor((shares * DEMO_BACK_MOST_PERCENT) / 100);
+  const backAt = backLevel(home, stakeCents, most);
+  const fewest = backAt === null ? null : fewestToReturn(pick.book, home, stakeCents, most);
+  const stops: DemoStop[] = [];
+  for (const percent of DEMO_STOP_PERCENTS) {
+    const atCents = stopLevel(home, entryCents, percent);
+    if (atCents === null || stops.some((x) => x.atCents === atCents)) continue;
+    stops.push({ atCents, aboutCents: Math.floor(shares * allInBidCents(home, atCents / 100) + EPS), hit: bid * 100 <= atCents + EPS });
+  }
   return {
     id,
     pick: game.outcomes[pick.i].name,
@@ -219,11 +313,14 @@ function positionOf(game: GameRow, home: Venue, memo?: DemoMemo): DemoPosition |
     shares,
     entryCents,
     nowCents,
-    stakeCents: shares * entryCents,
+    stakeCents,
     payoutCents: shares * 100,
     valueCents: quote.valueCents,
-    lockCents: offered ? quote.lockCents : null,
-    moreCents: offered ? more : null,
+    lockCents: settled ? (quote.lockCents as number) : quote.valueCents,
+    lockPaid: settled ? "settled" : "now",
+    moreCents: settled ? (more as number) : 0,
+    back: backAt === null ? null : { atCents: backAt, now: fewest ? { cashCents: fewest.cents, rideCents: (shares - fewest.shares) * 100 } : null },
+    stops,
   };
 }
 
