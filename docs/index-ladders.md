@@ -400,7 +400,30 @@ The band is the fair price worked out again with:
   45 minutes (`MACRO_MAX_OPTION_AGE_SEC`). The options are trading then, so old quotes mean the
   source has stopped. Out of those hours the last session's quotes are all there is, and the
   band widens with their age instead;
-- it is set against a price that Kalshi's own prices disagree with (gold, above).
+- it is set against a price that Kalshi's own prices disagree with (gold, above);
+- its price is delayed and Kalshi's own prices have moved away from it (below).
+
+**A delayed price the market has left behind.** The futures prices read here print about ten
+minutes late. The band allows for one standard move over that age, and a market moves more
+than one standard move in about one reading out of three. When it has, Kalshi's whole ladder
+sits to one side of the fair prices and every contract near the money reads as outside its
+band. None of them is: the fair prices are ten minutes old. Measured on 30 November 2026 from
+9:30 AM New York time: WTI fell about 0.65% in ten minutes, the price read still showed
+84.60 while Kalshi's contracts put an even chance near 84.05, and all 22 oil contracts listed
+as outside their band in the next hour sat on ladders in that state.
+
+So for a price older than two minutes (`LEVEL_CHECK_AGE_SEC`), each ladder is checked: where
+Kalshi's own prices put an even chance (`kalshiMiddle`) against where the fair prices put it
+(`fairMiddle`, the same level read off the fair prices). When the two sit further apart than
+the band plus a tenth of one standard move to settlement, the ladder is shown and not graded,
+and says so. One contract off on its own does not move Kalshi's middle, so it still stands
+out. A price under two minutes old (the index itself in New York hours) is not checked: a
+whole ladder to one side of a live price is a real disagreement, and is graded. Kalshi books
+too wide to say where the market is leave the ladder unchecked, as before.
+
+What this costs: on a ladder in that state nothing is listed, scored or given room until the
+next print catches up. What it does not fix: the fair prices on the page are still as old as
+the price. The table (below) is what fixes that, and it is still given for such a ladder.
 
 Gold gets no fair price at all while its gap is not measured (above).
 
@@ -449,7 +472,7 @@ instant with no call to this service.
 | Band | The same band as the page with one part left out: the allowance for the age of the price read. The partner's futures price is live, so that part does not apply. The swing allowance, the settlement-source allowance and the cost of money are all in |
 | Good until | `table.validUntil`: a sixtieth of the time left to settlement, between 5 and 60 seconds from when it was worked out. The time left changes every fair price, and so do the next reading's inputs |
 | No entry | `null` where the contract's level would be past what a fair price can be worked from with the future at that price. Outside the table, after `validUntil`, or beside a `null`, there is no fair price and none should be assumed |
-| No table | A ladder that is not graded (price too old, inputs too old, within five minutes of settling, no fair price) is listed with its Kalshi books and `table: null`. What is not graded is not to be traded on |
+| No table | A ladder that is not graded (price too old, inputs too old, within five minutes of settling, no fair price) is listed with its Kalshi books and `table: null`. What is not graded is not to be traded on. One exception: a ladder left ungraded because our delayed price has fallen behind the market (`graded: false`, with a reason that says so) keeps its table, since the table is read with the partner's live price |
 
 The table is worked out when it is asked for, as of that moment, and kept for three seconds, so
 an engine polling one ladder costs one table every three seconds and not one a call. Measured

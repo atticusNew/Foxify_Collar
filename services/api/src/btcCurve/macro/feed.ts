@@ -61,6 +61,8 @@ export function partnerReason(l: Pick<LadderView, "noFair" | "notGraded" | "notG
       return "The inputs behind these fair prices are too old on this reading: shown, not graded.";
     case "standIn":
       return "The price read and Kalshi's own prices disagree on where this market is: shown, not graded.";
+    case "level":
+      return "Our price for this market is delayed and Kalshi's own prices have moved away from it: nothing is marked on this reading. A table given with this ladder stands, since it is read with your own live price.";
     default:
       return l.notGraded ? "Shown, not graded on this reading." : null;
   }
@@ -305,8 +307,11 @@ export function ladderFeed(report: MacroReport, reads: Map<AssetId, AssetRead> |
   const { a, l } = hit;
   const read = reads?.get(a.id);
   const graded = l.notGraded === null && l.noFair === null && l.rows.some((r) => r.fair);
-  // a table is only handed over for a ladder that is graded: what is shown and not graded is not to be traded on
-  const table = graded && read ? ladderTable(assetSpec(a.id), l, read.references.get(l.event) ?? null, read.smiles, nowMs, report.moneyRate?.perYear ?? null) : null;
+  // A table is only handed over for a ladder that is graded: what is shown and not graded is not to be traded on.
+  // The one exception is a ladder left ungraded because our own delayed price has fallen behind the market:
+  // the table is read with the partner's live price, which is the cure for exactly that.
+  const tabled = graded || (l.notGradedFor === "level" && l.noFair === null && l.rows.some((r) => r.fair));
+  const table = tabled && read ? ladderTable(assetSpec(a.id), l, read.references.get(l.event) ?? null, read.smiles, nowMs, report.moneyRate?.perYear ?? null) : null;
   const priced = l.rows.some((r) => r.fair);
   return {
     type: "atticus.kalshi_ladder",

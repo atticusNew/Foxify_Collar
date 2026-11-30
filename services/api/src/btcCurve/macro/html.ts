@@ -263,6 +263,7 @@ const NOT_GRADED_SHORT: Record<NotGradedFor, string> = {
   price: "the price read is too old",
   options: "the option quotes are too old",
   standIn: "the stand-in price is off Kalshi's own middle",
+  level: "Kalshi's own prices have moved off the delayed price read",
 };
 
 /** The same for a reader who is shown results and not what they are made from. */
@@ -303,7 +304,7 @@ function ladderHtml(d: MacroReport, a: AssetView, l: LadderView, open: boolean, 
     lead.push(`Expected at settlement <b>${num(l.forward, a.decimals)}</b>`);
     if (l.read) more.push(`the expected value is worked from ${esc(l.read.name)}${l.gap ? `, moved by the measured gap to Kalshi's index as it will stand at settlement: ${gapWords(l.forward - l.read.price, l.read.price, a.decimals)}` : ""}`);
   }
-  if (l.kalshiMiddle !== null) lead.push(`Kalshi's own prices put the middle at ${num(l.kalshiMiddle, a.decimals)}`);
+  if (l.kalshiMiddle !== null && (l.fairMiddle === null || l.notGradedFor === "level")) lead.push(`Kalshi's own prices put the middle at ${num(l.kalshiMiddle, a.decimals)}`);
   if (withFair && l.band !== null && l.forward !== null) {
     lead.push(`band ±${(l.band * 100).toFixed(2)}% of the price`);
     more.push(`the band is ±${num(l.band * l.forward, a.decimals)} on the price${l.swingBand !== null ? ` and ±${(l.swingBand * 100).toFixed(0)}% on the swing` : ""}`);

@@ -5,7 +5,7 @@
  */
 
 import { ASSETS, type AssetSpec } from "./contracts";
-import { MAX_BAND, MIN_QTY, bandShare, fairRow, impliedRate, movementYears, sessionOpen, smileFor, standoutOf, swingShare, type RowFair } from "./model";
+import { MAX_BAND, MIN_QTY, bandShare, fairMiddle, fairRow, impliedRate, movementYears, sessionOpen, smileFor, standoutOf, swingShare, type RowFair } from "./model";
 import { atmIv } from "./options";
 import { forwardAt } from "./prices";
 import { gapAllowance } from "./settlementGap";
@@ -30,6 +30,12 @@ export const RATE_MIN_DAYS = 30;
 export const EPISODE_MIN_CYCLES = 2;
 /** a stand-in price may sit this share of one standard move from where Kalshi's own prices put the middle, on top of its basis allowance */
 export const STAND_IN_MOVES = 0.1;
+/**
+ * A price read older than this is delayed, not live: its ladders are checked against where
+ * Kalshi's own prices put the middle of the market. The futures prices read here print about
+ * ten minutes late; the cash index in New York hours is a few seconds old and is not checked.
+ */
+export const LEVEL_CHECK_AGE_SEC = 120;
 
 export interface RowView extends LadderRow {
   fair: RowFair | null;
@@ -185,8 +191,10 @@ export interface LadderView {
   optionsAsOf: string | null;
   /** those options settle on the morning's opening prices, not at the close the contracts name */
   optionsMorning: boolean;
-  /** where Kalshi's own prices put the middle of the market, for a market set against a stand-in price; null when not worked out */
+  /** where Kalshi's own prices put the middle of the market, for a market set against a stand-in price or a delayed one; null when not worked out */
   kalshiMiddle: number | null;
+  /** where the fair prices put it, for a ladder set against a delayed price; null when not worked out */
+  fairMiddle: number | null;
   /** the ticker of the row with the highest clean score, when that is CLEAN_MIN_PICK or more; null when none reaches it */
   cleanest: string | null;
   /** the row an engine is handed by default: the largest row outside its band, or else the cleanest; null when there is neither */
@@ -212,7 +220,7 @@ export interface LadderView {
   rows: RowView[];
 }
 
-export type NotGradedFor = "settling" | "price" | "options" | "standIn";
+export type NotGradedFor = "settling" | "price" | "options" | "standIn" | "level";
 
 /** rows either side of the money that a ladder's own book figures are taken over */
 export const BOOK_ROWS_EACH_SIDE = 6;
@@ -315,6 +323,7 @@ export function gradeLadder(asset: AssetSpec, ladder: MacroLadder, refr: Referen
     optionsAsOf: null,
     optionsMorning: false,
     kalshiMiddle: null,
+    fairMiddle: null,
     cleanest: null,
     pick: null,
     band: null,
@@ -360,6 +369,15 @@ export function gradeLadder(asset: AssetSpec, ladder: MacroLadder, refr: Referen
   const ageSec = (nowMs - refr.read.atMs) / 1000;
   const optionAgeSec = (nowMs - smile.asOfMs) / 1000;
   const standInRoom = asset.standIn ? (asset.basisBand + STAND_IN_MOVES * atmIv(smile) * Math.sqrt(tYears)) * view.forward : 0;
+  // A delayed price is one standard move behind the market about one reading in three, and the band
+  // only allows for one. Kalshi's whole ladder sitting to one side of the fair prices is how that
+  // shows: every contract on it then reads as outside its band, and none of them is.
+  const delayed = !asset.standIn && ageSec > LEVEL_CHECK_AGE_SEC;
+  if (delayed) {
+    view.kalshiMiddle = kalshiMiddle(ladder.rows);
+    view.fairMiddle = view.kalshiMiddle !== null ? fairMiddle(smile, view.forward, tYears) : null;
+  }
+  const levelRoom = (band + STAND_IN_MOVES * atmIv(smile) * Math.sqrt(tYears)) * view.forward;
   if (secondsLeft < GRADE_MIN_SECONDS) {
     view.notGradedFor = "settling";
     view.notGraded = "Within five minutes of settling: shown, not graded.";
@@ -369,9 +387,12 @@ export function gradeLadder(asset: AssetSpec, ladder: MacroLadder, refr: Referen
   } else if (sessionOpen(nowMs) && optionAgeSec > maxOptionAgeSec) {
     view.notGradedFor = "options";
     view.notGraded = `The option quotes these fair prices are built on were made ${ageWords(optionAgeSec)} ago. In New York trading hours option quotes older than ${Math.round(maxOptionAgeSec / 60)} minutes are not graded against: the options are trading, and these do not show it.`;
-  } else if (view.kalshiMiddle !== null && Math.abs(view.kalshiMiddle - view.forward) > standInRoom) {
+  } else if (asset.standIn && view.kalshiMiddle !== null && Math.abs(view.kalshiMiddle - view.forward) > standInRoom) {
     view.notGradedFor = "standIn";
     view.notGraded = `Kalshi's own prices put the middle of this market at ${words(view.kalshiMiddle, asset.decimals)}, and the price read puts it at ${words(view.forward, asset.decimals)}. That is further apart than a stand-in price is allowed to sit (${words(standInRoom, asset.decimals)}), so the price read may not be following what these contracts settle on: shown, not graded.`;
+  } else if (delayed && view.kalshiMiddle !== null && view.fairMiddle !== null && Math.abs(view.kalshiMiddle - view.fairMiddle) > levelRoom) {
+    view.notGradedFor = "level";
+    view.notGraded = `Kalshi's own prices put the middle of this market at ${words(view.kalshiMiddle, asset.decimals)}. The fair prices, worked from a price that printed ${ageWords(ageSec)} ago, put it at ${words(view.fairMiddle, asset.decimals)}. That is further apart than a price that old allows for (${words(levelRoom, asset.decimals)}), so the market has most likely moved since the print and the whole ladder would read as outside its band: shown, not graded.`;
   }
   const grade = view.notGraded === null;
   let top: Standout | null = null;
