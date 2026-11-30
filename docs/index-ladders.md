@@ -574,8 +574,19 @@ for it (`Accept-Encoding`): a 32 KB ladder came back as 7 KB, measured on produc
 30 November 2026.
 
 **The manual a partner is sent** is `docs/partner/atticus-feed-manual.html`: one file with no
-method in it, which a test holds to the feed's own field names. It is opened in a browser, the
-two keys are typed into it if they are to be in the copy, and it is saved as a PDF from there.
+method in it. A test holds it to the feed both ways: a field it names that the feed does not
+send fails, and so does a field the feed sends that it leaves out. The same test checks the
+limits and reasons it quotes, the arithmetic of its worked example, that its example fill is one
+the intake takes, and that no key is in the file. So a change to the feed's shape is a change to
+the manual in the same commit.
+
+To send it: open the file in a browser. A yellow panel at the top has a box for the feed key (the
+value after `k=` in the partner's page link, or the whole link pasted in) and one for the fills
+key. A key typed there appears in the "Your keys" box and in every example; a box left empty
+makes the manual say that key is sent separately. "Save as PDF" prints the manual without the
+panel. Nothing typed is stored or sent: the page is allowed no network call at all, and a reload
+empties the boxes. The file in the repository never holds a key, and a saved copy with keys in
+it opens the feed for whoever holds it.
 
 The table is worked out when it is asked for, as of that moment, and kept for three seconds, so
 an engine polling one ladder costs one table every three seconds and not one a call. Measured

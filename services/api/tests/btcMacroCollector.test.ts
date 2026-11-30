@@ -8,9 +8,10 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { black76Call, normCdf } from "../src/btcCurve/model";
 import { ACTIVE_ROLL_DAYS, activeFuture, assetSpec, etToUtcMs } from "../src/btcCurve/macro/contracts";
@@ -23,7 +24,7 @@ import { et as etWords, offsetWords, openMarkets, rankLadders, renderMacroBody, 
 import { CERIOUS, brandState, type BrandState } from "../src/btcCurve/brand";
 import { serveBrand, type BrandHost } from "../src/btcCurve/brandRoutes";
 import { BrandFeed, FEED_MAX_PER_MINUTE, FILLS_MAX_PER_MINUTE, FILLS_MAX_PER_REQUEST, brandFeedFromEnv, checkFill, headerKey, type StoredFill } from "../src/btcCurve/brandFeed";
-import { READING_GOOD_FOR_INTERVALS, READING_GOOD_FOR_MIN_SEC, TABLE_MIN_POINTS, indexesFeed, ladderFeed, partnerReason, partnerRow, readingGoodUntilMs } from "../src/btcCurve/macro/feed";
+import { OUTSIDE_LISTED, READING_GOOD_FOR_INTERVALS, READING_GOOD_FOR_MIN_SEC, TABLE_MIN_POINTS, indexesFeed, ladderFeed, partnerReason, partnerRow, readingGoodUntilMs } from "../src/btcCurve/macro/feed";
 import { Readable } from "node:stream";
 import { buildSmile, type OptionSource } from "../src/btcCurve/macro/options";
 import type { ChainRow, LadderRow, MacroLadder, MacroSmile, OptionChain, PriceRead, Reference, SettlementGap, Standout } from "../src/btcCurve/macro/types";
@@ -2314,4 +2315,96 @@ test("fills on the disk: read back by day, and one sent again after a restart is
   await b.reload();
   assert.deepEqual(b.keep([fill("a"), fill("b"), fill("c")], NOW), { ok: true, accepted: 1, duplicates: 2, rejected: [], notWritten: 0 });
   assert.equal((await b.day("2026-11-30")).length, 3);
+});
+
+/* ---- the manual a partner is sent ---- */
+
+const MANUAL = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "docs", "partner", "atticus-feed-manual.html"), "utf8");
+
+/** the field names a table of the manual lists for one message, as `<td><code>a</code>, <code>b</code></td>` in its first column */
+function manualFields(msg: string): string[] {
+  const table = new RegExp(`<table class="fields" data-msg="${msg.replace(/\./g, "\\.")}">([\\s\\S]*?)</table>`).exec(MANUAL);
+  assert.ok(table, `the manual has a table of fields for ${msg}`);
+  const names: string[] = [];
+  for (const row of table[1].matchAll(/<tr><td>([\s\S]*?)<\/td>/g)) for (const code of row[1].matchAll(/<code>([^<]+)<\/code>/g)) names.push(code[1]);
+  return names;
+}
+
+test("the manual a partner is sent: every field it names is one the feed sends, every field the feed sends is in it, and nothing of the method or a key is", async () => {
+  const brand = brandState(CERIOUS, FEED_KEY, []) as BrandState;
+  const c = collectorOf(world());
+  const feed = new BrandFeed({ dataDir: mkdtempSync(join(tmpdir(), "partner-")), fillsKey: FILLS_KEY, otherKeys: [FEED_KEY], now: () => NOW, log: () => undefined });
+  const h: BrandHost = { brand, pairs: null, sports: null, indexes: c, feed, curve: () => null, refreshSec: 60 };
+  const bearer = { authorization: `Bearer ${FEED_KEY}` };
+  await c.collectOnce();
+  const get = async (path: string): Promise<any> => JSON.parse((await brandAsk(h, path, { headers: bearer })).body);
+  const index = await get("/cerious/feed");
+  const all = await get("/cerious/feed/indexes");
+  const ladder = await get(`/cerious/feed/indexes/ladder?event=${EVENT}`);
+  const contract = await get(`/cerious/feed/indexes/contract?ticker=${TICKER}`);
+  const row = ladder.rows.find((r: { ticker: string }) => r.ticker === TICKER);
+  assert.ok(row?.fairAt && row.outside.length === 1 && ladder.table && contract.table, "the reading has a contract outside its band, in the table");
+
+  // both ways: a field in the manual that the feed does not send is a promise not kept, and one the feed sends that the manual leaves out is a field a partner has to guess at
+  const same = (msg: string, sent: object): void => assert.deepEqual([...manualFields(msg)].sort(), Object.keys(sent).sort(), msg);
+  same("feed", index);
+  same("indexes", all);
+  same("indexes.ladders", all.ladders[0]);
+  same("indexes.markets.price", all.markets[0].price);
+  same("ladder", ladder);
+  same("ladder.table", ladder.table);
+  same("ladder.rows", row);
+  same("kalshi", row.kalshi);
+  same("fair", row.fair);
+  same("room", row.room);
+  same("outside", row.outside[0]);
+  same("offset", row.offset);
+  same("reference", ladder.reference);
+  same("contract", contract);
+  assert.deepEqual(Object.keys(all.markets[0]), ["id", "name", "price"]);
+  assert.deepEqual(Object.keys(contract.table).sort(), [...manualFields("ladder.table").filter((f) => f !== "rows"), "fairAt", "lowAt", "highAt"].sort());
+
+  // the fill in its own example is one the intake takes, and the answer has the fields it lists
+  const example = /-d '(\{"fills":[\s\S]*?\})'<\/code>/.exec(MANUAL);
+  assert.ok(example, "the manual has an example of a fill");
+  const sent = JSON.parse(example[1].replace(/<[^>]+>/g, "")) as { fills: Array<Record<string, unknown>> };
+  assert.deepEqual(Object.keys(sent.fills[0]), manualFields("fill"));
+  const kept = checkFill(sent.fills[0], Date.parse(String(sent.fills[0].at)) + 60_000);
+  assert.ok(typeof kept !== "string", `the example fill is taken: ${String(kept)}`);
+  // its fee is Kalshi's on that fill, rounded up to the cent
+  const { priceCents, qty, feeCents } = sent.fills[0] as { priceCents: number; qty: number; feeCents: number };
+  assert.equal(feeCents, Math.ceil((0.07 * priceCents * (100 - priceCents) * qty) / 100));
+  const answer = await brandAsk(h, "/cerious/fills", { method: "POST", headers: { authorization: `Bearer ${FILLS_KEY}` }, body: JSON.stringify({ fills: [{ ...sent.fills[0], at: new Date(NOW).toISOString(), quoteAt: new Date(NOW - 2000).toISOString() }] }) });
+  assert.equal(answer.status, 200);
+  same("fills.answer", JSON.parse(answer.body));
+  assert.equal(JSON.parse(answer.body).accepted, 1);
+
+  // every address it names is one the feed lists, and the limits it states are the service's
+  const listed = new Set<string>([...index.calls.map((x: { get: string }) => x.get.split("?")[0]), "/cerious/feed", index.fills.post]);
+  const named = new Set([...MANUAL.matchAll(/(?:GET|POST) (\/cerious\/[a-z/]+)/g)].map((m) => m[1]));
+  assert.ok(named.size >= 5);
+  for (const path of named) assert.ok(listed.has(path), path);
+  assert.ok(MANUAL.includes(`More than ${FEED_MAX_PER_MINUTE} calls in a minute`));
+  assert.ok(MANUAL.includes(`Up to ${FILLS_MAX_PER_REQUEST} fills a call, 64 KB a call, ${FILLS_MAX_PER_MINUTE} calls a minute.`));
+  assert.ok(READING_GOOD_FOR_MIN_SEC === 180 && MANUAL.includes("has had no new reading for three minutes"));
+  assert.ok(MANUAL.includes(`up to ${OUTSIDE_LISTED}`));
+  // the reasons it quotes are the ones a partner is given, word for word
+  for (const why of ["settling", "price", "options", "standIn", "level"] as const) {
+    const said = partnerReason({ noFair: null, notGraded: "x", notGradedFor: why }, true) as string;
+    assert.ok(MANUAL.includes(`"${said.replace(/'/g, "'")}"`), why);
+  }
+  assert.ok(MANUAL.includes(`"${partnerReason({ noFair: "x", notGraded: null, notGradedFor: null }, false)}"`));
+  // the worked example is the straight line the feed tells a partner to read
+  const at = (7372.5 - 7339.73) / 3.45;
+  const line = (a: number, b: number): string => (a + (at - 9) * (b - a)).toFixed(2);
+  assert.deepEqual([line(46.04, 51.15), line(42.58, 47.8), line(49.33, 54.62)], ["48.59", "45.18", "51.97"]);
+  for (const figure of ["= 48.59", "= 45.18", "= 51.97"]) assert.ok(MANUAL.includes(figure), figure);
+
+  // results only, in the words asked for, and no key in the file: the keys are typed into the page by whoever sends it
+  const text = MANUAL.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/g, "");
+  assert.ok(!/swing|smile|\boptions?\b|strike|slope|smooth|\bcarry\b|gapRatio|tradier|yahoo|MACRO_|BTC_CURVE_|allowance|standard move|volatil|implied/i.test(text), "nothing of the method");
+  assert.ok(!/guarantee|protect|risk-free|wallet|scorecard|replay|Lock in|Polymarket|\u2014|\u2013/i.test(text), "the wording rules");
+  assert.ok(!MANUAL.includes(FEED_KEY) && !/Bearer [A-Za-z0-9_-]{12,}/.test(text) && !/value="[^"]+"/.test(text), "no key in the file");
+  assert.ok(/Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"/.test(MANUAL), "the page can make no network call");
+  assert.ok(!/https?:\/\/(?!atticus-btc-curve\.onrender\.com)/.test(MANUAL), "and names no other address");
 });
