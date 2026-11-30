@@ -17,7 +17,7 @@ import { allInAskCents, allInBidCents } from "../src/onchainVenues/fees";
 import { notAFullSet } from "../src/onchainVenues/fullSet";
 import { OnchainFeed, alikeTeam, drawListedApart, eventShape, isLimitlessSports, joinWinner, pairOutcomes, limitlessGame, parseLimitlessTitle, sameTeam, teamsOf, winnerMarket, type FeedSource } from "../src/onchainVenues/feed";
 import { groupToMarkets, readLimitlessPublicGames, readLimitlessPublicSingles, singleToMarket } from "../src/onchainVenues/limitlessPublic";
-import { renderOnchainHtml } from "../src/onchainVenues/html";
+import { VENUE_FACTS, renderOnchainHtml } from "../src/onchainVenues/html";
 import { OnchainVenuesService, PAGE_KEY_MIN, keyMatches, onchainSourceFromEnv } from "../src/onchainVenues/service";
 import type { GameRow, Snapshot, Venue } from "../src/onchainVenues/types";
 
@@ -639,6 +639,29 @@ test("onchain feed: the request limits the partner's answers state are shown on 
   assert.match(pageOf(s), /<li><b>Request limits the partner's answers state<\/b> x-ratelimit-limit 10, x-ratelimit-remaining 6\.<\/li>/);
   assert.deepEqual(service.diagnostics().partnerLimits, { "x-ratelimit-limit": "10", "x-ratelimit-remaining": "6" });
   assert.ok(!JSON.stringify(service.health()).includes("ratelimit"));
+});
+
+// ── result rules ─────────────────────────────────────────────────────────────
+
+test("onchain page: each venue has a line on a cancelled game with where it was read, and the page says a cover across Polymarket and SX Bet does not pay $1 on one", async () => {
+  const page = pageOf(await snapshotOf());
+  assert.match(page, /<th>If the game is cancelled<\/th>/);
+  for (const f of VENUE_FACTS) {
+    assert.ok(f.cancelled.length > 20 && f.rulesSource.length > 20, `${f.venue} says what it does and where that was read`);
+    assert.ok(/2026/.test(f.rulesSource), `${f.venue}: the source carries its date`);
+  }
+  const fact = (v: Venue): { cancelled: string; rulesSource: string } => VENUE_FACTS.find((f) => f.venue === v)!;
+  assert.match(fact("polymarket").cancelled, /^Pays 50-50: 50¢ a share on each side\./);
+  assert.match(fact("sx_bet").cancelled, /^Void: the bet is off and the stake is returned\./);
+  assert.match(fact("sx_bet").cancelled, /has not been read/, "what is not known is said");
+  assert.match(fact("sx_bet").rulesSource, /Not read from SX Bet's own rules/);
+  assert.match(fact("limitless").rulesSource, /does not cover Limitless/);
+  assert.match(page, /<b>The venues do not settle a cancelled game the same way\.<\/b>/);
+  assert.match(page, /a cover with a leg on each does not pay \$1 if the game is cancelled: it pays 50¢ on the Polymarket leg and what was staked on the SX Bet leg, which can be less\. No figure on this page allows for that\./);
+  assert.match(page, /Postponed and abandoned games and overtime have not been read venue by venue\./);
+  assert.ok(!page.includes("Result rules are not checked yet"));
+  assert.ok(!/protect|guarantee|risk-free/i.test(page));
+  assert.ok(!page.includes("—") && !page.includes("&mdash;"));
 });
 
 test("onchain feed: a venue the feed carries in a winner market of its own is brought into the game's main one, only when it is plainly the same bet", async () => {

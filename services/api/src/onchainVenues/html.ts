@@ -53,8 +53,16 @@ interface Fact {
   fee: string;
   partner: string;
   source: string;
+  /** what the venue does with a game that is cancelled, as far as it has been read, and what has not been */
+  cancelled: string;
+  /** where that was read, and when */
+  rulesSource: string;
 }
-/** Read from each venue's own pages and the partner's on 12 and 13 November 2026. A venue can change any of it. */
+/**
+ * Read from each venue's own pages and the partner's on 12 and 13 November 2026. A venue can change any of it.
+ * The cancelled-game line is from the source each names: the partner's answer of 30 November 2026, and the
+ * rules of one NFL game read on Limitless and on Polymarket on 21 November 2026.
+ */
 export const VENUE_FACTS: Fact[] = [
   {
     venue: "polymarket",
@@ -64,6 +72,8 @@ export const VENUE_FACTS: Fact[] = [
     fee: "Takers pay shares × 0.05 × p × (1 − p) on sports, at the trade, since 10 July 2026. Makers pay nothing.",
     partner: "In the partner's mapping, outcome by outcome. Books on the stream. Orders are supported.",
     source: "docs.polymarket.com/trading/fees",
+    cancelled: "Pays 50-50: 50¢ a share on each side. On the one NFL game whose rules were read, that is for a game cancelled or not played by its set date; a tie pays 50-50 too, and overtime counts.",
+    rulesSource: "ParlayX's answer, 30 November 2026. One NFL game's rules, read 21 November 2026. Each market carries its own rules.",
   },
   {
     venue: "sx_bet",
@@ -73,6 +83,8 @@ export const VENUE_FACTS: Fact[] = [
     fee: "Nothing at the trade. 1% of the profit of a winning taker bet, at settlement. 5% on a parlay. Its rates can differ by account.",
     partner: "In the partner's mapping, with which outcome is which. Books on the stream. Orders are supported, except parlays and quarter lines.",
     source: "docs.sx.bet/developers/fees",
+    cancelled: "Void: the bet is off and the stake is returned. What it does with overtime and with a postponed game has not been read: ParlayX was asked and has not answered that part.",
+    rulesSource: "ParlayX's answer, 30 November 2026. Not read from SX Bet's own rules.",
   },
   {
     venue: "limitless",
@@ -82,15 +94,17 @@ export const VENUE_FACTS: Fact[] = [
     fee: "Takers pay 5% × (1 − p) of the dollars traded, which is shares × 0.05 × p × (1 − p), on its current markets. Markets made before that change keep an older schedule (0.40% to 3.00% on a buy, 0.42% to 1.50% on an exit), which this page does not apply.",
     partner: "Not in the partner's mapping, by the partner's own page. Found from a list of its markets and tied to a game here by team names. Books on the stream. Orders are supported.",
     source: "docs.limitless.exchange/user-guide/fees",
+    cancelled: "On the one NFL game whose rules were read, word for word Polymarket's: 50-50 for a game cancelled or not played by its set date, 50-50 for a tie, overtime counts. The rules of its football groups have not been read.",
+    rulesSource: "That game's rules on Limitless, read 21 November 2026. ParlayX's answer does not cover Limitless.",
   },
 ];
 
 function factsHtml(): string {
   const rows = VENUE_FACTS.map(
     (f) =>
-      `<tr><td class="n"><b>${esc(V(f.venue))}</b></td><td>${esc(f.chain)}</td><td>${esc(f.held)}</td><td>${esc(f.out)}</td><td>${esc(f.fee)}</td><td>${esc(f.partner)}</td><td class="n dim">${esc(f.source)}</td></tr>`,
+      `<tr><td class="n"><b>${esc(V(f.venue))}</b></td><td>${esc(f.chain)}</td><td>${esc(f.held)}</td><td>${esc(f.out)}</td><td>${esc(f.fee)}</td><td class="wrap">${esc(f.cancelled)}<small>${esc(f.rulesSource)}</small></td><td>${esc(f.partner)}</td><td class="n dim">${esc(f.source)}</td></tr>`,
   ).join("");
-  return `<div class="tbl"><table><thead><tr><th>Venue</th><th>Chain and money</th><th>What is held</th><th>Getting out before the result</th><th>Taker fee</th><th>Through the partner</th><th>Fee source</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  return `<div class="tbl"><table><thead><tr><th>Venue</th><th>Chain and money</th><th>What is held</th><th>Getting out before the result</th><th>Taker fee</th><th>If the game is cancelled</th><th>Through the partner</th><th>Fee source</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -269,7 +283,7 @@ ${PAGE_STYLE}</style></head><body><main>
 <div class="strip"><span>As of <b>${b ? et(b.at) : NONE}</b> <small>books every ${d.intervalSec}s</small></span><span>Games on the board <b>${b ? b.games.length : 0}</b> <small>on at least one of the three · live or starting within ${d.horizonHours} hours</small></span><span>On two venues or more <b>${b ? b.comparable : 0}</b> <small>the games that can be compared</small></span><span>Books read <b>${d.feed.books.read}</b> <small>of ${d.feed.books.asked} asked for</small></span></div>
 ${waiting}
 <h2>1 · The three venues</h2>
-<p>What each one is, in its own published terms, read on 12 and 13 November 2026. The fee column is what this page applies.</p>
+<p>What each one is, in its own published terms, read on 12 and 13 November 2026. The fee column is what this page applies. The cancelled-game column says where each line was read and when: it is the one result rule read so far.</p>
 ${factsHtml()}
 
 <h2>2 · What is on each venue right now</h2>
@@ -282,7 +296,7 @@ ${b ? bestHtml(b) : ""}
 <ul class="limits">
 <li><b>Best level only.</b> Every figure is at the best price, for the shares resting there. The last column is the size it holds for.</li>
 <li><b>A cover is held to the result.</b> Leaving pays now. A cover pays when the game settles, and the money for it sits on the other venue, on another chain, until then.</li>
-<li><b>Result rules are not checked yet.</b> A cover across two venues holds only if both settle the game the same way, including a game that is postponed, abandoned or void. That has not been read venue by venue.</li>
+<li><b>The venues do not settle a cancelled game the same way.</b> A cover across two venues pays $1 only if both settle the game the same way. On a cancelled game ${esc(V("polymarket"))} pays 50¢ a share on each side and ${esc(V("sx_bet"))} returns the stake (ParlayX's answer of 30 November 2026). So a cover with a leg on each does not pay $1 if the game is cancelled: it pays 50¢ on the ${esc(S("polymarket"))} leg and what was staked on the ${esc(S("sx_bet"))} leg, which can be less. No figure on this page allows for that. Postponed and abandoned games and overtime have not been read venue by venue.</li>
 <li><b>SX Bet's fee is counted at its most.</b> 1% of the profit as if the bet wins. Its fee on a refund of freed stake is not counted.</li>
 <li><b>Only the outcome tokens the mapping gives.</b> On a three-way game the cover is the other two outcomes. A "No" on the held outcome, where a venue has one (on SX Bet, the other side of the held outcome's own market), is not read as a cover.</li>
 </ul>
