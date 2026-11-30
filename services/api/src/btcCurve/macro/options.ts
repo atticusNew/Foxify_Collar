@@ -656,6 +656,8 @@ interface TradierOption {
   root_symbol?: string;
   bid_date?: number;
   ask_date?: number;
+  bidsize?: number | null;
+  asksize?: number | null;
 }
 
 /** "2026-12-31" as the instant of a New York wall-clock time on that day. */
@@ -668,6 +670,8 @@ function dateAtEt(date: string, hh: number, mm: number): number | null {
 const BATCH_SPREAD_MS = 2_000;
 /** and a batch this old, outside option hours, is taken as the last close's quotes */
 const BATCH_MIN_AGE_MS = 30 * 60_000;
+/** outside option hours, a chain with size on fewer of its two-sided quotes than this is not being quoted */
+export const MIN_SIZED_SHARE = 0.5;
 
 /** True inside the hours listed options quote, 9:30 AM to 4:15 PM New York on a weekday. Holidays are not known. */
 function optionHours(ms: number): boolean {
@@ -699,13 +703,25 @@ export function lastClose(ms: number): number {
  * the prices implied was the last session's close, not that morning's market. Such a chain is
  * taken as quoted at the last 4 PM close before its stamp, so its swing is spread over the
  * whole time since and its age is counted from then.
+ *
+ * The half hour is there because live quoting also stamps a whole chain inside a second, and
+ * it leaves a hole: a batch is read as live for its first half hour. Measured the same morning
+ * at 8:15 AM New York: the feed stamped every Nasdaq-100 quote again, the swing read off them
+ * went from 0.25 to 0.76 for that half hour, and 144 contracts were listed outside a band that
+ * was wrong. What told the two apart was size: every quote of that batch carried no size on
+ * either side, and every live quote (S&P 500 in its night session, the gold fund before the
+ * open) carried size on both. So where the source says how many of the quotes carry size
+ * (`sized`, a share from 0 to 1), a chain with size on under half of them outside option hours
+ * is the last close's quotes at once, whatever its stamps say.
  */
-export function quotedAt(stamps: number[], nowMs: number): number {
+export function quotedAt(stamps: number[], nowMs: number, sized?: number): number {
   const s = stamps.filter((x) => x > 0).map((x) => Math.min(x, nowMs)).sort((x, y) => x - y);
   if (!s.length) return nowMs;
   const mid = s[Math.floor(s.length / 2)];
+  if (optionHours(mid)) return mid;
+  if (sized !== undefined && sized < MIN_SIZED_SHARE) return lastClose(mid);
   const batch = s[Math.floor((3 * s.length) / 4)] - s[Math.floor(s.length / 4)] <= BATCH_SPREAD_MS;
-  return batch && nowMs - mid > BATCH_MIN_AGE_MS && !optionHours(mid) ? lastClose(mid) : mid;
+  return batch && nowMs - mid > BATCH_MIN_AGE_MS ? lastClose(mid) : mid;
 }
 
 /**
@@ -768,6 +784,9 @@ export class TradierSource implements OptionSource {
       const expiryMs = morning ? (dateAtEt(date, 9, 30) as number) : ms;
       const rows: ChainRow[] = [];
       const stamps: number[] = [];
+      // a quote somebody stands behind has size on both sides; one the feed only stamped again has none
+      let sized = 0;
+      let sizesTold = false;
       for (const o of use) {
         const strike = Number(o.strike);
         const type = o.option_type === "call" ? "C" : o.option_type === "put" ? "P" : null;
@@ -775,9 +794,15 @@ export class TradierSource implements OptionSource {
         const row: ChainRow = { strike, type, bid: Number(o.bid ?? 0) || 0, ask: Number(o.ask ?? 0) || 0 };
         rows.push(row);
         // only a quote with both sides is used for the swing, so only those say when the chain was quoted
-        if (row.bid > 0 && row.ask >= row.bid) stamps.push(Math.max(Number(o.bid_date ?? 0) || 0, Number(o.ask_date ?? 0) || 0));
+        if (row.bid > 0 && row.ask >= row.bid) {
+          stamps.push(Math.max(Number(o.bid_date ?? 0) || 0, Number(o.ask_date ?? 0) || 0));
+          if (typeof o.bidsize === "number" || typeof o.asksize === "number") sizesTold = true;
+          if (Number(o.bidsize) > 0 && Number(o.asksize) > 0) sized += 1;
+        }
       }
-      if (rows.length) chains.push({ symbol: want.symbol, expiryMs, asOfMs: quotedAt(stamps, nowMs), rows, ...(morning ? { morning: true } : {}) });
+      // a source that sends no sizes at all says nothing either way, and the stamps alone decide
+      const sizedShare = sizesTold && stamps.length ? sized / stamps.length : undefined;
+      if (rows.length) chains.push({ symbol: want.symbol, expiryMs, asOfMs: quotedAt(stamps, nowMs, sizedShare), rows, ...(morning ? { morning: true } : {}) });
     }
     return chains;
   }

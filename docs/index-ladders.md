@@ -299,6 +299,18 @@ now taken as quoted at the last 4 PM close before its stamp (`quotedAt` in `opti
 cost: on a day the option market shut early the close is taken as 4 PM, since holidays are not
 known.
 
+The half hour is there because live quoting also stamps a whole chain inside a second, and it
+left a hole that was measured the same morning. At 8:15 AM New York the feed stamped every
+Nasdaq 100 quote again. For the next half hour that batch read as live: the swing at the money
+went from 0.25 to 0.76 and 144 Nasdaq contracts were listed outside a band that was wrong
+(Kalshi 6¢ to 10¢ against a "fair" 21¢ on one of them). What told the batch from live quoting
+was size. Every one of its 1,010 two-sided quotes carried no size on either side. Every live
+quote read at the same minute carried size on both: the S&P 500's 718 in its night session and
+the gold fund's 164. The oil fund's 136, last stamped at 6:30 AM, carried none. So the Tradier
+reader now counts how many two-sided quotes carry size on both sides, and a chain with size on
+under half of them outside option hours is the last close's quotes at once, whatever its
+stamps say. A source that sends no sizes is judged on its stamps alone, as before.
+
 **How wide the quotes were.** S&P 500 options trade through the night and their quotes were
 tight that morning (the swing at the money read 31.1% from the bids and 31.3% from the
 offers). The gold fund's were being quoted, with fresh stamps, but several dollars wide: the

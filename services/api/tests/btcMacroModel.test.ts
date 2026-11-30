@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { black76Call, normCdf } from "../src/btcCurve/model";
 import { takerFeeCents } from "../src/btcCurve/analytics";
 import { ASSETS, assetSpec, etParts, etToUtcMs, quarterlyFutures, ruleMonth, ruleMonthSymbol, thirdFridayMs } from "../src/btcCurve/macro/contracts";
-import { FeedSource, MAX_QUOTE_SHARE, MAX_RATE, SLOPE_TOLERANCE, TradierSource, lastClose, quoteShareOf, quotedAt, WINDOW_MAX, WINDOW_MIN, atmIv, buildSmile, impliedForward, impliedVol, ivAt, optionSourceFromEnv, parseFeed, pickExpiries, smileYears, smoothSmile, smoothSwings, soundSwings, UNSOUND } from "../src/btcCurve/macro/options";
+import { FeedSource, MAX_QUOTE_SHARE, MAX_RATE, SLOPE_TOLERANCE, TradierSource, MIN_SIZED_SHARE, lastClose, quoteShareOf, quotedAt, WINDOW_MAX, WINDOW_MIN, atmIv, buildSmile, impliedForward, impliedVol, ivAt, optionSourceFromEnv, parseFeed, pickExpiries, smileYears, smoothSmile, smoothSwings, soundSwings, UNSOUND } from "../src/btcCurve/macro/options";
 import { DAY_UNITS, dayUnits, sessionShare, MAX_BAND, MAX_LIFE_RATIO, MAX_LIFE_STRETCH, MAX_SWING_SHARE, MIN_QTY, SWING_BASE, SWING_PER_DAY_OLD, SWING_PER_DOUBLING, bandShare, clockUnits, fairRow, impliedRate, movementYears, nextSession, nextTrading, probAbove, sessionOpen, smileFor, standoutOf, swingShare } from "../src/btcCurve/macro/model";
 import type { ChainRow, LadderRow, MacroSmile, OptionChain } from "../src/btcCurve/macro/types";
 
@@ -813,6 +813,19 @@ test("when a chain was quoted: the middle stamp, not the newest; a chain stamped
   assert.equal(quotedAt(Array.from({ length: 50 }, () => tenAm), et(2026, 11, 30, 11)), tenAm);
   // a burst of fresh quotes all in one second is live quoting, not a batch
   assert.equal(quotedAt(Array.from({ length: 50 }, () => now - 5_000), now), now - 5_000);
+  // Measured the same morning at 8:15 AM: the feed stamped every Nasdaq-100 quote again, and for half an hour the
+  // batch read as live. What told it from live quoting was size: none of its quotes carried any. Where the source
+  // says so, a chain with size on under half its quotes outside option hours is the last close's at once.
+  const quarterPast = et(2026, 11, 30, 8, 15);
+  const restamped = Array.from({ length: 1010 }, (_, i) => quarterPast + 2_000 + (i % 2) * 1_000);
+  assert.equal(quotedAt(restamped, quarterPast + 180_000), quarterPast + 3_000, "with nothing said about size the stamps alone decide, and three minutes is not old");
+  assert.equal(quotedAt(restamped, quarterPast + 180_000, 0), et(2026, 11, 27, 16), "no size on any quote: Friday's close, three minutes after the stamp");
+  assert.equal(quotedAt(restamped, quarterPast + 180_000, 0.49), et(2026, 11, 27, 16));
+  // live quoting before the open (S&P 500 in its night session, the gold fund): size on every quote, taken at its stamp
+  assert.equal(quotedAt(restamped, quarterPast + 180_000, 1), quarterPast + 3_000);
+  assert.equal(quotedAt(restamped, quarterPast + 180_000, MIN_SIZED_SHARE), quarterPast + 3_000);
+  // inside option hours a stamp is a stamp, whatever is said about size
+  assert.equal(quotedAt(Array.from({ length: 50 }, () => tenAm), tenAm + 60_000, 0), tenAm);
   // stamps a little ahead of our own clock are taken as now; none at all, as now
   assert.equal(quotedAt([now + 400, now + 900, now - 100], now), now);
   assert.equal(quotedAt([], now), now);
@@ -831,6 +844,23 @@ test("Tradier: only two-sided quotes say when the chain was quoted", async () =>
   const got = await new TradierSource({ token: "t", fetchImpl }).read({ symbol: "GLD", pmRoots: [], settleMs: [et(2026, 12, 18, 16)] }, now);
   assert.equal(got[0].rows.length, 5);
   assert.equal(got[0].asOfMs, now - 360_000);
+});
+
+test("Tradier: quotes with no size on either side before the open are the last close's quotes, however new their stamps", async () => {
+  // 8:18 AM New York on Monday 30 November 2026; every quote stamped at 8:15:03
+  const now = et(2026, 11, 30, 8, 18);
+  const stamp = et(2026, 11, 30, 8, 15) + 3_000;
+  const read = async (size: number | undefined) => {
+    const opt = (strike: number, type: "call" | "put", bid: number, ask: number) => ({ root_symbol: "NDXP", strike, option_type: type, bid, ask, bid_date: stamp, ask_date: stamp, ...(size === undefined ? {} : { bidsize: size, asksize: size }) });
+    const fetchImpl = (async (url: string) => {
+      if (String(url).includes("/expirations")) return new Response(JSON.stringify({ expirations: { date: ["2026-11-30"] } }), { status: 200 });
+      return new Response(JSON.stringify({ options: { option: [opt(26700, "call", 234, 267.4), opt(26700, "put", 216, 249.2), opt(26750, "call", 206.5, 239.9), opt(26750, "put", 237.5, 271.6)] } }), { status: 200 });
+    }) as unknown as typeof fetch;
+    return (await new TradierSource({ token: "t", fetchImpl }).read({ symbol: "NDX", pmRoots: ["NDXP"], settleMs: [et(2026, 11, 30, 16)] }, now))[0].asOfMs;
+  };
+  assert.equal(await read(0), et(2026, 11, 27, 16), "no size: Friday's close");
+  assert.equal(await read(12), stamp, "size on both sides: quoted when stamped");
+  assert.equal(await read(undefined), stamp, "a source that sends no sizes: the stamps decide, as before");
 });
 
 test("quote width: how far the swing may be off is read from the quotes themselves and widens the band", () => {
