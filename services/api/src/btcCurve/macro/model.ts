@@ -21,22 +21,31 @@
  * times longer than the row's life, or more than MAX_LIFE_STRETCH times shorter, give no fair
  * price.
  *
- * THE MARKET CLOCK. An hour of the New York session counts 8, an hour of electronic trading
- * outside it counts 1, and an hour with the futures shut (the weekend, the daily break) counts
- * 0.1. That puts about three quarters of a day's movement in the session, which is what index
- * futures show. It does not know holidays, and it is one clock for all four markets.
+ * THE MARKET CLOCK. Each market has its own, measured: how much of a weekday's movement falls
+ * in each half hour of the New York day, from that market's own future over sixty days (the
+ * table below, and how it was made). An average hour of the overnight electronic session
+ * counts 1 and an hour with the futures shut (the weekend, the daily break) counts 0.1, which
+ * is a judgment, not a measurement. The S&P 500 has 58% of a weekday's movement in the New
+ * York session and gold 30%; the first half hour after 9:30 AM carries about twice an average
+ * session half hour for the indexes, and the half hour after 8:30 AM, when the government's
+ * figures come out, nearly as much. A curve with no market named is counted on the flat clock
+ * this replaced (session hour 8, electronic hour 1, shut 0.1), which had one day for all four
+ * markets and every session hour alike. Neither clock knows holidays or early closes, and the
+ * measured one is an average day: it does not know whether figures are due this morning.
  *
  * THE BAND. The price the row is graded against printed some time ago and may not be the
  * settlement source itself. The fair price is worked out again with the price moved down and
  * up by one standard move over that age (on the same clock) plus the market's basis
  * allowance. The swing is not known exactly either: quotes have a width, and options for one
  * life say less about a contract with another. So the fair price is also worked out with the
- * swing 3% lower and higher, plus 10% for each doubling between the options' life and the
- * row's (an hourly contract set against options for the close, say), plus 6% for each full
- * trading day, on the market clock, since the option quotes were made (the square root of the
- * time: quotes from Friday's close read on Monday morning are worth less than quotes from a
- * minute ago). Those figures are allowances set by judgment, not measured; the stored record
- * is there to check them.
+ * swing 3% lower and higher, plus what the width of the option quotes themselves leaves
+ * unknown (measured on every read: a fraction of a percent with the option market open, tens
+ * of percent on the wide quotes shown before it opens), plus 10% for each doubling between
+ * the options' life and the row's (an hourly contract set against options for the close,
+ * say), plus 6% for each full trading day, on the market clock, since the option quotes were
+ * made (the square root of the time: quotes from Friday's close read on Monday morning are
+ * worth less than quotes from a minute ago). The 3%, 10% and 6% are allowances set by
+ * judgment, not measured; the stored record is there to check them.
  * The band also carries the cost of money: a buyer pays now for a dollar later,
  * and a seller ties up the rest of the dollar until then, at one interest rate for the whole
  * reading, read off the longest-dated index options (report.ts): a rate read off options with
@@ -53,7 +62,7 @@ import { black76Call } from "../model";
 import { takerFeeCents } from "../analytics";
 import { etParts, type AssetSpec } from "./contracts";
 import { MAX_RATE, atmIv, ivAt, smileYears } from "./options";
-import type { FairPoint, LadderRow, MacroLadder, MacroSmile, Side, Standout } from "./types";
+import type { AssetId, FairPoint, LadderRow, MacroLadder, MacroSmile, Side, Standout } from "./types";
 
 /**
  * How many times longer than the row's own life the options' life may be. At 128 the first
@@ -88,50 +97,95 @@ const W_SHUT = 0.1;
 const WEEK_MIN = 7 * 1440;
 const STEP_MIN = 5;
 
-/** Weight of an hour at a minute of the New York week (0 is Sunday midnight). */
-function weightAt(minuteOfWeek: number): number {
+/**
+ * How a weekday's movement is spread over the New York day, by half hour from midnight, for
+ * each market. MEASURED: the squared five-minute moves of the market's own future (ES, NQ, GC
+ * and CL on the public delayed chart data), 21 September to 30 November 2026, 61 trading days,
+ * averaged by half hour and divided by the average half hour of the overnight electronic
+ * session (6 PM to 8 AM), so an average overnight hour counts 1 as it did on the flat clock.
+ * Outside 8 AM to 4 PM the two half hours of each hour are averaged together: there are too
+ * few large moves in any one of them to tell them apart. 5 PM to 6 PM is the daily break.
+ *
+ * It is one sample of sixty days. Each figure is good to perhaps a fifth of itself, and it
+ * should be measured again when the stored record is long enough to check it against.
+ */
+const DAY_SHAPE: Record<AssetId, number[]> = {
+  sp500: [0.55, 0.55, 0.63, 0.63, 0.92, 0.92, 1.22, 1.22, 1.19, 1.19, 0.85, 0.85, 1, 1, 1.14, 1.14, 3.66, 7.41, 4.68, 10.1, 6.85, 7.42, 4.72, 6.34, 5.05, 4.15, 3.23, 3.38, 2.66, 3.34, 2.47, 5.57, 1.39, 1.39, 0, 0, 1.59, 1.59, 1.25, 1.25, 1.39, 1.39, 1.02, 1.02, 0.76, 0.76, 0.51, 0.51],
+  nasdaq100: [0.64, 0.64, 0.69, 0.69, 0.92, 0.92, 1.08, 1.08, 0.97, 0.97, 0.68, 0.68, 0.83, 0.83, 0.91, 0.91, 2.61, 7.85, 4.06, 8.47, 5.32, 5.29, 3.44, 4.12, 3.1, 2.82, 1.93, 1.97, 1.58, 2.11, 1.68, 4.01, 1.11, 1.11, 0, 0, 1.62, 1.62, 1.37, 1.37, 1.69, 1.69, 1.15, 1.15, 0.82, 0.82, 0.65, 0.65],
+  gold: [1.08, 1.08, 0.99, 0.99, 0.74, 0.74, 1.09, 1.09, 0.74, 0.74, 0.48, 0.48, 0.65, 0.65, 0.78, 0.78, 3.5, 2.73, 1.99, 2.49, 2.73, 1.77, 1.12, 1.18, 0.97, 0.84, 0.8, 1.1, 0.55, 1.16, 0.7, 0.78, 0.5, 0.5, 0, 0, 1.08, 1.08, 1.24, 1.24, 1.94, 1.94, 1.53, 1.53, 1.02, 1.02, 0.64, 0.64],
+  oil: [0.54, 0.54, 0.72, 0.72, 1.15, 1.15, 1.85, 1.85, 1.97, 1.97, 1.54, 1.54, 1.38, 1.38, 1.5, 1.5, 3.27, 3.48, 2.25, 2.2, 2.42, 2.07, 2.37, 2.83, 3.47, 1.53, 2.08, 1.67, 1.65, 1.6, 0.81, 0.78, 0.56, 0.56, 0, 0, 0.35, 0.35, 0.48, 0.48, 0.91, 0.91, 0.74, 0.74, 0.49, 0.49, 0.38, 0.38],
+};
+
+/** True with the futures shut at a minute of the New York week (0 is Sunday midnight): the weekend and the daily break. */
+function shutAt(minuteOfWeek: number): boolean {
   const day = Math.floor(minuteOfWeek / 1440);
   const min = minuteOfWeek % 1440;
-  if (day === 6) return W_SHUT;
-  if (day === 0) return min >= 18 * 60 ? W_ELECTRONIC : W_SHUT;
-  if (day === 5 && min >= 17 * 60) return W_SHUT;
-  if (min >= 17 * 60 && min < 18 * 60) return W_SHUT;
+  if (day === 6) return true;
+  if (day === 0) return min < 18 * 60;
+  if (day === 5 && min >= 17 * 60) return true;
+  return min >= 17 * 60 && min < 18 * 60;
+}
+
+/** Weight of an hour at a minute of the New York week, on one market's measured clock or, with none named, the flat one. */
+function weightAt(minuteOfWeek: number, market?: AssetId): number {
+  if (shutAt(minuteOfWeek)) return W_SHUT;
+  const min = minuteOfWeek % 1440;
+  if (market) return DAY_SHAPE[market][Math.floor(min / 30)] || W_SHUT;
   if (min >= 9 * 60 + 30 && min < 16 * 60) return W_SESSION;
   return W_ELECTRONIC;
 }
 
-/** running total of the clock through one week, every five minutes */
-const CUM: number[] = (() => {
-  const out = [0];
-  for (let m = 0; m < WEEK_MIN; m += STEP_MIN) out.push(out[out.length - 1] + (weightAt(m) * STEP_MIN) / 60);
-  return out;
-})();
-const WEEK_UNITS = CUM[CUM.length - 1];
+/** running total of a clock through one week, every five minutes */
+const WEEKS = new Map<AssetId | "flat", number[]>();
 
-function cumAt(minuteOfWeek: number): number {
+function weekOf(market?: AssetId): number[] {
+  const had = WEEKS.get(market ?? "flat");
+  if (had) return had;
+  const out = [0];
+  for (let m = 0; m < WEEK_MIN; m += STEP_MIN) out.push(out[out.length - 1] + (weightAt(m, market) * STEP_MIN) / 60);
+  WEEKS.set(market ?? "flat", out);
+  return out;
+}
+
+function cumAt(week: number[], minuteOfWeek: number): number {
   const x = Math.min(WEEK_MIN, Math.max(0, minuteOfWeek)) / STEP_MIN;
-  const i = Math.min(CUM.length - 2, Math.floor(x));
-  return CUM[i] + (x - i) * (CUM[i + 1] - CUM[i]);
+  const i = Math.min(week.length - 2, Math.floor(x));
+  return week[i] + (x - i) * (week[i + 1] - week[i]);
 }
 
 /**
- * How much market time lies between two instants, in clock units (an hour of the New York
- * session is 8). The New York wall clock is read once, at the start: a change of daylight
- * saving inside the span moves the answer by an hour's worth at most.
+ * How much market time lies between two instants, in clock units (an average hour of the
+ * overnight electronic session is 1), on `market`'s measured clock or, with none named, the
+ * flat one. The New York wall clock is read once, at the start: a change of daylight saving
+ * inside the span moves the answer by an hour's worth at most.
  */
-export function clockUnits(fromMs: number, toMs: number): number {
+export function clockUnits(fromMs: number, toMs: number, market?: AssetId): number {
   if (!(toMs > fromMs)) return 0;
+  const week = weekOf(market);
+  const total = week[week.length - 1];
   const p = etParts(fromMs);
   const start = p.dow * 1440 + p.hh * 60 + p.mm + ((fromMs % 60_000) + 60_000) % 60_000 / 60_000;
   const span = (toMs - fromMs) / 60_000;
   const weeks = Math.floor(span / WEEK_MIN);
   const end = start + (span - weeks * WEEK_MIN);
-  const rest = end <= WEEK_MIN ? cumAt(end) - cumAt(start) : WEEK_UNITS - cumAt(start) + cumAt(end - WEEK_MIN);
-  return weeks * WEEK_UNITS + rest;
+  const rest = end <= WEEK_MIN ? cumAt(week, end) - cumAt(week, start) : total - cumAt(week, start) + cumAt(week, end - WEEK_MIN);
+  return weeks * total + rest;
 }
 
-/** One full weekday on the clock: the session, the electronic hours either side, and the daily break. */
+/** One full weekday on the flat clock: the session, the electronic hours either side, and the daily break. */
 export const DAY_UNITS = 6.5 * W_SESSION + 16.5 * W_ELECTRONIC + 1 * W_SHUT;
+
+/** One full weekday (a Tuesday, midnight to midnight) on a market's clock; DAY_UNITS on the flat one. */
+export function dayUnits(market?: AssetId): number {
+  const week = weekOf(market);
+  return cumAt(week, 3 * 1440) - cumAt(week, 2 * 1440);
+}
+
+/** The share of a weekday's movement a market's clock puts in the New York session, 9:30 AM to 4 PM. */
+export function sessionShare(market?: AssetId): number {
+  const week = weekOf(market);
+  return (cumAt(week, 2 * 1440 + 16 * 60) - cumAt(week, 2 * 1440 + 9 * 60 + 30)) / dayUnits(market);
+}
 
 /** True inside the New York session, 9:30 AM to 4 PM on a weekday. Holidays are not known. */
 export function sessionOpen(ms: number): boolean {
@@ -149,7 +203,7 @@ export function nextTrading(ms: number): number {
   const p = etParts(ms);
   const start = p.dow * 1440 + p.hh * 60 + p.mm;
   for (let m = 0; m <= WEEK_MIN; m += 1) {
-    if (weightAt((start + m) % WEEK_MIN) !== W_SHUT) return m === 0 ? ms : Math.floor(ms / 60_000) * 60_000 + m * 60_000;
+    if (!shutAt((start + m) % WEEK_MIN)) return m === 0 ? ms : Math.floor(ms / 60_000) * 60_000 + m * 60_000;
   }
   return ms;
 }
@@ -164,9 +218,9 @@ export function nextSession(ms: number): number {
   return ms;
 }
 
-/** The options' own life on the market clock. */
-export function smileUnits(smile: Pick<MacroSmile, "asOfMs" | "expiryMs">): number {
-  return clockUnits(smile.asOfMs, smile.expiryMs);
+/** The options' own life on their market's clock. */
+export function smileUnits(smile: Pick<MacroSmile, "asOfMs" | "expiryMs" | "clock">): number {
+  return clockUnits(smile.asOfMs, smile.expiryMs, smile.clock);
 }
 
 /**
@@ -175,7 +229,7 @@ export function smileUnits(smile: Pick<MacroSmile, "asOfMs" | "expiryMs">): numb
  */
 export function movementYears(smile: MacroSmile, fromMs: number, toMs: number): number {
   const units = smileUnits(smile);
-  return units > 0 ? (smileYears(smile) * clockUnits(fromMs, toMs)) / units : 0;
+  return units > 0 ? (smileYears(smile) * clockUnits(fromMs, toMs, smile.clock)) / units : 0;
 }
 
 /**
@@ -184,13 +238,15 @@ export function movementYears(smile: MacroSmile, fromMs: number, toMs: number): 
  * MAX_LIFE_STRETCH times shorter.
  */
 export function smileFor(smiles: MacroSmile[], nowMs: number, settleMs: number): MacroSmile | null {
-  const want = clockUnits(nowMs, settleMs);
-  if (!(want > 0)) return null;
+  if (!(settleMs > nowMs)) return null;
+  const wants = new Map<AssetId | undefined, number>();
   let best: MacroSmile | null = null;
   let bestD = Infinity;
   for (const s of smiles) {
+    if (!wants.has(s.clock)) wants.set(s.clock, clockUnits(nowMs, settleMs, s.clock));
+    const want = wants.get(s.clock) as number;
     const have = smileUnits(s);
-    if (!(have > 0) || !(smileYears(s) > 0)) continue;
+    if (!(want > 0) || !(have > 0) || !(smileYears(s) > 0)) continue;
     const d = Math.log(have / want);
     if (Math.abs(d) < Math.abs(bestD)) {
       bestD = d;
@@ -238,17 +294,19 @@ function rowProb(smile: MacroSmile, row: Pick<LadderRow, "kind" | "lower" | "upp
 }
 
 /**
- * The share the swing may be off by for a row settling at `settleMs`: SWING_BASE, plus
+ * The share the swing may be off by for a row settling at `settleMs`: SWING_BASE, plus what
+ * the width of the option quotes leaves unknown (measured on each read, options.ts), plus
  * SWING_PER_DOUBLING for each doubling between the options' own life and the row's, plus
  * SWING_PER_DAY_OLD for the age of the quotes, all on the market clock; never past
  * MAX_SWING_SHARE.
  */
 export function swingShare(smile: MacroSmile, nowMs: number, settleMs: number): number {
   const have = smileUnits(smile);
-  const want = clockUnits(nowMs, settleMs);
-  const aged = SWING_PER_DAY_OLD * Math.sqrt(clockUnits(smile.asOfMs, nowMs) / DAY_UNITS);
-  if (!(have > 0) || !(want > 0)) return Math.min(MAX_SWING_SHARE, SWING_BASE + aged);
-  return Math.min(MAX_SWING_SHARE, SWING_BASE + SWING_PER_DOUBLING * Math.abs(Math.log2(have / want)) + aged);
+  const want = clockUnits(nowMs, settleMs, smile.clock);
+  const aged = SWING_PER_DAY_OLD * Math.sqrt(clockUnits(smile.asOfMs, nowMs, smile.clock) / dayUnits(smile.clock));
+  const known = SWING_BASE + Math.max(0, smile.quoteShare ?? 0) + aged;
+  if (!(have > 0) || !(want > 0)) return Math.min(MAX_SWING_SHARE, known);
+  return Math.min(MAX_SWING_SHARE, known + SWING_PER_DOUBLING * Math.abs(Math.log2(have / want)));
 }
 
 /** One standard move of the market between when its price printed and now, plus its basis allowance, as a share of the price. */

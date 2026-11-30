@@ -283,6 +283,33 @@ A chain may carry `"morning": true` when its options settle on that morning's op
 (the third-Friday index options) and not at the 4 PM close. The Tradier reader sets it itself.
 A ladder priced off such a chain says so under its heading.
 
+**When a chain was quoted.** Each quote carries the time it was last changed. The chain is
+taken as quoted at the middle one of its two-sided quotes, not the newest: one quote refreshed
+a second ago does not make the rest current. And a stamp is not always a quote. Measured on
+30 November 2026 at 7:45 AM New York time, before the option market opened: every one of the
+1,010 two-sided Nasdaq 100 quotes carried the same 3:00 AM stamp and every oil-fund quote the
+same 6:30 AM stamp, and in both the forward the prices implied was the last session's close
+(26,712.64 against a close of 26,726.39 with the future at 27,036.75; 137.77 against a close
+of 137.77). Those are the last session's quotes stamped in one batch by the feed. Read at
+their stamp they were taken as fresh: the Nasdaq 100's swing at the money came out at 58% a
+year, against the S&P 500's 31% on live quotes, because a weekend's worth of movement was
+being fitted into thirteen hours. A chain whose stamps all sit within two seconds of each
+other, more than half an hour old and outside option hours (9:30 AM to 4:15 PM New York), is
+now taken as quoted at the last 4 PM close before its stamp (`quotedAt` in `options.ts`). The
+cost: on a day the option market shut early the close is taken as 4 PM, since holidays are not
+known.
+
+**How wide the quotes were.** S&P 500 options trade through the night and their quotes were
+tight that morning (the swing at the money read 31.1% from the bids and 31.3% from the
+offers). The gold fund's were being quoted, with fresh stamps, but several dollars wide: the
+same swing read 17% from the bids and 44% to 49% from the offers on the nearest expiry. The
+middle of a quote like that says little, and the swing read from them moved from 60.7% to
+36.9% in forty minutes while the band claimed it was known to a few percent. Each read now
+measures how far the width of the quotes leaves the swing unknown, as a share of it (the
+lower quartile over the strikes within one standard move of the forward, never under a third
+of the typical one), and that share is added to the band (below). It is stored with every
+reading as `width`.
+
 Underlyings asked for: `SPX`, `NDX`, `GLD` (gold) and `USO` (oil). Gold and oil take their swing
 from options on the funds, carried over by distance from the money; USO holds several months,
 so it can run under the front month's own swing. Options on the futures themselves would be
@@ -362,9 +389,29 @@ Checked by hand on the S&P 500 options of 27 November 2026 for the year-end ladd
 24.7, 20.0, 6.9 and 1.2 cents, and the whole ladder summing to 100.00. The rewritten reading
 gives the same figures on those values, which are closing values with no bid and offer width.
 
-**Time.** Markets do not move evenly through the week. Time left is counted on a market clock:
-an hour of the New York session counts 8, an hour of electronic trading outside it 1, an hour
-with the futures shut 0.1. The clock does not know holidays. The swing is taken from the option
+**Time.** Markets do not move evenly through the day, and not the same way as each other. Time
+left is counted on a clock measured for each market (`DAY_SHAPE` in `model.ts`): the squared
+five-minute moves of the market's own future (ES, NQ, GC, CL on the public delayed chart data)
+from 21 September to 30 November 2026, 61 trading days, by half hour of the New York day.
+What it showed:
+
+| | Share of a weekday's movement in the New York session | 9:30 to 10 AM, of the session | 8:00 to 9:30 AM, of the day |
+|---|---|---|---|
+| S&P 500 | 58% | 15% | 14% |
+| Nasdaq 100 | 51% | 19% | 16% |
+| Gold | 30% | 15% | 15% |
+| Oil | 40% | 9% | 14% |
+
+The clock before this one counted every session hour 8 and every other trading hour 1, for
+all four markets. That put 76% of every market's day in the session, every session hour
+alike, and 2% in the hour and a half before the open. Against the measurement it gave the
+10 to 11 AM hourly contract a sixth of what was left of the day where the S&P 500 puts a
+quarter there, and it gave gold's hourly contracts before the open so little of the day that
+the day's options were out of reach and they had no fair price. An hour with the futures shut
+still counts a tenth of an average overnight hour, which is a judgment. The measured clock is
+one sample of sixty days and an average day: it does not know holidays, early closes, or
+whether figures are due at 8:30 this morning. `MACRO_CLOCK=flat` goes back to the old clock.
+The swing is taken from the option
 expiry whose life is nearest the contract's own. Options may run up to 128 times longer than
 the contract, and up to 4 times shorter; past that no fair price is given.
 
@@ -379,10 +426,12 @@ The band is the fair price worked out again with:
 
 - the market price moved down and up by one standard move over the age of its print, plus the
   allowance for the settlement source;
-- the swing 3% lower and higher, plus 10% for each doubling between the life of the options
-  read and the contract's own, plus 6% for each full trading day since the option quotes were
-  made (by the square root of that time), 75% at the most. These are judgment figures, to be
-  checked against the record;
+- the swing 3% lower and higher, plus what the width of the option quotes leaves unknown
+  (measured on each read, above: a fraction of a percent with the option market open, tens of
+  percent on the wide quotes shown before it opens), plus 10% for each doubling between the
+  life of the options read and the contract's own, plus 6% for each full trading day since the
+  option quotes were made (by the square root of that time), 75% at the most. The 3%, 10% and
+  6% are judgment figures, to be checked against the record;
 - the cost of money: a buyer pays now for a dollar at settlement and a seller ties up the rest
   of the dollar until then. One interest rate is used for the whole reading, read off the
   longest-dated S&P 500 options with 30 days or more to run, or the Nasdaq 100's when there
@@ -442,6 +491,7 @@ as the service's other files (`MACRO_RETAIN_DAYS`, else `BTC_CURVE_RETAIN_DAYS`)
 | `MACRO_OPTIONS_MAX_AGE_HOURS` | 96 | Option quotes older than this give no fair price |
 | `MACRO_MAX_PRICE_AGE_SEC` | 1800 | A market price older than this is shown and not graded against |
 | `MACRO_MAX_OPTION_AGE_SEC` | 2700 | In New York trading hours, option quotes older than this are shown and not graded against (300 at the least) |
+| `MACRO_CLOCK` | measured | `flat` counts time on the one flat clock used before 30 November 2026 instead of each market's measured day |
 | `MACRO_LAUNCH_URL` | unset | The engine address the page's Launch starts with. The reader can change it on the page |
 | `MACRO_LAUNCH_MODE` | `send` | `send` posts the contract to the engine; `open` opens the reader's page with it in the address |
 | `MACRO_MIN_PAST_BAND_CENTS` | 0.5 | How far outside the band, after the fee, a price must be to be listed |

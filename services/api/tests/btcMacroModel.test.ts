@@ -17,8 +17,8 @@ import { join } from "node:path";
 import { black76Call, normCdf } from "../src/btcCurve/model";
 import { takerFeeCents } from "../src/btcCurve/analytics";
 import { ASSETS, assetSpec, etParts, etToUtcMs, quarterlyFutures, ruleMonth, ruleMonthSymbol, thirdFridayMs } from "../src/btcCurve/macro/contracts";
-import { FeedSource, MAX_RATE, SLOPE_TOLERANCE, TradierSource, WINDOW_MAX, WINDOW_MIN, atmIv, buildSmile, impliedForward, impliedVol, ivAt, optionSourceFromEnv, parseFeed, pickExpiries, smileYears, smoothSmile, smoothSwings, soundSwings, UNSOUND } from "../src/btcCurve/macro/options";
-import { DAY_UNITS, MAX_BAND, MAX_LIFE_RATIO, MAX_LIFE_STRETCH, MAX_SWING_SHARE, MIN_QTY, SWING_BASE, SWING_PER_DAY_OLD, SWING_PER_DOUBLING, bandShare, clockUnits, fairRow, impliedRate, movementYears, nextSession, nextTrading, probAbove, sessionOpen, smileFor, standoutOf, swingShare } from "../src/btcCurve/macro/model";
+import { FeedSource, MAX_QUOTE_SHARE, MAX_RATE, SLOPE_TOLERANCE, TradierSource, lastClose, quoteShareOf, quotedAt, WINDOW_MAX, WINDOW_MIN, atmIv, buildSmile, impliedForward, impliedVol, ivAt, optionSourceFromEnv, parseFeed, pickExpiries, smileYears, smoothSmile, smoothSwings, soundSwings, UNSOUND } from "../src/btcCurve/macro/options";
+import { DAY_UNITS, dayUnits, sessionShare, MAX_BAND, MAX_LIFE_RATIO, MAX_LIFE_STRETCH, MAX_SWING_SHARE, MIN_QTY, SWING_BASE, SWING_PER_DAY_OLD, SWING_PER_DOUBLING, bandShare, clockUnits, fairRow, impliedRate, movementYears, nextSession, nextTrading, probAbove, sessionOpen, smileFor, standoutOf, swingShare } from "../src/btcCurve/macro/model";
 import type { ChainRow, LadderRow, MacroSmile, OptionChain } from "../src/btcCurve/macro/types";
 
 const YEAR_MS = 365 * 86_400_000;
@@ -447,7 +447,7 @@ test("Tradier: the token as a header, the 4 PM root where a date has two, and bo
   assert.equal(spx.length, 1);
   assert.equal(spx[0].expiryMs, friday, "the weekly root settles at the 4 PM close");
   assert.deepEqual(spx[0].rows, [{ strike: 7300, type: "C", bid: 55, ask: 56 }, { strike: 7300, type: "P", bid: 50, ask: 51 }], "the morning-settled root on the same date is left out");
-  assert.equal(spx[0].asOfMs, now - 890_000, "the newest quote time in the chain");
+  assert.equal(spx[0].asOfMs, now - 890_000, "the middle quote time in the chain");
   // a date with only the morning-settled root settles at the open; one option comes back as an object, not a list
   const ndx = await src.read({ symbol: "NDX", pmRoots: ["NDXP"], settleMs: [friday] }, now);
   assert.equal(ndx[0].expiryMs, Date.parse("2026-12-18T14:30:00Z"));
@@ -794,4 +794,130 @@ test("when trading starts again: the next minute the futures trade, and the next
   // the daily break
   assert.equal(nextTrading(et(2026, 11, 30, 17, 30)), et(2026, 11, 30, 18));
   assert.equal(nextSession(et(2026, 11, 30, 16)), et(2026, 12, 1, 9, 30), "at the close the next session is tomorrow's");
+});
+
+/* ---- when the option quotes were made, and how wide they were ---- */
+
+test("when a chain was quoted: the middle stamp, not the newest; a chain stamped in one batch outside option hours is the last close's quotes", () => {
+  const now = et(2026, 11, 30, 7, 45);
+  // live quoting: stamps spread over the last minutes. One quote refreshed this second does not make the chain current
+  const live = [now - 1_000, now - 40_000, now - 90_000, now - 300_000, now - 800_000];
+  assert.equal(quotedAt(live, now), now - 90_000);
+  assert.equal(quotedAt([now - 1_000, ...Array.from({ length: 9 }, (_, i) => now - 3_600_000 - i * 60_000)], now), now - 3_600_000 - 3 * 60_000, "one fresh stamp among old ones");
+  // measured on 30 November 2026: every Nasdaq-100 quote stamped 3 AM, every oil-fund quote 6:30 AM, the prices the last session's
+  const threeAm = et(2026, 11, 30, 3);
+  assert.equal(quotedAt(Array.from({ length: 400 }, (_, i) => threeAm + (i % 3) * 100), now), et(2026, 11, 27, 16), "Monday's 3 AM batch is Friday's close");
+  assert.equal(quotedAt(Array.from({ length: 100 }, () => et(2026, 12, 1, 6, 30)), et(2026, 12, 1, 7, 45)), et(2026, 11, 30, 16), "Tuesday's is Monday's");
+  // the same batch read inside option hours is taken at its stamp: the read is old, and the grading says so
+  const tenAm = et(2026, 11, 30, 10);
+  assert.equal(quotedAt(Array.from({ length: 50 }, () => tenAm), et(2026, 11, 30, 11)), tenAm);
+  // a burst of fresh quotes all in one second is live quoting, not a batch
+  assert.equal(quotedAt(Array.from({ length: 50 }, () => now - 5_000), now), now - 5_000);
+  // stamps a little ahead of our own clock are taken as now; none at all, as now
+  assert.equal(quotedAt([now + 400, now + 900, now - 100], now), now);
+  assert.equal(quotedAt([], now), now);
+  assert.equal(quotedAt([0, 0], now), now);
+  assert.deepEqual([lastClose(et(2026, 11, 30, 16)), lastClose(et(2026, 11, 30, 15, 59)), lastClose(et(2026, 11, 28, 12))], [et(2026, 11, 30, 16), et(2026, 11, 27, 16), et(2026, 11, 27, 16)]);
+});
+
+test("Tradier: only two-sided quotes say when the chain was quoted", async () => {
+  const now = et(2026, 12, 14, 10);
+  const opt = (strike: number, type: "call" | "put", bid: number, ask: number, at: number) => ({ root_symbol: "GLD", strike, option_type: type, bid, ask, bid_date: at - 5_000, ask_date: at });
+  const fetchImpl = (async (url: string) => {
+    if (String(url).includes("/expirations")) return new Response(JSON.stringify({ expirations: { date: ["2026-12-18"] } }), { status: 200 });
+    // three two-sided quotes from 2, 6 and 11 minutes ago, and two with no bid stamped this second
+    return new Response(JSON.stringify({ options: { option: [opt(335, "call", 2, 2.1, now - 120_000), opt(335, "put", 1.9, 2, now - 360_000), opt(340, "call", 0.9, 1, now - 660_000), opt(380, "call", 0, 0.05, now), opt(290, "put", 0, 0.05, now)] } }), { status: 200 });
+  }) as unknown as typeof fetch;
+  const got = await new TradierSource({ token: "t", fetchImpl }).read({ symbol: "GLD", pmRoots: [], settleMs: [et(2026, 12, 18, 16)] }, now);
+  assert.equal(got[0].rows.length, 5);
+  assert.equal(got[0].asOfMs, now - 360_000);
+});
+
+test("quote width: how far the swing may be off is read from the quotes themselves and widens the band", () => {
+  // tight quotes, as with the option market open: a small fraction of the swing
+  const tight = buildSmile(chain(chainOf({ spread: 0.4 })));
+  const wide = buildSmile(chain(chainOf({ spread: 40 })));
+  assert.ok(tight && wide);
+  assert.ok((tight.quoteShare as number) > 0 && (tight.quoteShare as number) < 0.004, `tight ${tight.quoteShare}`);
+  // quotes a hundred times wider leave the swing unknown by about a hundred times more, and the curve read is still about the same
+  assert.ok((wide.quoteShare as number) > 50 * (tight.quoteShare as number) && (wide.quoteShare as number) < MAX_QUOTE_SHARE, `wide ${wide.quoteShare}`);
+  assert.ok(Math.abs(atmIv(wide) - atmIv(tight)) < 0.004);
+  // the lower quartile near the money, never under a third of the typical one, never past the cap
+  const pts = (shares: number[]) => shares.map((x, i) => ({ k: (i - shares.length / 2) * 0.001, iv: 0.2, sd: 0.2 * x }));
+  assert.ok(Math.abs(quoteShareOf(pts([0.02, 0.04, 0.06, 0.08, 0.1, 0.12, 0.14, 0.16]), 0.05) - 0.06) < 1e-12);
+  assert.ok(Math.abs(quoteShareOf(pts([0, 0, 0, 0.3, 0.3, 0.3, 0.3, 0.3]), 0.05) - 0.1) < 1e-12, "a few quotes with no width do not speak for the rest");
+  assert.equal(quoteShareOf(pts([0.9, 0.9, 0.9, 0.9]), 0.05), MAX_QUOTE_SHARE);
+  assert.equal(quoteShareOf([], 0.05), 0);
+  // strikes far from the money are left out when there are enough near it
+  assert.ok(Math.abs(quoteShareOf([...pts([0.02, 0.02, 0.02, 0.02]), { k: 0.4, iv: 0.2, sd: 0.2 }, { k: -0.4, iv: 0.2, sd: 0.2 }], 0.05) - 0.02) < 1e-12);
+
+  // in the band: the same options, the same row, and the swing allowance is larger by exactly the quote share
+  const now = et(2026, 11, 30, 10);
+  const close = et(2026, 11, 30, 16);
+  const known = flat(0.16, { asOfMs: now, expiryMs: close });
+  const vague = { ...known, quoteShare: 0.3 };
+  assert.ok(Math.abs(swingShare(vague, now, close) - (SWING_BASE + 0.3)) < 1e-12);
+  assert.equal(swingShare({ ...known, quoteShare: 5 }, now, close), MAX_SWING_SHARE);
+  const row = { kind: "above" as const, lower: F * 1.004, upper: null };
+  const t = movementYears(known, now, close);
+  const a = fairRow(known, row, F, t, 0.0003, 1, swingShare(known, now, close));
+  const b = fairRow(vague, row, F, t, 0.0003, 1, swingShare(vague, now, close));
+  assert.equal(a.p, b.p, "the fair price is the same");
+  assert.ok(b.hi - b.lo > 3 * (a.hi - a.lo), `band ${b.hi - b.lo} against ${a.hi - a.lo}`);
+});
+
+/* ---- each market's own measured day ---- */
+
+test("measured clock: each market's own day; the flat clock stays for a curve with no market named", () => {
+  const near = (got: number, want: number, tol: number, what: string) => assert.ok(Math.abs(got - want) < tol, `${what}: ${got} against ${want}`);
+  // the share of a weekday's movement inside the New York session, as measured over sixty days to 30 November 2026
+  near(sessionShare("sp500"), 0.583, 0.005, "S&P 500");
+  near(sessionShare("nasdaq100"), 0.505, 0.005, "Nasdaq-100");
+  near(sessionShare("gold"), 0.302, 0.005, "gold");
+  near(sessionShare("oil"), 0.399, 0.005, "oil");
+  near(sessionShare(), 52 / 68.6, 1e-9, "the flat clock");
+  near(dayUnits(), DAY_UNITS, 1e-9, "a flat weekday");
+  near(dayUnits("sp500"), 56.02, 0.02, "an S&P weekday");
+  near(dayUnits("gold"), 26.81, 0.02, "a gold weekday");
+  // the first half hour of the session carries twice an average session half hour for the indexes, and the last hour of the morning less
+  near(clockUnits(et(2026, 11, 30, 9, 30), et(2026, 11, 30, 10), "sp500"), 5.05, 0.01, "9:30 to 10");
+  near(clockUnits(et(2026, 11, 30, 10), et(2026, 11, 30, 11), "sp500"), (6.85 + 7.42) / 2, 0.01, "10 to 11");
+  near(clockUnits(et(2026, 11, 30, 14), et(2026, 11, 30, 15), "sp500"), 3, 0.01, "2 to 3 PM");
+  near(clockUnits(et(2026, 11, 30, 8, 30), et(2026, 11, 30, 9), "sp500"), 3.705, 0.01, "the half hour the government's figures come out in");
+  near(clockUnits(et(2026, 11, 30, 3), et(2026, 11, 30, 8), "oil"), 1.85 + 1.97 + 1.54 + 1.38 + 1.5, 0.01, "oil in the London morning");
+  // shut hours are the same on every clock
+  for (const m of ["sp500", "nasdaq100", "gold", "oil"] as const) {
+    near(clockUnits(et(2026, 11, 27, 17), et(2026, 11, 29, 18), m), 4.9, 0.01, `${m}: the weekend`);
+    near(clockUnits(et(2026, 11, 30, 17), et(2026, 11, 30, 18), m), 0.1, 0.01, `${m}: the daily break`);
+    near(clockUnits(et(2026, 11, 30, 3, 17), et(2026, 12, 7, 3, 17), m), 4 * dayUnits(m) + clockUnits(et(2026, 11, 27, 0), et(2026, 11, 30, 0), m), 0.05, `${m}: a week from any start`);
+  }
+  // spans add up
+  near(clockUnits(et(2026, 11, 27, 13, 15), et(2026, 11, 30, 16), "gold") + clockUnits(et(2026, 11, 30, 16), et(2026, 12, 4, 16), "gold"), clockUnits(et(2026, 11, 27, 13, 15), et(2026, 12, 4, 16), "gold"), 1e-6, "gold spans");
+
+  // a curve that names its market is carried on that market's clock
+  const now = et(2026, 11, 30, 10);
+  const close = et(2026, 11, 30, 16);
+  const flatClock = flat(0.16, { asOfMs: now, expiryMs: close });
+  const sp = { ...flatClock, clock: "sp500" as const };
+  const gold = { ...flatClock, clock: "gold" as const };
+  // the hour from 10 to 11 AM: a sixth of what is left of the session on the flat clock, a quarter of it for the S&P, a third for gold
+  const share = (s: MacroSmile) => movementYears(s, now, et(2026, 11, 30, 11)) / smileYears(s);
+  near(share(flatClock), 1 / 6, 1e-9, "flat");
+  near(share(sp), 7.135 / 27.59, 0.002, "S&P");
+  near(share(gold), 2.25 / 6.85, 0.002, "gold");
+  // so an hourly contract's standard move is larger in the morning than the flat clock had it, and its far rows are worth more
+  const row = { kind: "above" as const, lower: F * 1.004, upper: null };
+  const far = (s: MacroSmile) => fairRow(s, row, F, movementYears(s, now, et(2026, 11, 30, 11)), 0).p;
+  assert.ok(far(sp) > far(flatClock) * 1.5, `${far(sp)} against ${far(flatClock)}`);
+  // and the whole life of the options is still the whole of their movement
+  near(movementYears(sp, now, close), smileYears(sp), 1e-12, "the whole life");
+  // the life mismatch is counted on the same clock: one hour of six is under two doublings for the S&P's morning
+  near(swingShare(sp, now, et(2026, 11, 30, 11)), SWING_BASE + SWING_PER_DOUBLING * Math.log2(27.59 / 7.135), 0.002, "swing allowance");
+  // which options serve is decided on that clock too: before the open, gold's hourly contract is within reach of the day's options, where the flat clock put it out of reach
+  const early = et(2026, 11, 30, 7, 45);
+  const day = flat(0.16, { asOfMs: early, expiryMs: close });
+  assert.equal(smileFor([day], early, et(2026, 11, 30, 8)), null, "215 times on the flat clock");
+  const goldDay = { ...day, clock: "gold" as const };
+  assert.equal(smileFor([goldDay], early, et(2026, 11, 30, 8)), goldDay);
+  assert.equal(smileFor([goldDay], early, early), null);
 });
