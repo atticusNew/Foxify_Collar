@@ -321,7 +321,7 @@ export class BrandFeed {
       fills: this.fillsKey
         ? { post: at("/fills"), key: "A separate key, for this address only, sent the same way.", what: `Your own fills, after the fact: {"fills":[{"id","ticker","side":"buy"|"sell","contract":"yes"|"no","priceCents","qty","at","feeCents","quoteAt"}]}. Up to ${FILLS_MAX_PER_REQUEST} a call. An id sent twice is kept once.` }
         : null,
-      notes: ["Prices are in cents of one dollar. Times are UTC.", "Nothing here places an order or holds a key to a trading account.", "A ladder that is not graded is shown and carries no table: it is not to be traded on."],
+      notes: ["Prices are in cents of one dollar. Times are UTC.", "Nothing here places an order or holds a key to a trading account.", "A ladder that is not graded is shown and nothing on it is marked: its fair prices are not to be traded on as they stand. It carries no table, with one exception: where the reason given is that our own price is delayed, the table is still there and is read with your live price.", "Our own futures prices print about ten minutes late; reference.printedAt says when. The fair price in a message is as of that print. The table read with your live price is as of now."],
     };
   }
 
