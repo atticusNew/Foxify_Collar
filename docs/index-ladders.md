@@ -407,10 +407,14 @@ The band is the fair price worked out again with:
 minutes late. The band allows for one standard move over that age, and a market moves more
 than one standard move in about one reading out of three. When it has, Kalshi's whole ladder
 sits to one side of the fair prices and every contract near the money reads as outside its
-band. None of them is: the fair prices are ten minutes old. Measured on 30 November 2026 from
-9:30 AM New York time: WTI fell about 0.65% in ten minutes, the price read still showed
-84.60 while Kalshi's contracts put an even chance near 84.05, and all 22 oil contracts listed
-as outside their band in the next hour sat on ladders in that state.
+band. None of them is: the fair prices are ten minutes old. Measured on 30 November 2026
+around the New York open, readings two minutes apart: at 9:38 AM the oil price read was
+84.79, printed at 9:28 AM, and Kalshi's contracts for the day's settlement put an even chance
+at 84.18, 0.65% under. Eight oil contracts were listed as outside their band on that reading.
+Ten minutes later the price read was 84.09 and Kalshi's even chance 84.11, and none was
+listed. All 22 oil contracts listed between 9:14 AM and 9:52 AM were listed on readings where
+the two sat 0.43% to 0.65% apart. Kalshi's prices were not wrong. They were ten minutes ahead
+of the price read.
 
 So for a price older than two minutes (`LEVEL_CHECK_AGE_SEC`), each ladder of levels is checked: where
 Kalshi's own prices put an even chance (`kalshiMiddle`) against where the fair prices put it
@@ -432,8 +436,9 @@ standard move of the delay, then one, one and a half and two, up and down
 (`LEVEL_SHIFT_MOVES`). When one fits, the ladder is shown and not graded, and says how far
 and which way. Gold is included in this part. Measured at 9:58 AM New York time on 30
 November 2026: seven gold contracts on the 11 AM ladder read as bids to sell to, 20 to 29
-cents against fair prices of 2 to 7, on books 50 cents wide or more. The future had printed
-$12.70 higher at 9:52 AM than at 9:38 AM, and the price read at 9:58 AM was the 9:48 AM print. A contract off on its own beside tight books is not explained this way,
+cents against fair prices of 2 to 7, on books 50 cents wide or more. The future read on that
+reading was 3,646.80, printed at 9:48 AM. Its print for 9:58 AM, seen ten minutes later, was
+3,677.10: $30.30 higher. Those bids were not high. Gold had risen. A contract off on its own beside tight books is not explained this way,
 since the move that fits it pushes its neighbours out, and it stays marked. So does a price
 no move of that size explains.
 
