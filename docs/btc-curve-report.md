@@ -245,7 +245,10 @@ nothing computed twice. The first is Cerious Systems, at `/cerious`.
 | `/cerious/sports` | The sports board without §5 (a holder on each venue), the replay or the lock |
 | `/cerious/indexes` | Kalshi's S&P 500, Nasdaq 100, gold and oil contracts against futures and options ([index-ladders.md](index-ladders.md)), laid out like the pairs page with the cleanest contract marked and one Launch per ladder, with two calls for an engine (`/api/outside`, `/api/row`) |
 
-Every address needs `?k=<CERIOUS_PAGE_KEY>`. The key follows the rules of the pages made for one
+| `/cerious/feed`, `/cerious/feed/indexes...`, `/cerious/feed/pairs` | What the firm's own platform reads, as JSON, with the key in a header and not in the address ([index-ladders.md](index-ladders.md), "The feed for a partner's platform") |
+| `/cerious/fills` | The firm's own fills, sent after the fact, under a key of their own (`CERIOUS_FILLS_KEY`) |
+
+Every page needs `?k=<CERIOUS_PAGE_KEY>`. The key follows the rules of the pages made for one
 reader: 16 characters or more, equal to no other key of this service, and it opens nothing else;
 `BTC_CURVE_TOKEN` does not open `/cerious`. Unset, the addresses read like ones that do not
 exist, and `/healthz` says `brandPage: "off: its key is not set"` (it names no firm, since it
@@ -268,6 +271,32 @@ left out, the tabs and the credit stay, and the tabs carry `embed=1` with them. 
 service sends no header that forbids framing on these addresses. The key is in the frame's
 address, so everyone who uses that product can read it: it should be treated as shared with
 them, and changed in the dashboard to cut the address off.
+
+**The feed and the fills** (`src/btcCurve/brandFeed.ts`). A page a person opens has no way to
+carry a key but its address. A program has, so the feed takes the same key in a header
+(`Authorization: Bearer <key>` or `x-api-key: <key>`) and refuses it in the address, in words,
+so a program that puts it there is told what to change. It leaves out what the pages leave out
+(Lock in, the replays, the scorecard, anything made for another reader) and every input to a
+fair price.
+
+`POST /cerious/fills` is the only address on this service that takes anything in, so it is
+narrow on purpose. It has a key of its own, `CERIOUS_FILLS_KEY`, which opens that one address
+and nothing else; the brand's key does not open it; it may equal no other key of the service;
+unset, the address does not exist. The body is `{"fills":[...]}`, each fill
+`{ id, ticker, side: "buy"|"sell", contract: "yes"|"no" (yes when left out), priceCents, qty,
+at, feeCents (optional), quoteAt (optional: the reading or the table the order was priced
+from) }`. Every field is checked and nothing else in the body is kept. An `id` seen before is
+counted and not written twice, also across a restart (the ids of the last three days are read
+back), so a sender that is unsure may send again. Limits: 64 KB a body, 200 fills a call, 120
+calls a minute. The answer says what became of every fill: `accepted`, `duplicates`, and
+`rejected` with the place in the list and the reason. `GET /cerious/fills` under the same key
+gives the count accepted today. Each fill is one line in `partner/fills-<day>.jsonl` under the
+data folder, kept by the same rules as the other day files. `GET /api/partner-fills?day=` under
+`BTC_CURVE_TOKEN` reads a day back. `/healthz` carries the counts under `partner`.
+
+This service never holds a key to the firm's trading account and places no order. The fills
+are a record sent after the fact, so that what was shown can be set against what was filled.
+Scoring them against the fair price at `quoteAt` and against settlement is not built yet.
 
 What is under the firm's name is the shell only (`src/btcCurve/brand.ts`): a stylesheet placed
 after each page's own, the mark, the tabs, the credit and a foot. The credit is "Analytics by"

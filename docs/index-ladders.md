@@ -33,6 +33,7 @@ Modules: `services/api/src/btcCurve/macro/**` · mounted by
 | `/cerious/indexes` | `CERIOUS_PAGE_KEY` | The same page under the Cerious name, with no setting names |
 | `/cerious/indexes/fragment` | `CERIOUS_PAGE_KEY` | The same refresh for the branded page |
 | `/cerious/indexes/api/outside`, `/cerious/indexes/api/row?ticker=` | `CERIOUS_PAGE_KEY` | The two calls an engine may make; the rest of the API is not opened to the brand's key |
+| `/cerious/feed/indexes`, `/cerious/feed/indexes/ladder?event=`, `/cerious/feed/indexes/contract?ticker=` | `CERIOUS_PAGE_KEY`, in a header | What the firm's own platform reads: results only, with each ladder's table against the futures price. See "The feed for a partner's platform" |
 
 `/healthz` carries an `indexes` line: ladders per market, whether each price and each option
 read answered, rows outside the band, and the data folder. Gold's entry also carries
@@ -460,7 +461,52 @@ The band is the fair price worked out again with:
   45 minutes (`MACRO_MAX_OPTION_AGE_SEC`). The options are trading then, so old quotes mean the
   source has stopped. Out of those hours the last session's quotes are all there is, and the
   band widens with their age instead;
-- it is set against a price that Kalshi's own prices disagree with (gold, above).
+- it is set against a price that Kalshi's own prices disagree with (gold, above);
+- its price is delayed and Kalshi's own prices have moved away from it (below).
+
+**A delayed price the market has left behind.** The futures prices read here print about ten
+minutes late. The band allows for one standard move over that age, and a market moves more
+than one standard move in about one reading out of three. When it has, Kalshi's whole ladder
+sits to one side of the fair prices and every contract near the money reads as outside its
+band. None of them is: the fair prices are ten minutes old. Measured on 30 November 2026
+around the New York open, readings two minutes apart: at 9:38 AM the oil price read was
+84.79, printed at 9:28 AM, and Kalshi's contracts for the day's settlement put an even chance
+at 84.18, 0.65% under. Eight oil contracts were listed as outside their band on that reading.
+Ten minutes later the price read was 84.09 and Kalshi's even chance 84.11, and none was
+listed. All 22 oil contracts listed between 9:14 AM and 9:52 AM were listed on readings where
+the two sat 0.43% to 0.65% apart. Kalshi's prices were not wrong. They were ten minutes ahead
+of the price read.
+
+So for a price older than two minutes (`LEVEL_CHECK_AGE_SEC`), each ladder of levels is checked: where
+Kalshi's own prices put an even chance (`kalshiMiddle`) against where the fair prices put it
+(`fairMiddle`, the same level read off the fair prices). When the two sit further apart than
+the band plus a tenth of one standard move to settlement, the ladder is shown and not graded,
+and says so. One contract off on its own does not move Kalshi's middle, so it still stands
+out. A price under two minutes old (the index itself in New York hours) is not checked: a
+whole ladder to one side of a live price is a real disagreement, and is graded.
+
+A ladder of brackets is not checked that way: its even chance is a sum of many middles, and
+wide books on the cheap brackets pull that sum to one side (seen on the Nasdaq weekly ladder
+on 30 November 2026, where the middles added up to 125).
+
+Where Kalshi's books are too wide to say where it has the market, or the ladder is one of
+brackets, the same question is asked
+of the contracts that read as outside their bands: would one move of the whole market put
+every one of them back inside, and push no other contract out? The move is tried at half a
+standard move of the delay, then one, one and a half and two, up and down
+(`LEVEL_SHIFT_MOVES`). When one fits, the ladder is shown and not graded, and says how far
+and which way. Gold is included in this part. Measured at 9:58 AM New York time on 30
+November 2026: seven gold contracts on the 11 AM ladder read as bids to sell to, 20 to 29
+cents against fair prices of 2 to 7, on books 50 cents wide or more. The future read on that
+reading was 3,646.80, printed at 9:48 AM. Its print for 9:58 AM, seen ten minutes later, was
+3,677.10: $30.30 higher. Those bids were not high. Gold had risen. A contract off on its own beside tight books is not explained this way,
+since the move that fits it pushes its neighbours out, and it stays marked. So does a price
+no move of that size explains.
+
+What this costs: on a ladder in that state nothing is listed, scored or given room until the
+next print catches up, and on a ladder with under an hour to run a delayed price marks very
+little, because ten minutes is a large part of what is left. What it does not fix: the fair prices on the page are still as old as
+the price. The table (below) is what fixes that, and it is still given for such a ladder.
 
 Gold gets no fair price at all while its gap is not measured (above).
 
@@ -476,6 +522,67 @@ scored, and not used to find where Kalshi's prices put the middle.
 fast near its level and near its time.
 
 **Fee.** Kalshi's taker fee, 7% × price × (1 − price), read per series.
+
+## The feed for a partner's platform
+
+A partner trades these numbers on its own platform, at its own speed, with its own keys, and
+is not shown how they are made. Two things follow, and `src/btcCurve/macro/feed.ts` is both.
+
+**Results only.** Under the brand's key the page, its two calls and the feed carry prices,
+sizes, times and plain reasons. They carry no input to a fair price: not the swing, not which
+option quotes it came from or when they were made, not the gap measured for gold, not the
+carry, not an allowance, not a supplier's name. The page under the brand has its own short
+"how to read this" that says what each figure means and not how it is worked out. The message
+there is `version: 2` of `atticus.kalshi_fair`: version 1 with those inputs taken out and the
+figures rounded to the hundredth of a cent (a bid to quote is rounded down and an offer up, so
+the rounded price is still outside the band). Under `BTC_CURVE_TOKEN` everything is as it was,
+version 1 included.
+
+**A table, not a price.** A reading is made once a minute against a futures price that is
+itself about ten minutes old on the free source. A platform that sees the future tick by tick
+would get a fair price that was stale before it arrived. So a ladder is handed over as a table:
+for each contract, the fair price and the two ends of its band at each of a row of futures
+prices around where the future is now. The platform reads its own live futures price into the
+table, in a straight line between the two nearest entries, and has the fair price for that
+instant with no call to this service.
+
+| | |
+|---|---|
+| Laid out against | The near quarterly future for the indexes (the index expected at settlement is that future carried back by the measured carry), the active COMEX month for gold (with the measured gap to Kalshi's index), the month the contract's own rule names for oil. The table names it in `table.future` |
+| Reach | Four standard moves of the future over the age of our own price read plus the next quarter hour, either side, between 0.15% and 3% of the price |
+| Entries | 21 to 81, an odd number, spaced a quarter of the contract's own standard move or finer, so a straight line between two is the curve to well under a cent (tested) |
+| Rows | The 20 contracts either side of the money |
+| Band | The same band as the page with one part left out: the allowance for the age of the price read. The partner's futures price is live, so that part does not apply. The swing allowance, the settlement-source allowance and the cost of money are all in |
+| Good until | `table.validUntil`: a sixtieth of the time left to settlement, between 5 and 60 seconds from when it was worked out. The time left changes every fair price, and so do the next reading's inputs |
+| No entry | `null` where the contract's level would be past what a fair price can be worked from with the future at that price. Outside the table, after `validUntil`, or beside a `null`, there is no fair price and none should be assumed |
+| No table | A ladder that is not graded (price too old, inputs too old, within five minutes of settling, no fair price) is listed with its Kalshi books and `table: null`. What is not graded is not to be traded on. One exception: a ladder left ungraded because our delayed price has fallen behind the market (`graded: false`, with a reason that says so) keeps its table, since the table is read with the partner's live price |
+
+The table is worked out when it is asked for, as of that moment, and kept for three seconds, so
+an engine polling one ladder costs one table every three seconds and not one a call. Measured
+on a local run against live data on 30 November 2026: a table took 12 ms on average to work out
+and 39 ms at the worst over 29 ladders; a call that found one kept answered in about 1 ms; one
+ladder's answer was 20 to 38 KB (the largest 128 KB); the list of every ladder was 65 KB.
+
+| Call | Answer |
+|---|---|
+| `GET /cerious/feed` | What can be asked, in one answer (`atticus.feed`) |
+| `GET /cerious/feed/indexes` | `atticus.kalshi_ladders`: each market's price read, one line per ladder (graded or why not, contracts priced, how many outside the band by at least `minPastBandCents` after the fee, which is the one rule the ladder count, a row's own `outside` and the list all use, the best clean score, Kalshi's spread near the money), and up to 60 rows outside their band as version 2 messages |
+| `GET /cerious/feed/indexes/ladder?event=<Kalshi event>` | `atticus.kalshi_ladder`: the ladder's contracts with Kalshi's book, fair price, band, room to quote, clean score and offset, and for each contract in the table `fairAt`, `lowAt` and `highAt` |
+| `GET /cerious/feed/indexes/contract?ticker=<Kalshi ticker>` | One contract as a version 2 message with its own row of the table |
+| `GET /cerious/feed/pairs` | `atticus.btc_pairs`: the BTC contracts matched across Kalshi and Polymarket US, both ids, both books, and what holding both sides costs after both fees |
+
+The key goes in a header, `Authorization: Bearer <key>` or `x-api-key: <key>`, and is refused in
+the address with a line that says what to change: a key in an address is written to every log
+the request passes through. Anyone without the key gets the same plain 404 as an address that
+does not exist. The key's end (`CERIOUS_PAGE_KEY_EXPIRES`) ends the feed with it. `/healthz`
+counts the calls under `partner`, by path, naming no firm. The fills address beside the feed is
+described in [btc-curve-report.md](btc-curve-report.md).
+
+What the table does not do. It follows the futures price and the clock between readings, and
+nothing else: a change in the option market between two readings is not in it until the next
+one (five minutes at the most, `MACRO_OPTIONS_EVERY_SEC`). For the indexes it takes the future
+for the index through the measured carry; a move in that relation inside a day is covered only
+by the settlement-source allowance in the band. It has not yet been graded against settlements.
 
 ## The record
 
@@ -511,6 +618,7 @@ as the service's other files (`MACRO_RETAIN_DAYS`, else `BTC_CURVE_RETAIN_DAYS`)
 | `MACRO_DATA_DIR`, `MACRO_RETAIN_DAYS`, `MACRO_DISK_BUDGET_MB` | under the curve data dir | Where the record sits and how long it is kept |
 | `MACRO_PRICES_BASE` | Yahoo's chart host | Another host answering the same price question |
 | `CERIOUS_PAGE_KEY_EXPIRES` | unset | When the key of the pages under the Cerious name stops, as a time with its zone (`2026-11-30T21:00:00Z` or `2026-11-30T16:00:00-05:00`). See [btc-curve-report.md](btc-curve-report.md) |
+| `CERIOUS_FILLS_KEY` | unset | The key of `POST /cerious/fills`, the one address that takes anything in. Unset, that address does not exist. See [btc-curve-report.md](btc-curve-report.md) |
 
 Load on the service: about fifteen Kalshi requests and ten price requests a minute, up to eight
 order book reads when rows stand out, and one option read per market every five minutes.

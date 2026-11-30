@@ -347,6 +347,38 @@ export function fairRow(smile: MacroSmile, row: Pick<LadderRow, "kind" | "lower"
 }
 
 /**
+ * The level the fair prices put at an even chance of finishing above, found by halving. It is
+ * what kalshiMiddle (report.ts) reads off Kalshi's own prices, read off the fair prices instead,
+ * so the two can be set side by side. Null when it lies past the option strikes read.
+ */
+export function fairMiddle(smile: MacroSmile, forward: number, tYears: number): number | null {
+  if (!(forward > 0) || !(tYears > 0)) return null;
+  const above = (level: number): { p: number; beyond: boolean } => rowProb(smile, { kind: "above", lower: level }, forward, tYears);
+  const start = above(forward);
+  if (start.beyond) return null;
+  const up = start.p > 0.5;
+  // walk out from the forward a quarter of a standard move at a time until the even chance is passed
+  const stride = forward * Math.max(1e-5, 0.25 * atmIv(smile) * Math.sqrt(tYears));
+  let near = forward;
+  let far = forward;
+  let found = false;
+  for (let i = 1; i <= 12 && !found; i += 1) {
+    far = forward + (up ? i : -i) * stride;
+    const at = above(far);
+    if (at.beyond || !(far > 0)) return null;
+    if (at.p > 0.5 === up) near = far;
+    else found = true;
+  }
+  if (!found) return null;
+  for (let i = 0; i < 30; i += 1) {
+    const mid = (near + far) / 2;
+    if (above(mid).p > 0.5 === up) near = mid;
+    else far = mid;
+  }
+  return (near + far) / 2;
+}
+
+/**
  * Where a row's Kalshi price stands against the band, for one side, after the taker fee.
  * Null when there is no price on that side or it is inside the band.
  */

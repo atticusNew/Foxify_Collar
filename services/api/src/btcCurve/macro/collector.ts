@@ -29,6 +29,7 @@ import { FeeCache, readAssetLadders } from "./kalshi";
 import { atmIv, buildSmile, optionSourceFromEnv, type OptionSource } from "./options";
 import { PriceBook, referenceFor, type ReadOptions } from "./prices";
 import { GapKeeper } from "./settlementGap";
+import { indexesFeed, ladderFeed, partnerOutside, partnerRow, type LadderFeed } from "./feed";
 import { GRADE_MAX_OPTION_AGE_SEC, GRADE_MAX_PRICE_AGE_SEC, buildMacroReport, nearRows, rowPayload, stepRuns, summariseEpisodes, type AssetRead, type MacroReport, type OpenRun, type OptionState } from "./report";
 import type { AssetId, Episode, MacroLadder, MacroSmile, Reference } from "./types";
 
@@ -110,6 +111,9 @@ export class MacroCollector {
   private timer: NodeJS.Timeout | null = null;
   private stopped = false;
   private html: { key: string; body: string } | null = null;
+  /** what the latest reading was graded on, kept so a partner's table can be worked out between readings (feed.ts) */
+  private latestReads: Map<AssetId, AssetRead> | null = null;
+  private readonly tables = new Map<string, { key: string; body: LadderFeed }>();
   latest: MacroReport | null = null;
   cycles = 0;
   lastError = "";
@@ -333,6 +337,8 @@ export class MacroCollector {
       this.lastStoredMs = nowMs;
     }
     this.latest = report;
+    this.latestReads = reads;
+    this.tables.clear();
     this.html = null;
     this.cycles += 1;
     if (this.cycles % Math.max(1, Math.round(3600 / this.intervalSec)) === 0) void this.maintain();
@@ -360,15 +366,49 @@ export class MacroCollector {
    * The page for a reading, rendered once per reading, kind of reader and mount. `base` and
    * `token` are where the page sits and the key its own calls carry (the refresh and Launch).
    */
-  page(opts: { links?: PageLink[]; operator: boolean; base?: string; token?: string }): string | null {
+  page(opts: { links?: PageLink[]; operator: boolean; base?: string; token?: string; feedBase?: string }): string | null {
     const d = this.latest;
     if (!d) return null;
     const render = (links?: PageLink[]): string =>
-      renderMacroHtml(d, { refreshSec: this.intervalSec, links, operator: opts.operator, base: opts.base, token: opts.token, launchUrl: this.launchUrl, launchMode: this.launchMode });
+      renderMacroHtml(d, { refreshSec: this.intervalSec, links, operator: opts.operator, base: opts.base, token: opts.token, launchUrl: this.launchUrl, launchMode: this.launchMode, feedBase: opts.feedBase });
     if (opts.links) return render(opts.links);
-    const key = `${d.at}|${opts.operator}|${opts.base ?? ""}|${opts.token ?? ""}`;
+    const key = `${d.at}|${opts.operator}|${opts.base ?? ""}|${opts.token ?? ""}|${opts.feedBase ?? ""}`;
     if (!this.html || this.html.key !== key) this.html = { key, body: render() };
     return this.html.body;
+  }
+
+  /**
+   * What a partner's engine asks for (feed.ts), by a path relative to the feed: `/indexes`
+   * (every ladder in a line and the rows outside their band), `/indexes/ladder?event=` (one
+   * ladder with its table against the futures price) and `/indexes/contract?ticker=` (one
+   * contract). Null when the path is not one of these.
+   *
+   * A ladder's table is worked out when it is asked for, as of that moment, and kept for
+   * TABLE_HOLD_MS: an engine polling one ladder costs one table every few seconds, not one a call.
+   */
+  feed(path: string, url: URL): { status: number; body: unknown } | null {
+    if (path !== "/indexes" && path !== "/indexes/ladder" && path !== "/indexes/contract") return null;
+    const d = this.latest;
+    if (!d) return { status: 503, body: { ok: false, error: "warming up: the first reading is in progress" } };
+    if (path === "/indexes") return { status: 200, body: indexesFeed(d) };
+    const nowMs = this.clock();
+    const ladder = (event: string): LadderFeed | null => {
+      const key = `${d.at}|${Math.floor(nowMs / TABLE_HOLD_MS)}`;
+      const had = this.tables.get(event);
+      if (had && had.key === key) return had.body;
+      const body = ladderFeed(d, this.latestReads, event, nowMs);
+      if (body) this.tables.set(event, { key, body });
+      return body;
+    };
+    if (path === "/indexes/ladder") {
+      const body = ladder(url.searchParams.get("event") ?? "");
+      return body ? { status: 200, body } : { status: 404, body: { ok: false, error: "no such ladder on this reading; use event=<Kalshi event ticker> from /indexes" } };
+    }
+    const row = partnerRow(d, url.searchParams.get("ticker") ?? "");
+    if (!row) return { status: 404, body: { ok: false, error: "no such contract on this reading; use ticker=<Kalshi ticker>" } };
+    const l = ladder(row.event);
+    const own = l?.rows.find((r) => r.ticker === row.ticker);
+    return { status: 200, body: { ...row, table: own?.fairAt && l?.table ? { ...l.table, rows: undefined, fairAt: own.fairAt, lowAt: own.lowAt, highAt: own.highAt } : null } };
   }
 
   /**
@@ -389,7 +429,9 @@ export class MacroCollector {
       return true;
     }
     if (path === "/api/outside") {
-      d ? json(200, { at: d.at, minPastBandCents: d.minPastBandCents, optionSource: d.optionSource, outside: d.standouts.map((s) => rowPayload(d, s.ticker)) }) : json(503, { ok: false, error: "warming up" });
+      // under another firm's name the rows carry results only (feed.ts), and the source of the option quotes is not named
+      if (d && opts.operator === false) json(200, { at: d.at, minPastBandCents: d.minPastBandCents, outside: partnerOutside(d) });
+      else d ? json(200, { at: d.at, minPastBandCents: d.minPastBandCents, optionSource: d.optionSource, outside: d.standouts.map((s) => rowPayload(d, s.ticker)) }) : json(503, { ok: false, error: "warming up" });
       return true;
     }
     if (path === "/api/row") {
@@ -397,7 +439,7 @@ export class MacroCollector {
         json(503, { ok: false, error: "warming up" });
         return true;
       }
-      const row = rowPayload(d, url.searchParams.get("ticker") ?? "");
+      const row = (opts.operator === false ? partnerRow : rowPayload)(d, url.searchParams.get("ticker") ?? "");
       row ? json(200, row) : json(404, { ok: false, error: "no such contract on this reading; use ticker=<Kalshi ticker>" });
       return true;
     }
@@ -419,6 +461,9 @@ export class MacroCollector {
     return false;
   }
 }
+
+/** how long one ladder's table is served before it is worked out again */
+const TABLE_HOLD_MS = 3_000;
 
 export const WARMING = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="10"><title>First reading in progress</title></head><body><main><p style="font:16px system-ui;padding:40px">First reading in progress. This page refreshes itself.</p></main></body></html>`;
 
