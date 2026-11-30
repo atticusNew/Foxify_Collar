@@ -89,6 +89,29 @@ export interface Reference {
   carryNote: string;
   /** every read that went into it */
   reads: PriceRead[];
+  /** for a market whose settlement value sits a measured distance from the price read: that distance; null when it has not been measured */
+  gap?: SettlementGap | null;
+  /** why the value expected at settlement cannot be worked out from this read; unset when it can */
+  noForward?: string;
+}
+
+/**
+ * How far the value Kalshi settles a market on sits from the futures price read, measured from
+ * Kalshi's own published settlement values against that future at the settlement minute.
+ */
+export interface SettlementGap {
+  /** the futures contract it is measured against */
+  symbol: string;
+  /** settlement value over the future's price, brought to this reading: 0.9931 is 0.69% under the future */
+  ratio: number;
+  /** how many settlements it is the middle of */
+  samples: number;
+  /** when the newest of them settled (ISO) */
+  newestAt: string;
+  /** the furthest any of them sits from the middle, as a share of the price */
+  spread: number;
+  /** when the gap is taken to have closed: the start of the future's own month, ms */
+  closesAtMs: number;
 }
 
 /** One option quote, source-neutral. */

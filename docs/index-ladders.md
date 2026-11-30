@@ -35,14 +35,18 @@ Modules: `services/api/src/btcCurve/macro/**` · mounted by
 | `/cerious/indexes/api/outside`, `/cerious/indexes/api/row?ticker=` | `CERIOUS_PAGE_KEY` | The two calls an engine may make; the rest of the API is not opened to the brand's key |
 
 `/healthz` carries an `indexes` line: ladders per market, whether each price and each option
-read answered, rows outside the band, and the data folder. `BTC_CURVE_INDEXES=off` runs the
+read answered, rows outside the band, and the data folder. Gold's entry also carries
+`settlementGap`: the future it is measured against, whether it is measured, the index over the
+future, how many settlements were used and the newest of them. `BTC_CURVE_INDEXES=off` runs the
 service without the page.
 
 The row call's answer has `type: "atticus.kalshi_fair"` and `version: 1`. Fields are only ever
 added. Added on 29 November 2026: `fair.optionsQuotedAt`, `fair.optionsSettleInTheMorning`,
 `graded` (false when the fair price is shown and nothing is graded against it), `notGraded`
 (why, in words), `clean` (the score, 0 to 100) and `room` (`bidUpToCents` and `offerFromCents`,
-a side with no room null, the whole of it null on a row that is not graded).
+a side with no room null, the whole of it null on a row that is not graded). Added on 30
+November 2026: `reference.settlementGap` (`indexOverPrice`, `settlementsUsed`,
+`newestSettlement`, `widestFromMiddle`), null for a market whose price needs no such gap.
 
 The whole reading (`/api/report`) carries for each ladder `score` (its best clean score, under
 40 or not), `spreadCents` (the middle spread of the two-sided rows near the money), `roomBoth`
@@ -64,7 +68,7 @@ once, in a notice under the strip: how old the newest price is, when the futures
 and when the next New York session starts (both off the market clock, so holidays are not
 known), and that fair prices are as of the last print. The ladders then carry no warning of
 their own and the empty list and the empty count of runs are left out. A ladder with a reason
-of its own (minutes from settling, option quotes too old, a stand-in price Kalshi disagrees
+of its own (minutes from settling, option quotes too old, a price Kalshi's own prices disagree
 with) still says it, in its heading and under it.
 
 **Markets fold.** Each market is one line that opens and shuts on a click: its name, the price
@@ -153,21 +157,71 @@ Read from each contract's own rule on Kalshi on 29 November 2026.
 |---|---|---|---|---|
 | S&P 500 | `KXINXY` (year end), `KXINX` (4 PM), `KXINXU` (hourly) | The index value at the stated time. Not a futures price | The index while New York is open; out of hours the near E-mini future, worked back to the settlement time by the financing between two futures months | Micro E-mini, $5 a point |
 | Nasdaq 100 | `KXNASDAQ100Y`, `KXNASDAQ100`, `KXNASDAQ100U` | The index value at the stated time | The same, with the Nasdaq future | Micro E-mini Nasdaq, $2 a point |
-| Gold | `KXGOLDMON`, `KXGOLDW`, `KXGOLDD`, `KXGOLDH` | Pyth's 1-ounce gold index at the stated time | The active COMEX gold future stands in for it | Micro gold, $10 for each $1 |
+| Gold | `KXGOLDMON`, `KXGOLDW`, `KXGOLDD`, `KXGOLDH` | The close of the one-minute candle of Pyth's 1-ounce gold index at the stated time. Not a futures price | The active COMEX gold future, moved by the gap measured between it and Kalshi's own settlements | Micro gold, $10 for each $1 |
 | WTI oil | `KXWTI`, `KXWTIW` | The settlement price of ICE's WTI future for the month the contract names | The same month on NYMEX stands in for it | Micro WTI, $100 for each $1 |
 
 Where the price read is not the settlement source itself, the fair band carries an allowance
-for the difference: 0.03% of the price for the indexes, 0.1% for gold, 0.05% for oil. Those are
-set by judgment, not measured.
+for the difference: 0.03% of the price for the indexes, 0.05% for oil, set by judgment and not
+measured. Gold's is measured, below.
 
-**Gold's stand-in, checked on 29 November 2026.** Kalshi's weekly gold ladder was centred on
-3,668, which is the active (February) COMEX future, the one `GC=F` returns (3,668.5). The
-December future stood at 3,639.6 and April at 3,698.5. So Pyth's index follows the active
-month, financing included, and nothing is taken out of the future. Because it is still a
-stand-in, each gold ladder is checked against where Kalshi's own prices put an even chance
-(`kalshiMiddle`). When the two sit further apart than the 0.1% allowance plus a tenth of one
-standard move to settlement, the ladder is shown and not graded, and says so. That catches the
-day the active month changes on one side before the other.
+**Gold: the index is not the future.** Kalshi's gold contracts settle on an index of gold for
+delivery now. A future is gold for delivery later, so it stands above the index by the cost
+of holding gold until then. Measured from 77 of Kalshi's own settlements, 23 to 29 November
+2026, each set beside the future at the same minute:
+
+| Day | Index against the February future | Against December |
+|---|---|---|
+| 23 November | 0.815% under | 0.01% to 0.08% over |
+| 24 November | 0.781% under | |
+| 25 November | 0.769% under | |
+| 26 November | 0.749% under | |
+| 27 November | 0.721% under | |
+| 29 November | 0.690% under (about $25) | 0.234% over |
+
+Inside one day the settlements sit within 0.013% to 0.021% of each other, so the gap is steady
+enough to measure and it closes as the future's month comes nearer. An earlier check here read
+the active future as the index itself. That was wrong by about $25, 0.7% of the
+price. The December future is nearer the index and is not used: it is in its delivery month,
+thinly traded, and its gap changed sign inside the week.
+
+How the gap is kept (`settlementGap.ts`):
+
+- Each settled gold contract gives one sample: the value Kalshi settled on, divided by the
+  future at the minute the candle closed. Kalshi's settled contracts are read through its
+  public listing, one small request for each settlement, newest first. The future's
+  one-minute prices come from the same source as the price.
+- The gap is the middle of the newest 5 samples. With fewer than 3, or with any older than 4
+  days, there is no gap and gold gets no fair price; the page says why. A sample more than 3%
+  from the future is discarded as a wrong read.
+- The gap closes in a straight line to nothing at the start of the future's own month. Each
+  sample is brought to now along that line, and the value expected at settlement is the
+  future now, times the gap as it will stand at settlement.
+- The band widens by the widest any sample sits from the middle, plus half of how far the gap
+  is expected to close by settlement. The straight line is a judgment: over the measured week
+  the gap closed faster than that line (about 6.5% a year against 4.0%). The half is there
+  for that.
+- The active month is the nearest of February, April, June, August and December whose month
+  starts more than 10 days away. A change of month starts the samples again.
+- The samples are not kept on disk. After a restart they are read again, 13 requests in half
+  a second on 30 November 2026.
+
+Each gold ladder is still checked against where Kalshi's own prices put an even chance
+(`kalshiMiddle`). When the two sit further apart than 0.1% of the price plus a tenth of one
+standard move to settlement, the ladder is shown and not graded, and says so.
+
+Checked on the hourly ladder that settled at 9 PM New York time on 29 November 2026, 27
+readings a minute apart in the half hour before. Kalshi's own middle against the future's
+price for the same minute, less the measured gap: $1.32 away in the middle of the readings,
+$5.07 at the most. Against the raw future: $26.94 and $30.72. Kalshi settled on 3,671.70; the
+future at that minute less the gap gave 3,673.69.
+
+What this leaves open: the future is read about ten minutes late, and in that same half hour
+gold fell about $15, so the page as built (late price, right gap) sat $6.29 from Kalshi's
+middle in the middle of the readings and $17.26 at the most. The band widens with the price's
+age and the check above shows such a ladder as not graded; a live futures price is what
+removes it. Also: the minute prices have holes when trading is thin, and a settlement with no price
+beside it gives no sample; after a closure longer than 4 days, or just after the month
+changes, gold has no fair price until 3 settlements have been paired, a few hours.
 
 ## Sources
 
@@ -345,7 +399,9 @@ The band is the fair price worked out again with:
   45 minutes (`MACRO_MAX_OPTION_AGE_SEC`). The options are trading then, so old quotes mean the
   source has stopped. Out of those hours the last session's quotes are all there is, and the
   band widens with their age instead;
-- it is set against a stand-in price that Kalshi's own prices disagree with (gold, above).
+- it is set against a price that Kalshi's own prices disagree with (gold, above).
+
+Gold gets no fair price at all while its gap is not measured (above).
 
 A level past the last option strike that carries a two-sided quote gets no fair price, and
 neither does one past where the curve was cut for not making sense as chances (above).

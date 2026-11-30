@@ -26,6 +26,7 @@
 import { pageLinksHtml, type PageLink } from "../pageLinks";
 import { MIN_QTY, nextSession, nextTrading } from "./model";
 import { CLEAN_BAND_CENTS, CLEAN_DEPTH, CLEAN_MIN_FAIR_CENTS, CLEAN_MIN_PICK, CLEAN_SPREAD_CENTS, ROOM_MIN_CENTS, nearRows, rowLevel, type AssetView, type LadderView, type MacroReport, type NotGradedFor, type RowView } from "./report";
+import { GAP_MAX_AGE_MS, GAP_MIN, GAP_WANT } from "./settlementGap";
 import type { Standout, Tenor } from "./types";
 
 const esc = (s: unknown): string => String(s ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch] as string);
@@ -244,6 +245,12 @@ function noPickReason(l: LadderView): string {
   return "no contract two-sided with size";
 }
 
+/** A distance from the price read as "25.60 under (0.69%)". */
+function gapWords(diff: number, price: number, decimals: number): string {
+  if (Math.abs(diff) < 0.5 * 10 ** -decimals) return "level with";
+  return `${num(Math.abs(diff), decimals)} ${diff < 0 ? "under" : "over"} (${((Math.abs(diff) / price) * 100).toFixed(2)}%)`;
+}
+
 const NOT_GRADED_SHORT: Record<NotGradedFor, string> = {
   settling: "within five minutes of settling",
   price: "the price read is too old",
@@ -284,7 +291,7 @@ function ladderHtml(d: MacroReport, a: AssetView, l: LadderView, open: boolean, 
   const more: string[] = [];
   if (l.forward !== null) {
     lead.push(`Expected at settlement <b>${num(l.forward, a.decimals)}</b>`);
-    if (l.read) more.push(`the expected value is worked from ${esc(l.read.name)}`);
+    if (l.read) more.push(`the expected value is worked from ${esc(l.read.name)}${l.gap ? `, moved by the measured gap to Kalshi's index as it will stand at settlement: ${gapWords(l.forward - l.read.price, l.read.price, a.decimals)}` : ""}`);
   }
   if (l.kalshiMiddle !== null) lead.push(`Kalshi's own prices put the middle at ${num(l.kalshiMiddle, a.decimals)}`);
   if (withFair && l.band !== null && l.forward !== null) {
@@ -387,7 +394,8 @@ function marketSummary(d: MacroReport, a: AssetView, sharedReason: boolean): str
   const m = marketCounts(a, d.minPastBandCents);
   const count = `${num(m.ladders)} ladder${m.ladders === 1 ? "" : "s"}`;
   const fair = shown.filter((l) => l.swingFrom !== null);
-  if (!fair.length) return `<span class="dim">no fair price${OPTIONS_SHORT[a.options.state] ? `: ${OPTIONS_SHORT[a.options.state]}` : ""} · ${count}</span>`;
+  const why = a.reference?.noForward ? "the gap to Kalshi's index is not measured" : OPTIONS_SHORT[a.options.state];
+  if (!fair.length) return `<span class="dim">no fair price${why ? `: ${why}` : ""} · ${count}</span>`;
   if (!fair.some((l) => l.notGraded === null)) return `<span class="dim">${sharedReason ? "" : "not graded on this reading · "}${count}</span>`;
   const parts: string[] = [];
   if (m.outside) parts.push(`<b class="hot">${num(m.outside)} outside the band</b>`);
@@ -402,6 +410,11 @@ function assetSection(d: MacroReport, a: AssetView, operator: boolean, sharedRea
   const price = ref
     ? `<span>Price <b>${num(ref.read.price, a.decimals)}</b><small>${esc(ref.what)} · printed ${et(ref.read.atMs, d.at)}, ${span(a.referenceAgeSec ?? 0)} ago</small></span>`
     : `<span>Price <b class="bad">not read</b><small>the price source gave no trade price on this reading</small></span>`;
+  const gap = ref?.gap
+    ? `<span>Kalshi's index <b>${gapWords(ref.read.price * (ref.gap.ratio - 1), ref.read.price, a.decimals)}</b><small>against this future, measured · the middle of Kalshi's last ${ref.gap.samples} settlements, newest ${et(ref.gap.newestAt, d.at)} · none more than ${(ref.gap.spread * 100).toFixed(2)}% from it</small></span>`
+    : ref?.noForward
+      ? `<span>Kalshi's index <b class="bad">gap not measured</b><small>the index is not this future, so no fair price is given until it is</small></span>`
+      : "";
   const carry = ref && ref.carryPerYear !== 0 ? `<span>Carry <b>${(ref.carryPerYear * 100).toFixed(2)}%</b> a year<small>between the two nearest futures months</small></span>` : "";
   const offset = `<span>Offset <b>${esc(a.offset.short)}</b><small>${esc(a.offset.name)} · ${esc(a.offset.per)}</small></span>`;
   const shown = shownLadders(a);
@@ -414,7 +427,7 @@ function assetSection(d: MacroReport, a: AssetView, operator: boolean, sharedRea
   const at = ref ? `<span class="meta">${num(ref.read.price, a.decimals)}</span>` : `<span class="meta bad">price not read</span>`;
   return `<details class="market" data-keep="m:${esc(a.id)}"${open ? " open" : ""}><summary><h2>${esc(a.name)}</h2>${at}<span class="sum">${marketSummary(d, a, sharedReason)}</span></summary>
 <p class="settles" title="${esc(a.basisNote)}">Settles on: ${esc(a.settlesOn)}</p>
-<div class="strip">${price}${carry}${optionsWords(d, a, operator)}${offset}</div>${failed}${none}
+<div class="strip">${price}${gap}${carry}${optionsWords(d, a, operator)}${offset}</div>${failed}${none}
 ${ranked.map((l, i) => ladderHtml(d, a, l, isOpen(l, i), sharedReason)).join("\n")}
 ${hidden > 0 ? `<p class="dim">${num(hidden)} more ${esc(a.name)} ladder${hidden === 1 ? "" : "s"} settling later ${hidden === 1 ? "is" : "are"} in the data.</p>` : ""}</details>`;
 }
@@ -536,7 +549,7 @@ ${api}
 <li><b>Offset.</b> The futures position that cancels the first move of the market for 1,000 contracts. A yes-or-no contract's sensitivity changes fast near its level and near its time, so the offset has to be kept up; it is where a hedge starts, not a finished one.</li>
 <li><b>Kalshi prices and sizes.</b> From Kalshi's public listing, which it serves up to 15 seconds old. The largest of the contracts outside their band are read again from the live order book before they are listed, and each says which read it is. Kalshi sizes can be a fraction of a contract: a price with less than one contract behind it is shown dimmed, marked "no size", and is not counted as a price.</li>
 <li><b>Market prices.</b> Yahoo Finance's public chart data: the indexes as they print in New York hours, futures delayed about ten minutes. A free source, good for a first look and not licensed to pass on. For the first minutes of a futures session it can give the last session's close as if it were a trade; a price outside its own session's range, or in the first 45 minutes of the session equal to the last close while it has traded at other prices, is not used, and the page says the price was not read. A desk's own feed replaces it and narrows every band.</li>
-<li><b>Gold.</b> Kalshi settles on Pyth's 1-ounce gold index, which follows the active COMEX gold future, financing included; that future stands in for it here. Because it is a stand-in, each gold ladder is checked against where Kalshi's own prices put the middle of the market, and is not graded when the two sit further apart than the stand-in's allowance plus a tenth of one standard move. The swing is taken from options on the gold fund GLD, carried over by distance from the money. Those options carry their own lean, so a whole gold ladder can sit a cent or two to one side of Kalshi's prices without any one contract standing outside its band.</li>
+<li><b>Gold.</b> Kalshi settles on Pyth's 1-ounce gold index, which is not a futures price: over the week of 23 November 2026 it sat 0.7% to 0.8% under the active COMEX gold future (25 to 30 dollars), closing by about 0.02% a day. So the future is read and the gap is measured, from Kalshi's own published settlement values: each settled gold contract is set against the future's price at the minute it settled, and the gap used is the middle of the last ${GAP_WANT}. It is taken to close in a straight line by the start of the future's own month; half of what that rule moves the price by goes into the band, with how far the settlements sat from each other. With fewer than ${GAP_MIN} settlements in the last ${GAP_MAX_AGE_MS / 86_400_000} days to measure it from, gold gets no fair price. Each gold ladder is also checked against where Kalshi's own prices put the middle of the market, and is not graded when the two sit further apart than 0.1% of the price plus a tenth of one standard move. The swing is taken from options on the gold fund GLD, carried over by distance from the money. Those options carry their own lean, so a whole gold ladder can sit a cent or two to one side of Kalshi's prices without any one contract standing outside its band.</li>
 <li><b>Oil.</b> Kalshi settles on the settlement price of ICE's WTI future for the month each contract names. The same month on NYMEX stands in for it. The swing is taken from options on the oil fund USO, which holds several months, so it can run under the front month's own swing.</li>
 <li><b>Options that settle in the morning.</b> Where the only index options for a date settle on that morning's opening prices and not at the 4 PM close a contract names, the ladder says so. Over a year the difference is small against the band; it is said so the two are not taken for the same instant.</li>
 <li><b>Not counted.</b> The fee is Kalshi's taker fee. Fees and margin on the futures side, the cost of crossing the futures spread, and order-level fee rounding are not counted. Size is the size at the best price only.</li>

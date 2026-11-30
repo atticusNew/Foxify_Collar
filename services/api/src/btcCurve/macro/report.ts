@@ -5,10 +5,11 @@
  */
 
 import { ASSETS, type AssetSpec } from "./contracts";
-import { MIN_QTY, bandShare, fairRow, impliedRate, movementYears, sessionOpen, smileFor, standoutOf, swingShare, type RowFair } from "./model";
+import { MAX_BAND, MIN_QTY, bandShare, fairRow, impliedRate, movementYears, sessionOpen, smileFor, standoutOf, swingShare, type RowFair } from "./model";
 import { atmIv } from "./options";
 import { forwardAt } from "./prices";
-import type { AssetId, Episode, LadderRow, MacroLadder, MacroSmile, PriceRead, Reference, Side, Standout, Tenor } from "./types";
+import { gapAllowance } from "./settlementGap";
+import type { AssetId, Episode, LadderRow, MacroLadder, MacroSmile, PriceRead, Reference, SettlementGap, Side, Standout, Tenor } from "./types";
 
 const YEAR_MS = 365 * 86_400_000;
 /** a contract this close to its settlement is shown and not graded: its price is the last print, not a forecast */
@@ -174,8 +175,10 @@ export interface LadderView {
   exclusive: boolean;
   /** the price this ladder is graded against, as it was read; null when none was */
   read: PriceRead | null;
-  /** the value expected at settlement; null when no price was read */
+  /** the value expected at settlement; null when no price was read, or when it cannot be worked from the price read */
   forward: number | null;
+  /** the measured distance between the price read and the value Kalshi settles on, where the forward was worked through one; null otherwise */
+  gap: SettlementGap | null;
   /** the expiry of the options the swing was taken from (ISO); null when no fair price is given */
   swingFrom: string | null;
   /** when those option quotes were made (ISO); null when no fair price is given */
@@ -307,6 +310,7 @@ export function gradeLadder(asset: AssetSpec, ladder: MacroLadder, refr: Referen
     exclusive: ladder.exclusive,
     read: refr?.read ?? null,
     forward: null,
+    gap: refr?.gap ?? null,
     swingFrom: null,
     optionsAsOf: null,
     optionsMorning: false,
@@ -328,6 +332,11 @@ export function gradeLadder(asset: AssetSpec, ladder: MacroLadder, refr: Referen
     view.noFair = "No price for this market was read on this reading.";
     return booked(view);
   }
+  // a market whose settlement value is not the future read is never set against that future on its own
+  if (refr.noForward || (asset.reference.kind === "measured" && !refr.gap)) {
+    view.noFair = refr.noForward ?? `Kalshi settles ${asset.name.toLowerCase()} on an index that is not the future read here, and the gap between the two has not been measured. No fair price is given until it is measured.`;
+    return booked(view);
+  }
   view.forward = forwardAt(refr, settleMs, nowMs);
   if (asset.standIn) view.kalshiMiddle = kalshiMiddle(ladder.rows);
   if (!smiles.length) return booked(view);
@@ -338,7 +347,7 @@ export function gradeLadder(asset: AssetSpec, ladder: MacroLadder, refr: Referen
     return booked(view);
   }
   const tYears = movementYears(smile, nowMs, settleMs);
-  const band = bandShare(asset, smile, refr.read.atMs, nowMs);
+  const band = Math.min(MAX_BAND, bandShare(asset, smile, refr.read.atMs, nowMs) + gapAllowance(refr, settleMs, nowMs));
   const rate = opts.moneyRate ?? impliedRate(smile);
   const discount = Math.exp((-rate * (settleMs - nowMs)) / YEAR_MS);
   view.swingFrom = new Date(smile.expiryMs).toISOString();
@@ -618,7 +627,8 @@ export interface RowPayload {
   label: string;
   settlesAt: string;
   kalshi: { bidCents: number; askCents: number; bidQty: number; askQty: number; feeTheta: number; fromOrderBook: boolean };
-  reference: { symbol: string; name: string; price: number; printedAt: string; forward: number } | null;
+  /** `settlementGap`: for a market whose settlement value sits a measured distance from the price read (gold), that distance as it stands on this reading; null for the others */
+  reference: { symbol: string; name: string; price: number; printedAt: string; forward: number; settlementGap: { indexOverPrice: number; settlementsUsed: number; newestSettlement: string; widestFromMiddle: number } | null } | null;
   fair: { cents: number; bandLowCents: number; bandHighCents: number; swing: number; optionsExpiry: string | null; beyondStrikes: boolean; optionsQuotedAt: string | null; optionsSettleInTheMorning: boolean } | null;
   /** false when the fair price is shown and nothing is graded against it on this reading; `notGraded` says why */
   graded: boolean;
@@ -637,6 +647,7 @@ export function rowPayload(report: MacroReport, ticker: string): RowPayload | nu
       const r = l.rows.find((x) => x.ticker === ticker);
       if (!r) continue;
       const read = l.read;
+      const gap = l.gap;
       return {
         type: "atticus.kalshi_fair",
         version: 1,
@@ -647,7 +658,7 @@ export function rowPayload(report: MacroReport, ticker: string): RowPayload | nu
         label: r.label,
         settlesAt: l.settlesAt,
         kalshi: { bidCents: r.bidCents, askCents: r.askCents, bidQty: r.bidQty, askQty: r.askQty, feeTheta: l.feeTheta, fromOrderBook: r.bookAtMs !== undefined },
-        reference: read && l.forward !== null ? { symbol: read.symbol, name: read.name, price: read.price, printedAt: new Date(read.atMs).toISOString(), forward: l.forward } : null,
+        reference: read && l.forward !== null ? { symbol: read.symbol, name: read.name, price: read.price, printedAt: new Date(read.atMs).toISOString(), forward: l.forward, settlementGap: gap ? { indexOverPrice: gap.ratio, settlementsUsed: gap.samples, newestSettlement: gap.newestAt, widestFromMiddle: gap.spread } : null } : null,
         fair: r.fair ? { cents: r.fair.p * 100, bandLowCents: r.fair.lo * 100, bandHighCents: r.fair.hi * 100, swing: r.fair.iv, optionsExpiry: l.swingFrom, beyondStrikes: r.fair.beyond, optionsQuotedAt: l.optionsAsOf, optionsSettleInTheMorning: l.optionsMorning } : null,
         graded: r.fair !== null && l.notGraded === null,
         notGraded: r.fair !== null ? l.notGraded : l.noFair,

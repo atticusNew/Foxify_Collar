@@ -25,8 +25,8 @@
  * terms, and Pyth's prices (the source Kalshi names for gold) need a key we do not hold.
  */
 
-import { assetSpec, etParts, quarterlyFutures, ruleMonthSymbol, type AssetSpec } from "./contracts";
-import type { AssetId, MacroLadder, PriceRead, Reference } from "./types";
+import { activeFuture, assetSpec, etParts, quarterlyFutures, ruleMonthSymbol, type AssetSpec } from "./contracts";
+import type { AssetId, MacroLadder, PriceRead, Reference, SettlementGap } from "./types";
 
 export const READER_NAME = "atticus-index-read/1.0 (+https://atticustrade.com)";
 const DEFAULT_BASE = "https://query1.finance.yahoo.com";
@@ -116,6 +116,24 @@ export class PriceBook {
   }
 }
 
+/** Where a measured gap comes from: the collector's keeper for the market (settlementGap.ts). */
+export interface GapSource {
+  current(symbol: string, nowMs: number): SettlementGap | null;
+  why(nowMs: number): string;
+}
+
+/**
+ * A gap moved along its closing line from `fromMs` to `toMs`: a straight line (in logs) to
+ * nothing at `closesAtMs`. A future and the spot value under it meet when the future's own
+ * month begins, so the distance between them shrinks with the time left.
+ */
+export function gapRatioAt(ratio: number, fromMs: number, toMs: number, closesAtMs: number): number {
+  const left = closesAtMs - fromMs;
+  if (!(left > 0) || !(ratio > 0)) return ratio;
+  const share = Math.min(1, Math.max(0, (closesAtMs - toMs) / left));
+  return Math.exp(Math.log(ratio) * share);
+}
+
 /** how recently the cash index must have printed to be taken as live */
 const CASH_LIVE_MS = 20 * 60_000;
 
@@ -137,17 +155,25 @@ export function cashIsLive(cash: PriceRead, nowMs: number): boolean {
  *             future. Either way the financing between the two nearest
  *             futures months says how the forward grows with time, so the index value expected
  *             at a contract's own settlement can be worked out from whichever was read.
- *   future    one futures symbol for every ladder (gold).
+ *   measured  the active futures month for every ladder, less the gap between it and the
+ *             value Kalshi settles on, measured from Kalshi's own settlements (gold). With
+ *             no gap measured the price is still returned, with the reason no value at
+ *             settlement can be worked from it: the future is not used on its own.
  *   ruleMonth the futures month the ladder's own rule names (oil).
  *
  * Null when nothing usable was read.
  */
-export async function referenceFor(asset: AssetSpec, ladder: MacroLadder | null, book: PriceBook, nowMs: number): Promise<Reference | null> {
+export async function referenceFor(asset: AssetSpec, ladder: MacroLadder | null, book: PriceBook, nowMs: number, gaps?: GapSource): Promise<Reference | null> {
   const ref = asset.reference;
-  if (ref.kind === "future") {
-    const read = await book.get(ref.symbol, ref.name);
+  if (ref.kind === "measured") {
+    const month = activeFuture(ref.root, ref.suffix, ref.months, nowMs);
+    if (!month) return null;
+    const read = await book.get(month.symbol, `${ref.name}, ${month.label}`);
     if (!read) return null;
-    return { asset: asset.id, read, what: `the ${ref.name}`, carryPerYear: 0, carryNote: "No carry is applied: the future read is the thing the ladders are graded against.", reads: [read] };
+    const gap = gaps?.current(month.symbol, nowMs) ?? null;
+    const base = { asset: asset.id, read, what: `the ${ref.name} for ${month.label}, the active month`, carryPerYear: 0, reads: [read], gap };
+    if (!gap) return { ...base, carryNote: "No value at settlement is worked out: the gap to Kalshi's settlement value is not measured.", noForward: gaps ? gaps.why(nowMs) : undefined };
+    return { ...base, carryNote: "The gap to Kalshi's settlement value is measured from Kalshi's own settlements, and taken to close in a straight line by the start of the future's own month." };
   }
   if (ref.kind === "ruleMonth") {
     const month = ladder ? ruleMonthSymbol(ref.root, ref.suffix, ladder.rule) : null;
@@ -190,10 +216,12 @@ export async function referenceFor(asset: AssetSpec, ladder: MacroLadder | null,
  * A cash index read at its own print time grows at the carry until settlement. A future is
  * already the value expected at its own expiry, so it is moved by the carry over the time
  * between its expiry and the contract's settlement (backwards when the contract settles
- * first). With no carry measured the read itself is the forward.
+ * first). With no carry measured the read itself is the forward. A future with a measured gap
+ * to the settlement value is moved by that gap, as it will stand at settlement.
  */
 export function forwardAt(refr: Reference, settleMs: number, nowMs: number): number {
   const asset = assetSpec(refr.asset as AssetId);
+  if (refr.gap) return refr.read.price * gapRatioAt(refr.gap.ratio, nowMs, settleMs, refr.gap.closesAtMs);
   if (asset.reference.kind !== "index" || refr.carryPerYear === 0) return refr.read.price;
   if (refr.read.symbol === asset.reference.cash) {
     return refr.read.price * Math.exp((refr.carryPerYear * Math.max(0, settleMs - nowMs)) / YEAR_MS);
