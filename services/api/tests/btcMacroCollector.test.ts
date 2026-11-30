@@ -22,6 +22,7 @@ import { MacroCollector, macroCollectorFromEnv, storedReading } from "../src/btc
 import { et as etWords, offsetWords, openMarkets, rankLadders, renderMacroBody, sizeWords, span, ungraded } from "../src/btcCurve/macro/html";
 import { CERIOUS, brandState, type BrandState } from "../src/btcCurve/brand";
 import { serveBrand, type BrandHost } from "../src/btcCurve/brandRoutes";
+import { TABLE_MIN_POINTS, partnerReason } from "../src/btcCurve/macro/feed";
 import { buildSmile, type OptionSource } from "../src/btcCurve/macro/options";
 import type { ChainRow, LadderRow, MacroLadder, MacroSmile, OptionChain, PriceRead, Reference, SettlementGap, Standout } from "../src/btcCurve/macro/types";
 
@@ -859,7 +860,7 @@ test("gold on a reading and on the page: the gap is shown with the price, and wi
   assert.match(t, /Expected at settlement 3,643\.\d\d · Kalshi's own prices put the middle at 3,64\d\.\d\d/);
   assert.match(t, /The expected value is worked from COMEX gold future, Feb 27, moved by the measured gap to Kalshi's index as it will stand at settlement: 25\.06 under \(0\.68%\)/);
   // the page's own account of gold says what was measured, and no longer says the index follows the future
-  const help = text(c.page({ operator: false }) ?? "");
+  const help = text(c.page({ operator: true }) ?? "");
   assert.match(help, /Gold\. Kalshi settles on Pyth(&#39;|')s 1-ounce gold index, which is not a futures price: over the week of 23 November 2026 it sat 0\.7% to 0\.8% under the active COMEX gold future/);
   assert.match(help, /With fewer than 3 settlements in the last 4 days to measure it from, gold gets no fair price\./);
   assert.ok(!/follows the active COMEX gold future/.test(help));
@@ -1327,7 +1328,9 @@ test("page with no option source: ladders and prices only, no fair price, no gap
   // the same reading for a reader who is not the operator: no setting names, no failure detail
   const guest = c.page({ operator: false }) ?? "";
   assert.ok(!/MACRO_|BTC_CURVE_|render\.com|Tradier/i.test(guest), "no setting or supplier names");
-  assert.match(text(guest), /no source of option quotes is connected/);
+  assert.match(text(guest), /No fair prices yet, so nothing is graded\. What shows below is real and live/);
+  assert.match(text(guest), /Fair prices none yet they appear on the first reading that has them/);
+  assert.ok(!/option/i.test(text(guest)), "and it is not told what a fair price is made from");
   assert.match(guest, /<b>10<\/b> \/ <b>12<\/b><small>120 × 400<\/small>/, "Kalshi's own prices and sizes are still shown");
   assert.ok(!guest.includes('class="go"') && !guest.includes('class="use"') && guest.includes('<section data-ladder='), "nothing to launch without a fair price");
   assert.match(text(guest), /Cleanest now – scored once fair prices show/);
@@ -1378,7 +1381,7 @@ test("under a firm's name: the page and two calls under the firm's key, with no 
 
   const page = get(h, `/cerious/indexes?k=${KEY}`);
   assert.deepEqual([page.served, page.status], [true, 200]);
-  assert.match(page.body, /<h1>Indexes, gold, oil <small>Kalshi against futures and options/);
+  assert.match(page.body, /<h1>Indexes, gold, oil <small>Kalshi against fair prices/);
   assert.ok(page.body.includes(`var BASE="/cerious/indexes",Q="?k=${KEY}&"`), "Launch and the refresh call this firm's own address with its key");
   assert.ok(page.body.includes(`class="go sm" data-ticker="${TICKER}"`) && page.body.includes(`<button type="button" class="go" data-ladder="${EVENT}">Launch</button>`));
   assert.ok(page.body.includes("<code>GET /cerious/indexes/api/outside</code>") && !page.body.includes("/api/report") && !page.body.includes("/api/episodes"), "only the two calls that are open are named");
@@ -1775,4 +1778,112 @@ test("markets fold: each is one line saying what it holds; one with a price outs
   assert.ok(page.includes("body.querySelectorAll('details.market').forEach(function(x){x.open=on;kept[x.getAttribute('data-keep')]=on})"));
   // a market shut from its bar while scrolled down inside it comes back into view
   assert.ok(page.includes("dt.getBoundingClientRect().top<0)dt.scrollIntoView()") && page.includes("details.market[open]>summary{position:sticky;top:0"));
+});
+
+/* ---- what a partner's platform reads: results only, the table against the futures price, the key in a header, and its fills ---- */
+
+/** what must never reach a partner: any word for what a fair price is made from, a supplier's name, a setting name */
+const METHOD_WORDS = /swing|smile|option|strike|slope|smooth|carry|gapRatio|"iv"|"sd"|tradier|yahoo|MACRO_|BTC_CURVE_|allowance|standard move/i;
+
+test("the message for a partner: version 2 carries the prices and no input to the fair price; the operator's own call is unchanged", async () => {
+  const c = collectorOf(world());
+  await c.collectOnce();
+  const v1 = JSON.parse(ask(c, `/api/row?ticker=${TICKER}`).body);
+  assert.deepEqual([v1.version, typeof v1.fair.swing, typeof v1.fair.optionsExpiry], [1, "number", "string"], "the operator still sees what the fair price came from");
+  const got = ask(c, `/api/row?ticker=${TICKER}`, { operator: false });
+  const v2 = JSON.parse(got.body);
+  assert.deepEqual([v2.type, v2.version, v2.ticker, v2.event], ["atticus.kalshi_fair", 2, TICKER, EVENT]);
+  assert.deepEqual(Object.keys(v2), ["type", "version", "at", "market", "ticker", "event", "label", "settlesAt", "kalshi", "reference", "fair", "graded", "notGraded", "clean", "room", "outside", "offset"]);
+  assert.deepEqual(Object.keys(v2.fair), ["cents", "bandLowCents", "bandHighCents"]);
+  assert.deepEqual([v2.fair.cents, v2.fair.bandLowCents, v2.fair.bandHighCents], [Math.round(v1.fair.cents * 100) / 100, Math.round(v1.fair.bandLowCents * 100) / 100, Math.round(v1.fair.bandHighCents * 100) / 100], "the same figures, to the hundredth of a cent");
+  assert.deepEqual(Object.keys(v2.reference), ["symbol", "name", "price", "printedAt", "forward"]);
+  assert.deepEqual([v2.graded, v2.notGraded, v2.kalshi.askCents, v2.outside[0].side, v2.outside[0].priceCents], [true, null, 13, "buy", 13]);
+  assert.ok(!METHOD_WORDS.test(got.body), "nothing of the method");
+  const outside = JSON.parse(ask(c, "/api/outside", { operator: false }).body);
+  assert.deepEqual(outside.outside.map((r: { ticker: string; version: number }) => [r.ticker, r.version]), [[TICKER, 2]]);
+  assert.equal(JSON.parse(ask(c, "/api/outside").body).outside[0].version, 1);
+  // a room to quote is rounded away from the band: a bid down, an offer up
+  assert.ok(v2.room.bidUpToCents <= v1.room.bidUpToCents && v2.room.bidUpToCents > v1.room.bidUpToCents - 0.01);
+  // the reasons a partner is given name no input
+  for (const why of ["settling", "price", "options", "standIn"] as const) assert.ok(!METHOD_WORDS.test(partnerReason({ noFair: null, notGraded: "x", notGradedFor: why }, true) ?? ""), why);
+  assert.equal(partnerReason({ noFair: "the option quotes at the far ends do not make sense", notGraded: null, notGradedFor: null }, false), "No fair price is given for this ladder on this reading.");
+  assert.equal(partnerReason({ noFair: null, notGraded: null, notGradedFor: null }, true), null);
+});
+
+test("the table: a ladder's fair prices against the futures price, good for a named time, worked out when asked and held three seconds; none for a ladder that is not graded", async () => {
+  let now = NOW;
+  const c = collectorOf(world(), { clock: () => now });
+  const feed = (path: string): { status: number; body: any } => {
+    const url = new URL(path, "http://localhost");
+    return c.feed(url.pathname, url) as { status: number; body: any };
+  };
+  assert.equal(feed("/indexes").status, 503, "before the first reading");
+  assert.equal(c.feed("/other", new URL("http://localhost/other")), null, "not the feed's address");
+  await c.collectOnce();
+
+  const all = feed("/indexes");
+  assert.deepEqual([all.status, all.body.type, all.body.version, all.body.everySec, all.body.outsideTotal], [200, "atticus.kalshi_ladders", 1, 60, 1]);
+  assert.deepEqual(all.body.ladders.map((l: { event: string; graded: boolean; outside: number }) => [l.event, l.graded, l.outside]), [[EVENT, true, 1], [GOLD_EVENT, false, 0]]);
+  assert.equal(all.body.ladders[1].notGraded, "No fair price is given for this ladder on this reading.");
+  assert.deepEqual(all.body.outside.map((r: { ticker: string }) => r.ticker), [TICKER]);
+
+  const one = feed(`/indexes/ladder?event=${EVENT}`);
+  const t = one.body.table;
+  assert.deepEqual([one.status, one.body.type, one.body.graded, one.body.secondsLeft], [200, "atticus.kalshi_ladder", true, 18_000]);
+  // the index ladder is laid out against the near quarterly future, which is what a platform has a live price of
+  assert.deepEqual([t.future.symbol, t.count >= TABLE_MIN_POINTS && t.count % 2, t.computedAt, t.validUntil], ["ESZ26.CME", 1, new Date(NOW).toISOString(), new Date(NOW + 60_000).toISOString()]);
+  assert.ok(Math.abs(t.from + (t.step * (t.count - 1)) / 2 - t.center) <= t.step / 2, "the table is centred on where this service has the future");
+  const rows = one.body.rows.filter((r: { fairAt?: unknown }) => r.fairAt);
+  assert.equal(rows.length, t.rows);
+  const mid = (t.count - 1) / 2;
+  for (const r of rows) {
+    assert.deepEqual([r.fairAt.length, r.lowAt.length, r.highAt.length], [t.count, t.count, t.count], r.ticker);
+    // at the middle of the table the fair price is the reading's own, and the band is no wider: the partner's futures price is live, so the age of a price read is not in it
+    assert.equal(r.fairAt[mid], r.fair.cents, r.ticker);
+    // (to a tenth of a cent: a bracket's band is searched at five prices, and a narrower search lands nearer its peak)
+    assert.ok(r.lowAt[mid] >= r.fair.bandLowCents - 0.1 && r.highAt[mid] <= r.fair.bandHighCents + 0.1, `${r.ticker} band`);
+    assert.ok(r.highAt[mid] - r.lowAt[mid] <= r.fair.bandHighCents - r.fair.bandLowCents + 0.011, `${r.ticker} band width`);
+    for (let i = 0; i < t.count; i += 1) {
+      if (r.fairAt[i] === null) {
+        assert.deepEqual([r.lowAt[i], r.highAt[i]], [null, null], "no fair price at an entry is no band there either");
+        continue;
+      }
+      assert.ok(r.lowAt[i] <= r.fairAt[i] && r.fairAt[i] <= r.highAt[i], `${r.ticker} at ${i}`);
+      // a straight line between two entries is the curve to well under a cent
+      if (i > 0 && i < t.count - 1 && r.fairAt[i - 1] !== null && r.fairAt[i + 1] !== null) assert.ok(Math.abs(r.fairAt[i - 1] - 2 * r.fairAt[i] + r.fairAt[i + 1]) < 1, `${r.ticker} bends too far at ${i}`);
+    }
+  }
+  // "7,350 or above" is worth more the higher the future
+  const above = rows.find((r: { kind: string }) => r.kind === "above");
+  if (above) {
+    const known = above.fairAt.filter((v: number | null) => v !== null);
+    assert.ok(known.every((v: number, i: number) => i === 0 || v >= known[i - 1]), "an above contract rises with the future");
+  }
+  assert.ok(!METHOD_WORDS.test(JSON.stringify(one.body)) && !METHOD_WORDS.test(JSON.stringify(all.body)), "nothing of the method in the feed");
+
+  // one contract carries its own row of the same table
+  const row = feed(`/indexes/contract?ticker=${TICKER}`);
+  const own = rows.find((r: { ticker: string }) => r.ticker === TICKER);
+  assert.deepEqual([row.status, row.body.version, row.body.table.future.symbol, row.body.table.fairAt, row.body.table.validUntil], [200, 2, "ESZ26.CME", own.fairAt, t.validUntil]);
+  assert.deepEqual([feed("/indexes/contract?ticker=NOPE").status, feed("/indexes/ladder?event=NOPE").status, feed("/indexes/ladder").status], [404, 404, 404]);
+
+  // a ladder with no fair price is listed with its Kalshi books and no table
+  const gold = feed(`/indexes/ladder?event=${GOLD_EVENT}`);
+  assert.deepEqual([gold.status, gold.body.graded, gold.body.table, gold.body.rows.some((r: { fairAt?: unknown }) => r.fairAt)], [200, false, null, false]);
+  assert.ok(gold.body.rows.length > 0 && gold.body.rows.every((r: { fair: unknown; kalshi: { askCents: number } }) => r.fair === null && r.kalshi.askCents > 0));
+
+  // asked again within three seconds the same table is handed back; after that it is worked out as of the new moment, with less time left
+  now = NOW + 30_000;
+  const later = feed(`/indexes/ladder?event=${EVENT}`).body;
+  assert.deepEqual([later.table.computedAt, later.secondsLeft], [new Date(NOW + 30_000).toISOString(), 17_970]);
+  now = NOW + 31_000;
+  assert.equal(feed(`/indexes/ladder?event=${EVENT}`).body, later, "held");
+  now = NOW + 33_000;
+  assert.equal(feed(`/indexes/ladder?event=${EVENT}`).body.table.computedAt, new Date(NOW + 33_000).toISOString());
+  // close to settlement a table is good for seconds, and inside five minutes there is none
+  now = CLOSE - 30 * 60_000;
+  const near = feed(`/indexes/ladder?event=${EVENT}`).body.table;
+  assert.equal(Date.parse(near.validUntil) - Date.parse(near.computedAt), 30_000);
+  now = CLOSE - 4 * 60_000;
+  assert.equal(feed(`/indexes/ladder?event=${EVENT}`).body.table, null);
 });

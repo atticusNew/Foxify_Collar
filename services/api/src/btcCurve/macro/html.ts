@@ -19,6 +19,12 @@
  * and grades nothing. The clean score ranks how tradable a contract is and how well its fair
  * price is pinned; it is not the gap, and the page says so. No em dashes in copy.
  *
+ * Two readers. The operator (this service's own key) is shown how each fair price is read:
+ * which option quotes, the swing, the gap, the carry, every allowance. A reader under a
+ * firm's name (`operator: false`) is shown results only: the same prices, bands, room and
+ * scores, a short account of what each figure means, and nothing of what a fair price is
+ * made from (feed.ts says why).
+ *
  * The page uses the stylesheet variables and class names of the BTC curve and pairs pages, so
  * the shell of a brand (brand.ts) themes it the same way.
  */
@@ -26,6 +32,7 @@
 import { pageLinksHtml, type PageLink } from "../pageLinks";
 import { MIN_QTY, nextSession, nextTrading } from "./model";
 import { CLEAN_BAND_CENTS, CLEAN_DEPTH, CLEAN_MIN_FAIR_CENTS, CLEAN_MIN_PICK, CLEAN_SPREAD_CENTS, ROOM_MIN_CENTS, nearRows, rowLevel, type AssetView, type LadderView, type MacroReport, type NotGradedFor, type RowView } from "./report";
+import { partnerReason } from "./feed";
 import { GAP_MAX_AGE_MS, GAP_MIN, GAP_WANT } from "./settlementGap";
 import type { Standout, Tenor } from "./types";
 
@@ -100,7 +107,7 @@ export function ungraded(d: MacroReport): "price" | "mixed" | null {
 }
 
 /** The one notice a reading with nothing graded carries, in place of the same line under every ladder. */
-function shutBanner(d: MacroReport): string {
+function shutBanner(d: MacroReport, operator: boolean): string {
   const why = ungraded(d);
   if (!why) return "";
   if (why === "mixed") return `<div class="banner" data-part="shut"><b>Nothing is graded on this reading.</b> Each ladder says why in its heading. Grading starts again on the first reading that clears it.</div>`;
@@ -114,14 +121,14 @@ function shutBanner(d: MacroReport): string {
     trading > nowMs
       ? `Futures trade again <b>${et(trading, d.at)}</b>, and grading starts on the first reading with a fresh price after that.`
       : `Grading starts again on the first reading with a price under ${limit} minutes old.`;
-  const fullest = session > nowMs ? ` The tightest bands are in New York hours, from <b>${et(session, d.at)}</b>, when the option quotes are live too.` : "";
+  const fullest = session > nowMs ? ` The tightest bands are in New York hours, from <b>${et(session, d.at)}</b>${operator ? ", when the option quotes are live too" : ""}.` : "";
   return `<div class="banner" data-part="shut"><b>${trading > nowMs ? "The markets are shut, so nothing is graded right now." : "The prices read are too old, so nothing is graded right now."}</b> The prices these ladders are set against last printed ${span(newest)} ago, and a price older than ${limit} minutes is not graded against: a gap to a last print says nothing. Fair prices below are as of that print. ${resume}${fullest} Holidays are not known to this page.</div>`;
 }
 
-function outsideSection(d: MacroReport): string {
+function outsideSection(d: MacroReport, operator: boolean): string {
   const head = `<div class="h"><h2>Outside the fair band after fees <span class="meta">an offer under the band or a bid over it, by at least ${cents(d.minPastBandCents)} after Kalshi's taker fee · largest dollars at the size on the book first</span></h2></div>`;
   if (!d.optionSource) {
-    return `<section data-part="outside">${head}<div class="note"><b>No fair prices yet, so nothing is graded.</b> A fair price here is built from option quotes at each level, and no source of option quotes is connected. What shows below is real and live: every Kalshi ladder with its prices and sizes, the price each is set against, and how old that price is.</div></section>`;
+    return `<section data-part="outside">${head}<div class="note"><b>No fair prices yet, so nothing is graded.</b> ${operator ? "A fair price here is built from option quotes at each level, and no source of option quotes is connected. " : ""}What shows below is real and live: every Kalshi ladder with its prices and sizes, the price each is set against, and how old that price is.</div></section>`;
   }
   const graded = d.assets.some((a) => a.ladders.some((l) => l.swingFrom !== null));
   if (!graded) return `<section data-part="outside">${head}<div class="note">No fair price could be built on this reading, so nothing is graded. Each market below says why.</div></section>`;
@@ -223,7 +230,7 @@ function roomCell(r: RowView, under: boolean, over: boolean): string {
   return `<td${bid !== null && offer !== null ? ' class="both"' : ""}>${parts.join(" · ").replace(/^b/, "B").replace(/^o/, "O")}<small>${notes.join(" · ")}</small></td>`;
 }
 
-function ladderRow(a: AssetView, l: LadderView, r: RowView, atm: boolean, withFair: boolean, best: boolean, min: number): string {
+function ladderRow(a: AssetView, l: LadderView, r: RowView, atm: boolean, withFair: boolean, best: boolean, min: number, operator: boolean): string {
   const under = listed(r.buy, min);
   const over = listed(r.sell, min);
   const lbl = `<td class="lbl"><b>${esc(r.label)}</b><small>${[atm ? "at the money" : "", best ? '<span class="ok">cleanest</span>' : ""].filter(Boolean).join(" · ")}</small></td>`;
@@ -232,7 +239,7 @@ function ladderRow(a: AssetView, l: LadderView, r: RowView, atm: boolean, withFa
   if (!withFair) return `<tr${cls ? ` class="${cls}"` : ""}>${lbl}${kalshiCell(r)}${tail}</tr>`;
   const f = r.fair;
   const attrs = `${cls ? ` class="${cls}"` : ""} data-id="${esc(r.ticker)}" data-label="${esc(r.label)}${under || over ? " · outside the band" : l.notGraded !== null ? " · not graded" : ""}"`;
-  if (!f) return `<tr${attrs} data-nolaunch>${lbl}${kalshiCell(r)}<td colspan="4" class="dim">no fair price<small>past the option strikes that could be read</small></td>${tail}<td class="act"></td></tr>`;
+  if (!f) return `<tr${attrs} data-nolaunch>${lbl}${kalshiCell(r)}<td colspan="4" class="dim">no fair price<small>${operator ? "past the option strikes that could be read" : "too far from the price to give one"}</small></td>${tail}<td class="act"></td></tr>`;
   const per1000 = (-1000 * f.deltaPerUnit) / a.offset.dollarsPerUnit;
   return `<tr${attrs}>${lbl}${kalshiCell(r)}<td><b>${cents(f.p * 100)}</b><small>band ${cents(f.lo * 100)} to ${cents(f.hi * 100)}</small></td>${roomCell(r, under, over)}${cleanCell(l, r)}<td>${esc(offsetWords(per1000, a.offset.short))}</td>${tail}<td class="act"><button type="button" class="use" data-id="${esc(r.ticker)}" data-ladder="${esc(l.event)}" title="make this the contract the Launch button sends">pick</button></td></tr>`;
 }
@@ -258,15 +265,18 @@ const NOT_GRADED_SHORT: Record<NotGradedFor, string> = {
   standIn: "the stand-in price is off Kalshi's own middle",
 };
 
+/** The same for a reader who is shown results and not what they are made from. */
+const NOT_GRADED_PARTNER: Record<NotGradedFor, string> = { ...NOT_GRADED_SHORT, options: "the inputs to the fair price are too old", standIn: "the price read is off Kalshi's own middle" };
+
 /** How many of a ladder's rows stand outside the band by at least what the page lists. */
 const outsideCount = (l: LadderView, min: number): number => l.rows.filter((r) => listed(r.buy, min) || listed(r.sell, min)).length;
 
 /** What a ladder's heading says about it, open or shut: what there is to act on, or why there is nothing. */
-function ladderSummary(d: MacroReport, l: LadderView, sharedReason: boolean): string {
+function ladderSummary(d: MacroReport, l: LadderView, sharedReason: boolean, operator: boolean): string {
   const out = outsideCount(l, d.minPastBandCents);
   const books = l.spreadCents !== null ? `Kalshi's books about ${cents(l.spreadCents, Number.isInteger(l.spreadCents) ? 0 : 1)} wide near the money` : "no two-sided book near the money";
   if (l.swingFrom === null) return `<span class="dim">no fair price · ${books}</span>`;
-  if (l.notGraded !== null) return `<span class="dim">${sharedReason ? "" : `not graded: ${NOT_GRADED_SHORT[l.notGradedFor ?? "price"]} · `}${books}</span>`;
+  if (l.notGraded !== null) return `<span class="dim">${sharedReason ? "" : `not graded: ${(operator ? NOT_GRADED_SHORT : NOT_GRADED_PARTNER)[l.notGradedFor ?? "price"]} · `}${books}</span>`;
   const parts: string[] = [];
   if (out) parts.push(`<b class="hot">${num(out)} outside the band</b>`);
   if (l.score !== null) parts.push(`best score <b${l.score >= 70 ? ' class="ok"' : l.score >= CLEAN_MIN_PICK ? "" : ' class="dim"'}>${l.score}</b>`);
@@ -275,7 +285,7 @@ function ladderSummary(d: MacroReport, l: LadderView, sharedReason: boolean): st
   return parts.join(" · ");
 }
 
-function ladderHtml(d: MacroReport, a: AssetView, l: LadderView, open: boolean, sharedReason: boolean): string {
+function ladderHtml(d: MacroReport, a: AssetView, l: LadderView, open: boolean, sharedReason: boolean, operator: boolean): string {
   const withFair = l.swingFrom !== null;
   const rows = nearRows(l, ROWS_EACH_SIDE);
   // the picked and the cleanest rows are always on the page
@@ -302,9 +312,14 @@ function ladderHtml(d: MacroReport, a: AssetView, l: LadderView, open: boolean, 
   more.push(`taker fee ${(l.feeTheta * 100).toFixed(1).replace(/\.0$/, "")}% × price × (1 − price)`);
   if (withFair && l.moneyCostCents !== null && l.moneyCostCents >= 0.05) more.push(`cost of money to settlement ${cents(l.moneyCostCents)} in the dollar, in the band`);
   more.push(esc(l.event));
-  const facts = `<div class="facts">${lead.length ? `${lead.join(" · ")} · ` : ""}<details class="more" data-keep="f:${esc(l.event)}"><summary>how it is read</summary><span>${more.join(" · ").replace(/^t/, "T")}.</span></details></div>`;
+  const fee = `taker fee ${(l.feeTheta * 100).toFixed(1).replace(/\.0$/, "")}% × price × (1 − price)`;
+  // a reader shown results gets the value expected at settlement, Kalshi's own middle and the fee: not what the fair price is read from
+  const facts = operator
+    ? `<div class="facts">${lead.length ? `${lead.join(" · ")} · ` : ""}<details class="more" data-keep="f:${esc(l.event)}"><summary>how it is read</summary><span>${more.join(" · ").replace(/^t/, "T")}.</span></details></div>`
+    : `<div class="facts">${[...lead.filter((x) => !x.startsWith("band ")), fee, esc(l.event)].join(" · ")}</div>`;
   const ownReason = withFair && l.notGraded && !sharedReason;
-  const why = l.noFair ? `<p class="warn">${esc(l.noFair)}</p>` : ownReason ? `<p class="warn">${esc(l.notGraded)}</p>` : "";
+  const said = l.noFair || ownReason ? (operator ? (l.noFair ?? l.notGraded) : partnerReason(l, withFair)) : null;
+  const why = said ? `<p class="warn">${esc(said)}</p>` : "";
   const head = withFair
     ? `<th>Level</th><th>Kalshi<br><small>Yes bid / offer · size</small></th><th>Fair price<br><small>and its band</small></th><th>Room to quote<br><small>outside the band, best on its side</small></th><th>Clean<br><small>0 to 100</small></th><th>Offset<br><small>per 1,000 bought</small></th><th>Traded, 24 h</th><th class="act"></th>`
     : `<th>Level</th><th>Kalshi<br><small>Yes bid / offer · size</small></th><th>Traded, 24 h</th>`;
@@ -315,9 +330,9 @@ function ladderHtml(d: MacroReport, a: AssetView, l: LadderView, open: boolean, 
     ? `<div class="launch"><button type="button" class="go" data-ladder="${esc(l.event)}"${l.pick ? "" : " disabled"}>Launch</button><span class="picklabel">${esc(pickWords)}</span><small class="status" data-status="${esc(l.event)}"></small></div>`
     : "";
   const best = d.cleanest?.ticker ?? null;
-  return `<section data-ladder="${esc(l.event)}" data-pick="${esc(l.pick ?? "")}"><details class="ladder" data-keep="l:${esc(l.event)}"${open ? " open" : ""}><summary><h3 title="${esc(l.rule)}">${esc(TENOR_WORD[l.tenor])} · settles ${et(l.settlesAt, d.at)}</h3><span class="meta">in ${span(l.secondsLeft)}</span><span class="sum">${ladderSummary(d, l, sharedReason)}</span></summary>
+  return `<section data-ladder="${esc(l.event)}" data-pick="${esc(l.pick ?? "")}"><details class="ladder" data-keep="l:${esc(l.event)}"${open ? " open" : ""}><summary><h3 title="${esc(l.rule)}">${esc(TENOR_WORD[l.tenor])} · settles ${et(l.settlesAt, d.at)}</h3><span class="meta">in ${span(l.secondsLeft)}</span><span class="sum">${ladderSummary(d, l, sharedReason, operator)}</span></summary>
 <div class="lhead">${facts}${launch}</div>${why}
-<div class="tbl${withFair ? "" : " narrow"}"><table><thead><tr>${head}</tr></thead><tbody>${rows.map((r) => ladderRow(a, l, r, r === atm, withFair, best !== null && r.ticker === best, d.minPastBandCents)).join("")}</tbody></table></div>${hidden > 0 ? `<small>${num(hidden)} more levels further from the price are in the data.</small>` : ""}</details></section>`;
+<div class="tbl${withFair ? "" : " narrow"}"><table><thead><tr>${head}</tr></thead><tbody>${rows.map((r) => ladderRow(a, l, r, r === atm, withFair, best !== null && r.ticker === best, d.minPastBandCents, operator)).join("")}</tbody></table></div>${hidden > 0 ? `<small>${num(hidden)} more levels further from the price are in the data.</small>` : ""}</details></section>`;
 }
 
 /**
@@ -388,14 +403,14 @@ export function openMarkets(d: MacroReport): Set<string> {
 const OPTIONS_SHORT: Record<AssetView["options"]["state"], string> = { read: "", old: "option quotes too old", failed: "option quotes not read", none: "no option quotes connected" };
 
 /** What a market's line says about it, open or shut: what there is to act on, or why there is nothing. */
-function marketSummary(d: MacroReport, a: AssetView, sharedReason: boolean): string {
+function marketSummary(d: MacroReport, a: AssetView, sharedReason: boolean, operator: boolean): string {
   const shown = shownLadders(a);
   if (!shown.length) return a.failed.length ? `<span class="bad">not answering on this reading</span>` : `<span class="dim">no open contract listed</span>`;
   const m = marketCounts(a, d.minPastBandCents);
   const count = `${num(m.ladders)} ladder${m.ladders === 1 ? "" : "s"}`;
   const fair = shown.filter((l) => l.swingFrom !== null);
-  const why = a.reference?.noForward ? "the gap to Kalshi's index is not measured" : OPTIONS_SHORT[a.options.state];
-  if (!fair.length) return `<span class="dim">no fair price${why ? `: ${why}` : ""} · ${count}</span>`;
+  const why = !operator ? "" : a.reference?.noForward ? "the gap to Kalshi's index is not measured" : OPTIONS_SHORT[a.options.state];
+  if (!fair.length) return `<span class="dim">no fair price${why ? `: ${why}` : operator ? "" : " on this reading"} · ${count}</span>`;
   if (!fair.some((l) => l.notGraded === null)) return `<span class="dim">${sharedReason ? "" : "not graded on this reading · "}${count}</span>`;
   const parts: string[] = [];
   if (m.outside) parts.push(`<b class="hot">${num(m.outside)} outside the band</b>`);
@@ -403,6 +418,15 @@ function marketSummary(d: MacroReport, a: AssetView, sharedReason: boolean): str
   if (m.roomBoth) parts.push(`room to quote both sides on ${num(m.roomBoth)}`);
   parts.push(`<span class="dim">${count}</span>`);
   return parts.join(" · ");
+}
+
+/** What a reader shown results is told of a market's fair prices: how fresh they are, and nothing of what they are made from. */
+function inputsWords(d: MacroReport, a: AssetView): string {
+  const o = a.options;
+  if (a.reference?.noForward) return `<span>Fair prices <b class="bad">none on this reading</b><small>this market is not priced until its inputs are complete</small></span>`;
+  if (o.state === "read") return `<span>Fair prices <b>as of ${et(o.asOf, d.at)}</b><small>the band widens with the age of what they are worked from</small></span>`;
+  if (o.state === "old") return `<span>Fair prices <b class="bad">too old</b><small>last worked out ${et(o.asOf, d.at)}, ${num(o.hours)} hours ago: none is given</small></span>`;
+  return `<span>Fair prices <b class="bad">none on this reading</b><small>they show again on the first reading that has them</small></span>`;
 }
 
 function assetSection(d: MacroReport, a: AssetView, operator: boolean, sharedReason: boolean, open: boolean): string {
@@ -415,7 +439,7 @@ function assetSection(d: MacroReport, a: AssetView, operator: boolean, sharedRea
     : ref?.noForward
       ? `<span>Kalshi's index <b class="bad">gap not measured</b><small>the index is not this future, so no fair price is given until it is</small></span>`
       : "";
-  const carry = ref && ref.carryPerYear !== 0 ? `<span>Carry <b>${(ref.carryPerYear * 100).toFixed(2)}%</b> a year<small>between the two nearest futures months</small></span>` : "";
+  const carry = ref && ref.carryPerYear !== 0 && operator ? `<span>Carry <b>${(ref.carryPerYear * 100).toFixed(2)}%</b> a year<small>between the two nearest futures months</small></span>` : "";
   const offset = `<span>Offset <b>${esc(a.offset.short)}</b><small>${esc(a.offset.name)} · ${esc(a.offset.per)}</small></span>`;
   const shown = shownLadders(a);
   const hidden = a.ladders.length - shown.length;
@@ -425,10 +449,10 @@ function assetSection(d: MacroReport, a: AssetView, operator: boolean, sharedRea
   // the best ladder is open, and so is any other with something to send; the rest are one line each
   const isOpen = (l: LadderView, i: number): boolean => i === 0 || l.pick !== null;
   const at = ref ? `<span class="meta">${num(ref.read.price, a.decimals)}</span>` : `<span class="meta bad">price not read</span>`;
-  return `<details class="market" data-keep="m:${esc(a.id)}"${open ? " open" : ""}><summary><h2>${esc(a.name)}</h2>${at}<span class="sum">${marketSummary(d, a, sharedReason)}</span></summary>
-<p class="settles" title="${esc(a.basisNote)}">Settles on: ${esc(a.settlesOn)}</p>
-<div class="strip">${price}${gap}${carry}${optionsWords(d, a, operator)}${offset}</div>${failed}${none}
-${ranked.map((l, i) => ladderHtml(d, a, l, isOpen(l, i), sharedReason)).join("\n")}
+  return `<details class="market" data-keep="m:${esc(a.id)}"${open ? " open" : ""}><summary><h2>${esc(a.name)}</h2>${at}<span class="sum">${marketSummary(d, a, sharedReason, operator)}</span></summary>
+<p class="settles"${operator ? ` title="${esc(a.basisNote)}"` : ""}>Settles on: ${esc(a.settlesOn)}</p>
+<div class="strip">${price}${operator ? `${gap}${carry}${optionsWords(d, a, operator)}` : inputsWords(d, a)}${offset}</div>${failed}${none}
+${ranked.map((l, i) => ladderHtml(d, a, l, isOpen(l, i), sharedReason, operator)).join("\n")}
 ${hidden > 0 ? `<p class="dim">${num(hidden)} more ${esc(a.name)} ladder${hidden === 1 ? "" : "s"} settling later ${hidden === 1 ? "is" : "are"} in the data.</p>` : ""}</details>`;
 }
 
@@ -439,8 +463,12 @@ export function renderMacroBody(d: MacroReport, opts: { operator?: boolean } = {
   const rows = d.assets.reduce((n, a) => n + a.ladders.reduce((m, l) => m + l.rows.length, 0), 0);
   const rate = d.moneyRate ? `interest rate ${(d.moneyRate.perYear * 100).toFixed(1)}% a year, read off the ${esc(d.moneyRate.market)} options settling ${et(d.moneyRate.expiry, d.at)}` : "";
   const source = d.optionSource
-    ? `<span>Option quotes <b>${esc(d.optionSource.label)}</b>${rate ? `<small>${rate}</small>` : ""}</span>`
-    : `<span>Option quotes <b>none connected</b><small>${operator ? "set MACRO_OPTIONS_TRADIER_TOKEN, or MACRO_OPTIONS_FEED_URL for a desk's own feed" : "fair prices appear on the first reading after a source is connected"}</small></span>`;
+    ? operator
+      ? `<span>Option quotes <b>${esc(d.optionSource.label)}</b>${rate ? `<small>${rate}</small>` : ""}</span>`
+      : ""
+    : !operator
+      ? `<span>Fair prices <b>none yet</b><small>they appear on the first reading that has them</small></span>`
+      : `<span>Option quotes <b>none connected</b><small>${operator ? "set MACRO_OPTIONS_TRADIER_TOKEN, or MACRO_OPTIONS_FEED_URL for a desk's own feed" : "fair prices appear on the first reading after a source is connected"}</small></span>`;
   const shut = ungraded(d);
   const open = openMarkets(d);
   const best = d.cleanest;
@@ -454,8 +482,8 @@ export function renderMacroBody(d: MacroReport, opts: { operator?: boolean } = {
   const failedPrices = d.pricesFailed.length ? `<p class="bad">Prices not read on this reading: ${d.pricesFailed.map((f) => esc(operator ? `${f.symbol} (${f.detail})` : f.symbol)).join(", ")}.</p>` : "";
   return `<div class="strip"><span>As of <b>${et(d.at, d.at)}</b><small>Kalshi: ${num(ladders)} ladders, ${num(rows)} open contracts read</small></span>${cleanest}${outside}${room}${source}<span class="right"><small>refresh ${d.intervalSec}s · stored ${d.collectingSince ? `since ${et(d.collectingSince, d.at)}` : "from this reading"}</small></span></div>
 ${failedPrices}
-${shutBanner(d)}
-${outsideSection(d)}
+${shutBanner(d, operator)}
+${outsideSection(d, operator)}
 ${episodesSection(d)}
 <p class="order" data-part="order"><span>Markets and ladders fold to one line: click a line to open or shut it. What there is to act on starts open, the most tradable ladder first.</span><span class="all"><button type="button" class="lnk" data-all="open">open every market</button> · <button type="button" class="lnk" data-all="fold">fold every market</button></span></p>
 ${d.assets.map((a) => assetSection(d, a, operator, shut === "price", open.has(a.id))).join("\n")}`;
@@ -475,6 +503,38 @@ export interface MacroPageOptions {
   token?: string;
   launchUrl?: string;
   launchMode?: "send" | "open";
+  /** where the same results are served to a platform, with the key in a header; named on the page of a reader shown results */
+  feedBase?: string;
+}
+
+/**
+ * The foot of the page for a reader who is shown results: the message, the feed, and what each
+ * figure means. What a fair price is worked from, and with what allowances, is not on it.
+ */
+function partnerHow(d: MacroReport, base: string, feedBase: string | undefined): string {
+  const feed = feedBase
+    ? `<p><b>For a platform, not a browser.</b> <code>GET ${esc(feedBase)}/indexes</code> every ladder in short · <code>GET ${esc(feedBase)}/indexes/ladder?event=&lt;Kalshi event&gt;</code> one ladder with its price table · <code>GET ${esc(feedBase)}/indexes/contract?ticker=&lt;Kalshi ticker&gt;</code> one contract. The key goes in a header (<code>Authorization: Bearer &lt;key&gt;</code> or <code>x-api-key</code>) and never in the address. A ladder's table gives each contract's fair price and band at a row of futures prices: read your own live futures price into it, in a straight line between two points, until <code>validUntil</code>, then ask again.</p>`
+    : "";
+  return `<details id="how"><summary>The message Launch sends, the feed, and how to read this</summary>
+<p>One Launch per ladder, and one beside every contract outside its band. A ladder's Launch sends its picked contract: the largest one outside its band when there is one, the cleanest contract when there is not and one scores ${CLEAN_MIN_PICK} or more, or the row whose <code>pick</code> you pressed. <b>send</b> does <code>POST</code> with JSON <code>{ type: "atticus.kalshi_fair", version: 2, at, market, ticker, event, label, settlesAt, kalshi, reference, fair, graded, notGraded, clean, room, outside, offset }</code>: <code>kalshi</code> the bid, offer, sizes, fee coefficient and whether the live order book was read; <code>reference</code> the price read, when it printed and the value expected at settlement; <code>fair</code> the fair price and the low and high of its band, in cents; <code>graded</code> false when the fair price is shown and not graded against, with <code>notGraded</code> saying why; <code>clean</code> the score; <code>room</code> the highest bid and the lowest offer that would rest outside the band and be the best price on their side, in cents (a side with no room is null); <code>outside</code> what stands outside the band after the fee, with the size and dollars; <code>offset</code> the futures contract and how many cancel the first move of 1,000 contracts bought. Test sends <code>{ type: "atticus.kalshi_fair.ping" }</code>. The endpoint must allow cross-origin POST from this page. <b>open</b> opens your URL in a new tab with <code>atticus=kalshi_fair&amp;ticker=&amp;event=&amp;settlesAt=&amp;market=&amp;src=&lt;this page's /api/row URL for it&gt;</code> (add this page's key to <code>src</code>); your page pulls the JSON from <code>src</code>.</p>
+<p><code>GET ${esc(base)}/api/outside</code> every contract outside its band, as launch payloads · <code>GET ${esc(base)}/api/row?ticker=&lt;Kalshi ticker&gt;</code> one contract (add <code>k=</code> this page's key to each).</p>
+${feed}
+<ul class="limits">
+<li><b>Fair price.</b> The chance the market finishes above a level, in cents on the dollar. For a bracket it is the chance of finishing between its two levels. It is Atticus's own figure.</li>
+<li><b>Fair band.</b> Where the fair price could sit given what cannot be known exactly at the time of the reading. It is wider when the price read is older, when what the fair price is worked from is older, and close to settlement. A Kalshi price is only listed when it is outside the whole band after the fee.</li>
+<li><b>Room to quote.</b> For someone who makes prices on Kalshi and offsets in futures. "Bid up to" is the highest bid that is still under the fair band and above Kalshi's best bid; "offer from" is the lowest offer still over the band and under Kalshi's best offer. A side is left out when Kalshi's best price is already within ${ROOM_MIN_CENTS}¢ of the band or inside it, and no room is given for a contract with a fair price under ${CLEAN_MIN_FAIR_CENTS}¢ or over ${100 - CLEAN_MIN_FAIR_CENTS}¢, where the fair price is least sure. It is where a quote can start, not a result: a resting order is filled when the market comes to it, which is when the fair price is moving too. No maker fee is counted.</li>
+<li><b>Where no fair price is given.</b> Far from the price, where a fair price cannot be worked out well enough to stand behind.</li>
+<li><b>What is not graded.</b> A price older than ${Math.round(d.maxPriceAgeSec / 60)} minutes is not graded against, and neither is a fair price whose inputs are too old. A contract within five minutes of settling is shown and not graded. A ladder that is not graded says why in its heading; when every ladder is waiting on a price, as with the markets shut, the page says so once at the top.</li>
+<li><b>How long they last.</b> A run is one contract outside its band on the same side, reading after reading (one reading every ${d.intervalSec} seconds). It says how long a price stood, which is what decides whether an order can reach it.</li>
+<li><b>Clean.</b> 35% how tight Kalshi's book is (a ${CLEAN_SPREAD_CENTS}¢ spread scores nothing), 30% the size at the thinner of its best bid and offer (${num(CLEAN_DEPTH)} contracts scores full), 35% how narrow the fair band is (${CLEAN_BAND_CENTS}¢ wide scores nothing). A contract scoring under ${CLEAN_MIN_PICK} is shown in grey and is not what Launch sends by default. It ranks how tradable a contract is. It is not the gap: the list at the top and the Room to quote column carry that.</li>
+<li><b>Offset.</b> The futures position that cancels the first move of the market for 1,000 contracts. A yes-or-no contract's sensitivity changes fast near its level and near its time, so the offset has to be kept up; it is where a hedge starts, not a finished one.</li>
+<li><b>Kalshi prices and sizes.</b> From Kalshi's public listing, which it serves up to 15 seconds old. The largest of the contracts outside their band are read again from the live order book before they are listed, and each says which read it is. A price with less than one contract behind it is shown dimmed, marked "no size", and is not counted as a price.</li>
+<li><b>Market prices.</b> The futures prices on this page are delayed about ten minutes and the page reads once a minute. A platform with a live futures price should use the feed's price table, which is made for that.</li>
+<li><b>Not counted.</b> The fee is Kalshi's taker fee. Fees and margin on the futures side, the cost of crossing the futures spread, and order-level fee rounding are not counted. Size is the size at the best price only.</li>
+<li><b>What it is not.</b> Arithmetic over prices. Nothing here places an order or recommends one. The fair prices have not yet been graded against enough settlements to say how good they are.</li>
+</ul>
+<footer>Kalshi public market data · fair prices by Atticus</footer>
+</details>`;
 }
 
 export function renderMacroHtml(d: MacroReport, opts: MacroPageOptions): string {
@@ -485,7 +545,11 @@ export function renderMacroHtml(d: MacroReport, opts: MacroPageOptions): string 
   const api = operator
     ? `<p><code>GET ${esc(base)}/api/outside</code> every contract outside its band, as launch payloads · <code>GET ${esc(base)}/api/row?ticker=&lt;Kalshi ticker&gt;</code> one contract · <code>GET ${esc(base)}/api/report</code> every ladder · <code>GET ${esc(base)}/api/episodes</code> the runs kept${opts.token ? " (add <code>k=</code> the token to each)" : ""}.</p>`
     : `<p><code>GET ${esc(base)}/api/outside</code> every contract outside its band, as launch payloads · <code>GET ${esc(base)}/api/row?ticker=&lt;Kalshi ticker&gt;</code> one contract (add <code>k=</code> this page's key to each).</p>`;
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Kalshi against futures and options</title>
+  const sub = operator ? "Kalshi against futures and options" : "Kalshi against fair prices";
+  const lead = operator
+    ? "Its fair price here is worked out from option prices, with a band around it for what cannot be known exactly."
+    : "Each has a fair price here, with a band around it for what cannot be known exactly.";
+  const head = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>${sub}</title>
 <style>
 :root{--ink:#111;--dim:#6b7280;--line:#e5e7eb;--k:#0a66c2;--p:#7c3aed;--m:#111;--hot:#b91c1c;--warm:#b45309;--ok:#047857;--best:#f0fdf4;--pick:#eff6ff}
 *{box-sizing:border-box}body{margin:0;font:14px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;color:var(--ink);background:#fff}
@@ -522,14 +586,14 @@ details.enginebox{margin:10px 0 0;border:1px solid var(--line);border-radius:8px
 @media (max-width:760px){td.lbl,th:first-child{position:sticky;left:0;background:#fff;z-index:1}td.act,th.act{position:sticky;right:0;background:#fff;z-index:1;box-shadow:-6px 0 8px -6px rgba(0,0,0,.15)}tr.atm td.lbl,tr.atm td.act{background:#fafafa}tr.best td.lbl,tr.best td.act{background:var(--best)}td small{white-space:nowrap;max-width:none}td.lbl small{white-space:normal;max-width:90px}.h{align-items:flex-start}.sum{margin-left:16px;text-align:left;width:100%}.launch{margin-left:0}.tbl.narrow{max-width:none}details.market>:not(summary){margin-left:0;margin-right:0}}
 @media (min-width:761px){details.market[open]>summary{position:sticky;top:0;z-index:3}}
 </style></head><body><main>
-${pageLinksHtml(opts.links, "Indexes, gold, oil")}<header><h1>Indexes, gold, oil <small>Kalshi against futures and options · S&amp;P 500, Nasdaq 100, gold, WTI oil · read-only</small></h1><span class="dim" style="font-size:12px">Launch hands the picked contract to your engine; nothing here places an order.</span></header>
-<p class="lead">Each Kalshi contract is a yes or no on where a market will finish. Its fair price here is worked out from option prices, with a band around it for what cannot be known exactly. A Kalshi price outside the band after the fee is listed first; Room to quote says where a resting bid or offer would still sit outside it. <a href="#how" id="how-link">How to read this</a></p>
+${pageLinksHtml(opts.links, "Indexes, gold, oil")}<header><h1>Indexes, gold, oil <small>${sub} · S&amp;P 500, Nasdaq 100, gold, WTI oil · read-only</small></h1><span class="dim" style="font-size:12px">Launch hands the picked contract to your engine; nothing here places an order.</span></header>
+<p class="lead">Each Kalshi contract is a yes or no on where a market will finish. ${lead} A Kalshi price outside the band after the fee is listed first; Room to quote says where a resting bid or offer would still sit outside it. <a href="#how" id="how-link">How to read this</a></p>
 <details class="enginebox" id="engine-box"><summary>Engine: <b id="engine-shown">not set</b><i id="engine-hint">set where Launch sends</i></summary>
 <div class="engine"><label for="engine">Engine</label><input id="engine" type="url" placeholder="https://your-engine.example/kalshi-fair" value="${esc(opts.launchUrl ?? "")}"><label class="mode"><input type="radio" name="mode" value="send"${mode === "send" ? " checked" : ""}> send (POST JSON)</label><label class="mode"><input type="radio" name="mode" value="open"${mode === "open" ? " checked" : ""}> open (your page, contract in the URL)</label><button type="button" id="engine-save">Save</button><button type="button" id="engine-test">Test</button><span id="engine-status"></span></div>
 <p>The address is kept in this browser only. Launch sends one contract to it: the Kalshi price and size, the fair price and its band, the room to quote, and the futures offset. The message format is under "How to read this" at the foot of the page.</p>
 </details>
-<div id="body">${renderMacroBody(d, { operator })}</div>
-<details id="how"><summary>The message Launch sends, the API, and how to read this</summary>
+<div id="body">${renderMacroBody(d, { operator })}</div>`;
+  const how = `<details id="how"><summary>The message Launch sends, the API, and how to read this</summary>
 <p>One Launch per ladder, and one beside every contract outside its band. A ladder's Launch sends its picked contract: the largest one outside its band when there is one, the cleanest contract when there is not and one scores ${CLEAN_MIN_PICK} or more, or the row whose <code>pick</code> you pressed. <b>send</b> does <code>POST</code> with JSON <code>{ type: "atticus.kalshi_fair", version: 1, at, market, ticker, event, label, settlesAt, kalshi, reference, fair, graded, notGraded, clean, room, outside, offset }</code>: <code>kalshi</code> the bid, offer, sizes, fee coefficient and whether the live order book was read; <code>reference</code> the price read, when it printed and the value expected at settlement; <code>fair</code> the fair price and its band in cents, the swing used, the option expiry it came from and when those quotes were made; <code>graded</code> false when the fair price is shown and not graded against, with <code>notGraded</code> saying why; <code>clean</code> the score; <code>room</code> the highest bid and the lowest offer that would rest outside the band and be the best price on their side, in cents (a side with no room is null); <code>outside</code> what stands outside the band after the fee, with the size and dollars; <code>offset</code> the futures contract and how many cancel the first move of 1,000 contracts bought. Test sends <code>{ type: "atticus.kalshi_fair.ping" }</code>. The endpoint must allow cross-origin POST from this page. <b>open</b> opens your URL in a new tab with <code>atticus=kalshi_fair&amp;ticker=&amp;event=&amp;settlesAt=&amp;market=&amp;src=&lt;this page's /api/row URL for it&gt;</code> (add this page's key to <code>src</code> if it has one); your page pulls the JSON from <code>src</code>.</p>
 ${api}
 <ul class="limits">
@@ -556,7 +620,9 @@ ${api}
 <li><b>What it is not.</b> Arithmetic over public prices. Nothing here places an order or recommends one.</li>
 </ul>
 <footer>Kalshi public market data · market prices from Yahoo Finance's public chart data · ${d.optionSource ? `option quotes: ${esc(d.optionSource.label)}` : "no option quotes connected"}</footer>
-</details>
+</details>`;
+  return `${head}
+${operator ? how : partnerHow(d, base, opts.feedBase)}
 </main>
 <script>
 (function(){
