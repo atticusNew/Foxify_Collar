@@ -562,7 +562,8 @@ worked from it would still carry the time it was asked for. A platform that pull
 puts a trade button beside the result would go on trading old inputs under a new stamp. So a
 reading is current for three of its own intervals and never less than three minutes. The list of
 ladders says when that is (`goodUntil`), a table's `validUntil` is never later than it, and past
-it every call on the feed answers 503 with `lastReadingAt` until a cycle succeeds again. The rule
+it the three calls for ladders (the list, a ladder, a contract) answer 503 with `lastReadingAt`
+until a cycle succeeds again. The list of calls itself still answers, since it holds no price. The rule
 for a platform is one line: past `goodUntil`, past `validUntil`, or on any answer other than 200,
 nothing is current.
 
