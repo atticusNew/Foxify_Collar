@@ -209,9 +209,17 @@ Each gold ladder is still checked against where Kalshi's own prices put an even 
 (`kalshiMiddle`). When the two sit further apart than 0.1% of the price plus a tenth of one
 standard move to settlement, the ladder is shown and not graded, and says so.
 
-What this leaves open: the future is read about ten minutes late, so in a fast market the
-value expected at settlement trails Kalshi by that much (the check above catches the large
-cases); the minute prices have holes when trading is thin, and a settlement with no price
+Checked on the hourly ladder that settled at 9 PM New York time on 29 November 2026, 27
+readings a minute apart in the half hour before. Kalshi's own middle against the future's
+price for the same minute, less the measured gap: $1.32 away in the middle of the readings,
+$5.07 at the most. Against the raw future: $26.94 and $30.72. Kalshi settled on 3,671.70; the
+future at that minute less the gap gave 3,673.69.
+
+What this leaves open: the future is read about ten minutes late, and in that same half hour
+gold fell about $15, so the page as built (late price, right gap) sat $6.29 from Kalshi's
+middle in the middle of the readings and $17.26 at the most. The band widens with the price's
+age and the check above shows such a ladder as not graded; a live futures price is what
+removes it. Also: the minute prices have holes when trading is thin, and a settlement with no price
 beside it gives no sample; after a closure longer than 4 days, or just after the month
 changes, gold has no fair price until 3 settlements have been paired, a few hours.
 
