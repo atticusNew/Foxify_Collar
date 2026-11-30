@@ -1,6 +1,6 @@
 /**
- * The demo's figures: a venue's own positions page, with Lock in on every row and two rules a
- * holder can set on it, stake back and a stop loss.
+ * The demo's figures: a venue's own positions page, with Lock in on every row in three sizes
+ * and two rules a holder can set on it, stake back and a stop loss.
  *
  * A position is a count of $1 shares of one outcome of a game, held on one of the three
  * venues (its home). It is simulated: the pick, the size and the price it was bought at come
@@ -8,12 +8,16 @@
  * Every amount is for the whole position, from the books as they were read:
  *
  *   VALUE        what the home venue's bids pay for all of it now, level by level, its fee out.
- *   LOCK         the most of two things. The value, paid now. Or the payout ($1 a share) less
- *                what the same count of every other outcome costs today, each share from
- *                whichever venue asks least with its fee in: that is paid when the game
- *                settles, whichever outcome it settles on, and it is the lock only when it is
- *                at least $1 above the value. So every row has a lock, and the row says when
- *                it is paid.
+ *   LOCK         cash on part of the position, and the rest left riding: the lock the regulated
+ *                lane has (sportsVenues/lockMath.ts), in its three sizes. Max upside is two
+ *                fifths of the position, Balanced three fifths, Max floor four fifths. For
+ *                that part the cash is the most of two things. What the home venue's bids
+ *                pay for it, paid now. Or its payout ($1 a share) less what the same count
+ *                of every other outcome costs today, each share from whichever venue asks
+ *                least with its fee in: that is paid when the game settles, whichever
+ *                outcome it settles on, and it is the lock only when it is at least $1
+ *                above the first. The cash is the holder's win or lose; the shares left
+ *                pay $1 each on top if the pick wins. No size locks all of it.
  *   STAKE BACK   the price at which closing four fifths of the position or less on the home
  *                venue returns everything it cost, and, when the home bids do that now, what
  *                comes out and what the rest still pays if the pick wins.
@@ -35,7 +39,8 @@
  * from one league. The order never looks at a price.
  *
  * What goes out is the row and these amounts. No book, no level of a book, what the other side
- * cost, how many venues were read, how many shares a rule closes, or any venue but the home one.
+ * cost, how many venues were read, how many shares a lock or a rule closes, or any venue but the
+ * home one.
  *
  * Money is whole cents: a value is rounded down and a cost is rounded up.
  */
@@ -52,7 +57,11 @@ export const DEMO_WANTED = [500, 1_000, 2_000, 1_000, 500, 200] as const;
 export const DEMO_MAX_POSITIONS = 10;
 /** and the most of them from one league */
 export const DEMO_MAX_PER_LEAGUE = 4;
-/** the lock paid at settlement is the one shown when it is at least this far above the value; under that the lock is the value, paid now */
+/** the sizes of a lock, least cash and most left riding first, and the share of the position each takes out, percent: the regulated lane's own three */
+export type DemoLockSize = "upside" | "balanced" | "floor";
+export const DEMO_LOCK_SIZES: readonly DemoLockSize[] = ["upside", "balanced", "floor"];
+export const DEMO_LOCK_SHARE: Record<DemoLockSize, number> = { upside: 40, balanced: 60, floor: 80 };
+/** the cash paid at settlement is the one shown when it is at least this far above what the home venue pays now for the same part */
 export const DEMO_MIN_GAIN_CENTS = 100;
 /** a position is one whose pick is priced inside these, in cents: a 1¢ or 99¢ pick is not a position anyone locks */
 export const DEMO_PRICE_MIN_CENTS = 10;
@@ -65,6 +74,18 @@ export const DEMO_STOP_PERCENTS = [67, 50, 33] as const;
 export const DEMO_RULE_MIN_CENTS = 5;
 export const DEMO_RULE_MAX_CENTS = 95;
 
+/** One size of lock on a position. */
+export interface DemoLock {
+  size: DemoLockSize;
+  /** what the part taken out pays, win or lose */
+  cashCents: number;
+  /** when that is paid: now, or when the game settles */
+  paid: "now" | "settled";
+  /** the cash less what the home venue pays now for the same part; 0 when that is the cash */
+  moreCents: number;
+  /** what the part left riding pays on top if the pick wins */
+  rideCents: number;
+}
 /** Stake back on a position. */
 export interface DemoBack {
   /** the home price, whole cents, at or over which it runs */
@@ -101,12 +122,8 @@ export interface DemoPosition {
   payoutCents: number;
   /** what closing the whole position on the home venue pays now, its fee out */
   valueCents: number;
-  /** what Lock in pays for the whole position: the value, or the lock paid at settlement when that is at least $1 more */
-  lockCents: number;
-  /** when the lock is paid: now, or when the game settles */
-  lockPaid: "now" | "settled";
-  /** the lock less the value; 0 when the lock is the value */
-  moreCents: number;
+  /** the lock in each size, in the order of DEMO_LOCK_SIZES */
+  locks: DemoLock[];
   /** null when no price inside the range returns the stake */
   back: DemoBack | null;
   /** nearest level first; none when every level is under the range */
@@ -290,9 +307,16 @@ function positionOf(game: GameRow, home: Venue, memo?: DemoMemo): DemoPosition |
   const entryCents = was?.entryCents ?? entryOf(h, nowCents);
   memo?.set(id, { eventId: game.eventId, shares, entryCents });
 
-  // the lock paid at settlement only when it is worth the wait; otherwise the lock is the value, paid now
-  const more = quote.lockCents === null ? null : quote.lockCents - quote.valueCents;
-  const settled = more !== null && more >= DEMO_MIN_GAIN_CENTS;
+  // each size: its part closed at home, paid now, unless what it locks at settlement is worth the wait
+  const locks: DemoLock[] = [];
+  for (const size of DEMO_LOCK_SIZES) {
+    const part = Math.floor((shares * DEMO_LOCK_SHARE[size]) / 100);
+    const q = part >= 1 ? quoteOf(game, pick.i, home, part) : null;
+    if (!q || q.valueCents === null) return null;
+    const more = q.lockCents === null ? null : q.lockCents - q.valueCents;
+    const settled = more !== null && more >= DEMO_MIN_GAIN_CENTS;
+    locks.push({ size, cashCents: settled ? (q.lockCents as number) : q.valueCents, paid: settled ? "settled" : "now", moreCents: settled ? (more as number) : 0, rideCents: (shares - part) * 100 });
+  }
 
   const stakeCents = shares * entryCents;
   const most = Math.floor((shares * DEMO_BACK_MOST_PERCENT) / 100);
@@ -316,9 +340,7 @@ function positionOf(game: GameRow, home: Venue, memo?: DemoMemo): DemoPosition |
     stakeCents,
     payoutCents: shares * 100,
     valueCents: quote.valueCents,
-    lockCents: settled ? (quote.lockCents as number) : quote.valueCents,
-    lockPaid: settled ? "settled" : "now",
-    moreCents: settled ? (more as number) : 0,
+    locks,
     back: backAt === null ? null : { atCents: backAt, now: fewest ? { cashCents: fewest.cents, rideCents: (shares - fewest.shares) * 100 } : null },
     stops,
   };
