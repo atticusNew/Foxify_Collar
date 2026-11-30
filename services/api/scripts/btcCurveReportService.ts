@@ -178,6 +178,19 @@ export const sports: SportsMount | null = ["off", "0", "false", "no"].includes((
     );
 // the market pages under another firm's name, with a key of their own: on only when that key is set, long enough and no other key of this service
 const BRAND = brandFromEnv(CERIOUS);
+const SCORECARD_BASE = "/scorecard";
+// the replays of the pairs cycles and the sports snapshots on one page; off with nothing to replay
+const scorecard: Scorecard | null =
+  ["off", "0", "false", "no"].includes((process.env.BTC_CURVE_SCORECARD ?? "").trim().toLowerCase()) ||
+  (!pairs && !sports?.collector && ["off", "0", "false", "no"].includes((process.env.BTC_CURVE_INDEXES ?? "").trim().toLowerCase()))
+    ? null
+    : new Scorecard({
+        pairs: pairs ? { dir: pairs.dataDir, intervalSec: pairs.intervalSec } : null,
+        sports: sports?.collector ? { dir: sports.collector.dataDir, intervalSec: sports.collector.intervalSec } : null,
+        routing: () => routingFrom(sports?.collector?.reportData()?.window, sports?.collector?.windowHours),
+        // read when a card is built: the index page is set up below, and its stored fair prices are graded against Kalshi's settlements
+        indexes: () => (indexes ? { dir: indexes.dataDir } : null),
+      });
 const INDEXES_BASE = "/indexes";
 // Kalshi's index, gold and oil contracts against futures and options; a fault building it leaves the service's other pages as they were
 let indexesOff = "";
@@ -191,17 +204,6 @@ const indexes: MacroCollector | null = (() => {
     return null;
   }
 })();
-const SCORECARD_BASE = "/scorecard";
-// the replays of the pairs cycles and the sports snapshots, and the index fair prices against Kalshi's settlements, on one page; off with nothing to read
-const scorecard: Scorecard | null =
-  ["off", "0", "false", "no"].includes((process.env.BTC_CURVE_SCORECARD ?? "").trim().toLowerCase()) || (!pairs && !sports?.collector && !indexes)
-    ? null
-    : new Scorecard({
-        pairs: pairs ? { dir: pairs.dataDir, intervalSec: pairs.intervalSec } : null,
-        sports: sports?.collector ? { dir: sports.collector.dataDir, intervalSec: sports.collector.intervalSec } : null,
-        routing: () => routingFrom(sports?.collector?.reportData()?.window, sports?.collector?.windowHours),
-        indexes: indexes ? { dir: indexes.dataDir } : null,
-      });
 const LINKS = pageLinks(TOKEN || undefined, [
   ...(pairs ? [{ label: "BTC pairs", base: PAIRS_BASE }] : []),
   ...(sports ? [{ label: "Sports", base: SPORTS_BASE }] : []),

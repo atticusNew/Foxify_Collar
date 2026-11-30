@@ -332,6 +332,12 @@ test("on the scorecard: the grade is read with the card, laid out in its own sec
   assert.ok(words(none).includes("Nothing to grade yet: no settled ladder has a stored reading with a fair price and a two-sided Kalshi book."));
   assert.ok(!none.includes("<table>"));
 
+  // the service gives the dir as a question asked when the card is built: the index page is set up after the scorecard is
+  const asked = await buildScorecard({ pairs: null, sports: null, indexes: () => ({ dir }) }, 2, { nowMs: NOW, fetchImpl: kalshi().fetchImpl, pauseMs: 0 });
+  assert.equal((asked.indexes as IndexGrade).all.rows, 5);
+  assert.equal((await buildScorecard({ pairs: null, sports: null, indexes: () => null }, 2, { nowMs: NOW })).indexes, null, "the page did not start: no section");
+  assert.deepEqual((await buildScorecard({ pairs: null, sports: null, indexes: () => { throw new Error("no dir"); } }, 2, { nowMs: NOW })).indexes, { error: "no dir" });
+
   // a fault reading the grade is words in its section; with the page off there is no section
   assert.ok(words(renderScorecardHtml({ state: "ready", card: { ...card, indexes: { error: "the disk <could> not be read" } }, ageSec: 0, refreshing: false })).includes("The grading could not be read: the disk &lt;could&gt; not be read. No figure is shown for it."));
   assert.ok(!renderScorecardHtml({ state: "ready", card: { ...card, indexes: null }, ageSec: 0, refreshing: false }).includes("what Kalshi settled"));

@@ -337,8 +337,8 @@ export interface ScorecardSources {
   sports: { dir: string; intervalSec: number } | null;
   /** the sports board's window, read when the card is built */
   routing?: () => RoutingRead | null;
-  /** the dir of the index page's stored ladder lines; null or absent when that page is off */
-  indexes?: { dir: string } | null;
+  /** the dir of the index page's stored ladder lines, asked for when a card is built; null or absent when that page is off */
+  indexes?: (() => { dir: string } | null) | { dir: string } | null;
 }
 
 const told = (err: unknown): string => String((err as Error)?.message ?? err).slice(0, 200);
@@ -376,12 +376,11 @@ export async function buildScorecard(sources: ScorecardSources, days: number, op
     // the board's window is a nicety beside the replays: a fault there leaves the section out
   }
   let indexes: ScorecardData["indexes"] = null;
-  if (sources.indexes) {
-    try {
-      indexes = await gradeIndexes(sources.indexes.dir, days, { nowMs, progress: opts.progress, fetchImpl: opts.fetchImpl, pauseMs: opts.pauseMs });
-    } catch (err) {
-      indexes = { error: told(err) };
-    }
+  try {
+    const from = typeof sources.indexes === "function" ? sources.indexes() : sources.indexes;
+    if (from) indexes = await gradeIndexes(from.dir, days, { nowMs, progress: opts.progress, fetchImpl: opts.fetchImpl, pauseMs: opts.pauseMs });
+  } catch (err) {
+    indexes = { error: told(err) };
   }
   return { builtAt: new Date(nowMs).toISOString(), days, fromDay, toDay, tookMs: Date.now() - t0, paths, indexes, routing, notCounted: NOT_COUNTED };
 }
