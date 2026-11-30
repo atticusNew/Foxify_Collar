@@ -574,20 +574,30 @@ use the limit up. The proxy in front of the service compresses an answer for a c
 for it (`Accept-Encoding`): a 32 KB ladder came back as 7 KB, measured on production on
 30 November 2026.
 
-**The manual a partner is sent** is `docs/partner/atticus-feed-manual.html`: one file with no
-method in it. A test holds it to the feed both ways: a field it names that the feed does not
-send fails, and so does a field the feed sends that it leaves out. The same test checks the
-limits and reasons it quotes, the arithmetic of its worked example, that its example fill is one
-the intake takes, and that no key is in the file. So a change to the feed's shape is a change to
-the manual in the same commit.
+**The manual a partner is sent** is `services/api/src/btcCurve/partner/atticus-feed-manual.html`:
+one file with no method in it. A test holds it to the feed both ways: a field it names that the
+feed does not send fails, and so does a field the feed sends that it leaves out. The same test
+checks the limits and reasons it quotes, the arithmetic of its worked example, that its example
+fill is one the intake takes, and that no key is in the file. So a change to the feed's shape is
+a change to the manual in the same commit.
 
-To send it: open the file in a browser. A yellow panel at the top has a box for the feed key (the
-value after `k=` in the partner's page link, or the whole link pasted in) and one for the fills
-key. A key typed there appears in the "Your keys" box and in every example; a box left empty
-makes the manual say that key is sent separately. "Save as PDF" prints the manual without the
-panel. Nothing typed is stored or sent: the page is allowed no network call at all, and a reload
-empties the boxes. The file in the repository never holds a key, and a saved copy with keys in
-it opens the feed for whoever holds it.
+The service hands it out at `<base>/manual?k=<the page key>` (`brandManual.ts`), which is the
+partner's page link with `/manual` put in before the `?`. That is the way to open it: a copy
+passed through a chat window or a preview can arrive cut off, or in a window that is not allowed
+to print. The address answers only where the feed is on, only to the page key in the address,
+and with headers that let the page call nowhere and sit in no frame. It lives under `src` because
+`docs/**` does not redeploy the service.
+
+To make the copy that is sent: open that address in a browser. A yellow panel at the top has a
+box for the feed key, already filled from the address, and one for the fills key. A key in a box
+appears in the "Your keys" box and in every example; a box left empty makes the manual say that
+key is sent separately. "Save as PDF" prints the manual without the panel. Nothing typed is
+stored or sent, and a reload puts the page back as it was opened. The file never holds a key,
+and a saved copy with keys in it opens the feed for whoever holds it.
+
+The page says so when something is wrong with the window it is in: a line where the status
+should be when its script is not run, a red line when the print window does not open, and a red
+line at the top when the copy has lost its first part.
 
 The table is worked out when it is asked for, as of that moment, and kept for three seconds, so
 an engine polling one ladder costs one table every three seconds and not one a call. Measured
