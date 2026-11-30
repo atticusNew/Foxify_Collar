@@ -1,6 +1,6 @@
 /**
  * Grading the index, gold and oil fair prices against Kalshi's settlements
- * (src/btcCurve/macro/grade.ts).
+ * (src/btcCurve/macro/grade.ts), and its place on the edge scorecard.
  *
  * No network: Kalshi's listing is a function here. The stored lines are written by hand in the
  * shape the collector stores (collector.ts, storedReading), with prices chosen so every figure
@@ -15,7 +15,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { takerFeeCents } from "../src/btcCurve/analytics";
-import { FEW_LADDERS, ResultBook, gradeIndexes, readEventResult, seriesOf, timeLeftOf, verdictOf, type GradeCut } from "../src/btcCurve/macro/grade";
+import { FEW_LADDERS, ResultBook, gradeIndexes, readEventResult, seriesOf, timeLeftOf, verdictOf, type GradeCut, type IndexGrade } from "../src/btcCurve/macro/grade";
+import { Scorecard, buildScorecard, type ScorecardView } from "../src/btcCurve/scorecard";
+import { renderScorecardHtml } from "../src/btcCurve/scorecardHtml";
 
 const DAY = "2026-11-20";
 const at = (hhmm: string) => `${DAY}T${hhmm}:00.000Z`;
@@ -291,4 +293,60 @@ test("what a grade is said to mean: nothing under thirty ladders, and after that
   assert.equal(verdictOf(cut(40, 0.5, 0.1)), "Where the two disagreed the fair price had part of it right: the truth sat between the two prices.");
   assert.equal(verdictOf(cut(40, 0.1, 0.1)), "Where the two disagreed, Kalshi's own price was the better guide: the gap to the fair price was not information.");
   assert.equal(verdictOf(cut(40, 0.5, 0.4)), "Not settled either way: the error is too wide to tell the fair price from Kalshi's own.");
+});
+
+const words = (html: string): string => html.replace(/<style>[\s\S]*?<\/style>/g, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+
+test("on the scorecard: the grade is read with the card, laid out in its own section, and a fault in it is said and costs the card nothing", async () => {
+  const dir = dirWith(LINES);
+  const k = kalshi();
+  const card = await buildScorecard({ pairs: null, sports: null, indexes: { dir } }, 2, { nowMs: NOW, fetchImpl: k.fetchImpl, pauseMs: 0 });
+  assert.deepEqual(card.paths, []);
+  const g = card.indexes as IndexGrade;
+  assert.deepEqual([g.all.rows, g.all.ladders, g.all.brierFair], [5, 2, 0.102]);
+
+  const html = renderScorecardHtml({ state: "ready", card, ageSec: 0, refreshing: false });
+  const text = words(html);
+  assert.ok(text.includes("Index, gold and oil: the fair prices against what Kalshi settled"));
+  assert.ok(text.includes("2 ladders settled, of 4 seen on 3 stored readings (2026-11-20 14:00 UTC to 2026-11-20 14:10 UTC). 1 is past its close with no result read yet and 1 has not closed."));
+  const cells = (...c: string[]) => `<tr><th>${c[0]}</th>${c.slice(1).map((x) => `<td>${x}</td>`).join("")}</tr>`;
+  const pm = (v: string, se: string) => `${v} <span class="q">± ${se}</span>`;
+  assert.ok(html.includes(cells("All", "2", "5", "0.1020", "0.1660", pm("-0.0640", "0.0090"), pm("3.83", "0.91"), "0.0%")), "the line for every row");
+  assert.ok(html.includes(cells("S&amp;P 500", "1", "4", "0.0650", "0.1234", "-0.0584", "3.31", "0.0%")), "one ladder: no error is shown");
+  assert.ok(html.includes(cells("On the hour", "1", "4", "0.0650", "0.1234", "-0.0584", "3.31", "0.0%")));
+  assert.ok(html.includes(cells("15 to 60 minutes", "1", "2", "0.0650", "0.1234", "-0.0584", "3.31", "0.0%")));
+  // two ladders say nothing, and the page says that in place of a verdict
+  assert.ok(text.includes("Too few ladders (2) to read anything into this yet: under 30 it is a count, not a result."));
+  assert.ok(html.includes(cells("65¢ to 80¢", "2", "1", "70.0¢", "100.0¢", "62.0¢")));
+  assert.ok(text.includes("Each one taken once at the listed price when it was first listed, held to the settlement, after Kalshi's taker fee."));
+  assert.ok(text.includes("Readings are stored about every 5.0 min, so a contract listed and gone between two of them is not here. Under 30 ladders this is a count, not a result."));
+  assert.ok(html.includes(cells("Listed to buy", "1", "1", "100.0%", "+34.39¢", "2.00¢")));
+  assert.ok(!html.includes("—") && !html.includes("–") && !/guarantee|protect|risk[- ]free/i.test(text));
+  // the list of what is not counted no longer says the index contracts are not built
+  assert.ok(!text.includes("Not built. Index") && text.includes("Index, gold and oil contracts on Kalshi: a quote resting beside the fair price."));
+
+  // no settled ladder yet: the count, and no table
+  const waiting = await buildScorecard({ pairs: null, sports: null, indexes: { dir: dirWith(LINES) } }, 2, { nowMs: NOW, fetchImpl: kalshi({}).fetchImpl, pauseMs: 0 });
+  const none = renderScorecardHtml({ state: "ready", card: waiting, ageSec: 0, refreshing: false });
+  assert.ok(words(none).includes("0 ladders settled, of 4 seen on 3 stored readings"));
+  assert.ok(words(none).includes("Nothing to grade yet: no settled ladder has a stored reading with a fair price and a two-sided Kalshi book."));
+  assert.ok(!none.includes("<table>"));
+
+  // a fault reading the grade is words in its section; with the page off there is no section
+  assert.ok(words(renderScorecardHtml({ state: "ready", card: { ...card, indexes: { error: "the disk <could> not be read" } }, ageSec: 0, refreshing: false })).includes("The grading could not be read: the disk &lt;could&gt; not be read. No figure is shown for it."));
+  assert.ok(!renderScorecardHtml({ state: "ready", card: { ...card, indexes: null }, ageSec: 0, refreshing: false }).includes("what Kalshi settled"));
+
+  // the job that keeps the card: the same grade, and the results are not asked for twice
+  let now = NOW;
+  const job = new Scorecard({ pairs: null, sports: null, indexes: { dir } }, { clock: () => now, keepMs: 60_000, log: () => undefined, fetchImpl: k.fetchImpl, pauseMs: 0 });
+  k.asked.length = 0;
+  let view: ScorecardView = job.view(2);
+  for (let i = 0; i < 100 && view.state !== "ready"; i++) {
+    await new Promise((r) => setTimeout(r, 10));
+    view = job.view(2);
+  }
+  assert.equal(view.state, "ready");
+  assert.deepEqual(((view as Extract<ScorecardView, { state: "ready" }>).card.indexes as IndexGrade).all.rows, 5);
+  assert.deepEqual(k.asked, [WAITING], "the two results kept on the disk are not asked for again");
+  now += 1;
 });

@@ -196,23 +196,45 @@ affected. It reloads after the curve's own reload, never beside it.
 last 7 UTC days (`?days=` from 1 to 14), the pairs at lags of 0, 10, 30 and 60 seconds and the
 crossings at 0, 60, 120 and 300, because the cycles are 10 seconds apart and the snapshots a
 minute. For each path the page gives the signals and the hours of stored books they came from,
-a rate a day once there is an hour or more, and per lag: how many were still there, gone and not
-known, the share still there of those known, dollars at the fixed size, dollars at the size on
-the book with the largest single trade in that, and the same orders sent anyway. Below them it
-gives the sports board's own tally of how often a venue other than Kalshi had the cheapest
-price for one side (one order, so no delay is replayed), and a list of the paths that have no
-replay behind them, which carry no figure. It adds no measurement of its own and nothing on it
-is an estimate: a path that cannot be read is named with the reason and no number.
+a rate a day once there is an hour or more, and per lag:
 
-It is paper only. It reads the day files, calls no venue, loads no credential and sends no
-order. The card is built off the request: the first view starts the read and gets a page that
-says how far it is and reloads itself, the card is kept 15 minutes, and a later view is served
-the kept card while a new one is read. One read runs at a time, and a read that fails is not
-started again for a minute. `/api/scorecard` is the same as JSON: 200 with the card, 202 while
-it is being read, 400 for days it cannot read. It opens under `BTC_CURVE_TOKEN` only: no
-reader's key and no brand key opens it, and the pages under another firm's name do not link to
-it. `BTC_CURVE_SCORECARD=off` (or `0`) turns it off; it is also off when both `/pairs` and
-`/sports` are. `/healthz` says `scorecard: "on"` or `"off"`.
+- the delay that was really replayed (the median and the longest, to the first stored reading
+  at or after the delay asked for), because the books are stored at intervals and the delay
+  asked for is only the least;
+- how many were still there, gone and not known, with the not known as a share of the signals
+  beside the share still there of those known, because a high share over few known outcomes
+  says little;
+- dollars at the fixed size, and the same orders sent anyway.
+
+The sums at the whole size on the book are not in the table. They are one sentence under it
+that calls them a ceiling: that size was seen at one instant, a first order moves the price
+for the rest, and one large trade can be most of the sum.
+
+Under each table the same signals are cut by what a trader can know when a signal fires, at one
+delay (10 seconds for the pairs, a minute for the crossings). The pairs: by contract, by the age
+of the older of the two reads, by which venue's read was the older, and by the time left to the
+close. The crossings: before the start against in play, and by the two venues of the pair,
+with one line adding up every pair with a Kalshi leg and one adding up every pair with no
+Novig leg.
+
+Below the replays it gives the index, gold and oil fair prices graded against Kalshi's
+settlements (`docs/index-ladders.md`, "Graded against the settlements"), the sports board's own
+tally of how often a venue other than Kalshi had the cheapest price for one side (one order,
+so no delay is replayed), and a list of the paths that have no replay behind them, which carry
+no figure. Nothing on it is an estimate: a path that cannot be read is named with the reason
+and no number.
+
+It is paper only. It reads the day files, loads no credential and sends no order. The one
+thing it asks of a venue is Kalshi's public result for each index ladder that has settled,
+once, kept in `settled.jsonl` beside the index day files. The card is built off the request:
+the first view starts the read and gets a page that says how far it is and reloads itself, the
+card is kept 15 minutes, and a later view is served the kept card while a new one is read. One
+read runs at a time, and a read that fails is not started again for a minute. `/api/scorecard`
+is the same as JSON: 200 with the card, 202 while it is being read, 400 for days it cannot
+read. It opens under `BTC_CURVE_TOKEN` only: no reader's key and no brand key opens it, and the
+pages under another firm's name do not link to it. `BTC_CURVE_SCORECARD=off` (or `0`) turns it
+off; it is also off when `/pairs`, `/sports` and `/indexes` all are. `/healthz` says
+`scorecard: "on"` or `"off"`.
 
 Memory with all three, measured 11 November 2026 in a 512 MB, half CPU group (full curve window
 of 3,518 points, 24 hours of sports snapshots for 43 games reloaded from three gzipped days plus

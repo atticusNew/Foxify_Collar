@@ -122,10 +122,12 @@
  * boundary: a fault in it is a line on /healthz.
  *
  * /scorecard is the edge scorecard (src/btcCurve/scorecard.ts): the pairs replay and the sports
- * crossings replay over the day files this process already writes, on one page, with its JSON
- * at /api/scorecard. Under this service's token only: no reader's key and no brand key opens
- * it. It reads the disk off the request, one read at a time, and adds no service and no call
- * to any venue.
+ * crossings replay over the day files this process already writes, and the index, gold and oil
+ * fair prices graded against Kalshi's settlements (src/btcCurve/macro/grade.ts), on one page,
+ * with its JSON at /api/scorecard. Under this service's token only: no reader's key and no
+ * brand key opens it. It reads the disk off the request, one read at a time, and adds no
+ * service. The one thing it asks of a venue is Kalshi's public result for each index ladder
+ * that has settled, once: the answers are kept in settled.jsonl beside the index day files.
  */
 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -176,16 +178,6 @@ export const sports: SportsMount | null = ["off", "0", "false", "no"].includes((
     );
 // the market pages under another firm's name, with a key of their own: on only when that key is set, long enough and no other key of this service
 const BRAND = brandFromEnv(CERIOUS);
-const SCORECARD_BASE = "/scorecard";
-// the replays of the pairs cycles and the sports snapshots on one page; off with nothing to replay
-const scorecard: Scorecard | null =
-  ["off", "0", "false", "no"].includes((process.env.BTC_CURVE_SCORECARD ?? "").trim().toLowerCase()) || (!pairs && !sports?.collector)
-    ? null
-    : new Scorecard({
-        pairs: pairs ? { dir: pairs.dataDir, intervalSec: pairs.intervalSec } : null,
-        sports: sports?.collector ? { dir: sports.collector.dataDir, intervalSec: sports.collector.intervalSec } : null,
-        routing: () => routingFrom(sports?.collector?.reportData()?.window, sports?.collector?.windowHours),
-      });
 const INDEXES_BASE = "/indexes";
 // Kalshi's index, gold and oil contracts against futures and options; a fault building it leaves the service's other pages as they were
 let indexesOff = "";
@@ -199,6 +191,17 @@ const indexes: MacroCollector | null = (() => {
     return null;
   }
 })();
+const SCORECARD_BASE = "/scorecard";
+// the replays of the pairs cycles and the sports snapshots, and the index fair prices against Kalshi's settlements, on one page; off with nothing to read
+const scorecard: Scorecard | null =
+  ["off", "0", "false", "no"].includes((process.env.BTC_CURVE_SCORECARD ?? "").trim().toLowerCase()) || (!pairs && !sports?.collector && !indexes)
+    ? null
+    : new Scorecard({
+        pairs: pairs ? { dir: pairs.dataDir, intervalSec: pairs.intervalSec } : null,
+        sports: sports?.collector ? { dir: sports.collector.dataDir, intervalSec: sports.collector.intervalSec } : null,
+        routing: () => routingFrom(sports?.collector?.reportData()?.window, sports?.collector?.windowHours),
+        indexes: indexes ? { dir: indexes.dataDir } : null,
+      });
 const LINKS = pageLinks(TOKEN || undefined, [
   ...(pairs ? [{ label: "BTC pairs", base: PAIRS_BASE }] : []),
   ...(sports ? [{ label: "Sports", base: SPORTS_BASE }] : []),
