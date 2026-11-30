@@ -421,6 +421,226 @@ test("onchain service: while games are still to read the catalog passes run back
   assert.equal(passes(), 3);
 });
 
+// ── an empty board says why ───────────────────────────────────────────────────
+
+const pageOf = (s: Snapshot): string => renderOnchainHtml({ board: buildBoard(s), coverage: s.coverage, unmatchedLimitless: s.unmatchedLimitless, feed: s.feed, hasFeed: true, intervalSec: 60, horizonHours: 48 });
+
+test("onchain feed: a competition list missing from the partner's answer, an empty one and one with no game in the window are told apart, on the page and on the open check", async () => {
+  const state = (source: FeedSource): Promise<{ s: Snapshot; health: Record<string, unknown>; catalog: Record<string, unknown>; diagnostics: Record<string, unknown> }> =>
+    (async () => {
+      const service = new OnchainVenuesService({ feed: feedOf(source), key: KEY, log: () => {} });
+      await service.cycle(NOW);
+      const health = service.health();
+      const s = (service as unknown as { last: { snapshot: Snapshot } }).last.snapshot;
+      return { s, health, catalog: health.catalog as Record<string, unknown>, diagnostics: service.diagnostics() };
+    })();
+
+  // the answer carries no list of competitions: the partner's answer changed, which is not an empty catalog
+  const moved = await state(standIn({ competitionsAnswer: async () => ({ competitions: [], listed: false, fields: ["data", "total"] }) }).source);
+  assert.equal(moved.health.games, 0);
+  assert.equal(moved.catalog.state, "no_list");
+  assert.deepEqual([moved.catalog.sports, moved.catalog.competitions, moved.catalog.gamesInWindow], [2, 0, 0]);
+  assert.ok((moved.catalog.notes as string[]).some((n) => /answered without a list of competitions/.test(n)), "said in the notes, which were empty before");
+  assert.ok(!JSON.stringify(moved.health).includes("total"), "the open check names no field of the partner's answer");
+  assert.deepEqual((moved.diagnostics.emptyBoard as { answer: unknown }).answer, { sports: 2, competitionsListed: false, fields: ["data", "total"] }, "the names are behind the key");
+  let page = pageOf(moved.s);
+  assert.match(page, /<p class="note w">No game is on the board: the partner&#39;s catalog answered without a list of competitions \(its answer carried: data, total\), so its answer may have changed\./);
+  assert.match(page, /No catalog read has found a game inside the window since this service began reading/);
+  assert.match(page, /<b class="bad">no list of competitions in the partner's answer<\/b> \(it carried: data, total\)/);
+  assert.ok(!page.includes("No game is on two of the three venues right now"), "the old line said the same for a missing list and a quiet day");
+
+  // the list is there and empty
+  const none = await state(standIn({ competitionsAnswer: async () => ({ competitions: [], listed: true, fields: ["competitions"] }) }).source);
+  assert.equal(none.catalog.state, "no_competitions");
+  assert.match(pageOf(none.s), /No game is on the board: the partner&#39;s catalog lists no competitions \(and 2 sports\)\./);
+
+  // competitions listed, none with a game inside the window
+  const quiet = await state(standIn({ listEvents: async () => [{ id: "far", name: "Cubs @ Mets", competitionId: "mlb", startTime: at(90), status: "SCHEDULED" }] }).source);
+  assert.equal(quiet.catalog.state, "no_games_in_window");
+  assert.deepEqual((quiet.catalog.notes as string[]), [], "a quiet catalog is not an error");
+  assert.match(pageOf(quiet.s), /No game is on the board: the partner&#39;s catalog lists 3 competitions and no game that is live or starts inside the window\./);
+
+  // games in the window, none of them on one of the three venues
+  const elsewhere = await state(standIn({ listEventMarkets: async () => [{ id: "mk", title: "Moneyline", type: "MONEYLINE", outcomes: [{ name: "A", listings: [kalshi("KX-A")] }, { name: "B", listings: [kalshi("KX-B")] }] }], listLimitlessMarkets: async () => ({ markets: [], nextPageToken: null }) }).source);
+  assert.equal(elsewhere.catalog.state, "none_on_these_venues");
+  assert.match(pageOf(elsewhere.s), /No game is on the board: none of the 2 games inside the window has a winner market on one of the three venues\./);
+
+  // a board with games says none of this
+  const full = await state(standIn().source);
+  assert.equal(full.catalog.state, "ok");
+  assert.equal(full.diagnostics.emptyBoard, null);
+  assert.ok(!pageOf(full.s).includes("No game is on the board"));
+  // a source that only gives the plain list reads as before
+  assert.deepEqual([full.s.feed.catalog?.competitionsListed, full.s.feed.competitions], [true, 3]);
+});
+
+test("onchain feed: when the catalog empties, the page says when a read last found a game inside the window", async () => {
+  let listed = true;
+  const { source } = standIn({ competitionsAnswer: async () => (listed ? { competitions: [{ id: "mlb", name: "MLB", sportId: "baseball" }], listed: true, fields: ["competitions"] } : { competitions: [], listed: false, fields: [] }) });
+  const feed = feedOf(source);
+  await feed.discover(NOW);
+  let s = await feed.snapshot(NOW);
+  assert.equal(s.games.length, 1);
+  assert.deepEqual([s.feed.gamesLastSeenAt, s.feed.readingSince], [at(0), at(0)]);
+  assert.ok(!pageOf(s).includes("last had a game"), "nothing to say while the last read has games");
+
+  listed = false;
+  await feed.discover(NOW + 600_000);
+  s = await feed.snapshot(NOW + 600_000);
+  assert.equal(s.games.length, 0);
+  assert.equal(s.feed.gamesLastSeenAt, at(0), "the read ten minutes before");
+  const page = pageOf(s);
+  assert.match(page, /No game is on the board: the partner&#39;s catalog answered without a list of competitions \(its answer was empty\), so its answer may have changed\. The catalog last had a game inside the window on the read of Nov 13, 7:00 AM ET\./);
+  assert.ok(!page.includes("—") && !page.includes("&mdash;"));
+});
+
+// ── the pace of the catalog read ──────────────────────────────────────────────
+
+/** A clock that only moves when everything is waiting on it: the next wait due is ended, and the time is then its end. */
+function stoodClock(): { clock: () => number; sleep: (ms: number) => Promise<void>; run: (work: Promise<void>) => Promise<void> } {
+  let t = 0;
+  const waits: { at: number; end: () => void }[] = [];
+  return {
+    clock: () => t,
+    sleep: (ms) => new Promise<void>((end) => waits.push({ at: t + ms, end })),
+    run: async (work) => {
+      let done = false;
+      let failed: unknown;
+      work.then(() => (done = true), (err) => ((failed = err), (done = true)));
+      while (!done) {
+        await new Promise((r) => setImmediate(r));
+        if (done) break;
+        waits.sort((a, b) => a.at - b.at);
+        const next = waits.shift();
+        assert.ok(next, "the read is waiting on nothing");
+        t = Math.max(t, next.at);
+        next.end();
+      }
+      if (failed) throw failed;
+    },
+  };
+}
+
+test("onchain feed: the catalog is read a few requests side by side, never two starts closer than the pace, and far sooner than one at a time", async () => {
+  const competitions = Array.from({ length: 12 }, (_, i) => ({ id: `c${i}`, name: `League ${i}`, sportId: "soccer" }));
+  const run = async (catalogParallel: number): Promise<{ starts: number[]; most: number; took: number; games: number }> => {
+    const time = stoodClock();
+    const starts: number[] = [];
+    let inFlight = 0;
+    let most = 0;
+    // every catalog request takes 600 ms to answer
+    const asked = async <T>(answer: T): Promise<T> => {
+      starts.push(time.clock());
+      inFlight += 1;
+      most = Math.max(most, inFlight);
+      await time.sleep(600);
+      inFlight -= 1;
+      return answer;
+    };
+    const { source } = standIn({
+      listSports: () => asked([{ id: "soccer", name: "Soccer" }]),
+      competitionsAnswer: () => asked({ competitions, listed: true, fields: ["competitions"] }),
+      listEvents: (id) => asked([{ id: `e-${id}`, name: `Home ${id} vs Away ${id}`, competitionId: id, startTime: at(3), status: "SCHEDULED" }]),
+      listEventMarkets: (id) => asked([{ id: `m-${id}`, title: "Match result", type: "MONEYLINE", outcomes: [{ name: "Home", side: "HOME", listings: [pm(`H${id}`)] }, { name: "Away", side: "AWAY", listings: [pm(`A${id}`)] }] }]),
+      listLimitlessMarkets: () => asked({ markets: [], nextPageToken: null }),
+    });
+    const feed = new OnchainFeed({ source, readBooks: reader(), paceMs: 250, catalogParallel, sleep: time.sleep, clock: time.clock });
+    await time.run(feed.discover(NOW));
+    return { starts, most, took: time.clock(), games: (await feed.snapshot(NOW)).games.length };
+  };
+
+  const three = await run(3);
+  assert.equal(three.games, 12, "every game is read and on the board");
+  assert.equal(three.starts.length, 2 + 12 + 12 + 1, "sports, competitions, each competition's games, each game's markets, the Limitless list");
+  const gaps = three.starts.slice(1).map((s, i) => s - three.starts[i]);
+  assert.ok(gaps.every((g) => g >= 250), `no two starts closer than the pace: ${gaps.join(" ")}`);
+  assert.equal(three.most, 3, "three in flight at the most");
+  // the two walks of twelve start one every 250 ms, not one every 600
+  const walk = three.starts.slice(2, 14);
+  assert.equal(walk[11] - walk[0], 11 * 250);
+
+  const one = await run(1);
+  assert.equal(one.games, 12);
+  assert.equal(one.most, 1);
+  // 27 requests of 600 ms: 16.2 s in a row, 8.5 s with the two walks side by side
+  assert.deepEqual([one.took, three.took], [16_200, 8_500]);
+});
+
+test("onchain feed: when the partner asks for fewer requests while games are being read, the pass stops, what it read is on the board, and no catalog read starts until the wait is over", async () => {
+  let refuse = true;
+  const { source, calls } = standIn({
+    listEventMarkets: async (id) => {
+      calls.push(`markets:${id}`);
+      if (id === "e2" && refuse) throw new AggregatorApiError(429, "RATE_LIMITED", "slow down", 120);
+      return MARKETS[id] ?? [];
+    },
+  });
+  const feed = feedOf(source, reader(), { catalogParallel: 1 });
+  const service = new OnchainVenuesService({ feed, key: KEY, discoverEveryMs: 10 * 60_000, log: () => {} });
+  const passes = (): number => calls.filter((c) => c === "events:mlb").length;
+  const settle = (): Promise<void> => new Promise((res) => setTimeout(res, 20));
+
+  await service.cycle(NOW);
+  const catalog = (): Record<string, unknown> => service.health().catalog as Record<string, unknown>;
+  assert.equal(service.health().games, 1, "the game read before the refusal is on the board");
+  assert.deepEqual([catalog().gamesInWindow, catalog().gamesRead, catalog().gamesStillToRead], [2, 1, 1]);
+  assert.ok((catalog().notes as string[]).some((n) => /asked for fewer requests \(429\) while the games were being read: the rest wait, and no catalog read starts for 120 seconds/.test(n)));
+  assert.equal(catalog().restingUntil, new Date(NOW + 120_000).toISOString(), "the wait the partner named, which is longer than the least rest");
+  assert.equal(feed.restUntil, NOW + 120_000);
+
+  // a game is still to read, so a pass would start at once: it does not while the partner's wait runs
+  await service.cycle(NOW + 60_000);
+  await settle();
+  assert.equal(passes(), 1);
+  refuse = false;
+  await service.cycle(NOW + 120_000);
+  await settle();
+  assert.equal(passes(), 2);
+  await service.cycle(NOW + 180_000);
+  assert.deepEqual([service.health().games, catalog().gamesStillToRead, catalog().restingUntil], [2, 0, null]);
+  const last = (service as unknown as { last: { snapshot: Snapshot } }).last.snapshot;
+  assert.ok(!pageOf(last).includes("Resting."));
+});
+
+test("onchain feed: asked for fewer requests while the games are still being listed, the read stops and the board read before it stays with its counts", async () => {
+  let refuse = false;
+  const { source } = standIn({
+    listEvents: async (id) => {
+      if (id === "unl" && refuse) throw new AggregatorApiError(429, "RATE_LIMITED", "slow down", null);
+      return EVENTS[id] ?? [];
+    },
+  });
+  const feed = feedOf(source, reader(), { restMs: 60_000 });
+  await feed.discover(NOW);
+  assert.equal((await feed.snapshot(NOW)).games.length, 2);
+
+  refuse = true;
+  await feed.discover(NOW + 600_000);
+  const s = await feed.snapshot(NOW + 600_000);
+  assert.deepEqual(s.games.map((g) => g.name), ["Royals @ Tigers", "Belgium vs Italy"], "half a list of games would have emptied the board of the rest");
+  assert.deepEqual([s.feed.competitions, s.feed.eventsInHorizon, s.feed.eventsRead], [3, 2, 2]);
+  assert.deepEqual(s.feed.notes, ["the partner asked for fewer requests (429): this catalog read stopped, what was read before it stays, and no catalog read starts for 60 seconds"]);
+  assert.equal(s.feed.restingUntil, new Date(NOW + 660_000).toISOString(), "no wait was named, so the least rest");
+  assert.match(pageOf(s), /<li class="bad"><b>Resting\.<\/b> The partner asked for fewer requests, so no catalog read starts before Nov 13, 7:11 AM ET\. The books are still read\.<\/li>/);
+
+  // a refused key is still said as that, not as a wait
+  const { source: locked } = standIn({ listEvents: async () => Promise.reject(new AggregatorApiError(403, "FORBIDDEN", "no")) });
+  const other = feedOf(locked);
+  await other.discover(NOW);
+  assert.deepEqual((await other.snapshot(NOW)).feed.notes, ["the partner refused the key (403 FORBIDDEN): nothing was read"]);
+  assert.equal(other.restUntil, 0);
+});
+
+test("onchain feed: the request limits the partner's answers state are shown on the page's feed section, and not on the open check", async () => {
+  const { source } = standIn({ statedLimits: () => ({ "x-ratelimit-limit": "10", "x-ratelimit-remaining": "6" }) });
+  const service = new OnchainVenuesService({ feed: feedOf(source), key: KEY, log: () => {} });
+  await service.cycle(NOW);
+  const s = (service as unknown as { last: { snapshot: Snapshot } }).last.snapshot;
+  assert.match(pageOf(s), /<li><b>Request limits the partner's answers state<\/b> x-ratelimit-limit 10, x-ratelimit-remaining 6\.<\/li>/);
+  assert.deepEqual(service.diagnostics().partnerLimits, { "x-ratelimit-limit": "10", "x-ratelimit-remaining": "6" });
+  assert.ok(!JSON.stringify(service.health()).includes("ratelimit"));
+});
+
 test("onchain feed: a venue the feed carries in a winner market of its own is brought into the game's main one, only when it is plainly the same bet", async () => {
   // the shape read on the live feed on 13 November 2026: Polymarket in the game's main moneyline, SX Bet in a second one under the same game
   const nhl: Market[] = [

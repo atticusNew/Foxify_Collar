@@ -16,7 +16,7 @@ import { AggregatorClient, aggregatorConfigFromEnv, readSnapshots, signerFromSec
 import { buildBoard, type Board } from "./board";
 import { buildDemo, type DemoMemo } from "./demo";
 import { renderOnchainDemoHtml } from "./demoHtml";
-import { OnchainFeed, type BookReader, type FeedSource } from "./feed";
+import { OnchainFeed, catalogState, whyNoGames, type BookReader, type FeedSource } from "./feed";
 import { renderOnchainHtml, type PageData } from "./html";
 import { readLimitlessPublicGames } from "./limitlessPublic";
 import type { FeedHealth, Snapshot } from "./types";
@@ -94,8 +94,8 @@ export class OnchainVenuesService {
   /** One turn: start a catalog read when one is due, then read the books of what is known. */
   async cycle(nowMs = Date.now()): Promise<void> {
     if (!this.feed) return;
-    // while games are still to read the passes run back to back; after that, on the clock
-    if (!this.feed.busy && (nowMs - this.lastDiscoverStart >= this.discoverEveryMs || this.feed.pending > 0)) {
+    // while games are still to read the passes run back to back; after that, on the clock. None starts while the partner has asked for fewer requests.
+    if (!this.feed.busy && nowMs >= this.feed.restUntil && (nowMs - this.lastDiscoverStart >= this.discoverEveryMs || this.feed.pending > 0)) {
       this.lastDiscoverStart = nowMs;
       const first = this.feed.discoveredAt === null;
       const run = this.feed.discover(nowMs).catch((err) => this.log(`[onchain-venues] discovery failed: ${(err as Error).message}`));
@@ -148,7 +148,8 @@ export class OnchainVenuesService {
       comparable: this.last?.board.comparable ?? 0,
       // games on the board with no cover worked out, because one of each outcome is not a sure payout (fullSet.ts)
       notAFullSet: this.last?.board.games.filter((g) => g.noCover !== null).length ?? 0,
-      catalog: f ? { readAt: f.discoveredAt, seconds: f.discoveryMs === null ? null : Math.round(f.discoveryMs / 1000), competitions: f.competitions, gamesInWindow: f.eventsInHorizon, gamesRead: f.eventsRead, gamesStillToRead: f.eventsPending, boardLimit: f.boardCap ?? null, leftOffTheBoard: f.eventsOverCap, comparableLeftOff: f.comparableOverCap, notes: f.notes } : null,
+      // state says in one word why a board is empty: no_list (the partner's answer carried no list of competitions), no_competitions, no_games_in_window, reading, none_on_these_venues, or ok
+      catalog: f ? { state: catalogState(f, this.last?.board.games.length ?? 0), gamesLastSeenAt: f.gamesLastSeenAt ?? null, readingSince: f.readingSince ?? null, restingUntil: f.restingUntil ?? null, readAt: f.discoveredAt, seconds: f.discoveryMs === null ? null : Math.round(f.discoveryMs / 1000), sports: f.catalog?.sports ?? null, competitions: f.competitions, gamesInWindow: f.eventsInHorizon, gamesRead: f.eventsRead, gamesStillToRead: f.eventsPending, boardLimit: f.boardCap ?? null, leftOffTheBoard: f.eventsOverCap, comparableLeftOff: f.comparableOverCap, notes: f.notes } : null,
       limitless: f ? withoutSample(f.limitless) : null,
       books: f?.books ?? null,
       // counts only: no game, market or team is named on the open check (the names are on /api/diagnostics, behind the key)
@@ -160,7 +161,10 @@ export class OnchainVenuesService {
   diagnostics(): Record<string, unknown> {
     const f = this.last?.snapshot.feed;
     const notAFullSet = (this.last?.board.games ?? []).filter((g) => g.noCover !== null).map((g) => `${g.name} (${g.competition}): ${g.noCover}`);
-    return { at: this.last?.snapshot.at ?? null, notAFullSet, catalog: f?.diagnostics ?? null, limitless: f?.limitless ?? null, unmatchedLimitless: this.last?.snapshot.unmatchedLimitless ?? [], notes: f?.notes ?? [] };
+    const games = this.last?.board.games.length ?? 0;
+    // why the board is empty, with the names of the fields the partner's answer carried, and the limits its answers state
+    const empty = f && games === 0 ? { why: whyNoGames(f), answer: f.catalog ?? null, gamesLastSeenAt: f.gamesLastSeenAt ?? null, readingSince: f.readingSince ?? null } : null;
+    return { at: this.last?.snapshot.at ?? null, emptyBoard: empty, partnerLimits: f?.partnerLimits ?? null, restingUntil: f?.restingUntil ?? null, notAFullSet, catalog: f?.diagnostics ?? null, limitless: f?.limitless ?? null, unmatchedLimitless: this.last?.snapshot.unmatchedLimitless ?? [], notes: f?.notes ?? [] };
   }
 
   private pageData(): PageData {
@@ -285,6 +289,8 @@ export function onchainSourceFromEnv(env: NodeJS.ProcessEnv = process.env, fetch
       time: () => client.time(),
       listSports: () => client.listSports(),
       listCompetitions: () => client.listCompetitions(),
+      competitionsAnswer: () => client.competitionsAnswer(),
+      statedLimits: () => client.statedLimits,
       listEvents: (id) => client.listEvents(id),
       listEventMarkets: (id) => client.listEventMarkets(id),
       listLimitlessMarkets,
@@ -308,8 +314,10 @@ export function onchainServiceFromEnv(env: NodeJS.ProcessEnv = process.env): Onc
       readBooks: from.readBooks,
       horizonMs: horizonHours * 3_600_000,
       maxEvents: positive(env.ONCHAIN_VENUES_MAX_GAMES, 240),
-      maxReadsPerPass: positive(env.ONCHAIN_VENUES_READS_PER_PASS, 150),
-      paceMs: positive(env.ONCHAIN_VENUES_PACE_MS, 400),
+      // the partner allows 10 requests a second, shared with the event services: 4 a second at the most here
+      maxReadsPerPass: positive(env.ONCHAIN_VENUES_READS_PER_PASS, 600),
+      paceMs: positive(env.ONCHAIN_VENUES_PACE_MS, 250),
+      catalogParallel: positive(env.ONCHAIN_VENUES_PARALLEL, 3),
     });
   }
   return new OnchainVenuesService({
