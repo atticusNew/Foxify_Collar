@@ -45,9 +45,10 @@
  * font makes them wider than the row, fit() steps the figures of every row down together until
  * they are inside it.
  *
- * The desktop table needs a window 1280 points wide or more to hold its columns. On a narrower
- * window the page is the phone alone: the Mobile and Desktop switch is not shown and
- * ?view=desktop is not followed.
+ * The desktop table needs a window 1280 points wide or more to hold its columns: at that width
+ * the largest figure a cell can hold is inside its column, and so is the line under the
+ * button. On a narrower window the page is the phone alone: the Mobile and Desktop switch is
+ * not shown and ?view=desktop is not followed.
  */
 
 import { VENUES, VENUE_SHORT, type Venue } from "./types";
@@ -246,7 +247,7 @@ button{font:inherit}
   .shell[data-view="desktop"] .nav span{padding:6px 0}
   .shell[data-view="desktop"] .ttl{padding:22px 24px 6px}
   .shell[data-view="desktop"] .ttl h2{font-size:24px}
-  .shell[data-view="desktop"] .thead,.shell[data-view="desktop"] .row{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,1.05fr) minmax(0,.85fr) minmax(0,.85fr) minmax(0,.95fr) 246px;gap:14px;align-items:center}
+  .shell[data-view="desktop"] .thead,.shell[data-view="desktop"] .row{display:grid;grid-template-columns:minmax(0,2.9fr) minmax(0,1.15fr) minmax(0,.85fr) minmax(0,.85fr) minmax(0,.95fr) 246px;gap:10px;align-items:center}
   .shell[data-view="desktop"] .stats{display:contents}
   .shell[data-view="desktop"] .stats .c.f{min-width:0;text-align:left}
   .shell[data-view="desktop"] .wn{margin-left:0}
