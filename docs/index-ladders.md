@@ -505,7 +505,7 @@ ladder's answer was 20 to 38 KB (the largest 128 KB); the list of every ladder w
 | Call | Answer |
 |---|---|
 | `GET /cerious/feed` | What can be asked, in one answer (`atticus.feed`) |
-| `GET /cerious/feed/indexes` | `atticus.kalshi_ladders`: each market's price read, one line per ladder (graded or why not, contracts priced, how many outside the band, the best clean score, Kalshi's spread near the money), and up to 60 rows outside their band as version 2 messages |
+| `GET /cerious/feed/indexes` | `atticus.kalshi_ladders`: each market's price read, one line per ladder (graded or why not, contracts priced, how many outside the band by at least `minPastBandCents` after the fee, which is the one rule the ladder count, a row's own `outside` and the list all use, the best clean score, Kalshi's spread near the money), and up to 60 rows outside their band as version 2 messages |
 | `GET /cerious/feed/indexes/ladder?event=<Kalshi event>` | `atticus.kalshi_ladder`: the ladder's contracts with Kalshi's book, fair price, band, room to quote, clean score and offset, and for each contract in the table `fairAt`, `lowAt` and `highAt` |
 | `GET /cerious/feed/indexes/contract?ticker=<Kalshi ticker>` | One contract as a version 2 message with its own row of the table |
 | `GET /cerious/feed/pairs` | `atticus.btc_pairs`: the BTC contracts matched across Kalshi and Polymarket US, both ids, both books, and what holding both sides costs after both fees |

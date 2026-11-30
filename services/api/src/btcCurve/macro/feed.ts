@@ -98,8 +98,9 @@ export interface PartnerRow {
 
 const c2 = (v: number): number => Math.round(v * 100) / 100;
 
-function outsideOf(r: RowView): Outside[] {
-  return [r.buy, r.sell].flatMap((s) => (s ? [{ side: s.side, priceCents: s.priceCents, qty: s.qty, feeCents: c2(s.feeCents), pastBandCents: c2(s.pastBandCents), pastFairCents: c2(s.pastFairCents), dollarsAtSize: c2(s.dollarsAtSize) }] : []));
+/** The sides of a row past its band by at least `min` cents after the fee: the same rule as the list of rows outside. */
+function outsideOf(r: RowView, min: number): Outside[] {
+  return [r.buy, r.sell].flatMap((s) => (s && s.pastBandCents >= min ? [{ side: s.side, priceCents: s.priceCents, qty: s.qty, feeCents: c2(s.feeCents), pastBandCents: c2(s.pastBandCents), pastFairCents: c2(s.pastFairCents), dollarsAtSize: c2(s.dollarsAtSize) }] : []));
 }
 
 function partnerRowOf(report: MacroReport, a: MacroReport["assets"][number], l: LadderView, r: RowView): PartnerRow {
@@ -121,7 +122,7 @@ function partnerRowOf(report: MacroReport, a: MacroReport["assets"][number], l: 
     clean: r.clean,
     // a bid is rounded down and an offer up, so the rounded price is still outside the band
     room: r.room ? { bidUpToCents: r.room.bidUpToCents === null ? null : Math.floor(r.room.bidUpToCents * 100) / 100, offerFromCents: r.room.offerFromCents === null ? null : Math.ceil(r.room.offerFromCents * 100) / 100 } : null,
-    outside: outsideOf(r),
+    outside: outsideOf(r, report.minPastBandCents),
     offset: r.fair ? { contract: a.offset.name, dollarsPerUnit: a.offset.dollarsPerUnit, per1000IfBought: Math.round(((-1000 * r.fair.deltaPerUnit) / a.offset.dollarsPerUnit) * 1000) / 1000 } : null,
   };
 }
@@ -139,7 +140,8 @@ export function partnerRow(report: MacroReport, ticker: string): PartnerRow | nu
 
 /** Every row outside its band on the reading, as a partner is handed them. */
 export function partnerOutside(report: MacroReport): PartnerRow[] {
-  return report.standouts.flatMap((s) => partnerRow(report, s.ticker) ?? []);
+  const tickers = [...new Set(report.standouts.map((s) => s.ticker))];
+  return tickers.flatMap((t) => partnerRow(report, t) ?? []);
 }
 
 /* ---- the future a ladder's table is laid out against ---- */
@@ -363,6 +365,8 @@ export interface IndexesFeed {
     /** the typical width of Kalshi's own books near the money, cents */
     kalshiSpreadCents: number | null;
   }>;
+  /** a price counts as outside its band from this many cents past it, after the fee: one rule for a ladder's count, a row's `outside` and the list */
+  minPastBandCents: number;
   /** the rows outside their band, largest dollars at the size on the book first, OUTSIDE_LISTED at the most; `outsideTotal` is how many there are */
   outside: PartnerRow[];
   outsideTotal: number;
@@ -372,6 +376,7 @@ export interface IndexesFeed {
 export const OUTSIDE_LISTED = 60;
 
 export function indexesFeed(report: MacroReport): IndexesFeed {
+  const listed = partnerOutside(report);
   return {
     type: "atticus.kalshi_ladders",
     version: 1,
@@ -393,15 +398,16 @@ export function indexesFeed(report: MacroReport): IndexesFeed {
           notGraded: graded ? null : partnerReason(l, priced > 0),
           priced,
           roomBothSides: l.roomBoth,
-          outside: l.rows.filter((r) => r.buy || r.sell).length,
+          outside: l.rows.filter((r) => outsideOf(r, report.minPastBandCents).length > 0).length,
           cleanest: l.cleanest,
           score: l.score,
           kalshiSpreadCents: l.spreadCents,
         };
       }),
     ),
-    outside: partnerOutside(report).slice(0, OUTSIDE_LISTED),
-    outsideTotal: report.standouts.length,
+    minPastBandCents: report.minPastBandCents,
+    outside: listed.slice(0, OUTSIDE_LISTED),
+    outsideTotal: listed.length,
   };
 }
 

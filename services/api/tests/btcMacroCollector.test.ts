@@ -17,13 +17,13 @@ import { ACTIVE_ROLL_DAYS, activeFuture, assetSpec, etToUtcMs } from "../src/btc
 import { joinBrackets, laddersFromMarkets, rowFromMarket, type RawMacroMarket } from "../src/btcCurve/macro/kalshi";
 import { PriceBook, READER_NAME, carriedClose, cashIsLive, forwardAt, gapRatioAt, readPrice, referenceFor } from "../src/btcCurve/macro/prices";
 import { GAP_MAX_AGE_MS, GAP_MIN, GAP_WANT, GapKeeper, gapAllowance, gapFrom, priceAtMinute, readMinutes, readSettlements, type GapSample } from "../src/btcCurve/macro/settlementGap";
-import { CLEAN_MIN_PICK, GRADE_MAX_OPTION_AGE_SEC, GRADE_MAX_PRICE_AGE_SEC, LEVEL_CHECK_AGE_SEC, ROOM_MIN_CENTS, cleanScore, gradeLadder, kalshiMiddle, moneyRateOf, nearRows, quoteRoom, rowPayload, stepRuns, summariseEpisodes, type AssetView, type LadderView, type MacroReport, type OpenRun, type RowView } from "../src/btcCurve/macro/report";
+import { CLEAN_MIN_PICK, GRADE_MAX_OPTION_AGE_SEC, GRADE_MAX_PRICE_AGE_SEC, LEVEL_CHECK_AGE_SEC, ROOM_MIN_CENTS, cleanScore, gradeLadder, kalshiMiddle, moneyRateOf, nearRows, quoteRoom, rowPayload, standoutsOf, stepRuns, summariseEpisodes, type AssetView, type LadderView, type MacroReport, type OpenRun, type RowView } from "../src/btcCurve/macro/report";
 import { MacroCollector, macroCollectorFromEnv, storedReading } from "../src/btcCurve/macro/collector";
 import { et as etWords, offsetWords, openMarkets, rankLadders, renderMacroBody, sizeWords, span, ungraded } from "../src/btcCurve/macro/html";
 import { CERIOUS, brandState, type BrandState } from "../src/btcCurve/brand";
 import { serveBrand, type BrandHost } from "../src/btcCurve/brandRoutes";
 import { BrandFeed, FILLS_MAX_PER_MINUTE, FILLS_MAX_PER_REQUEST, brandFeedFromEnv, checkFill, headerKey, type StoredFill } from "../src/btcCurve/brandFeed";
-import { TABLE_MIN_POINTS, partnerReason } from "../src/btcCurve/macro/feed";
+import { TABLE_MIN_POINTS, indexesFeed, ladderFeed, partnerReason, partnerRow } from "../src/btcCurve/macro/feed";
 import { Readable } from "node:stream";
 import { buildSmile, type OptionSource } from "../src/btcCurve/macro/options";
 import type { ChainRow, LadderRow, MacroLadder, MacroSmile, OptionChain, PriceRead, Reference, SettlementGap, Standout } from "../src/btcCurve/macro/types";
@@ -1810,6 +1810,28 @@ test("the message for a partner: version 2 carries the prices and no input to th
   for (const why of ["settling", "price", "options", "standIn", "level"] as const) assert.ok(!METHOD_WORDS.test(partnerReason({ noFair: null, notGraded: "x", notGradedFor: why }, true) ?? ""), why);
   assert.equal(partnerReason({ noFair: "the option quotes at the far ends do not make sense", notGraded: null, notGradedFor: null }, false), "No fair price is given for this ladder on this reading.");
   assert.equal(partnerReason({ noFair: null, notGraded: null, notGradedFor: null }, true), null);
+});
+
+test("the feed counts a contract as outside its band by one rule: a ladder's count, a contract's own list and the list of all agree", async () => {
+  const c = collectorOf(world());
+  const d = (await c.collectOnce())!;
+  const all = indexesFeed(d);
+  const past = partnerRow(d, TICKER)!.outside[0].pastBandCents;
+  assert.ok(past >= d.minPastBandCents);
+  assert.deepEqual([all.minPastBandCents, all.outsideTotal, all.outside.length, all.ladders[0].outside], [0.5, 1, 1, 1]);
+  assert.equal(all.ladders.reduce((n, l) => n + l.outside, 0), all.outsideTotal, "the ladders' counts add up to the list");
+  // the same reading with the least amount set just over what this contract is past its band by: it is outside nowhere
+  const least = past + 0.01;
+  const strict: MacroReport = { ...d, minPastBandCents: least, standouts: standoutsOf(d.assets.flatMap((a) => a.ladders), least) };
+  const none = indexesFeed(strict);
+  assert.deepEqual([none.minPastBandCents, none.outsideTotal, none.outside.length, none.ladders[0].outside], [least, 0, 0, 0]);
+  assert.deepEqual(partnerRow(strict, TICKER)!.outside, []);
+  const one = ladderFeed(strict, null, EVENT, NOW)!;
+  assert.ok(one.rows.every((r) => r.outside.length === 0), "and on the ladder's own message");
+  // a contract outside on both sides is listed once
+  const row = d.assets[0].ladders[0].rows.find((r) => r.ticker === TICKER)!;
+  const both: MacroReport = { ...d, standouts: [row.buy!, { ...row.buy!, side: "sell" }] };
+  assert.deepEqual([indexesFeed(both).outsideTotal, indexesFeed(both).outside.length], [1, 1]);
 });
 
 test("the table: a ladder's fair prices against the futures price, good for a named time, worked out when asked and held three seconds; none for a ladder that is not graded", async () => {
