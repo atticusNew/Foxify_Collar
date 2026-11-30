@@ -10,8 +10,8 @@ import test from "node:test";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { AggregatorApiError, streamKey, type LimitlessMarket, type Market, type MarketStream, type SportEvent, type StreamResult } from "../src/eventCollar/crossVenue/aggregatorMarkets";
 import { buildBoard } from "../src/onchainVenues/board";
-import { DEMO_BACK_MOST_PERCENT, DEMO_MAX_PER_LEAGUE, DEMO_MAX_POSITIONS, DEMO_MIN_GAIN_CENTS, DEMO_SIZES, DEMO_STOP_PERCENTS, backLevel, buildDemo, cheapestAcross, closeAtHome, fewestToReturn, leagueRank, quoteOf, stopLevel, type DemoMemo, type DemoPayload, type DemoPosition } from "../src/onchainVenues/demo";
-import { DEMO_LOCK_STAGES, DEMO_STAGE_MS, renderOnchainDemoHtml } from "../src/onchainVenues/demoHtml";
+import { DEMO_BACK_MOST_PERCENT, DEMO_LOCK_SHARE, DEMO_LOCK_SIZES, DEMO_MAX_PER_LEAGUE, DEMO_MAX_POSITIONS, DEMO_MIN_GAIN_CENTS, DEMO_SIZES, DEMO_STOP_PERCENTS, backLevel, buildDemo, cheapestAcross, closeAtHome, fewestToReturn, leagueRank, quoteOf, stopLevel, type DemoMemo, type DemoPayload, type DemoPosition } from "../src/onchainVenues/demo";
+import { DEMO_DEFAULT_SIZE, DEMO_LOCK_STAGES, DEMO_SIZE_NAMES, DEMO_STAGE_MS, renderOnchainDemoHtml } from "../src/onchainVenues/demoHtml";
 import { restingUsd, shareBook, sxOutcomeBook, walk } from "../src/onchainVenues/books";
 import { allInAskCents, allInBidCents } from "../src/onchainVenues/fees";
 import { notAFullSet } from "../src/onchainVenues/fullSet";
@@ -1497,7 +1497,7 @@ test("onchain demo: the value walks the home bids, the lock buys the other side 
 
 const openOn = (s: Snapshot, venue: Venue, memo?: DemoMemo): DemoPosition[] => buildDemo(s, memo).homes.find((h) => h.venue === venue)!.positions;
 
-test("onchain demo: a position is a row a venue would show, and every row has a lock: the one paid at settlement when it is at least $1 above the value, else the value, paid now", () => {
+test("onchain demo: a position is a row a venue would show, and every row has a lock in three sizes: cash on part of it, the rest left riding, and no size that takes all of it", () => {
   const [p] = openOn(snapOf([HAWKS_OWLS]), "polymarket");
   const pickIndex = HAWKS_OWLS.outcomes.findIndex((o) => o.name === p.pick);
   assert.ok(pickIndex >= 0);
@@ -1507,38 +1507,52 @@ test("onchain demo: a position is a row a venue would show, and every row has a 
   assert.ok(Number.isInteger(p.entryCents) && p.entryCents >= 3 && p.entryCents <= 97 && (Math.abs(p.entryCents - p.nowCents) <= 11 || (share >= 0.54 && share <= 0.73)), "bought a few cents from where it stands, or well under it");
   assert.equal(p.stakeCents, p.shares * p.entryCents);
   assert.equal(p.payoutCents, p.shares * 100);
-  const quote = quoteOf(HAWKS_OWLS, pickIndex, "polymarket", p.shares);
-  assert.equal(p.valueCents, quote.valueCents);
-  const more = (quote.lockCents as number) - (quote.valueCents as number);
-  assert.deepEqual([p.lockCents, p.lockPaid, p.moreCents], more >= DEMO_MIN_GAIN_CENTS ? [quote.lockCents, "settled", more] : [quote.valueCents, "now", 0]);
-  for (const cents of [p.stakeCents, p.payoutCents, p.valueCents, p.lockCents, p.moreCents]) assert.ok(Number.isInteger(cents), "whole cents");
+  assert.equal(p.valueCents, quoteOf(HAWKS_OWLS, pickIndex, "polymarket", p.shares).valueCents);
+  // the lock: two fifths, three fifths and four fifths of the position taken out, in that order, and the rest pays $1 a share on top
+  assert.deepEqual([[...DEMO_LOCK_SIZES], DEMO_LOCK_SHARE], [["upside", "balanced", "floor"], { upside: 40, balanced: 60, floor: 80 }]);
+  assert.deepEqual(p.locks.map((k) => k.size), ["upside", "balanced", "floor"]);
+  for (const k of p.locks) {
+    const part = (p.shares * DEMO_LOCK_SHARE[k.size]) / 100;
+    assert.ok(Number.isInteger(part) && part < p.shares, "a whole count of shares, and never all of them");
+    assert.equal(k.rideCents, (p.shares - part) * 100);
+    // the cash for that part: what the home bids pay for it now, or what it locks at settlement when that is at least $1 more
+    const q = quoteOf(HAWKS_OWLS, pickIndex, "polymarket", part);
+    const more = (q.lockCents as number) - (q.valueCents as number);
+    assert.deepEqual([k.cashCents, k.paid, k.moreCents], more >= DEMO_MIN_GAIN_CENTS ? [q.lockCents, "settled", more] : [q.valueCents, "now", 0]);
+    assert.ok(k.cashCents > 0 && k.cashCents < p.valueCents + k.moreCents, "less than all of it is worth");
+  }
+  assert.ok(p.locks[0].cashCents < p.locks[1].cashCents && p.locks[1].cashCents < p.locks[2].cashCents && p.locks[0].rideCents > p.locks[1].rideCents && p.locks[1].rideCents > p.locks[2].rideCents, "more cash, less riding");
+  for (const cents of [p.stakeCents, p.payoutCents, p.valueCents, ...p.locks.flatMap((k) => [k.cashCents, k.moreCents, k.rideCents])]) assert.ok(Number.isInteger(cents), "whole cents");
   assert.deepEqual(openOn(snapOf([HAWKS_OWLS]), "polymarket"), [p], "the same books give the same position");
   // SX Bet has no Hawks book in that game, so it can only hold the Owls
   assert.equal(openOn(snapOf([HAWKS_OWLS]), "sx_bet")[0].pick, "Owls");
 
-  // the same prices on both venues: the other side costs what the home book would give, so the lock is the value, paid now
+  // the same prices on both venues: the other side costs what the home book would give, so every size is closed at home, paid now
   const flat = gameOf("g6", [
     { name: "A", side: "AWAY", quotes: [q("polymarket", [lv(0.5, 5000)], [lv(0.52, 5000)]), q("limitless", [lv(0.5, 5000)], [lv(0.52, 5000)])] },
     { name: "B", side: "HOME", quotes: [q("polymarket", [lv(0.48, 5000)], [lv(0.5, 5000)]), q("limitless", [lv(0.48, 5000)], [lv(0.5, 5000)])] },
   ]);
   const [same] = openOn(snapOf([flat]), "polymarket");
   assert.ok(same.valueCents > 0);
-  assert.deepEqual([same.lockCents, same.lockPaid, same.moreCents], [same.valueCents, "now", 0]);
-  // and one whose other outcome is asked lower elsewhere: held on that outcome's other side, the lock is paid when the game settles, and is more
+  const bidOf = (g: GameRow, pos: DemoPosition): number => g.outcomes.find((o) => o.name === pos.pick)!.quotes.find((x) => x.venue === "polymarket")!.book!.bids[0].price;
+  assert.deepEqual(same.locks.map((k) => [k.cashCents, k.paid, k.moreCents]), DEMO_LOCK_SIZES.map((size) => [Math.floor(((same.shares * DEMO_LOCK_SHARE[size]) / 100) * allInBidCents("polymarket", bidOf(flat, same)) + 1e-9), "now", 0]));
+  // and one whose other outcome is asked lower elsewhere: held on that outcome's other side, each size is paid when the game settles, and is more
   const apart = gameOf("g7", [
     { name: "A", side: "AWAY", quotes: [q("polymarket", [lv(0.5, 5000)], [lv(0.52, 5000)]), q("limitless", [lv(0.52, 5000)], [lv(0.54, 5000)])] },
     { name: "B", side: "HOME", quotes: [q("polymarket", [lv(0.48, 5000)], [lv(0.5, 5000)]), q("limitless", [lv(0.44, 5000)], [lv(0.46, 5000)])] },
   ]);
   const [wait] = openOn(snapOf([apart]), "polymarket");
-  if (wait.pick === "A") {
-    // a share closes at 48.75 after the fee; the other outcome costs 47.242 on Limitless, so a share locks 52.758
-    assert.equal(wait.lockPaid, "settled");
-    assert.deepEqual([wait.valueCents, wait.lockCents], [Math.floor(wait.shares * 48.75), wait.shares * 100 - Math.ceil(wait.shares * 47.242)]);
-    assert.equal(wait.moreCents, wait.lockCents - wait.valueCents);
-    assert.ok(wait.moreCents >= DEMO_MIN_GAIN_CENTS);
-  } else {
-    assert.deepEqual([wait.lockCents, wait.lockPaid, wait.moreCents], [wait.valueCents, "now", 0]);
+  for (const k of wait.locks) {
+    const part = (wait.shares * DEMO_LOCK_SHARE[k.size]) / 100;
+    if (wait.pick === "A") {
+      // a share closes at 48.75 after the fee; the other outcome costs 47.242 on Limitless, so a share locks 52.758
+      const [now, later] = [Math.floor(part * 48.75 + 1e-9), part * 100 - Math.ceil(part * 47.242 - 1e-9)];
+      assert.deepEqual([k.cashCents, k.paid, k.moreCents], later - now >= DEMO_MIN_GAIN_CENTS ? [later, "settled", later - now] : [now, "now", 0]);
+    } else {
+      assert.deepEqual([k.paid, k.moreCents], ["now", 0]);
+    }
   }
+  if (wait.pick === "A") assert.equal(wait.locks[2].paid, "settled", "four fifths of 50 shares or more locks $1 more at settlement");
 
   // what is no position at all: a game on one venue, a game that is not a whole set, a pick priced under 10¢ or over 90¢
   const solo = gameOf("solo", [{ name: "A", side: "AWAY", quotes: [q("polymarket", [lv(0.5, 100)], [lv(0.52, 100)])] }, { name: "B", side: "HOME", quotes: [q("polymarket", [lv(0.46, 100)], [lv(0.5, 100)])] }]);
@@ -1685,8 +1699,10 @@ test("onchain demo: what goes out is the row and its amounts, and nothing of how
   const rows = demo.homes.flatMap((h) => h.positions);
   assert.ok(rows.length >= 2);
   for (const p of rows) {
-    assert.deepEqual(Object.keys(p).sort(), ["back", "competition", "entryCents", "game", "id", "lockCents", "lockPaid", "moreCents", "nowCents", "payoutCents", "pick", "shares", "stakeCents", "startsAt", "stops", "valueCents"]);
-    // a rule is a level and amounts: no price read, no count of shares
+    assert.deepEqual(Object.keys(p).sort(), ["back", "competition", "entryCents", "game", "id", "locks", "nowCents", "payoutCents", "pick", "shares", "stakeCents", "startsAt", "stops", "valueCents"]);
+    // a lock is a size by name and amounts, a rule is a level and amounts: no price read, no share of the position, no count of shares
+    assert.equal(p.locks.length, 3);
+    for (const k of p.locks) assert.deepEqual(Object.keys(k).sort(), ["cashCents", "moreCents", "paid", "rideCents", "size"]);
     if (p.back) assert.deepEqual(Object.keys(p.back).sort(), ["atCents", "now"]);
     if (p.back?.now) assert.deepEqual(Object.keys(p.back.now).sort(), ["cashCents", "rideCents"]);
     for (const stop of p.stops) assert.deepEqual(Object.keys(stop).sort(), ["aboutCents", "atCents", "hit"]);
@@ -1733,7 +1749,7 @@ test("onchain demo: the page and its figures are open without the key, read only
 
 test("onchain demo: each venue in its own colours and words, names only, and nothing on the page of how a lock is made", () => {
   const html = renderOnchainDemoHtml();
-  for (const text of ['data-view="mobile"', 'data-view="desktop"', "Mobile", "Desktop", "Polymarket", "SX Bet", "Limitless", "Lock in", "Portfolio", "My bets", "Positions are simulated", "nothing is bought", "Atticus's fee is not included", "Not affiliated with or endorsed by any venue", "Paid when the game settles", "more than closing now", "Paid now", "Set a rule", "Stake back", "Stop loss", "A rule runs while this page is open", "/api/positions"]) {
+  for (const text of ['data-view="mobile"', 'data-view="desktop"', "Mobile", "Desktop", "Polymarket", "SX Bet", "Limitless", "Lock in", "Portfolio", "My bets", "Positions are simulated", "nothing is bought", "Atticus's fee is not included", "Not affiliated with or endorsed by any venue", "When the game settles", "more if it wins", "Paid now", "Max upside", "Balanced", "Max floor", "takes cash out and leaves the rest riding", "Set a rule", "Stake back", "Stop loss", "A rule runs while this page is open", "/api/positions"]) {
     assert.ok(html.includes(text), `the demo says "${text}"`);
   }
   // it opens on the phone; the desktop table is one tap away, or a link that asks for it
@@ -1757,7 +1773,13 @@ test("onchain demo: each venue in its own colours and words, names only, and not
   assert.ok(DEMO_STAGE_MS * DEMO_LOCK_STAGES.length >= 2000 && DEMO_STAGE_MS * DEMO_LOCK_STAGES.length <= 4000, "a few seconds, not a wait");
   assert.ok(html.includes("S.locked[id]=b.p") && !html.includes("S.locked[id]=JSON.parse"), "a row reads locked only when the stages have run");
   // a locked row opens a receipt of what was done: the amounts, when it is paid, when it was locked
-  for (const text of ["function receipt(h,lk)", "Locked in", "If your pick wins", "If your pick loses", "When the game settles", "Closing on '+esc(h.name)+' paid", "Demonstration: nothing was bought."]) assert.ok(html.includes(text), text);
+  for (const text of ["function receipt(h,lk)", "Locked in", "If your pick wins", "If your pick loses", "When the game settles", "The same on '+esc(h.name)+' then", "Demonstration: nothing was bought."]) assert.ok(html.includes(text), text);
+  // the button is Balanced until a reader picks another size, and the three are the regulated lane's own, in its order
+  assert.equal(DEMO_DEFAULT_SIZE, "balanced");
+  assert.deepEqual(DEMO_SIZE_NAMES, { upside: "Max upside", balanced: "Balanced", floor: "Max floor" });
+  assert.ok(html.includes('var SIZES=[["upside","Max upside"],["balanced","Balanced"],["floor","Max floor"]];') && html.includes("var want=S.size[p.id]||'balanced';"));
+  // no size locks all of it, and the page does not say it can
+  assert.ok(!/all of it|everything|whole position|more than closing/i.test(html.replace(/\/\*[\s\S]*?\*\//g, "")));
   assert.ok(html.includes("(open?(lk?receipt(h,lk):S.tab==='r'?rules(h,p):details(h,p)):'')"), "the same toggle opens the receipt on a locked row");
   // no row is greyed: every one has a live button
   assert.ok(!html.includes("Not available right now") && !html.includes("go off"));
@@ -1886,52 +1908,87 @@ test("onchain demo: a rule is set in the row, waits for its price on a real read
   const esc = (x: unknown): string => String(x);
   const cents = { venue: "polymarket", name: "Polymarket", odds: false };
   const odds = { venue: "sx_bet", name: "SX Bet", odds: true };
+  // 500 shares: two fifths, three fifths and four fifths of them taken out at `each` cents a share, the rest riding at $1
+  const locksAt = (each: number): DemoPosition["locks"] => [
+    { size: "upside", cashCents: 200 * each, paid: "now", moreCents: 0, rideCents: 30_000 },
+    { size: "balanced", cashCents: 300 * each, paid: "now", moreCents: 0, rideCents: 20_000 },
+    { size: "floor", cashCents: 400 * each, paid: "now", moreCents: 0, rideCents: 10_000 },
+  ];
   const row = (over: Partial<DemoPosition> = {}): DemoPosition => ({
     id: "polymarket:g:0", pick: "Hawks", game: "Hawks vs Owls", competition: "NBA", startsAt: at(3), shares: 500, entryCents: 30, nowCents: 51,
-    stakeCents: 15_000, payoutCents: 50_000, valueCents: 24_375, lockCents: 24_375, lockPaid: "now", moreCents: 0,
+    stakeCents: 15_000, payoutCents: 50_000, valueCents: 24_375, locks: locksAt(48.75),
     back: { atCents: 39, now: { cashCents: 15_015, rideCents: 19_200 } },
     stops: [{ atCents: 20, aboutCents: 9_600, hit: false }, { atCents: 15, aboutCents: 7_181, hit: false }, { atCents: 10, aboutCents: 4_775, hit: false }],
     ...over,
   });
-  const waiting = row({ nowCents: 35, valueCents: 16_000, lockCents: 16_000, back: { atCents: 39, now: null } });
+  const waiting = row({ nowCents: 35, valueCents: 16_000, locks: locksAt(32), back: { atCents: 39, now: null } });
+  // the same row where another venue is better: the Balanced size is paid when the game settles, and is $3.75 more
+  const better = row({ locks: locksAt(48.75).map((k) => (k.size === "balanced" ? { ...k, cashCents: 15_000, paid: "settled", moreCents: 375 } : k)) });
   const lvl = pageFunction("lvl") as (h: unknown, c: number) => string;
   const stopOf = pageFunction("stopOf");
   const amount = pageFunction("amount") as (kind: string, p: unknown) => number;
   const copy = pageFunction("copy");
   assert.deepEqual([lvl(cents, 39), lvl(odds, 39), lvl(odds, 20)], ["39\u00a2", "2.56", "5.00"]);
-  assert.deepEqual([amount("lock", row({ lockCents: 26_000 })), amount("back", row()), amount("stop", row())], [26_000, 15_015, 24_375]);
+  assert.deepEqual([amount("lock", { ...row(), took: row().locks[0] }), amount("back", row()), amount("stop", row())], [9_750, 15_015, 24_375]);
 
-  // the row: a live button on every one, when it is paid under it, and one link to the rules
-  const S = { home: "polymarket", open: null as string | null, tab: "d", locked: {} as Record<string, unknown>, busy: {} as Record<string, unknown>, rules: {} as Record<string, { back: boolean; stop: number | null; p: unknown }> };
+  // the row: a live button on every one with the cash of its lock, what the rest pays on top under it, and one link to the rules
+  const S = { home: "polymarket", open: null as string | null, tab: "d", locked: {} as Record<string, unknown>, busy: {} as Record<string, unknown>, rules: {} as Record<string, { back: boolean; stop: number | null; p: unknown }>, size: {} as Record<string, string> };
   const host = { v: cents };
   const ruleWords = pageFunction("ruleWords", { lvl });
-  const action = pageFunction("action", { S, hostOf: () => host.v, STAGES: [...DEMO_LOCK_STAGES], CHEV: "", CHECK: "", SHIELD: "", usd, amount, ruleWords, RUN: { lock: "Lock in", back: "Stake back", stop: "Stop loss" }, DONE: { lock: "Locked", back: "Stake back", stop: "Stopped" } }) as (p: unknown) => string;
+  const lockOf = pageFunction("lockOf", { S }) as (p: unknown) => DemoPosition["locks"][number];
+  const line = pageFunction("line");
+  const action = pageFunction("action", { S, hostOf: () => host.v, STAGES: [...DEMO_LOCK_STAGES], CHEV: "", CHECK: "", SHIELD: "", usd, amount, ruleWords, lockOf, RUN: { lock: "Lock in", back: "Stake back", stop: "Stop loss" }, DONE: { lock: "Locked", back: "Stake back", stop: "Stopped" } }) as (p: unknown) => string;
   const text = (html: string): string => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-  assert.equal(text(action(row())), "Lock in $243.75 Paid now Set a rule");
-  assert.equal(text(action(row({ lockCents: 26_000, lockPaid: "settled", moreCents: 1_625 }))), "Lock in $260.00 $16.25 more than closing now Set a rule");
+  // Balanced until a reader picks another size: three fifths out, two fifths riding
+  assert.equal(lockOf(row()).size, DEMO_DEFAULT_SIZE);
+  assert.equal(text(action(row())), "Lock in $146.25 $200.00 more if it wins Set a rule");
+  assert.equal(text(action(better)), "Lock in $150.00 $200.00 more if it wins Set a rule");
+  S.size["polymarket:g:0"] = "upside";
+  assert.equal(text(action(row())), "Lock in $97.50 $300.00 more if it wins Set a rule");
+  S.size["polymarket:g:0"] = "floor";
+  assert.equal(text(action(row())), "Lock in $195.00 $100.00 more if it wins Set a rule");
+  // no size of it is the whole position's value
+  for (const k of row().locks) assert.ok(k.cashCents < row().valueCents && k.rideCents > 0);
+  S.size = {};
   assert.ok(action(row()).includes('data-act="lock"') && !/class="go"[^>]*disabled/.test(action(row())));
   // a rule that is set is one line under the button, in the venue's own terms
   S.rules["polymarket:g:0"] = { back: true, stop: 20, p: waiting };
-  assert.equal(text(action(waiting)), "Lock in $160.00 Stake back 39\u00a2 \u00b7 Stop 20\u00a2 Edit");
+  assert.equal(text(action(waiting)), "Lock in $96.00 Stake back 39\u00a2 \u00b7 Stop 20\u00a2 Edit");
   host.v = odds;
-  assert.equal(text(action(waiting)), "Lock in $160.00 Stake back 2.56 \u00b7 Stop 5.00 Edit");
+  assert.equal(text(action(waiting)), "Lock in $96.00 Stake back 2.56 \u00b7 Stop 5.00 Edit");
   host.v = cents;
   S.rules["polymarket:g:0"] = { back: false, stop: 15, p: waiting };
-  assert.equal(text(action(waiting)), "Lock in $160.00 Stop 15\u00a2 Edit");
+  assert.equal(text(action(waiting)), "Lock in $96.00 Stop 15\u00a2 Edit");
   // while it runs, and when it is done
   S.busy["polymarket:g:0"] = { i: 1, kind: "back", p: row() };
   assert.equal(text(action(row())), "Executing\u2026 Stake back $150.15");
+  S.busy["polymarket:g:0"] = { i: 0, kind: "lock", p: { ...row(), took: row().locks[1] } };
+  assert.equal(text(action(row())), "Pricing\u2026 Lock in $146.25");
   S.busy = {};
   S.locked["polymarket:g:0"] = { ...row(), kind: "back" };
   assert.equal(text(action(row())), "Stake back $150.15 $192.00 more if it wins Undo");
   S.locked["polymarket:g:0"] = { ...row(), kind: "stop", valueCents: 9_100, stopAt: 20 };
   assert.equal(text(action(row())), "Stopped $91.00 Paid now Undo");
-  S.locked["polymarket:g:0"] = { ...row({ lockCents: 26_000, lockPaid: "settled", moreCents: 1_625 }), kind: "lock" };
-  assert.equal(text(action(row())), "Locked $260.00 Paid when the game settles Undo");
-  S.locked["polymarket:g:0"] = { ...row(), kind: "lock" };
-  assert.equal(text(action(row())), "Locked $243.75 Paid now Undo");
+  // a lock that ran keeps the size it took, whatever is picked on the row afterwards
+  S.locked["polymarket:g:0"] = { ...row(), kind: "lock", took: row().locks[0] };
+  S.size["polymarket:g:0"] = "floor";
+  assert.equal(text(action(row())), "Locked $97.50 $300.00 more if it wins Undo");
   S.locked = {};
   S.rules = {};
+  S.size = {};
+
+  // the details of a row: the three sizes to pick from, and what the one picked pays if the pick wins and if it loses
+  const details = pageFunction("details", { lockOf, SIZES: DEMO_LOCK_SIZES.map((size) => [size, DEMO_SIZE_NAMES[size]]), line, usd, esc }) as (h: unknown, p: unknown) => string;
+  const balanced = details(cents, row());
+  assert.equal(text(balanced), "Max upside Balanced Max floor Lock in $146.25 Paid Now If your pick wins $346.25 If your pick loses $146.25 $146.25 is paid now, win or lose. The rest stays in the game: $200.00 more if Hawks wins. Powered by Atticus");
+  assert.deepEqual([...balanced.matchAll(/data-act="size" data-size="(\w+)" aria-pressed="(\w+)"/g)].map((m) => [m[1], m[2]]), [["upside", "false"], ["balanced", "true"], ["floor", "false"]]);
+  S.size["polymarket:g:0"] = "upside";
+  assert.ok(text(details(cents, row())).includes("Lock in $97.50 Paid Now If your pick wins $397.50 If your pick loses $97.50"));
+  assert.ok(details(cents, row()).includes('data-size="upside" aria-pressed="true"'));
+  S.size = {};
+  // where another venue is better it says when it is paid and how much more it is, and nothing of where
+  assert.ok(text(details(cents, better)).includes("Lock in $150.00 Paid When the game settles If your pick wins $350.00 If your pick loses $150.00 The same on Polymarket now $146.25 Difference +$3.75 $150.00 is paid when the game settles, win or lose."));
+  assert.ok(!/undefined|NaN|null/.test(text(balanced)));
 
   // the rules of a row: what each does on this position, in amounts
   const rules = pageFunction("rules", { S, usd, esc, lvl, stopOf }) as (h: unknown, p: unknown) => string;
@@ -1982,15 +2039,15 @@ test("onchain demo: a rule is set in the row, waits for its price on a real read
   assert.deepEqual(rowsOf("sx_bet").map((p) => p.id), ["sx_bet:q:1"]);
 
   // the receipt of each: amounts and the time, and what is left
-  const receipt = pageFunction("receipt", { usd, esc, lvl }) as (h: unknown, lk: unknown) => string;
+  const receipt = pageFunction("receipt", { usd, esc, lvl, line }) as (h: unknown, lk: unknown) => string;
   const when = Date.UTC(2026, 10, 30, 12, 0);
   const backed = text(receipt(cents, { ...row(), kind: "back", lockedAt: when }));
   assert.ok(backed.startsWith("Stake back $150.15 Your stake $150.00 Paid Now If your pick wins +$192.00 If your pick loses Nothing more to lose Ran "), backed);
   const stopped = text(receipt(odds, { ...row(), kind: "stop", valueCents: 9_100, stopAt: 20, lockedAt: when }));
   assert.ok(stopped.startsWith("Stopped $91.00 Your stake $150.00 Level 5.00 Paid Now Ran "), stopped);
-  const now = text(receipt(cents, { ...row(), kind: "lock", lockedAt: when }));
-  assert.ok(now.startsWith("Locked in $243.75 Paid Now Locked ") && !now.includes("Difference"), now);
-  const later = text(receipt(cents, { ...row({ lockCents: 26_000, lockPaid: "settled", moreCents: 1_625 }), kind: "lock", lockedAt: when }));
-  assert.ok(later.startsWith("Locked in $260.00 If your pick wins $260.00 If your pick loses $260.00 Paid When the game settles Closing on Polymarket paid $243.75 Difference +$16.25 Locked "), later);
+  const now = text(receipt(cents, { ...row(), kind: "lock", took: row().locks[1], lockedAt: when }));
+  assert.ok(now.startsWith("Locked in $146.25 Paid Now If your pick wins $346.25 If your pick loses $146.25 Locked ") && !now.includes("Difference"), now);
+  const later = text(receipt(cents, { ...better, kind: "lock", took: better.locks[1], lockedAt: when }));
+  assert.ok(later.startsWith("Locked in $150.00 Paid When the game settles If your pick wins $350.00 If your pick loses $150.00 The same on Polymarket then $146.25 Difference +$3.75 Locked "), later);
   for (const r of [backed, stopped, now, later]) assert.ok(r.endsWith("Demonstration: nothing was bought. Powered by Atticus") && !/undefined|NaN/.test(r), r);
 });

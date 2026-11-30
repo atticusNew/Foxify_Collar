@@ -6,8 +6,8 @@
  * shows the last read and keeps no history.
  *
  * The demo (/demo and /demo/api/positions) is the one thing open without the key. It carries
- * a position's row and its amounts (its value now, what the lock pays and when, and the level
- * and return of each rule a holder can set): no book, no level of a book, no cost, and no venue
+ * a position's row and its amounts (its value now, what each size of lock pays, when, and what
+ * it leaves riding, and the level and return of each rule a holder can set): no book, no level of a book, no cost, and no venue
  * named but the one a position is held on.
  */
 
