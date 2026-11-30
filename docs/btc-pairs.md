@@ -506,7 +506,10 @@ back every 250 lines, and sits behind the same token as the rest of `/pairs`.
 
 **On the scorecard.** `/scorecard` on the curve service runs this replay at the default rule
 and lags of 0, 10, 30 and 60 seconds over the last 7 UTC days, beside the sports crossings
-replay (`docs/btc-curve-report.md`, "The edge scorecard").
+replay (`docs/btc-curve-report.md`, "The edge scorecard"). The result also carries `bySignal`:
+the same signals cut by the age of the older of the two reads when the signal fired, by which
+venue's read that was, and by the time left to the close. The scorecard shows those cuts at
+the 10 second lag.
 
 ## What each cycle does
 
