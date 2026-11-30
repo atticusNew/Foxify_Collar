@@ -216,7 +216,7 @@ function reader(seen: MarketStream[][] = []): (markets: MarketStream[]) => Promi
   };
 }
 
-const feedOf = (source: FeedSource, readBooks = reader(), extra: Partial<ConstructorParameters<typeof OnchainFeed>[0]> = {}): OnchainFeed => new OnchainFeed({ source, readBooks, paceMs: 0, sleep: async () => {}, ...extra });
+const feedOf = (source: FeedSource, readBooks = reader(), extra: Partial<ConstructorParameters<typeof OnchainFeed>[0]> = {}): OnchainFeed => new OnchainFeed({ source, readBooks, paceMs: 0, sleep: async () => {}, clock: () => 0, ...extra });
 
 async function snapshotOf(): Promise<Snapshot> {
   const feed = feedOf(standIn().source);
@@ -575,7 +575,10 @@ test("onchain feed: when the partner asks for fewer requests while games are bei
       return MARKETS[id] ?? [];
     },
   });
-  const feed = feedOf(source, reader(), { catalogParallel: 1 });
+  // the pass has been running for five minutes by the time the partner refuses
+  let clock = 0;
+  const { source: timed } = { source: { ...source, listEvents: async (id: string) => ((clock = 300_000), source.listEvents(id)) } };
+  const feed = feedOf(timed, reader(), { catalogParallel: 1, clock: () => clock });
   const service = new OnchainVenuesService({ feed, key: KEY, discoverEveryMs: 10 * 60_000, log: () => {} });
   const passes = (): number => calls.filter((c) => c === "events:mlb").length;
   const settle = (): Promise<void> => new Promise((res) => setTimeout(res, 20));
@@ -585,18 +588,20 @@ test("onchain feed: when the partner asks for fewer requests while games are bei
   assert.equal(service.health().games, 1, "the game read before the refusal is on the board");
   assert.deepEqual([catalog().gamesInWindow, catalog().gamesRead, catalog().gamesStillToRead], [2, 1, 1]);
   assert.ok((catalog().notes as string[]).some((n) => /asked for fewer requests \(429\) while the games were being read: the rest wait, and no catalog read starts for 120 seconds/.test(n)));
-  assert.equal(catalog().restingUntil, new Date(NOW + 120_000).toISOString(), "the wait the partner named, which is longer than the least rest");
-  assert.equal(feed.restUntil, NOW + 120_000);
+  assert.equal(catalog().restingUntil, new Date(NOW + 420_000).toISOString(), "the wait the partner named, longer than the least rest, counted from the refusal and not from the start of the pass");
+  assert.equal(feed.restUntil, NOW + 420_000);
 
   // a game is still to read, so a pass would start at once: it does not while the partner's wait runs
-  await service.cycle(NOW + 60_000);
+  await service.cycle(NOW + 360_000);
   await settle();
   assert.equal(passes(), 1);
+  assert.match(pageOf((service as unknown as { last: { snapshot: Snapshot } }).last.snapshot), /<b>Resting\.<\/b>/);
   refuse = false;
-  await service.cycle(NOW + 120_000);
+  await service.cycle(NOW + 420_000);
   await settle();
   assert.equal(passes(), 2);
-  await service.cycle(NOW + 180_000);
+  assert.equal(catalog().restingUntil, null, "a rest that is over is no longer said, even before the next pass ends");
+  await service.cycle(NOW + 480_000);
   assert.deepEqual([service.health().games, catalog().gamesStillToRead, catalog().restingUntil], [2, 0, null]);
   const last = (service as unknown as { last: { snapshot: Snapshot } }).last.snapshot;
   assert.ok(!pageOf(last).includes("Resting."));

@@ -562,6 +562,8 @@ export class OnchainFeed {
   private nextStartMs = 0;
   /** no catalog read starts before this: set when the partner asks for fewer requests */
   private restUntilMs = 0;
+  /** the clock when the pass under way began */
+  private passClockMs = 0;
   private firstReadMs: number | null = null;
   private gamesLastSeenMs: number | null = null;
   private readonly marketsCache = new Map<string, { at: number; winner: Market | null; listed: boolean; drawApart: boolean; name: string; competition: string; shape: EventShape }>();
@@ -616,9 +618,13 @@ export class OnchainFeed {
     if (at > now) await this.sleep(at - now);
   }
 
-  /** The partner asked for fewer requests: how long the catalog rests, in whole seconds. */
-  private rest(err: AggregatorApiError, nowMs: number): number {
+  /**
+   * The partner asked for fewer requests: how long the catalog rests, in whole seconds. The
+   * rest runs from now, not from the start of the pass, which can be minutes back.
+   */
+  private rest(err: AggregatorApiError, passStartMs: number): number {
     const waitMs = Math.max(this.restMs, (err.retryAfterSec ?? 0) * 1000);
+    const nowMs = passStartMs + Math.max(0, this.clock() - this.passClockMs);
     this.restUntilMs = Math.max(this.restUntilMs, nowMs + waitMs);
     return Math.round(waitMs / 1000);
   }
@@ -627,6 +633,7 @@ export class OnchainFeed {
   async discover(nowMs = Date.now()): Promise<void> {
     if (this.discovering) return;
     this.discovering = true;
+    this.passClockMs = this.clock();
     const t0 = Date.now();
     const notes: string[] = [];
     const health = emptyHealth();
@@ -1102,7 +1109,8 @@ export class OnchainFeed {
       ...(g.drawApart ? { drawApart: true } : {}),
       outcomes: g.outcomes.map((o) => ({ name: o.name, side: o.side, quotes: o.listings.map(quote) })),
     }));
-    this.health = { ...this.health, books: { asked: asked.length, read, empty, errors, ms: Date.now() - t0, byVenue: perVenue } };
+    // a rest that is over is no longer said
+    this.health = { ...this.health, restingUntil: this.restUntilMs > nowMs ? new Date(this.restUntilMs).toISOString() : null, books: { asked: asked.length, read, empty, errors, ms: Date.now() - t0, byVenue: perVenue } };
     return { at: new Date(nowMs).toISOString(), games, coverage: this.coverage, unmatchedLimitless: this.unmatched, feed: this.health };
   }
 }
