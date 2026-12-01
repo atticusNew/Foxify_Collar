@@ -65,19 +65,37 @@
  * read. Everything that changes the account goes through one queue, so a rule firing and a tap
  * on the page never act on the same ticket at once.
  *
+ * GAPS IN THE READINGS ARE WRITTEN DOWN. No rule acts while prices are not read, so every
+ * stretch in which the books of the open tickets went unread is kept: when it began and ended,
+ * why (Kalshi said "too many requests", Kalshi did not answer, the service restarted, the
+ * readings came late), and each ticket whose rule was acting, with the price before and after
+ * and whether it went past the rule's level in between. Every "too many requests" answer is
+ * kept too, with the read it answered. Both are in a file of their own (gaps.jsonl, a line
+ * each, never rewritten), in the day's log, and in gaps.csv. A stretch is kept when a reading
+ * failed in it, when the service restarted in it, or when two readings were more than three
+ * turns of the loop apart.
+ *
  * ON DISK, under the lab's own folder:
  *   state.json               the account, the tickets and the fills
  *   log-<day>.jsonl          a line for everything that happened, with the readings behind it. Kinds:
  *                            buy, lock, stake_back, stop_loss (the fills), rule_set, rule_fired,
  *                            rule_miss, rule_wait_again (a stop loss's wait started again after a
  *                            gap in the readings), rule_end, settle, pause, reset,
- *                            pick_result, last_leg (a combo's picks as they are settled)
+ *                            pick_result, last_leg (a combo's picks as they are settled),
+ *                            too_many, reading_gap, and what an account's owner remarks
+ *                            (the shadow run: look_failed, buy_failed)
  *   prices-<day>.jsonl       the best buyer and offer of every contract held, as they changed:
  *                            [ms, contract, bid, bidQty, ask, askQty]
- *   state-<when>.json        the account as it stood before each "start over"
+ *   gaps.jsonl               every gap in the readings, every "too many requests" answer and
+ *                            every remark, a line each as it happened: what gaps.csv is made of
+ *   reading.json             when the open tickets' books were last read, and the best buyer of
+ *                            each: how a restart knows how long nothing was read. Not there
+ *                            while no ticket is open
+ *   state-<when>.json        the account as it stood before each "start over", and
+ *   gaps-<when>.jsonl        its gaps
  */
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { FeeTerms } from "../../sportsVenues/analytics";
 import { MICRO_PER_CENT, PAYOUT, TIERS, TIER_NAME, TIER_SHARE, buyFee, centsOf as centsOfMath, stakeCharged, tierSold, type Tier } from "../../sportsVenues/lockMath";
@@ -97,6 +115,8 @@ export const PRICE_LINE_EVERY_MS = 60_000;
 export const HOLD_SECONDS: readonly number[] = [0, 15, 30, 60, 120, 300];
 /** a stop loss's wait counts readings no further apart than this (or four turns of the loop, when that is longer) */
 export const WAIT_GAP_MS = 15_000;
+/** with no reading failed, two readings further apart than this many turns of the loop are a gap */
+export const GAP_LATE_TURNS = 3;
 const FILLS_KEPT = 20_000;
 const TICKETS_KEPT = 3_000;
 const ARCHIVES_KEPT = 10;
@@ -287,6 +307,52 @@ export interface LabTicket {
   tag?: string;
 }
 
+/** A ticket whose rule was acting while nothing was read. Prices are hundredths of a cent; 0 when that reading had no buyer, or there was none to go by. */
+export interface GapTicket {
+  ticket: string;
+  team: string;
+  tag?: string;
+  /** the rule in words: "stake back at 63¢", "stop loss at 25¢ for 30 seconds" */
+  rule: string;
+  /** the best buyer at the last reading before the gap, and at the first one after it */
+  before: number;
+  after: number;
+  /** the price was on one side of a level before and at or past it after: the rule could only act on the reading after */
+  passed?: "stake back" | "stop loss";
+  /** a stop loss was at or under its level and counting its wait when the readings stopped. `again`: the wait started again after the gap */
+  counting?: true;
+  again?: true;
+  /** the rule filled on the first reading after the gap: the average price of that fill */
+  filled?: number;
+}
+
+/** The gaps in the readings, counted. */
+export interface GapCount {
+  tooMany: number;
+  gaps: number;
+  /** of the gaps: the ones the service restarted in */
+  restarts: number;
+  longestSec: number;
+  /** gaps with a ticket whose rule was acting */
+  withRuleActing: number;
+  /** tickets whose price went past a rule's level in a gap, and stop losses whose wait started again after one */
+  levelPassed: number;
+  waitsAgain: number;
+  lastAt: string | null;
+}
+const noGaps = (): GapCount => ({ tooMany: 0, gaps: 0, restarts: 0, longestSec: 0, withRuleActing: 0, levelPassed: 0, waitsAgain: 0, lastAt: null });
+
+/**
+ * What kept the account from reading, as it happened: a line of gaps.jsonl.
+ *   too_many   Kalshi said "too many requests": the read it answered and how long nothing was asked after it
+ *   gap        the books of the open tickets went unread from `t` to `untilMs`
+ *   other      what the account's owner remarked (the shadow run: a look at the board or a buy that failed)
+ */
+export type LabTrouble =
+  | { kind: "too_many"; t: number; read: string; holdMs: number; named: boolean }
+  | { kind: "gap"; t: number; untilMs: number; why: string; missed: number; tooMany: number; restart?: true; open: number; live: GapTicket[] }
+  | { kind: "other"; t: number; what: string; why: string };
+
 export interface LabState {
   v: 1;
   /** the last fill's number and the last ticket's */
@@ -395,6 +461,18 @@ const WHY_NOT_ON_LAST_PICK = "it could not be set on the last pick";
 
 const overWords = (tk: Pick<LabTicket, "kind">): string => (tk.kind === "crypto" ? "the contract has closed" : tk.kind === "combo" ? "the combo is settled" : "the game is over");
 
+/** What a rule watches for, in the words the ticket's own line uses. */
+const ruleParts = (ins: Pick<Instruction, "back" | "limit" | "holdMs">): string[] => [
+  ...(ins.back ? [`stake back at ${ins.back.atBid / 100}¢`] : []),
+  ...(ins.limit ? [`stop loss at ${ins.limit.atBid / 100}¢${ins.holdMs ? ` for ${ins.holdMs / 1000} seconds` : ""}`] : []),
+];
+
+/** Why a reading did not come, from the reader's own words. */
+const unreadWhy = (err: unknown): string => {
+  const said = String((err as Error)?.message ?? "no answer").slice(0, 120);
+  return /too many requests|HTTP 429/.test(said) ? "Kalshi said too many requests" : `Kalshi did not answer (${said})`;
+};
+
 /** The engine's words, in the page's: its loss limit is the stop loss here. */
 const pageWords = (s: string): string => s.replace(/\bloss limit\b/g, "stop loss").replace(/\bLoss limit\b/g, "Stop loss").replace(/\bthe customer\b/g, "you").replace(/\byou names\b/g, "you name");
 
@@ -431,6 +509,23 @@ export class Lab {
   private missedReads = 0;
   private lastError = "";
   private dirty = false;
+  /** the last reading of the open tickets' books, while there has been one to read without a break; 0 when there was nothing to read */
+  private readMs = 0;
+  /** the best buyer of each contract at that reading */
+  private readBids = new Map<string, number>();
+  /** readings that did not come since then: how many, why the first did not, and when it was tried */
+  private unread = { n: 0, why: "", sinceMs: 0 };
+  /** the service started with tickets open: the first reading closes the stretch it was down */
+  private restarted = false;
+  /** stop losses whose wait the start-up put back, and the ones the reading in hand did */
+  private readonly waitsAtBoot = new Set<string>();
+  private readonly waitsBroken = new Set<string>();
+  private readingOnDisk = false;
+  /** the number of the last "too many requests" answer of the venue that was written down here, and when the last few were said */
+  private tooManySeen = 0;
+  private tooManyLastMs = 0;
+  private tooManyAt: number[] = [];
+  private gapCount: GapCount = noGaps();
 
   constructor(cfg: LabConfig, deps: LabDeps = {}) {
     this.cfg = cfg;
@@ -459,6 +554,9 @@ export class Lab {
     this.booted = true;
     try {
       mkdirSync(this.cfg.dir, { recursive: true });
+      for (const x of this.troubles()) this.counted(x);
+      // a reader older than this account has said some already: the ones the file holds are not written twice
+      for (const s of this.venue.tooMany?.(0) ?? []) if (s.t <= this.tooManyLastMs) this.tooManySeen = Math.max(this.tooManySeen, s.n);
       const path = join(this.cfg.dir, "state.json");
       if (!existsSync(path)) return;
       const raw = JSON.parse(readFileSync(path, "utf8")) as LabState;
@@ -473,11 +571,33 @@ export class Lab {
         if (tk.rule?.state !== "watching" || tk.rule.ins.underSinceMs === null) continue;
         this.note("rule_wait_again", { ticket: tk.id, underSince: tk.rule.ins.underSinceMs, restart: true });
         tk.rule.ins.underSinceMs = null;
+        this.waitsAtBoot.add(tk.id);
         if (tk.rule.ins.holdMs > 0) tk.rule.again = (tk.rule.again ?? 0) + 1;
         this.dirty = true;
       }
+      this.readingKept();
     } catch (err) {
       this.fail("start-up", err);
+    }
+  }
+
+  private readingPath(): string {
+    return join(this.cfg.dir, "reading.json");
+  }
+
+  /** The last reading made before the service stopped, when it stopped with tickets open: the first reading now closes that stretch. A file that does not read leaves the stretch unrecorded. */
+  private readingKept(): void {
+    try {
+      if (!existsSync(this.readingPath())) return;
+      this.readingOnDisk = true;
+      const raw = JSON.parse(readFileSync(this.readingPath(), "utf8")) as { t?: unknown; bids?: Record<string, unknown> };
+      const t = Number(raw?.t);
+      if (!(t > 0) || !this.state.tickets.some((tk) => tk.state === "open" && tk.contract)) return;
+      this.readMs = t;
+      this.restarted = true;
+      this.readBids = new Map(Object.entries(raw.bids ?? {}).flatMap(([c, v]) => (Number.isFinite(v) ? [[c, Number(v)] as [string, number]] : [])));
+    } catch {
+      // not read: nothing is said about a stretch that cannot be measured
     }
   }
 
@@ -533,8 +653,10 @@ export class Lab {
           total -= f.bytes;
         }
       }
-      const archives = names.filter((n) => /^state-\d{8}T\d{6}Z\.json$/.test(n)).sort();
-      for (const name of archives.slice(0, Math.max(0, archives.length - ARCHIVES_KEPT))) unlinkSync(join(this.cfg.dir, name));
+      for (const kept of [/^state-\d{8}T\d{6}Z\.json$/, /^gaps-\d{8}T\d{6}Z\.jsonl$/]) {
+        const archives = names.filter((n) => kept.test(n)).sort();
+        for (const name of archives.slice(0, Math.max(0, archives.length - ARCHIVES_KEPT))) unlinkSync(join(this.cfg.dir, name));
+      }
     } catch (err) {
       this.fail("prune", err);
     }
@@ -586,6 +708,7 @@ export class Lab {
       const now = this.now();
       this.passes += 1;
       this.lastPassMs = now;
+      this.tooManySaid();
       const open = this.state.tickets.filter((t) => t.state === "open");
       for (const c of [...this.books.keys()]) if (!open.some((t) => t.contract === c)) this.books.delete(c);
       // a combo has no contract to read until its last leg
@@ -594,8 +717,10 @@ export class Lab {
         let books: Map<string, Book> | null = null;
         try {
           books = await this.venue.books(read.map((t) => t.contract));
-        } catch {
+        } catch (err) {
           this.missedReads += 1;
+          if (!this.unread.n) this.unread = { n: 0, why: unreadWhy(err), sinceMs: this.now() };
+          this.unread.n += 1;
         }
         if (books) {
           this.lastBooksMs = this.now();
@@ -604,6 +729,8 @@ export class Lab {
             this.books.set(contract, book);
             this.priceLine(contract, book);
           }
+          const gap = this.gapClosed(read, books, this.lastBooksMs);
+          const fillsBefore = this.state.seq;
           for (const tk of read) {
             try {
               await this.runRule(tk, books.get(tk.contract), before.get(tk.contract));
@@ -611,8 +738,10 @@ export class Lab {
               this.fail(`rule on ${tk.id}`, err);
             }
           }
+          if (gap) this.gapKept(gap, this.state.fills.filter((f) => Number(f.id.slice(1)) > fillsBefore));
+          this.waitsBroken.clear();
         }
-      }
+      } else this.nothingToRead();
       if (now - this.lastResultsMs >= RESULTS_EVERY_MS) {
         this.lastResultsMs = now;
         await this.readResults();
@@ -623,6 +752,154 @@ export class Lab {
       }
       if (this.dirty) this.save();
     });
+  }
+
+  // -------------------------------------------------------------------------
+  // the gaps in the readings
+  // -------------------------------------------------------------------------
+
+  private gapsPath(): string {
+    return join(this.cfg.dir, "gaps.jsonl");
+  }
+
+  /** Every line of gaps.jsonl that reads, in the order written. None when there is no file. */
+  private troubles(): LabTrouble[] {
+    try {
+      if (!existsSync(this.gapsPath())) return [];
+      return readFileSync(this.gapsPath(), "utf8").split("\n").flatMap((line) => {
+        if (!line) return [];
+        try {
+          const x = JSON.parse(line) as LabTrouble;
+          return Number.isFinite(x?.t) && (x.kind === "too_many" || x.kind === "other" || (x.kind === "gap" && Array.isArray(x.live))) ? [x] : [];
+        } catch {
+          return [];
+        }
+      });
+    } catch (err) {
+      this.fail("gaps.jsonl", err);
+      return [];
+    }
+  }
+
+  private counted(x: LabTrouble): void {
+    const n = this.gapCount;
+    if (x.kind === "too_many") {
+      n.tooMany += 1;
+      this.tooManyLastMs = Math.max(this.tooManyLastMs, x.t);
+    }
+    if (x.kind !== "gap") return;
+    n.gaps += 1;
+    if (x.restart) n.restarts += 1;
+    n.longestSec = Math.max(n.longestSec, Math.round((x.untilMs - x.t) / 100) / 10);
+    if (x.live.length) n.withRuleActing += 1;
+    n.levelPassed += x.live.filter((r) => r.passed).length;
+    n.waitsAgain += x.live.filter((r) => r.again).length;
+    n.lastAt = new Date(x.untilMs).toISOString();
+  }
+
+  /** Written as a line of gaps.jsonl and, under `line`, of the day's log. Nothing of the account changes. */
+  private troubled(x: LabTrouble, line: string): void {
+    this.counted(x);
+    try {
+      appendFileSync(this.gapsPath(), `${JSON.stringify(x)}\n`);
+    } catch (err) {
+      this.fail("gaps.jsonl", err);
+    }
+    const { kind: _kind, t, ...rest } = x;
+    this.note(line, { at: t, ...rest });
+  }
+
+  /** Every "too many requests" answer the venue has given since the last one written down here. Both paper accounts read through one reader, so each writes down the same ones. */
+  private tooManySaid(): void {
+    for (const s of this.venue.tooMany?.(this.tooManySeen) ?? []) {
+      this.tooManySeen = Math.max(this.tooManySeen, s.n);
+      this.tooManyAt = [...this.tooManyAt.slice(-499), s.t];
+      this.troubled({ kind: "too_many", t: s.t, read: s.read, holdMs: s.holdMs, named: s.named }, "too_many");
+    }
+  }
+
+  /**
+   * Something the account's owner wants on the record beside the gaps: the shadow run's looks
+   * at the board and buys that failed.
+   */
+  remark(what: string, why: string): void {
+    this.boot();
+    this.troubled({ kind: "other", t: this.now(), what: what.slice(0, 40), why: why.slice(0, 200) }, what.slice(0, 40));
+  }
+
+  /**
+   * A reading has come. When the stretch before it was a gap (a reading failed in it, the
+   * service restarted in it, or it was longer than GAP_LATE_TURNS turns of the loop), the gap
+   * is made here, before the rules run on the reading: each ticket whose rule was acting, with
+   * the price before and after. Whatever it was, the next stretch starts from this reading.
+   */
+  private gapClosed(read: readonly LabTicket[], books: ReadonlyMap<string, Book>, t: number): Extract<LabTrouble, { kind: "gap" }> | null {
+    const from = this.readMs || this.unread.sinceMs;
+    const late = from > 0 && t - from > GAP_LATE_TURNS * this.cfg.everyMs;
+    let gap: Extract<LabTrouble, { kind: "gap" }> | null = null;
+    if (from > 0 && (this.unread.n > 0 || this.restarted || late)) {
+      const why = this.restarted ? `the service restarted${this.unread.n ? `; then ${this.unread.why}` : ""}` : this.unread.n ? this.unread.why : "the readings came late";
+      const live: GapTicket[] = [];
+      for (const tk of read) {
+        const ins = tk.rule?.state === "watching" ? tk.rule.ins : null;
+        if (!ins || ins.fromMs > t || ins.untilMs < from) continue;
+        const before = this.readBids.get(tk.contract) ?? 0;
+        const after = books.get(tk.contract)?.bids[0]?.price ?? 0;
+        const counting = ins.underSinceMs !== null || this.waitsAtBoot.has(tk.id);
+        const passed = ins.limit && before > ins.limit.atBid && after > 0 && after <= ins.limit.atBid ? "stop loss" : ins.back && before > 0 && before < ins.back.atBid && after >= ins.back.atBid ? "stake back" : null;
+        live.push({ ticket: tk.id, team: tk.team, ...(tk.tag ? { tag: tk.tag } : {}), rule: ruleParts(ins).join(" or "), before, after, ...(passed ? { passed } : {}), ...(counting ? { counting: true as const } : {}) });
+      }
+      // the ones said since this turn began are in the stretch too
+      this.tooManySaid();
+      const tooMany = this.tooManyAt.filter((at) => at >= from && at <= t).length;
+      gap = { kind: "gap", t: from, untilMs: t, why, missed: this.unread.n, tooMany, ...(this.restarted ? { restart: true as const } : {}), open: read.length, live };
+    }
+    this.readMs = t;
+    this.readBids = new Map([...books].map(([c, b]) => [c, b.bids[0]?.price ?? 0]));
+    this.unread = { n: 0, why: "", sinceMs: 0 };
+    this.restarted = false;
+    try {
+      writeFileSync(`${this.readingPath()}.tmp`, JSON.stringify({ t, bids: Object.fromEntries(this.readBids) }));
+      renameSync(`${this.readingPath()}.tmp`, this.readingPath());
+      this.readingOnDisk = true;
+    } catch (err) {
+      this.fail("reading.json", err);
+    }
+    return gap;
+  }
+
+  /** The rules have run on the reading that closed a gap: which waits started again and which rules filled on it are added, and the gap is kept. */
+  private gapKept(gap: Extract<LabTrouble, { kind: "gap" }>, fills: readonly LabFill[]): void {
+    for (const row of gap.live) {
+      if (row.counting && (this.waitsBroken.has(row.ticket) || this.waitsAtBoot.has(row.ticket))) row.again = true;
+      const f = fills.find((x) => x.ticket === row.ticket && (x.kind === "stake_back" || x.kind === "stop_loss"));
+      if (f) row.filled = f.price;
+    }
+    this.waitsAtBoot.clear();
+    this.troubled(gap, "reading_gap");
+  }
+
+  /** No ticket is open: nothing is read, and that is not a gap. Readings that were failing when the last ticket went are kept as one, with no ticket left to name. */
+  private nothingToRead(): void {
+    if (this.unread.n) {
+      const from = this.readMs || this.unread.sinceMs;
+      const t = this.now();
+      this.tooManySaid();
+      const tooMany = this.tooManyAt.filter((at) => at >= from && at <= t).length;
+      this.troubled({ kind: "gap", t: from, untilMs: t, why: `${this.unread.why}; the tickets were settled before a reading came`, missed: this.unread.n, tooMany, open: 0, live: [] }, "reading_gap");
+    }
+    this.readMs = 0;
+    this.readBids.clear();
+    this.unread = { n: 0, why: "", sinceMs: 0 };
+    this.restarted = false;
+    this.waitsAtBoot.clear();
+    if (!this.readingOnDisk) return;
+    this.readingOnDisk = false;
+    try {
+      rmSync(this.readingPath(), { force: true });
+    } catch (err) {
+      this.fail("reading.json", err);
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -657,6 +934,7 @@ export class Lab {
     // (Kalshi not answering, a restart) the wait starts again from this reading.
     if (ins.underSinceMs !== null && (readBefore === undefined || book.t - readBefore > Math.max(WAIT_GAP_MS, 4 * this.cfg.everyMs))) {
       this.note("rule_wait_again", { ticket: tk.id, underSince: ins.underSinceMs, readBefore: readBefore ?? null, read: book.t });
+      this.waitsBroken.add(tk.id);
       ins.underSinceMs = null;
       // counted where there is a wait to lose: with none, the next reading at the level acts at once
       if (ins.holdMs > 0) rule.again = (rule.again ?? 0) + 1;
@@ -1296,6 +1574,16 @@ export class Lab {
       this.state = this.fresh();
       this.books.clear();
       this.priceLines.clear();
+      // the new account has no ticket: a stretch of the old one is not carried into it, and its gaps are put aside with it
+      this.readMs = 0;
+      this.unread = { n: 0, why: "", sinceMs: 0 };
+      this.restarted = false;
+      try {
+        if (existsSync(this.gapsPath())) renameSync(this.gapsPath(), join(this.cfg.dir, `gaps-${stamp}.jsonl`));
+        this.gapCount = noGaps();
+      } catch (err) {
+        this.fail("putting the gaps aside", err);
+      }
       this.save();
       this.prune();
       return { status: 200, body: { ok: true } };
@@ -1358,12 +1646,7 @@ export class Lab {
     for (const r of [...tk.past, ...(tk.rule ? [tk.rule] : [])]) {
       const mine = fills.filter((f) => f.t >= r.ins.setMs && f.t <= (r.endedMs ?? Infinity));
       if (r.why === WHY_SET_AGAIN && !mine.length) continue;
-      const { back, limit } = r.ins;
-      const wait = r.ins.holdMs ? ` for ${r.ins.holdMs / 1000} seconds` : "";
-      const what = [
-        ...(back ? [waited ? "stake back" : `stake back at ${back.atBid / 100}¢`] : []),
-        ...(limit ? [waited ? "stop loss" : `stop loss at ${limit.atBid / 100}¢${wait}`] : []),
-      ];
+      const what = waited ? [...(r.ins.back ? ["stake back"] : []), ...(r.ins.limit ? ["stop loss"] : [])] : ruleParts(r.ins);
       const both = what.length === 2;
       let how: string;
       if (mine.some((f) => f.kind === "stake_back")) how = both ? "stake back filled" : "filled";
@@ -1538,7 +1821,14 @@ export class Lab {
       tickets: tickets.slice(0, 200).map((t) => this.ticketView(t, now)),
       fills: this.state.fills.slice(-300).reverse().map((f) => this.fillView(f)),
       summary: this.summary(),
+      gaps: this.gaps(),
     };
+  }
+
+  /** The gaps in the readings of this account, counted from gaps.jsonl. */
+  gaps(): GapCount {
+    this.boot();
+    return { ...this.gapCount };
   }
 
   health(): Record<string, unknown> {
@@ -1577,6 +1867,30 @@ export class Lab {
     const cols = ["fill", "ticket", "at", "kind", "option", "contracts", "price_c", "worst_c", "gross_usd", "fee_usd", "cash_usd", "locked_usd", "back_at_result_usd", "rule_level_c", "seen_bid_c", "seen_at", "least_price_c", "wait_ms"];
     const usd = (micro: number): string => (micro / MICRO_PER_DOLLAR).toFixed(4);
     const rows = this.state.fills.map((f) => [f.id, f.ticket, new Date(f.t).toISOString(), f.kind, f.option ?? "", f.qty / 100, f.price / 100, f.worst / 100, usd(f.gross), usd(f.fee), usd(f.cash), f.held ? usd(f.locked ?? 0) : "", f.held ? usd(f.held) : "", f.level ? f.level / 100 : "", f.seen ? f.seen.bid / 100 : "", f.seen ? new Date(f.seen.t).toISOString() : "", f.minPrice ? f.minPrice / 100 : "", f.waitMs ?? ""]);
+    return csv(cols, rows);
+  }
+
+  /**
+   * Every gap in the readings, a row for each ticket whose rule was acting in it (one row with
+   * no ticket when none was), and every "too many requests" answer, in the order they happened.
+   */
+  gapsCsv(): string {
+    this.boot();
+    const cols = ["at", "kind", "until", "seconds", "why", "readings_missed", "too_many_answers", "read_refused", "tickets_open", "ticket", "tag", "team", "rule", "bid_before_c", "bid_after_c", "level_passed", "wait", "then_filled_c"];
+    const iso = (ms: number): string => new Date(ms).toISOString();
+    const sec = (ms: number): number => Math.round(ms / 100) / 10;
+    const c = (price: number | undefined): string | number => (price ? price / 100 : "");
+    const rows: Array<Array<string | number>> = [];
+    const all = this.troubles().sort((a, b) => a.t - b.t);
+    for (const x of all) {
+      if (x.kind === "too_many") rows.push([iso(x.t), "too_many", iso(x.t + x.holdMs), sec(x.holdMs), x.named ? "Kalshi named the wait" : "no wait named: 5 seconds, doubling to a minute while it goes on", "", "", x.read, "", "", "", "", "", "", "", "", "", ""]);
+      else if (x.kind === "other") rows.push([iso(x.t), x.what, "", "", x.why, "", "", "", "", "", "", "", "", "", "", "", "", ""]);
+      else {
+        const head = [iso(x.t), x.restart ? "gap_restart" : "gap", iso(x.untilMs), sec(x.untilMs - x.t), x.why, x.missed, x.tooMany, "", x.open];
+        if (!x.live.length) rows.push([...head, "", "", "", "", "", "", "", "", ""]);
+        for (const r of x.live) rows.push([...head, r.ticket, r.tag ?? "", r.team, r.rule, c(r.before), c(r.after), r.passed ?? "", r.again ? "started again" : r.counting ? "counting" : "", c(r.filled)]);
+      }
+    }
     return csv(cols, rows);
   }
 
