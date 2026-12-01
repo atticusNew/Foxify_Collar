@@ -2920,3 +2920,360 @@
 {"event":"UDXNBAGAMEWIN_PHXUTA26NOV202130","scheduleId":"401909311","startMs":1795228200000,"names":{"away":"Phoenix Suns","home":"Utah Jazz"},"final":true,"winner":"away"}
 {"event":"UDXNBAGAMEWIN_HOUDEN26NOV202200","scheduleId":"401909312","startMs":1795230000000,"names":{"away":"Houston Rockets","home":"Denver Nuggets"},"final":true,"winner":"home"}
 {"event":"UDXNBAGAMEWIN_SACLAL26NOV202200","scheduleId":"401909313","startMs":1795230000000,"names":{"away":"Sacramento Kings","home":"Los Angeles Lakers"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_ALBNCAT26NOV21","scheduleId":"401866694","startMs":1795280400000,"names":{"away":"UAlbany Great Danes","home":"North Carolina A&T Aggies"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_BYUKU26NOV21","scheduleId":"401856866","startMs":1795280400000,"names":{"away":"BYU Cougars","home":"Kansas Jayhawks"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_COLOCIN26NOV21","scheduleId":"401856867","startMs":1795280400000,"names":{"away":"Colorado Buffaloes","home":"Cincinnati Bearcats"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_CORCLMB26NOV21","scheduleId":"401867825","startMs":1795280400000,"names":{"away":"Cornell Big Red","home":"Columbia Lions"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_DUQCCSU26NOV21","scheduleId":"401867906","startMs":1795280400000,"names":{"away":"Duquesne Dukes","home":"Central Connecticut Blue Devils"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_ECUARMY26NOV21","scheduleId":"401862831","startMs":1795280400000,"names":{"away":"East Carolina Pirates","home":"Army Black Knights"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_FORHC26NOV21","scheduleId":"401868015","startMs":1795280400000,"names":{"away":"Fordham Rams","home":"Holy Cross Crusaders"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_FURVMI26NOV21","scheduleId":"401868380","startMs":1795280400000,"names":{"away":"Furman Paladins","home":"VMI Keydets"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_HAMPSTBK26NOV21","scheduleId":"401866695","startMs":1795280400000,"names":{"away":"Hampton Pirates","home":"Stony Brook Seawolves"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_HOWNORF26NOV21","scheduleId":"401867965","startMs":1795280400000,"names":{"away":"Howard Bison","home":"Norfolk State Spartans"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_LIURMU26NOV21","scheduleId":"401867915","startMs":1795280400000,"names":{"away":"Long Island University Sharks","home":"Robert Morris Colonials"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_MEMNAVY26NOV21","scheduleId":"401862834","startMs":1795280400000,"names":{"away":"Memphis Tigers","home":"Navy Midshipmen"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_MONMCAMP26NOV21","scheduleId":"401866697","startMs":1795280400000,"names":{"away":"Monmouth Hawks","home":"Campbell Fighting Camels"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_NUMINN26NOV21","scheduleId":"401858530","startMs":1795280400000,"names":{"away":"Northwestern Wildcats","home":"Minnesota Golden Gophers"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_OSUNEB26NOV21","scheduleId":"401858531","startMs":1795280400000,"names":{"away":"Ohio State Buckeyes","home":"Nebraska Cornhuskers"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_PENNPRIN26NOV21","scheduleId":"401872619","startMs":1795280400000,"names":{"away":"Pennsylvania Quakers","home":"Princeton Tigers"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_SHUMRMK26NOV21","scheduleId":"401866700","startMs":1795280400000,"names":{"away":"Sacred Heart Pioneers","home":"Merrimack Warriors"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_SYRBC26NOV21","scheduleId":"401858309","startMs":1795280400000,"names":{"away":"Syracuse Orange","home":"Boston College Eagles"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_UNTTULN26NOV21","scheduleId":"401862835","startMs":1795280400000,"names":{"away":"North Texas Mean Green","home":"Tulane Green Wave"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_VANFLA26NOV21","scheduleId":"401856748","startMs":1795280400000,"names":{"away":"Vanderbilt Commodores","home":"Florida Gators"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_WAGSTO26NOV21","scheduleId":"401867927","startMs":1795280400000,"names":{"away":"Wagner Seahawks","home":"Stonehill Skyhawks"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_WAKEGT26NOV21","scheduleId":"401858310","startMs":1795280400000,"names":{"away":"Wake Forest Demon Deacons","home":"Georgia Tech Yellow Jackets"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_WISPUR26NOV21","scheduleId":"401858533","startMs":1795280400000,"names":{"away":"Wisconsin Badgers","home":"Purdue Boilermakers"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_WMRICH26NOV21","scheduleId":"401868039","startMs":1795280400000,"names":{"away":"William & Mary Tribe","home":"Richmond Spiders"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_LEHLAF26NOV21","scheduleId":"401868032","startMs":1795282200000,"names":{"away":"Lehigh Mountain Hawks","home":"Lafayette Leopards"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_UNCUVA26NOV21","scheduleId":"401858305","startMs":1795282200000,"names":{"away":"North Carolina Tar Heels","home":"Virginia Cavaliers"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_MILPHI26NOV211300","scheduleId":"401910023","startMs":1795284000000,"names":{"away":"Milwaukee Bucks","home":"Philadelphia 76ers"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_AAMUMVSU26NOV21","scheduleId":"401868304","startMs":1795284000000,"names":{"away":"Alabama A&M Bulldogs","home":"Mississippi Valley State Delta Devils"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_BRWNDART26NOV21","scheduleId":"401867812","startMs":1795284000000,"names":{"away":"Brown Bears","home":"Dartmouth Big Green"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_CHSOEIU26NOV21","scheduleId":"401868178","startMs":1795284000000,"names":{"away":"Charleston Southern Buccaneers","home":"Eastern Illinois Panthers"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_CITWCU26NOV21","scheduleId":"401868396","startMs":1795284000000,"names":{"away":"The Citadel Bulldogs","home":"Western Carolina Catamounts"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_DAYPRES26NOV21","scheduleId":"401868253","startMs":1795284000000,"names":{"away":"Dayton Flyers","home":"Presbyterian Blue Hose"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_ELONTOW26NOV21","scheduleId":"401866698","startMs":1795284000000,"names":{"away":"Elon Phoenix","home":"Towson Tigers"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_GTWNVILL26NOV21","scheduleId":"401868021","startMs":1795284000000,"names":{"away":"Georgetown Hoyas","home":"Villanova Wildcats"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_HOUWVU26NOV21","scheduleId":"401856868","startMs":1795284000000,"names":{"away":"Houston Cougars","home":"West Virginia Mountaineers"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_MOREBUT26NOV21","scheduleId":"401868218","startMs":1795284000000,"names":{"away":"Morehead State Eagles","home":"Butler Bulldogs"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_MRSTDAV26NOV21","scheduleId":"401868226","startMs":1795284000000,"names":{"away":"Marist Red Foxes","home":"Davidson Wildcats"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_SDAKILST26NOV21","scheduleId":"401867854","startMs":1795284000000,"names":{"away":"South Dakota Coyotes","home":"Illinois State Redbirds"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_TNTCMSST26NOV21","scheduleId":"401856750","startMs":1795284000000,"names":{"away":"Tennessee Tech Golden Eagles","home":"Mississippi State Bulldogs"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_UNHME26NOV21","scheduleId":"401866699","startMs":1795284000000,"names":{"away":"New Hampshire Wildcats","home":"Maine Black Bears"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_WKULIB26NOV21","scheduleId":"401871080","startMs":1795284000000,"names":{"away":"Western Kentucky Hilltoppers","home":"Liberty Flames"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_EDMCAR26NOV211300","scheduleId":"401892754","startMs":1795284000000,"names":{"away":"Edmonton Oilers","home":"Carolina Hurricanes"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_URIBRY26NOV21","scheduleId":"401866696","startMs":1795285200000,"names":{"away":"Rhode Island Rams","home":"Bryant Bulldogs"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_DSUSCST26NOV21","scheduleId":"401867959","startMs":1795285800000,"names":{"away":"Delaware State Hornets","home":"South Carolina State Bulldogs"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_TNSTGWEB26NOV21","scheduleId":"401868193","startMs":1795285800000,"names":{"away":"Tennessee State Tigers","home":"Gardner-Webb Runnin' Bulldogs"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_CLTTLSA26NOV21","scheduleId":"401862832","startMs":1795287600000,"names":{"away":"Charlotte 49ers","home":"Tulsa Golden Hurricane"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_MONTMTST26NOV21","scheduleId":"401868117","startMs":1795287600000,"names":{"away":"Montana Grizzlies","home":"Montana State Bobcats"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_MORGNCCU26NOV21","scheduleId":"401867971","startMs":1795287600000,"names":{"away":"Morgan State Bears","home":"North Carolina Central Eagles"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_MOSTJVST26NOV21","scheduleId":"401871079","startMs":1795287600000,"names":{"away":"Missouri State Bears","home":"Jacksonville State Gamecocks"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_MTSUSHSU26NOV21","scheduleId":"401871081","startMs":1795287600000,"names":{"away":"Middle Tennessee Blue Raiders","home":"Sam Houston Bearkats"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_SIUUND26NOV21","scheduleId":"401867881","startMs":1795287600000,"names":{"away":"Southern Illinois Salukis","home":"North Dakota Fighting Hawks"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_STMNVAL26NOV21","scheduleId":"401868283","startMs":1795287600000,"names":{"away":"St. Thomas Tommies","home":"Valparaiso Beacons"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_UNIMURR26NOV21","scheduleId":"401867873","startMs":1795287600000,"names":{"away":"Northern Iowa Panthers","home":"Murray State Racers"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_UTMSEMO26NOV21","scheduleId":"401868203","startMs":1795287600000,"names":{"away":"UT Martin Skyhawks","home":"Southeast Missouri State Redhawks"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_IOWAILL26NOV21","scheduleId":"401858527","startMs":1795289400000,"names":{"away":"Iowa Hawkeyes","home":"Illinois Fighting Illini"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_ULMAPP26NOV21","scheduleId":"401869929","startMs":1795289400000,"names":{"away":"UL Monroe Warhawks","home":"App State Mountaineers"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_USFFAU26NOV21","scheduleId":"401862833","startMs":1795289400000,"names":{"away":"South Florida Bulls","home":"Florida Atlantic Owls"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_CCUUL26NOV21","scheduleId":"401869946","startMs":1795291200000,"names":{"away":"Coastal Carolina Chanticleers","home":"Louisiana Ragin' Cajuns"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_DELNMSU26NOV21","scheduleId":"401871077","startMs":1795291200000,"names":{"away":"Delaware Blue Hens","home":"New Mexico State Aggies"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_ETSUMER26NOV21","scheduleId":"401868352","startMs":1795291200000,"names":{"away":"East Tennessee State Buccaneers","home":"Mercer Bears"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_FIUKENN26NOV21","scheduleId":"401871078","startMs":1795291200000,"names":{"away":"Florida International Panthers","home":"Kennesaw State Owls"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_INSTSDKST26NOV21","scheduleId":"401867864","startMs":1795291200000,"names":{"away":"Indiana State Sycamores","home":"South Dakota State Jackrabbits"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_JKSTALCN26NOV21","scheduleId":"401868365","startMs":1795291200000,"names":{"away":"Jackson State Tigers","home":"Alcorn State Braves"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_PVALST26NOV21","scheduleId":"401868353","startMs":1795291200000,"names":{"away":"Prairie View A&M Panthers","home":"Alabama State Hornets"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_UAPBTXSO26NOV21","scheduleId":"401868941","startMs":1795291200000,"names":{"away":"Arkansas-Pine Bluff Golden Lions","home":"Texas Southern Tigers"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_UTUWEB26NOV21","scheduleId":"401868167","startMs":1795291200000,"names":{"away":"Utah Tech Trailblazers","home":"Weber State Wildcats"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_WIULINDEN26NOV21","scheduleId":"401868208","startMs":1795291200000,"names":{"away":"Western Illinois Leathernecks","home":"Lindenwood Lions"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_ARKTEX26NOV21","scheduleId":"401856755","startMs":1795293000000,"names":{"away":"Arkansas Razorbacks","home":"Texas Longhorns"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_INDWASH26NOV21","scheduleId":"401858535","startMs":1795293000000,"names":{"away":"Indiana Hoosiers","home":"Washington Huskies"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_LSUTENN26NOV21","scheduleId":"401856754","startMs":1795293000000,"names":{"away":"LSU Tigers","home":"Tennessee Volunteers"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_NCSUFSU26NOV21","scheduleId":"401858304","startMs":1795293000000,"names":{"away":"NC State Wolfpack","home":"Florida State Seminoles"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_ODUCONN26NOV21","scheduleId":"401861968","startMs":1795293000000,"names":{"away":"Old Dominion Monarchs","home":"UConn Huskies"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_RUTGPSU26NOV21","scheduleId":"401858532","startMs":1795293000000,"names":{"away":"Rutgers Scarlet Knights","home":"Penn State Nittany Lions"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_TTUBAY26NOV21","scheduleId":"401856871","startMs":1795293000000,"names":{"away":"Texas Tech Red Raiders","home":"Baylor Bears"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_UCLAMICH26NOV21","scheduleId":"401858528","startMs":1795293000000,"names":{"away":"UCLA Bruins","home":"Michigan Wolverines"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_YALEHARV26NOV21","scheduleId":"401867844","startMs":1795293000000,"names":{"away":"Yale Bulldogs","home":"Harvard Crimson"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_CHICGY26NOV211530","scheduleId":"401892755","startMs":1795293000000,"names":{"away":"Chicago Blackhawks","home":"Calgary Flames"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_TAMOU26NOV21","scheduleId":"401856752","startMs":1795293900000,"names":{"away":"Texas A&M Aggies","home":"Oklahoma Sooners"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_CPUCD26NOV21","scheduleId":"401868083","startMs":1795294800000,"names":{"away":"Cal Poly Mustangs","home":"UC Davis Aggies"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_GASOTROY26NOV21","scheduleId":"401869953","startMs":1795294800000,"names":{"away":"Georgia Southern Eagles","home":"Troy Trojans"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_GASTMRSH26NOV21","scheduleId":"401869958","startMs":1795294800000,"names":{"away":"Georgia State Panthers","home":"Marshall Thundering Herd"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_NIUNDSU26NOV21","scheduleId":"401864543","startMs":1795294800000,"names":{"away":"Northern Illinois Huskies","home":"North Dakota State Bison"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_PRSTEWU26NOV21","scheduleId":"401868092","startMs":1795294800000,"names":{"away":"Portland State Vikings","home":"Eastern Washington Eagles"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_TARUNA26NOV21","scheduleId":"401868234","startMs":1795294800000,"names":{"away":"Tarleton State Texans","home":"North Alabama Lions"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_UIWTAMC26NOV21","scheduleId":"401869149","startMs":1795294800000,"names":{"away":"Incarnate Word Cardinals","home":"East Texas A&M Lions"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_UNCONAU26NOV21","scheduleId":"401868128","startMs":1795294800000,"names":{"away":"Northern Colorado Bears","home":"Northern Arizona Lumberjacks"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_USAUSM26NOV21","scheduleId":"401871101","startMs":1795294800000,"names":{"away":"South Alabama Jaguars","home":"Southern Miss Golden Eagles"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_APSUCARK26NOV21","scheduleId":"401868069","startMs":1795298400000,"names":{"away":"Austin Peay Governors","home":"Central Arkansas Bears"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_UTRGVHCU26NOV21","scheduleId":"401868294","startMs":1795298400000,"names":{"away":"UT Rio Grande Valley Vaqueros","home":"Houston Christian Huskies"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_IDHOIDST26NOV21","scheduleId":"401868100","startMs":1795302000000,"names":{"away":"Idaho Vandals","home":"Idaho State Bengals"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_WSUTXST26NOV21","scheduleId":"401860920","startMs":1795302000000,"names":{"away":"Washington State Cougars","home":"Texas State Bobcats"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_BUFFLA26NOV211800","scheduleId":"401892756","startMs":1795302000000,"names":{"away":"Buffalo Sabres","home":"Florida Panthers"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_PITNSH26NOV211800","scheduleId":"401892757","startMs":1795302000000,"names":{"away":"Pittsburgh Penguins","home":"Nashville Predators"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_MDUSC26NOV21","scheduleId":"401858534","startMs":1795302900000,"names":{"away":"Maryland Terrapins","home":"USC Trojans"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_ARIZKSU26NOV21","scheduleId":"401856865","startMs":1795305600000,"names":{"away":"Arizona Wildcats","home":"Kansas State Wildcats"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_ARSTLT26NOV21","scheduleId":"401869938","startMs":1795305600000,"names":{"away":"Arkansas State Red Wolves","home":"Louisiana Tech Bulldogs"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_LAMMCN26NOV21","scheduleId":"401869141","startMs":1795305600000,"names":{"away":"Lamar Cardinals","home":"McNeese Cowboys"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_UNLVSJSU26NOV21","scheduleId":"401864544","startMs":1795305600000,"names":{"away":"UNLV Rebels","home":"San José State Spartans"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_VTMIA26NOV21","scheduleId":"401858302","startMs":1795305600000,"names":{"away":"Virginia Tech Hokies","home":"Miami Hurricanes"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_CBJTOR26NOV211900","scheduleId":"401892759","startMs":1795305600000,"names":{"away":"Columbus Blue Jackets","home":"Toronto Maple Leafs"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_LAKOTT26NOV211900","scheduleId":"401892761","startMs":1795305600000,"names":{"away":"Los Angeles Kings","home":"Ottawa Senators"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_NJDSTL26NOV211900","scheduleId":"401892763","startMs":1795305600000,"names":{"away":"New Jersey Devils","home":"St. Louis Blues"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_NYIDET26NOV211900","scheduleId":"401892762","startMs":1795305600000,"names":{"away":"New York Islanders","home":"Detroit Red Wings"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_PHIMTL26NOV211900","scheduleId":"401892760","startMs":1795305600000,"names":{"away":"Philadelphia Flyers","home":"Montreal Canadiens"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_VGKWPG26NOV211900","scheduleId":"401892764","startMs":1795305600000,"names":{"away":"Vegas Golden Knights","home":"Winnipeg Jets"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_WSHBOS26NOV211900","scheduleId":"401892758","startMs":1795305600000,"names":{"away":"Washington Capitals","home":"Boston Bruins"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_PORNYK26NOV211930","scheduleId":"401910024","startMs":1795307400000,"names":{"away":"Portland Trail Blazers","home":"New York Knicks"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_CSUFRES26NOV21","scheduleId":"401860918","startMs":1795307400000,"names":{"away":"Colorado State Rams","home":"Fresno State Bulldogs"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_PITTLOU26NOV21","scheduleId":"401858306","startMs":1795307400000,"names":{"away":"Pittsburgh Panthers","home":"Louisville Cardinals"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_SMUND26NOV21","scheduleId":"401858307","startMs":1795307400000,"names":{"away":"SMU Mustangs","home":"Notre Dame Fighting Irish"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_STANCAL26NOV21","scheduleId":"401858308","startMs":1795307400000,"names":{"away":"Stanford Cardinal","home":"California Golden Bears"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_UGASC26NOV21","scheduleId":"401856753","startMs":1795307400000,"names":{"away":"Georgia Bulldogs","home":"South Carolina Gamecocks"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_UKMIZ26NOV21","scheduleId":"401856751","startMs":1795307400000,"names":{"away":"Kentucky Wildcats","home":"Missouri Tigers"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_LACDAL26NOV212000","scheduleId":"401910025","startMs":1795309200000,"names":{"away":"LA Clippers","home":"Dallas Mavericks"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_MEMMIN26NOV212000","scheduleId":"401910026","startMs":1795309200000,"names":{"away":"Memphis Grizzlies","home":"Minnesota Timberwolves"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_NOPSAS26NOV212000","scheduleId":"401910027","startMs":1795309200000,"names":{"away":"New Orleans Pelicans","home":"San Antonio Spurs"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_STETUSD26NOV21","scheduleId":"401868287","startMs":1795309200000,"names":{"away":"Stetson Hatters","home":"San Diego Toreros"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_UTSAUAB26NOV21","scheduleId":"401862836","startMs":1795309200000,"names":{"away":"UTSA Roadrunners","home":"UAB Blazers"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_UTAHTCU26NOV21","scheduleId":"401856872","startMs":1795312800000,"names":{"away":"Utah Utes","home":"TCU Horned Frogs"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_ANAUTA26NOV212100","scheduleId":"401892765","startMs":1795312800000,"names":{"away":"Anaheim Ducks","home":"Utah Mammoth"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_SDSUBSU26NOV21","scheduleId":"401860925","startMs":1795314600000,"names":{"away":"San Diego State Aztecs","home":"Boise State Broncos"},"final":true,"winner":"away"}
+{"event":"UDXNBAGAMEWIN_BOSSAC26NOV212200","scheduleId":"401910028","startMs":1795316400000,"names":{"away":"Boston Celtics","home":"Sacramento Kings"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_MINVAN26NOV212200","scheduleId":"401892766","startMs":1795316400000,"names":{"away":"Minnesota Wild","home":"Vancouver Canucks"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_SEASJS26NOV212200","scheduleId":"401892767","startMs":1795316400000,"names":{"away":"Seattle Kraken","home":"San Jose Sharks"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_HAWNEV26NOV21","scheduleId":"401864541","startMs":1795318200000,"names":{"away":"Hawai'i Rainbow Warriors","home":"Nevada Wolf Pack"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_OKSTASU26NOV21","scheduleId":"401856870","startMs":1795318200000,"names":{"away":"Oklahoma State Cowboys","home":"Arizona State Sun Devils"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_USUORST26NOV21","scheduleId":"401860919","startMs":1795318200000,"names":{"away":"Utah State Aggies","home":"Oregon State Beavers"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_CARNYR26NOV221230","scheduleId":"401892768","startMs":1795368600000,"names":{"away":"Carolina Hurricanes","home":"New York Rangers"},"final":true,"winner":"away"}
+{"event":"UDXNFLGAMEWIN_ARIKC26NOV221300","scheduleId":"401873067","startMs":1795370400000,"names":{"away":"Arizona Cardinals","home":"Kansas City Chiefs"},"final":true,"winner":"home"}
+{"event":"UDXNFLGAMEWIN_BALCAR26NOV221300","scheduleId":"401873068","startMs":1795370400000,"names":{"away":"Baltimore Ravens","home":"Carolina Panthers"},"final":true,"winner":"home"}
+{"event":"UDXNFLGAMEWIN_MIABUF26NOV221300","scheduleId":"401873070","startMs":1795370400000,"names":{"away":"Miami Dolphins","home":"Buffalo Bills"},"final":true,"winner":"home"}
+{"event":"UDXNFLGAMEWIN_NOCHI26NOV221300","scheduleId":"401873071","startMs":1795370400000,"names":{"away":"New Orleans Saints","home":"Chicago Bears"},"final":true,"winner":"home"}
+{"event":"UDXNFLGAMEWIN_PITPHI26NOV221625","scheduleId":"401873076","startMs":1795370400000,"names":{"away":"Pittsburgh Steelers","home":"Philadelphia Eagles"},"final":true,"winner":"home"}
+{"event":"UDXNFLGAMEWIN_TBDET26NOV221300","scheduleId":"401873072","startMs":1795370400000,"names":{"away":"Tampa Bay Buccaneers","home":"Detroit Lions"},"final":true,"winner":"home"}
+{"event":"UDXNFLGAMEWIN_TENDAL26NOV221300","scheduleId":"401873073","startMs":1795370400000,"names":{"away":"Tennessee Titans","home":"Dallas Cowboys"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_DETATL26NOV221530","scheduleId":"401910029","startMs":1795379400000,"names":{"away":"Detroit Pistons","home":"Atlanta Hawks"},"final":true,"winner":"home"}
+{"event":"UDXNFLGAMEWIN_NYJLAC26NOV221605","scheduleId":"401873074","startMs":1795381500000,"names":{"away":"New York Jets","home":"Los Angeles Chargers"},"final":true,"winner":"away"}
+{"event":"UDXNFLGAMEWIN_JAXNYG26NOV221300","scheduleId":"401873069","startMs":1795382700000,"names":{"away":"Jacksonville Jaguars","home":"New York Giants"},"final":true,"winner":"home"}
+{"event":"UDXNFLGAMEWIN_LVDEN26NOV221625","scheduleId":"401873075","startMs":1795382700000,"names":{"away":"Las Vegas Raiders","home":"Denver Broncos"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_BUFTBL26NOV221700","scheduleId":"401892769","startMs":1795384800000,"names":{"away":"Buffalo Sabres","home":"Tampa Bay Lightning"},"final":true,"winner":"away"}
+{"event":"UDXNBAGAMEWIN_OKCMIA26NOV221800","scheduleId":"401910030","startMs":1795388400000,"names":{"away":"Oklahoma City Thunder","home":"Miami Heat"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_DALUTA26NOV221900","scheduleId":"401910033","startMs":1795392000000,"names":{"away":"Dallas Mavericks","home":"Utah Jazz"},"final":true,"winner":"away"}
+{"event":"UDXNBAGAMEWIN_DENCHI26NOV221900","scheduleId":"401910032","startMs":1795392000000,"names":{"away":"Denver Nuggets","home":"Chicago Bulls"},"final":true,"winner":"away"}
+{"event":"UDXNBAGAMEWIN_ORLWAS26NOV221900","scheduleId":"401910031","startMs":1795392000000,"names":{"away":"Orlando Magic","home":"Washington Wizards"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_EDMSTL26NOV221900","scheduleId":"401892770","startMs":1795392000000,"names":{"away":"Edmonton Oilers","home":"St. Louis Blues"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_PITDAL26NOV221900","scheduleId":"401892771","startMs":1795392000000,"names":{"away":"Pittsburgh Penguins","home":"Dallas Stars"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_INDNYK26NOV222000","scheduleId":"401910034","startMs":1795395600000,"names":{"away":"Indiana Pacers","home":"New York Knicks"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_CHIVAN26NOV222000","scheduleId":"401892772","startMs":1795395600000,"names":{"away":"Chicago Blackhawks","home":"Vancouver Canucks"},"final":true,"winner":"away"}
+{"event":"UDXNFLGAMEWIN_MINSF26NOV222020","scheduleId":"401873077","startMs":1795396800000,"names":{"away":"Minnesota Vikings","home":"San Francisco 49ers"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_BOSGSW26NOV222030","scheduleId":"401910035","startMs":1795397400000,"names":{"away":"Boston Celtics","home":"Golden State Warriors"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_MEMCHA26NOV231900","scheduleId":"401910036","startMs":1795478400000,"names":{"away":"Memphis Grizzlies","home":"Charlotte Hornets"},"final":true,"winner":"away"}
+{"event":"UDXNBAGAMEWIN_PORPHI26NOV231900","scheduleId":"401910037","startMs":1795478400000,"names":{"away":"Portland Trail Blazers","home":"Philadelphia 76ers"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_CBJNJD26NOV231900","scheduleId":"401892773","startMs":1795478400000,"names":{"away":"Columbus Blue Jackets","home":"New Jersey Devils"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_BKNMIN26NOV231930","scheduleId":"401910040","startMs":1795480200000,"names":{"away":"Brooklyn Nets","home":"Minnesota Timberwolves"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_MILTOR26NOV231930","scheduleId":"401910039","startMs":1795480200000,"names":{"away":"Milwaukee Bucks","home":"Toronto Raptors"},"final":true,"winner":"away"}
+{"event":"UDXNBAGAMEWIN_OKCIND26NOV231930","scheduleId":"401910038","startMs":1795480200000,"names":{"away":"Oklahoma City Thunder","home":"Indiana Pacers"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_CGYOTT26NOV231930","scheduleId":"401892775","startMs":1795480200000,"names":{"away":"Calgary Flames","home":"Ottawa Senators"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_LAKMTL26NOV231930","scheduleId":"401892774","startMs":1795480200000,"names":{"away":"Los Angeles Kings","home":"Montreal Canadiens"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_TORNYI26NOV231930","scheduleId":"401892776","startMs":1795480200000,"names":{"away":"Toronto Maple Leafs","home":"New York Islanders"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_UTAWPG26NOV231930","scheduleId":"401892777","startMs":1795480200000,"names":{"away":"Utah Mammoth","home":"Winnipeg Jets"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_CLECHI26NOV232000","scheduleId":"401910041","startMs":1795482000000,"names":{"away":"Cleveland Cavaliers","home":"Chicago Bulls"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_PHXNOP26NOV232000","scheduleId":"401910042","startMs":1795482000000,"names":{"away":"Phoenix Suns","home":"New Orleans Pelicans"},"final":true,"winner":"away"}
+{"event":"UDXNFLGAMEWIN_CINWSH26NOV232015","scheduleId":"401873078","startMs":1795482900000,"names":{"away":"Cincinnati Bengals","home":"Washington Commanders"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_LACHOU26NOV232030","scheduleId":"401910043","startMs":1795483800000,"names":{"away":"LA Clippers","home":"Houston Rockets"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_ANASEA26NOV232140","scheduleId":"401892778","startMs":1795488000000,"names":{"away":"Anaheim Ducks","home":"Seattle Kraken"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_SASSAC26NOV232200","scheduleId":"401910045","startMs":1795489200000,"names":{"away":"San Antonio Spurs","home":"Sacramento Kings"},"final":true,"winner":"away"}
+{"event":"UDXNBAGAMEWIN_UTALAL26NOV232200","scheduleId":"401910044","startMs":1795489200000,"names":{"away":"Utah Jazz","home":"Los Angeles Lakers"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_MINSJS26NOV232200","scheduleId":"401892779","startMs":1795489200000,"names":{"away":"Minnesota Wild","home":"San Jose Sharks"},"final":true,"winner":"away"}
+{"event":"UDXNBAGAMEWIN_DETORL26NOV241900","scheduleId":"401909314","startMs":1795564800000,"names":{"away":"Detroit Pistons","home":"Orlando Magic"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_KENTEMU26NOV24","scheduleId":"401866470","startMs":1795564800000,"names":{"away":"Kent State Golden Flashes","home":"Eastern Michigan Eagles"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_MOHWMU26NOV24","scheduleId":"401866471","startMs":1795564800000,"names":{"away":"Miami (OH) RedHawks","home":"Western Michigan Broncos"},"final":true,"winner":"away"}
+{"event":"UDXNBAGAMEWIN_BOSWAS26NOV242000","scheduleId":"401909315","startMs":1795568400000,"names":{"away":"Boston Celtics","home":"Washington Wizards"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_VGKEDM26NOV242000","scheduleId":"401892780","startMs":1795568400000,"names":{"away":"Vegas Golden Knights","home":"Edmonton Oilers"},"final":true,"winner":"away"}
+{"event":"UDXNBAGAMEWIN_DALDEN26NOV242200","scheduleId":"401909316","startMs":1795575600000,"names":{"away":"Dallas Mavericks","home":"Denver Nuggets"},"final":true,"winner":"away"}
+{"event":"UDXNBAGAMEWIN_MIAPHI26NOV251700","scheduleId":"401909317","startMs":1795644000000,"names":{"away":"Miami Heat","home":"Philadelphia 76ers"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_CHICHA26NOV251900","scheduleId":"401909318","startMs":1795651200000,"names":{"away":"Chicago Bulls","home":"Charlotte Hornets"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_CARTBL26NOV251900","scheduleId":"401892783","startMs":1795651200000,"names":{"away":"Carolina Hurricanes","home":"Tampa Bay Lightning"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_CGYPIT26NOV251900","scheduleId":"401892786","startMs":1795651200000,"names":{"away":"Calgary Flames","home":"Pittsburgh Penguins"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_NJDCBJ26NOV251900","scheduleId":"401892788","startMs":1795651200000,"names":{"away":"New Jersey Devils","home":"Columbus Blue Jackets"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_NYRBUF26NOV251900","scheduleId":"401892782","startMs":1795651200000,"names":{"away":"New York Rangers","home":"Buffalo Sabres"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_OTTFLA26NOV251900","scheduleId":"401892784","startMs":1795651200000,"names":{"away":"Ottawa Senators","home":"Florida Panthers"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_PHIWSH26NOV251900","scheduleId":"401892787","startMs":1795651200000,"names":{"away":"Philadelphia Flyers","home":"Washington Capitals"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_STLNYI26NOV251900","scheduleId":"401892785","startMs":1795651200000,"names":{"away":"St. Louis Blues","home":"New York Islanders"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_WPGBOS26NOV251900","scheduleId":"401892781","startMs":1795651200000,"names":{"away":"Winnipeg Jets","home":"Boston Bruins"},"final":true,"winner":"away"}
+{"event":"UDXNBAGAMEWIN_CLENYK26NOV251930","scheduleId":"401909319","startMs":1795653000000,"names":{"away":"Cleveland Cavaliers","home":"New York Knicks"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_MINOKC26NOV251930","scheduleId":"401909320","startMs":1795653000000,"names":{"away":"Minnesota Timberwolves","home":"Oklahoma City Thunder"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_VANDET26NOV251930","scheduleId":"401892789","startMs":1795653000000,"names":{"away":"Vancouver Canucks","home":"Detroit Red Wings"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_BKNMIL26NOV252000","scheduleId":"401909322","startMs":1795654800000,"names":{"away":"Brooklyn Nets","home":"Milwaukee Bucks"},"final":true,"winner":"away"}
+{"event":"UDXNBAGAMEWIN_LACMEM26NOV252000","scheduleId":"401909321","startMs":1795654800000,"names":{"away":"LA Clippers","home":"Memphis Grizzlies"},"final":true,"winner":"home"}
+{"event":"UDXNFLGAMEWIN_GBLAR26NOV252000","scheduleId":"401873079","startMs":1795654800000,"names":{"away":"Green Bay Packers","home":"Los Angeles Rams"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_NSHDAL26NOV252000","scheduleId":"401892790","startMs":1795654800000,"names":{"away":"Nashville Predators","home":"Dallas Stars"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_UTAMIN26NOV252000","scheduleId":"401892791","startMs":1795654800000,"names":{"away":"Utah Mammoth","home":"Minnesota Wild"},"final":true,"winner":"away"}
+{"event":"UDXNBAGAMEWIN_PHXHOU26NOV252030","scheduleId":"401909323","startMs":1795656600000,"names":{"away":"Phoenix Suns","home":"Houston Rockets"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_MTLCOL26NOV252130","scheduleId":"401892792","startMs":1795660200000,"names":{"away":"Montreal Canadiens","home":"Colorado Avalanche"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_CHISEA26NOV252140","scheduleId":"401892794","startMs":1795660800000,"names":{"away":"Chicago Blackhawks","home":"Seattle Kraken"},"final":true,"winner":"away"}
+{"event":"UDXNBAGAMEWIN_SACGSW26NOV252200","scheduleId":"401909324","startMs":1795662000000,"names":{"away":"Sacramento Kings","home":"Golden State Warriors"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_SASPOR26NOV252200","scheduleId":"401909325","startMs":1795662000000,"names":{"away":"San Antonio Spurs","home":"Portland Trail Blazers"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_SJSANA26NOV252200","scheduleId":"401892793","startMs":1795662000000,"names":{"away":"San Jose Sharks","home":"Anaheim Ducks"},"final":true,"winner":"home"}
+{"event":"UDXNFLGAMEWIN_CHIDET26NOV261300","scheduleId":"401873081","startMs":1795716000000,"names":{"away":"Chicago Bears","home":"Detroit Lions"},"final":true,"winner":"away"}
+{"event":"UDXNFLGAMEWIN_PHIDAL26NOV261630","scheduleId":"401873080","startMs":1795728600000,"names":{"away":"Philadelphia Eagles","home":"Dallas Cowboys"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_TCUTTU26NOV26","scheduleId":"401856879","startMs":1795741200000,"names":{"away":"TCU Horned Frogs","home":"Texas Tech Red Raiders"},"final":true,"winner":"home"}
+{"event":"UDXNFLGAMEWIN_KCBUF26NOV262020","scheduleId":"401873082","startMs":1795742400000,"names":{"away":"Kansas City Chiefs","home":"Buffalo Bills"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_BUFFAKR26NOV27","scheduleId":"401866472","startMs":1795798800000,"names":{"away":"Buffalo Bulls","home":"Akron Zips"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_MSSTMISS26NOV27","scheduleId":"401856762","startMs":1795798800000,"names":{"away":"Mississippi State Bulldogs","home":"Ole Miss Rebels"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_TLSAUTSA26NOV27","scheduleId":"401862840","startMs":1795798800000,"names":{"away":"Tulsa Golden Hurricane","home":"UTSA Roadrunners"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_TOLOHIO26NOV27","scheduleId":"401866473","startMs":1795798800000,"names":{"away":"Toledo Rockets","home":"Ohio Bobcats"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_NEBIOWA26NOV27","scheduleId":"401858536","startMs":1795799280000,"names":{"away":"Nebraska Cornhuskers","home":"Iowa Hawkeyes"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_CGYNJD26NOV271300","scheduleId":"401892796","startMs":1795802400000,"names":{"away":"Calgary Flames","home":"New Jersey Devils"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_TORBOS26NOV271300","scheduleId":"401892795","startMs":1795802400000,"names":{"away":"Toronto Maple Leafs","home":"Boston Bruins"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_UTANSH26NOV271300","scheduleId":"401892797","startMs":1795802400000,"names":{"away":"Utah Mammoth","home":"Nashville Predators"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_DALSTL26NOV271400","scheduleId":"401892798","startMs":1795806000000,"names":{"away":"Dallas Stars","home":"St. Louis Blues"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_APPUSA26NOV27","scheduleId":"401869930","startMs":1795809600000,"names":{"away":"App State Mountaineers","home":"South Alabama Jaguars"},"final":true,"winner":"home"}
+{"event":"UDXNFLGAMEWIN_DENPIT26NOV271500","scheduleId":"401873083","startMs":1795809600000,"names":{"away":"Denver Broncos","home":"Pittsburgh Steelers"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_DETCBJ26NOV271500","scheduleId":"401892802","startMs":1795809600000,"names":{"away":"Detroit Red Wings","home":"Columbus Blue Jackets"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_FLAWSH26NOV271500","scheduleId":"401892801","startMs":1795809600000,"names":{"away":"Florida Panthers","home":"Washington Capitals"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_OTTTBL26NOV271500","scheduleId":"401892799","startMs":1795809600000,"names":{"away":"Ottawa Senators","home":"Tampa Bay Lightning"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_VANPHI26NOV271500","scheduleId":"401892800","startMs":1795809600000,"names":{"away":"Vancouver Canucks","home":"Philadelphia Flyers"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_FLAFSU26NOV27","scheduleId":"401856759","startMs":1795811400000,"names":{"away":"Florida Gators","home":"Florida State Seminoles"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_NDSUSJSU26NOV27","scheduleId":"401864549","startMs":1795811400000,"names":{"away":"North Dakota State Bison","home":"San José State Spartans"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_TEMMEM26NOV27","scheduleId":"401862838","startMs":1795811400000,"names":{"away":"Temple Owls","home":"Memphis Tigers"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_COLMIN26NOV271600","scheduleId":"401892803","startMs":1795813200000,"names":{"away":"Colorado Avalanche","home":"Minnesota Wild"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_LAKANA26NOV271600","scheduleId":"401892804","startMs":1795813200000,"names":{"away":"Los Angeles Kings","home":"Anaheim Ducks"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_VGKSJS26NOV271600","scheduleId":"401892805","startMs":1795813200000,"names":{"away":"Vegas Golden Knights","home":"San Jose Sharks"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_AFAUNM26NOV27","scheduleId":"401864546","startMs":1795815000000,"names":{"away":"Air Force Falcons","home":"New Mexico Lobos"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_NYRCHI26NOV271730","scheduleId":"401892806","startMs":1795818600000,"names":{"away":"New York Rangers","home":"Chicago Blackhawks"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_MIANYK26NOV271900","scheduleId":"401909326","startMs":1795824000000,"names":{"away":"Miami Heat","home":"New York Knicks"},"final":true,"winner":"away"}
+{"event":"UDXNBAGAMEWIN_BKNTOR26NOV271930","scheduleId":"401909329","startMs":1795825800000,"names":{"away":"Brooklyn Nets","home":"Toronto Raptors"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_MILDET26NOV271930","scheduleId":"401909327","startMs":1795825800000,"names":{"away":"Milwaukee Bucks","home":"Detroit Pistons"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_PHIIND26NOV271930","scheduleId":"401909328","startMs":1795825800000,"names":{"away":"Philadelphia 76ers","home":"Indiana Pacers"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_MINNWIS26NOV27","scheduleId":"401858544","startMs":1795825800000,"names":{"away":"Minnesota Golden Gophers","home":"Wisconsin Badgers"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_TEXTAM26NOV27","scheduleId":"401856756","startMs":1795825800000,"names":{"away":"Texas Longhorns","home":"Texas A&M Aggies"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_WPGNYI26NOV271930","scheduleId":"401892807","startMs":1795825800000,"names":{"away":"Winnipeg Jets","home":"New York Islanders"},"final":true,"winner":"away"}
+{"event":"UDXNBAGAMEWIN_ATLBOS26NOV272000","scheduleId":"401909330","startMs":1795827600000,"names":{"away":"Atlanta Hawks","home":"Boston Celtics"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_PITBUF26NOV272000","scheduleId":"401892808","startMs":1795827600000,"names":{"away":"Pittsburgh Penguins","home":"Buffalo Sabres"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_SEAEDM26NOV272000","scheduleId":"401892809","startMs":1795827600000,"names":{"away":"Seattle Kraken","home":"Edmonton Oilers"},"final":true,"winner":"away"}
+{"event":"UDXNBAGAMEWIN_MEMMIN26NOV272030","scheduleId":"401909331","startMs":1795829400000,"names":{"away":"Memphis Grizzlies","home":"Minnesota Timberwolves"},"final":true,"winner":"away"}
+{"event":"UDXNBAGAMEWIN_DALPHX26NOV272100","scheduleId":"401909332","startMs":1795831200000,"names":{"away":"Dallas Mavericks","home":"Phoenix Suns"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_WVUUTAH26NOV27","scheduleId":"401856880","startMs":1795831200000,"names":{"away":"West Virginia Mountaineers","home":"Utah Utes"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_DENUTA26NOV272130","scheduleId":"401909334","startMs":1795833000000,"names":{"away":"Denver Nuggets","home":"Utah Jazz"},"final":true,"winner":"away"}
+{"event":"UDXNBAGAMEWIN_GSWPOR26NOV272130","scheduleId":"401909336","startMs":1795833000000,"names":{"away":"Golden State Warriors","home":"Portland Trail Blazers"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_LALSAS26NOV272130","scheduleId":"401909333","startMs":1795833000000,"names":{"away":"Los Angeles Lakers","home":"San Antonio Spurs"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_NOPLAC26NOV272130","scheduleId":"401909335","startMs":1795833000000,"names":{"away":"New Orleans Pelicans","home":"LA Clippers"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_ALBLEH26NOV28","scheduleId":"401934097","startMs":1795885200000,"names":{"away":"UAlbany Great Danes","home":"Lehigh Mountain Hawks"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_BCMIA26NOV28","scheduleId":"401858311","startMs":1795885200000,"names":{"away":"Boston College Eagles","home":"Miami Hurricanes"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_CMUBALL26NOV28","scheduleId":"401866474","startMs":1795885200000,"names":{"away":"Central Michigan Chippewas","home":"Ball State Cardinals"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_CONNWYO26NOV28","scheduleId":"401861969","startMs":1795885200000,"names":{"away":"UConn Huskies","home":"Wyoming Cowboys"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_HARVMONM26NOV28","scheduleId":"401934095","startMs":1795885200000,"names":{"away":"Harvard Crimson","home":"Monmouth Hawks"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_LOUUK26NOV28","scheduleId":"401856761","startMs":1795885200000,"names":{"away":"Louisville Cardinals","home":"Kentucky Wildcats"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_LTGASO26NOV28","scheduleId":"401869954","startMs":1795885200000,"names":{"away":"Louisiana Tech Bulldogs","home":"Georgia Southern Eagles"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_MICHOSU26NOV28","scheduleId":"401858540","startMs":1795885200000,"names":{"away":"Michigan Wolverines","home":"Ohio State Buckeyes"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_NAVYCLT26NOV28","scheduleId":"401862842","startMs":1795885200000,"names":{"away":"Navy Midshipmen","home":"Charlotte 49ers"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_NCSUUNC26NOV28","scheduleId":"401858313","startMs":1795885200000,"names":{"away":"NC State Wolfpack","home":"North Carolina Tar Heels"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_NDSYR26NOV28","scheduleId":"401858314","startMs":1795885200000,"names":{"away":"Notre Dame Fighting Irish","home":"Syracuse Orange"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_ILLNU26NOV28","scheduleId":"401858537","startMs":1795887000000,"names":{"away":"Illinois Fighting Illini","home":"Northwestern Wildcats"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_LSUARK26NOV28","scheduleId":"401856758","startMs":1795887900000,"names":{"away":"LSU Tigers","home":"Arkansas Razorbacks"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_FAUECU26NOV28","scheduleId":"401862837","startMs":1795888800000,"names":{"away":"Florida Atlantic Owls","home":"East Carolina Pirates"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_IDSTUND26NOV28","scheduleId":"401934096","startMs":1795888800000,"names":{"away":"Idaho State Bengals","home":"North Dakota Fighting Hawks"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_KENNWKU26NOV28","scheduleId":"401870804","startMs":1795888800000,"names":{"away":"Kennesaw State Owls","home":"Western Kentucky Hilltoppers"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_MRSHULM26NOV28","scheduleId":"401871102","startMs":1795888800000,"names":{"away":"Marshall Thundering Herd","home":"UL Monroe Warhawks"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_USMODU26NOV28","scheduleId":"401871103","startMs":1795888800000,"names":{"away":"Southern Miss Golden Eagles","home":"Old Dominion Monarchs"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_ARMYRICE26NOV28","scheduleId":"401862841","startMs":1795892400000,"names":{"away":"Army Black Knights","home":"Rice Owls"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_CCUJMU26NOV28","scheduleId":"401869947","startMs":1795892400000,"names":{"away":"Coastal Carolina Chanticleers","home":"James Madison Dukes"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_DAYTNTC26NOV28","scheduleId":"401934100","startMs":1795892400000,"names":{"away":"Dayton Flyers","home":"Tennessee Tech Golden Eagles"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_GRAMSOU26NOV28","scheduleId":"401868957","startMs":1795892400000,"names":{"away":"Grambling Tigers","home":"Southern Jaguars"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_KSUISU26NOV28","scheduleId":"401856878","startMs":1795892400000,"names":{"away":"Kansas State Wildcats","home":"Iowa State Cyclones"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_LIBMOST26NOV28","scheduleId":"401871063","startMs":1795892400000,"names":{"away":"Liberty Flames","home":"Missouri State Bears"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_NMSUMTSU26NOV28","scheduleId":"401871083","startMs":1795892400000,"names":{"away":"New Mexico State Aggies","home":"Middle Tennessee Blue Raiders"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_SHSUFIU26NOV28","scheduleId":"401871082","startMs":1795892400000,"names":{"away":"Sam Houston Bearkats","home":"Florida International Panthers"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_UCFCOLO26NOV28","scheduleId":"401856875","startMs":1795892400000,"names":{"away":"UCF Knights","home":"Colorado Buffaloes"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_ULGAST26NOV28","scheduleId":"401869959","startMs":1795892400000,"names":{"away":"Louisiana Ragin' Cajuns","home":"Georgia State Panthers"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_TROYARST26NOV28","scheduleId":"401869939","startMs":1795896000000,"names":{"away":"Troy Trojans","home":"Arkansas State Red Wolves"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_UVAVT26NOV28","scheduleId":"401858317","startMs":1795896000000,"names":{"away":"Virginia Cavaliers","home":"Virginia Tech Hokies"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_WIUWEB26NOV28","scheduleId":"401934099","startMs":1795896000000,"names":{"away":"Western Illinois Leathernecks","home":"Weber State Wildcats"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_SCCLEM26NOV28","scheduleId":"401856764","startMs":1795896600000,"names":{"away":"South Carolina Gamecocks","home":"Clemson Tigers"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_CINBYU26NOV28","scheduleId":"401856876","startMs":1795897800000,"names":{"away":"Cincinnati Bearcats","home":"BYU Cougars"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_DUKEWAKE26NOV28","scheduleId":"401858312","startMs":1795897800000,"names":{"away":"Duke Blue Devils","home":"Wake Forest Demon Deacons"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_JVSTDEL26NOV28","scheduleId":"401871062","startMs":1795897800000,"names":{"away":"Jacksonville State Gamecocks","home":"Delaware Blue Hens"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_MASSBGSU26NOV28","scheduleId":"401866475","startMs":1795897800000,"names":{"away":"Massachusetts Minutemen","home":"Bowling Green Falcons"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_PSUMD26NOV28","scheduleId":"401858539","startMs":1795897800000,"names":{"away":"Penn State Nittany Lions","home":"Maryland Terrapins"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_SMUSTAN26NOV28","scheduleId":"401858316","startMs":1795897800000,"names":{"away":"SMU Mustangs","home":"Stanford Cardinal"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_TULNUSF26NOV28","scheduleId":"401862839","startMs":1795897800000,"names":{"away":"Tulane Green Wave","home":"South Florida Bulls"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_USCUCLA26NOV28","scheduleId":"401858543","startMs":1795897800000,"names":{"away":"USC Trojans","home":"UCLA Bruins"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_UTEPNIU26NOV28","scheduleId":"401864550","startMs":1795897800000,"names":{"away":"UTEP Miners","home":"Northern Illinois Huskies"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_ILSTAPSU26NOV28","scheduleId":"401934098","startMs":1795899600000,"names":{"away":"Illinois State Redbirds","home":"Austin Peay Governors"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_LIUNAU26NOV28","scheduleId":"401934101","startMs":1795899600000,"names":{"away":"Long Island University Sharks","home":"Northern Arizona Lumberjacks"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_UABUNT26NOV28","scheduleId":"401862843","startMs":1795899600000,"names":{"away":"UAB Blazers","home":"North Texas Mean Green"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_MTLVGK26NOV281600","scheduleId":"401892810","startMs":1795899600000,"names":{"away":"Montreal Canadiens","home":"Vegas Golden Knights"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_MSURUTG26NOV28","scheduleId":"401858542","startMs":1795900500000,"names":{"away":"Michigan State Spartans","home":"Rutgers Scarlet Knights"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_OUMIZ26NOV28","scheduleId":"401856763","startMs":1795900500000,"names":{"away":"Oklahoma Sooners","home":"Missouri Tigers"},"final":true,"winner":"away"}
+{"event":"UDXNBAGAMEWIN_ORLWAS26NOV281700","scheduleId":"401910046","startMs":1795903200000,"names":{"away":"Orlando Magic","home":"Washington Wizards"},"final":true,"winner":"away"}
+{"event":"UDXNBAGAMEWIN_BKNCHA26NOV281800","scheduleId":"401910047","startMs":1795906800000,"names":{"away":"Brooklyn Nets","home":"Charlotte Hornets"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_BSUCSU26NOV28","scheduleId":"401860926","startMs":1795906800000,"names":{"away":"Boise State Broncos","home":"Colorado State Rams"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_TBLFLA26NOV281800","scheduleId":"401892811","startMs":1795906800000,"names":{"away":"Tampa Bay Lightning","home":"Florida Panthers"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_KUOKST26NOV28","scheduleId":"401856877","startMs":1795907700000,"names":{"away":"Kansas Jayhawks","home":"Oklahoma State Cowboys"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_SDSUWSU26NOV28","scheduleId":"401860929","startMs":1795908600000,"names":{"away":"San Diego State Aztecs","home":"Washington State Cougars"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_PURIND26NOV28","scheduleId":"401858538","startMs":1795910400000,"names":{"away":"Purdue Boilermakers","home":"Indiana Hoosiers"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_TENNVAN26NOV28","scheduleId":"401856765","startMs":1795910400000,"names":{"away":"Tennessee Volunteers","home":"Vanderbilt Commodores"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_CGYNYR26NOV281900","scheduleId":"401892814","startMs":1795910400000,"names":{"away":"Calgary Flames","home":"New York Rangers"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_NSHDET26NOV281900","scheduleId":"401892812","startMs":1795910400000,"names":{"away":"Nashville Predators","home":"Detroit Red Wings"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_OTTCAR26NOV281900","scheduleId":"401892816","startMs":1795910400000,"names":{"away":"Ottawa Senators","home":"Carolina Hurricanes"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_TORPIT26NOV281900","scheduleId":"401892815","startMs":1795910400000,"names":{"away":"Toronto Maple Leafs","home":"Pittsburgh Penguins"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_WPGNJD26NOV281900","scheduleId":"401892813","startMs":1795910400000,"names":{"away":"Winnipeg Jets","home":"New Jersey Devils"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_WSHSTL26NOV281900","scheduleId":"401892817","startMs":1795910400000,"names":{"away":"Washington Capitals","home":"St. Louis Blues"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_AUBALA26NOV28","scheduleId":"401856757","startMs":1795912200000,"names":{"away":"Auburn Tigers","home":"Alabama Crimson Tide"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_PITTCAL26NOV28","scheduleId":"401858315","startMs":1795912200000,"names":{"away":"Pittsburgh Panthers","home":"California Golden Bears"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_WASHORE26NOV28","scheduleId":"401858541","startMs":1795912200000,"names":{"away":"Washington Huskies","home":"Oregon Ducks"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_NYIPHI26NOV281930","scheduleId":"401892818","startMs":1795912200000,"names":{"away":"New York Islanders","home":"Philadelphia Flyers"},"final":true,"winner":"away"}
+{"event":"UDXNBAGAMEWIN_INDCHI26NOV282000","scheduleId":"401910048","startMs":1795914000000,"names":{"away":"Indiana Pacers","home":"Chicago Bulls"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_OKCMIL26NOV282000","scheduleId":"401910049","startMs":1795914000000,"names":{"away":"Oklahoma City Thunder","home":"Milwaukee Bucks"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_UIWMONT26NOV28","scheduleId":"401934102","startMs":1795914000000,"names":{"away":"Incarnate Word Cardinals","home":"Montana Grizzlies"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_UTADAL26NOV282000","scheduleId":"401892819","startMs":1795914000000,"names":{"away":"Utah Mammoth","home":"Dallas Stars"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_PHIHOU26NOV282030","scheduleId":"401910050","startMs":1795915800000,"names":{"away":"Philadelphia 76ers","home":"Houston Rockets"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_ASUARIZ26NOV28","scheduleId":"401856873","startMs":1795917600000,"names":{"away":"Arizona State Sun Devils","home":"Arizona Wildcats"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_NEVUNLV26NOV28","scheduleId":"401864548","startMs":1795917600000,"names":{"away":"Nevada Wolf Pack","home":"UNLV Rebels"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_ANALAK26NOV282100","scheduleId":"401892821","startMs":1795917600000,"names":{"away":"Anaheim Ducks","home":"Los Angeles Kings"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_SJSCOL26NOV282100","scheduleId":"401892820","startMs":1795917600000,"names":{"away":"San Jose Sharks","home":"Colorado Avalanche"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_BAYHOU26NOV28","scheduleId":"401856874","startMs":1795919400000,"names":{"away":"Baylor Bears","home":"Houston Cougars"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_TXSTUSU26NOV28","scheduleId":"401860928","startMs":1795919400000,"names":{"away":"Texas State Bobcats","home":"Utah State Aggies"},"final":true,"winner":"home"}
+{"event":"UDXNCAAMFBGAMEWIN_ORSTFRES26NOV28","scheduleId":"401860927","startMs":1795921200000,"names":{"away":"Oregon State Beavers","home":"Fresno State Bulldogs"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_EDMSEA26NOV282200","scheduleId":"401892822","startMs":1795921200000,"names":{"away":"Edmonton Oilers","home":"Seattle Kraken"},"final":true,"winner":"away"}
+{"event":"UDXNCAAMFBGAMEWIN_SACHAW26NOV28","scheduleId":"401864547","startMs":1795924800000,"names":{"away":"Sacramento State Hornets","home":"Hawai'i Rainbow Warriors"},"final":true,"winner":"home"}
+{"event":"UDXNFLGAMEWIN_ATLMIN26NOV291300","scheduleId":"401873084","startMs":1795975200000,"names":{"away":"Atlanta Falcons","home":"Minnesota Vikings"},"final":true,"winner":"home"}
+{"event":"UDXNFLGAMEWIN_BALHOU26NOV291300","scheduleId":"401873085","startMs":1795975200000,"names":{"away":"Baltimore Ravens","home":"Houston Texans"},"final":true,"winner":"home"}
+{"event":"UDXNFLGAMEWIN_NOCIN26NOV291300","scheduleId":"401873087","startMs":1795975200000,"names":{"away":"New Orleans Saints","home":"Cincinnati Bengals"},"final":true,"winner":"home"}
+{"event":"UDXNFLGAMEWIN_NYGIND26NOV291300","scheduleId":"401873088","startMs":1795975200000,"names":{"away":"New York Giants","home":"Indianapolis Colts"},"final":true,"winner":"away"}
+{"event":"UDXNFLGAMEWIN_NYJMIA26NOV291300","scheduleId":"401873089","startMs":1795975200000,"names":{"away":"New York Jets","home":"Miami Dolphins"},"final":true,"winner":"away"}
+{"event":"UDXNFLGAMEWIN_TENJAX26NOV291605","scheduleId":"401873090","startMs":1795975200000,"names":{"away":"Tennessee Titans","home":"Jacksonville Jaguars"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_MINCHI26NOV291400","scheduleId":"401892823","startMs":1795978800000,"names":{"away":"Minnesota Wild","home":"Chicago Blackhawks"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_MIACLE26NOV291530","scheduleId":"401910054","startMs":1795984200000,"names":{"away":"Miami Heat","home":"Cleveland Cavaliers"},"final":true,"winner":"away"}
+{"event":"UDXNBAGAMEWIN_BOSSAS26NOV291600","scheduleId":"401910052","startMs":1795986000000,"names":{"away":"Boston Celtics","home":"San Antonio Spurs"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_LALMEM26NOV291600","scheduleId":"401910051","startMs":1795986000000,"names":{"away":"Los Angeles Lakers","home":"Memphis Grizzlies"},"final":true,"winner":"away"}
+{"event":"UDXNFLGAMEWIN_NELAC26NOV292020","scheduleId":"401873093","startMs":1795986300000,"names":{"away":"New England Patriots","home":"Los Angeles Chargers"},"final":true,"winner":"away"}
+{"event":"UDXNFLGAMEWIN_SEASF26NOV291625","scheduleId":"401873091","startMs":1795987500000,"names":{"away":"Seattle Seahawks","home":"San Francisco 49ers"},"final":true,"winner":"home"}
+{"event":"UDXNFLGAMEWIN_WSHARI26NOV291625","scheduleId":"401873092","startMs":1795987500000,"names":{"away":"Washington Commanders","home":"Arizona Cardinals"},"final":true,"winner":"away"}
+{"event":"UDXNBAGAMEWIN_PHXUTA26NOV291700","scheduleId":"401910053","startMs":1795989600000,"names":{"away":"Phoenix Suns","home":"Utah Jazz"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_VANBOS26NOV291700","scheduleId":"401892824","startMs":1795989600000,"names":{"away":"Vancouver Canucks","home":"Boston Bruins"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_ATLNYK26NOV291800","scheduleId":"401910056","startMs":1795993200000,"names":{"away":"Atlanta Hawks","home":"New York Knicks"},"final":true,"winner":"away"}
+{"event":"UDXNBAGAMEWIN_DENTOR26NOV291800","scheduleId":"401910057","startMs":1795993200000,"names":{"away":"Denver Nuggets","home":"Toronto Raptors"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_NOPPOR26NOV291800","scheduleId":"401910058","startMs":1795993200000,"names":{"away":"New Orleans Pelicans","home":"Portland Trail Blazers"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_ORLDET26NOV291800","scheduleId":"401910055","startMs":1795993200000,"names":{"away":"Orlando Magic","home":"Detroit Pistons"},"final":true,"winner":"away"}
+{"event":"UDXNFLGAMEWIN_LVCLE26NOV291300","scheduleId":"401873086","startMs":1796001600000,"names":{"away":"Las Vegas Raiders","home":"Cleveland Browns"},"final":true,"winner":"away"}
+{"event":"UDXNBAGAMEWIN_LACGSW26NOV292030","scheduleId":"401910059","startMs":1796002200000,"names":{"away":"LA Clippers","home":"Golden State Warriors"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_MINSAC26NOV292100","scheduleId":"401910060","startMs":1796004000000,"names":{"away":"Minnesota Timberwolves","home":"Sacramento Kings"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_OTTNSH26NOV301300","scheduleId":"401892825","startMs":1796061600000,"names":{"away":"Ottawa Senators","home":"Nashville Predators"},"final":true,"winner":"away"}
+{"event":"UDXNBAGAMEWIN_DENDET26NOV301900","scheduleId":"401910062","startMs":1796083200000,"names":{"away":"Denver Nuggets","home":"Detroit Pistons"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_WASCHA26NOV301900","scheduleId":"401910061","startMs":1796083200000,"names":{"away":"Washington Wizards","home":"Charlotte Hornets"},"final":true,"winner":"home"}
+{"event":"UDXNHLGAMEWIN_CARNYR26NOV301900","scheduleId":"401892826","startMs":1796083200000,"names":{"away":"Carolina Hurricanes","home":"New York Rangers"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_CBJPIT26NOV301900","scheduleId":"401892827","startMs":1796083200000,"names":{"away":"Columbus Blue Jackets","home":"Pittsburgh Penguins"},"final":true,"winner":"away"}
+{"event":"UDXNBAGAMEWIN_LALHOU26NOV301930","scheduleId":"401910064","startMs":1796085000000,"names":{"away":"Los Angeles Lakers","home":"Houston Rockets"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_OKCBKN26NOV301930","scheduleId":"401910063","startMs":1796085000000,"names":{"away":"Oklahoma City Thunder","home":"Brooklyn Nets"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_CHIWPG26NOV301930","scheduleId":"401892829","startMs":1796085000000,"names":{"away":"Chicago Blackhawks","home":"Winnipeg Jets"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_PHITOR26NOV301930","scheduleId":"401892828","startMs":1796085000000,"names":{"away":"Philadelphia Flyers","home":"Toronto Maple Leafs"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_BOSDAL26NOV302000","scheduleId":"401910065","startMs":1796086800000,"names":{"away":"Boston Celtics","home":"Dallas Mavericks"},"final":true,"winner":"away"}
+{"event":"UDXNBAGAMEWIN_SASMIL26NOV302000","scheduleId":"401910066","startMs":1796086800000,"names":{"away":"San Antonio Spurs","home":"Milwaukee Bucks"},"final":true,"winner":"home"}
+{"event":"UDXNFLGAMEWIN_CARTB26NOV302015","scheduleId":"401873094","startMs":1796087700000,"names":{"away":"Carolina Panthers","home":"Tampa Bay Buccaneers"},"final":true,"winner":"away"}
+{"event":"UDXNHLGAMEWIN_MTLUTA26NOV302130","scheduleId":"401892830","startMs":1796092200000,"names":{"away":"Montreal Canadiens","home":"Utah Mammoth"},"final":true,"winner":"home"}
+{"event":"UDXNBAGAMEWIN_NOPSAC26NOV302200","scheduleId":"401910067","startMs":1796094000000,"names":{"away":"New Orleans Pelicans","home":"Sacramento Kings"},"final":true,"winner":"away"}
