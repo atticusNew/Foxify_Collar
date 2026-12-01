@@ -250,7 +250,8 @@ line counted 6 contracts outside their band.
 
 A price is now refused when the source's own figures say it is not a trade of the session
 (`carriedClose` in `prices.ts`): it lies outside the session's own low and high, which no
-trade can, at any hour; or, in the first 45 minutes after the futures start at 6 PM New York
+trade can, at any hour (but see a new high or low, below); or, in the first 45 minutes after
+the futures start at 6 PM New York
 time, it equals the last close exactly while the session has traded at more than one price.
 The second test is kept to that window because a market does trade back to its last close to
 the tick, and a futures read refused in New York hours would cost the index ladders the carry
@@ -259,7 +260,36 @@ is named on the page as not read. The S&P 500 and the Nasdaq 100 then fall back 
 own last print, which carries its true time, so they are shown and not graded; gold and oil
 have nothing to be set against and show Kalshi's books alone until the first trade comes
 through. The cost: a reading lost in that window when a market really is at its last close to
-the tick. Whether the same thing happens at the 6 PM start on a weekday has not been seen.
+the tick.
+
+**The weekday start, 30 November 2026.** Watched to 6:55 PM New York time with no minute
+missed: the source read every 30 seconds from 5:46 PM and every 10 seconds from 5:56 PM, and
+the service at each of its readings.
+The carried close did not come. The source held the last trade of the ended session under its
+own time (4:59:59 PM) until the read at 6:10:00 PM, and from 6:10:10 PM gave trades of the new
+session (the E-mini S&P 500 at 7,354.50, printed 6:00:09 PM). The named gold month did the
+same ten seconds later (3,655.1, printed 6:00:15 PM). The service graded nothing up to its
+6:09:40 PM reading, the price being over 30 minutes old, and graded again from the next, at
+6:10:42 PM.
+The cost named above was paid on seven readings, each a trade: the Nasdaq 100 future passed
+through its last close (27,100.50) on the way from 27,088.50 to 27,103.50 and was refused at
+6:12:47 PM, and oil traded at its last close (82.40) on and off, with 82.39, 82.41 and 82.42
+either side, and was refused on six readings between 6:22 PM and 6:40 PM. One start with the
+carried close and one without is all that has been seen.
+
+**A new high or low is a trade.** The source moves its price before it moves the session's
+high and low, so a market running to a new high is given for a read or two at a price a tick
+or so past the high beside it. Seen on the same evening, with the Nasdaq 100 future up 190
+points in six minutes: 27,191.25 beside a high of 27,191.00, 27,229.25 beside 27,227.00, the
+E-mini S&P 500 at 7,369.75 beside 7,369.25, gold at 3,660.2 beside 3,660.1. Five of about
+1,100 reads of the new session's four near months, the furthest 0.008% past its range, and
+each a price the rule refused as the last close (one was, on a read made beside the service
+with the same rule; the service's own readings fell between them). That is a reading lost at
+any hour, in the minutes a market moves most. So a price past its range by no more than 0.03% of
+itself (`RANGE_LAG`, a judgment figure) is taken for the trade it is. The last close to the
+cent outside the range is refused as before (the E-mini on the Sunday stood 0.017% under its
+low), and so is any price further out, and any price outside the range when the source gives
+no last close to tell the two apart.
 
 **Option quotes.** No free source answers a program: Cboe's delayed quote files answer a
 browser only, and CME's site forbids scripts. The service does not pose as a browser. So option

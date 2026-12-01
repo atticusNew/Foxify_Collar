@@ -21,6 +21,15 @@
  * kept to that window because a market does trade back to its last close to the tick, and
  * a futures read refused in New York hours would cost the index ladders their carry.
  *
+ * A new high or low is a trade. The source moves its price before it moves the session's high
+ * and low, so a market running to a new high is given for a read or two at a price a tick or
+ * so past the high beside it. Seen at the weekday start on 30 November 2026, with the Nasdaq
+ * 100 future up 190 points in six minutes: 27,191.25 beside a high of 27,191.00, 27,229.25
+ * beside 27,227.00, the E-mini S&P 500 at 7,369.75 beside 7,369.25 and gold at 3,660.2 beside
+ * 3,660.1, each a trade of that minute, and each a price this rule refused as the last close.
+ * The furthest was 0.008% past. So a price past the range by no more than RANGE_LAG is taken
+ * for the trade it is, unless it is the last close to the cent, which is refused as before.
+ *
  * What was tried and left out on 29 November 2026: CME's own site refuses programs by its
  * terms, and Pyth's prices (the source Kalshi names for gold) need a key we do not hold.
  */
@@ -55,6 +64,13 @@ export interface PriceMeta {
 /** how long after the futures start a price equal to the last close is not taken for a trade: the carried close was seen for 20 minutes */
 const START_MINUTES = 45;
 
+/**
+ * How far past its session's high or low a price can stand and still be a new high or low the
+ * source has not yet moved the range to, as a share of the price. A judgment figure: about
+ * four times the furthest seen (0.008%), which is 8 points on the Nasdaq 100 future.
+ */
+const RANGE_LAG = 0.0003;
+
 /** The futures start at 6 PM in New York, Sunday to Thursday. Holidays are not known here. */
 export function nearFuturesStart(nowMs: number): boolean {
   const t = etParts(nowMs);
@@ -73,9 +89,16 @@ export function carriedClose(meta: PriceMeta, nowMs: number): string | null {
   if (!(price > 0) || !(lo > 0) || !(hi >= lo)) return null;
   const tick = price * 1e-9;
   const words = (v: number): string => String(Number(v.toFixed(4)));
-  if (price < lo - tick || price > hi + tick) return `price ${words(price)} is outside its session's range, ${words(lo)} to ${words(hi)}: the last close, not a trade`;
   const last = Number(meta.chartPreviousClose);
-  if (nearFuturesStart(nowMs) && last > 0 && Math.abs(price - last) <= tick && hi - lo > tick) return `price ${words(price)} is the last close to the cent while the session has traded ${words(lo)} to ${words(hi)}: not a trade yet`;
+  const isLast = last > 0 && Math.abs(price - last) <= tick;
+  const past = price < lo - tick ? lo - price : price > hi + tick ? price - hi : 0;
+  if (past > 0) {
+    // with no last close given there is nothing to tell a new high from a carried close, so the range is taken at its word
+    if (isLast || !(last > 0)) return `price ${words(price)} is outside its session's range, ${words(lo)} to ${words(hi)}: the last close, not a trade`;
+    if (past > price * RANGE_LAG) return `price ${words(price)} is far outside its session's range, ${words(lo)} to ${words(hi)}: not a trade of this session`;
+    return null;
+  }
+  if (nearFuturesStart(nowMs) && isLast && hi - lo > tick) return `price ${words(price)} is the last close to the cent while the session has traded ${words(lo)} to ${words(hi)}: not a trade yet`;
   return null;
 }
 
