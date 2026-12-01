@@ -11,6 +11,8 @@
  *                     (/fragment) and two for an engine and for Launch (/api/outside for
  *                     every row outside its fair band, /api/row for one contract), and no
  *                     other API
+ *   <base>/manual     the manual for the feed, as one page that is printed to a PDF, with a
+ *                     box for the two keys (brandManual.ts). Only where the feed is on
  *   <base>/feed/...   what the firm's own platform reads, with the key in a header, and
  *   <base>/fills      the one address that takes anything in, under a key of its own
  *                     (brandFeed.ts)
@@ -21,6 +23,7 @@
  * frame inside the firm's own product and is carried from tab to tab.
  *
  * Nothing here sends a header that stops the page being framed: being framed is what it is for.
+ * The manual is the one exception: keys are typed into it, and it is not framed.
  */
 
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -34,6 +37,7 @@ import type { ReportData as SportsReport } from "../sportsVenues/report";
 import { renderReportHtml as renderSportsHtml } from "../sportsVenues/reportHtml";
 import { BRAND_EXPIRED_HTML, brandExpired, brandHref, brandOpens, brandSub, brandWrap, type BrandState, type BrandTab } from "./brand";
 import type { BrandFeed } from "./brandFeed";
+import { MANUAL_HEADERS, partnerManual } from "./brandManual";
 import { renderBrandNote, renderBrandOverview } from "./brandOverview";
 
 export interface BrandHost {
@@ -85,6 +89,13 @@ export function serveBrand(req: IncomingMessage, res: ServerResponse, url: URL, 
   if (brandExpired(brand, (host.now ?? Date.now)())) {
     res.writeHead(410, HEADERS);
     res.end(BRAND_EXPIRED_HTML);
+    return true;
+  }
+  if (sub === "/manual") {
+    const manual = host.feed ? partnerManual() : null;
+    if (!manual) return notFound(res);
+    res.writeHead(200, MANUAL_HEADERS);
+    res.end(manual);
     return true;
   }
   const embed = url.searchParams.get("embed") === "1";

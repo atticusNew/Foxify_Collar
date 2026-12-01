@@ -36,7 +36,7 @@
   .warn { color: var(--warn); }
   .k { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.87rem; word-break: break-all; }
   .k.blank { color: var(--mark); }
-  .controls { position: sticky; top: 0; z-index: 5; background: #fffbea; border-bottom: 1px solid #e5d58a; }
+  .controls { background: #fffbea; border-bottom: 1px solid #e5d58a; }
   .controls .in { max-width: 820px; margin: 0 auto; padding: 14px 28px 12px; }
   .controls h2 { border: 0; padding: 0; margin: 0 0 6px; font-size: 1rem; }
   .controls label { display: block; font-size: 0.85rem; font-weight: 600; margin-top: 8px; }
@@ -45,6 +45,7 @@
   .controls button { padding: 8px 14px; border-radius: 6px; border: 1px solid var(--ink); background: var(--ink); color: #fff; font-size: 0.9rem; cursor: pointer; }
   .controls button.plain { background: #fff; color: var(--ink); }
   .controls p { font-size: 0.85rem; margin: 6px 0 0; }
+  .controls p.warn { background: #fde8e8; border: 1px solid #b42318; border-radius: 6px; padding: 8px 10px; margin-top: 10px; }
   .steps td:first-child { white-space: nowrap; font-weight: 600; }
   @media print {
     html { font-size: 11.5px; }
@@ -62,17 +63,18 @@
 
 <div class="controls" id="controls">
   <div class="in">
-    <h2>Before you send this: the two keys</h2>
+    <h2>Put the two keys into this copy</h2>
     <p>Paste a key into a box and it appears in the "Your keys" box and in every example in the manual. Leave a box empty and the manual says that key is sent separately. This yellow panel is not part of the saved copy.</p>
-    <label for="feedKey">Feed key (the value after k= in the Cerious page link, or paste the whole link and the key is taken from it)</label>
+    <label for="feedKey">Feed key (the value after k= in the Cerious page link, or paste the whole link and the key is taken from it). Opened from its own link, this box is already filled.</label>
     <input id="feedKey" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="leave empty to send it separately">
     <label for="fillsKey">Fills key (the new one, for sending fills)</label>
     <input id="fillsKey" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="leave empty to send it separately">
     <div class="row">
       <button type="button" id="save">Save as PDF</button>
       <button type="button" id="clear" class="plain">Clear the keys</button>
-      <span class="note" id="state"></span>
+      <span class="note" id="state">If you can read this line, this window is not running the page and the boxes will not work. Open the manual in Chrome or Safari itself, not in a preview.</span>
     </div>
+    <p class="warn" id="hint" hidden>No print window opened, so this window is not allowed to print. Press Ctrl+P (Cmd+P on a Mac). If that does nothing either, open the manual in Chrome or Safari itself, not in a preview, and press the button again.</p>
     <p>The button opens the print window. Choose "Save as PDF" as the printer there. To send the manual with no key in it, leave both boxes empty and save it the same way.</p>
     <p>Nothing typed here leaves this page. It is not stored and not sent anywhere: the page makes no network calls. A saved copy with the keys in it opens the feed for whoever holds it, so send it the way you would send a password.</p>
   </div>
@@ -447,6 +449,15 @@ sell Yes at the bid B:     B - fee(B) - high  is at least minPastBandCents</code
   var feed = document.getElementById("feedKey");
   var fills = document.getElementById("fillsKey");
   var state = document.getElementById("state");
+  var hint = document.getElementById("hint");
+  // a copy that lost its first part has no boxes: say so in place of a page that looks like a manual and is not one
+  if (!feed || !fills || !state || !hint) {
+    var cut = document.createElement("p");
+    cut.textContent = "This copy of the manual is cut off: its first part is missing. Do not use it and do not send it. Get the whole manual again.";
+    cut.style.cssText = "background:#fde8e8;border:2px solid #b42318;border-radius:6px;padding:14px;margin:14px;font:16px/1.4 sans-serif;color:#111";
+    document.body.insertBefore(cut, document.body.firstChild);
+    return;
+  }
   function put(cls, value, blank) {
     var list = document.querySelectorAll("." + cls);
     for (var i = 0; i < list.length; i += 1) {
@@ -472,7 +483,17 @@ sell Yes at the bid B:     B - fee(B) - high  is at least minPastBandCents</code
   feed.addEventListener("input", draw);
   fills.addEventListener("input", draw);
   document.getElementById("clear").addEventListener("click", function () { feed.value = ""; fills.value = ""; draw(); });
-  document.getElementById("save").addEventListener("click", function () { window.print(); });
+  // a window that is not allowed to print ignores the call without a word: say what to do instead
+  var printing = false;
+  window.addEventListener("beforeprint", function () { printing = true; hint.hidden = true; });
+  document.getElementById("save").addEventListener("click", function () {
+    printing = false;
+    try { window.print(); } catch (e) { /* told below */ }
+    setTimeout(function () { hint.hidden = printing; }, 700);
+  });
+  // opened from its own link, the feed key is the one in the address
+  var own = /[?&]k=([^&#]+)/.exec(window.location.search || "");
+  if (own && !feed.value) { try { feed.value = decodeURIComponent(own[1]); } catch (e) { /* left empty */ } }
   draw();
 })();
 </script>

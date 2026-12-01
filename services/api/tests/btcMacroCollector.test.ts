@@ -2319,7 +2319,7 @@ test("fills on the disk: read back by day, and one sent again after a restart is
 
 /* ---- the manual a partner is sent ---- */
 
-const MANUAL = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "docs", "partner", "atticus-feed-manual.html"), "utf8");
+const MANUAL = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "src", "btcCurve", "partner", "atticus-feed-manual.html"), "utf8");
 
 /** the field names a table of the manual lists for one message, as `<td><code>a</code>, <code>b</code></td>` in its first column */
 function manualFields(msg: string): string[] {
@@ -2407,4 +2407,42 @@ test("the manual a partner is sent: every field it names is one the feed sends, 
   assert.ok(!MANUAL.includes(FEED_KEY) && !/Bearer [A-Za-z0-9_-]{12,}/.test(text) && !/value="[^"]+"/.test(text), "no key in the file");
   assert.ok(/Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"/.test(MANUAL), "the page can make no network call");
   assert.ok(!/https?:\/\/(?!atticus-btc-curve\.onrender\.com)/.test(MANUAL), "and names no other address");
+});
+
+test("the manual is handed out at the partner's own address: under the page key in the address and nothing else, whole, and as a page that can call nowhere and sits in no frame", async () => {
+  const brand = brandState(CERIOUS, FEED_KEY, []) as BrandState;
+  const feed = new BrandFeed({ dataDir: mkdtempSync(join(tmpdir(), "partner-")), fillsKey: FILLS_KEY, otherKeys: [FEED_KEY], now: () => NOW, log: () => undefined });
+  const h: BrandHost = { brand, pairs: null, sports: null, indexes: null, feed, curve: () => null, refreshSec: 60, now: () => NOW };
+  const at = `/cerious/manual?k=${FEED_KEY}`;
+  const got = await brandAsk(h, at);
+  assert.deepEqual([got.served, got.status, got.headers["content-type"]], [true, 200, "text/html; charset=utf-8"]);
+  // the whole file, byte for byte: a copy with its first part missing has no boxes and no styles
+  assert.equal(got.body, MANUAL);
+  assert.ok(got.body.startsWith("<!doctype html>") && got.body.trimEnd().endsWith("</html>") && got.body.includes('id="feedKey"') && got.body.includes('id="fillsKey"'));
+  assert.ok(!got.body.includes(FEED_KEY) && !got.body.includes(FILLS_KEY), "the page as served holds no key: the feed key is read from the address by the page itself");
+  const csp = got.headers["content-security-policy"];
+  for (const rule of ["default-src 'none'", "frame-ancestors 'none'", "form-action 'none'", "base-uri 'none'"]) assert.ok(csp.includes(rule), rule);
+  assert.ok(!/connect-src|img-src|https?:/.test(csp), "nothing is let out");
+  assert.deepEqual([got.headers["x-frame-options"], got.headers["cache-control"], got.headers["referrer-policy"], got.headers["x-robots-tag"]], ["DENY", "no-store", "no-referrer", "noindex, nofollow"]);
+  // the page takes the feed key from its own address and tells a reader when it cannot run, cannot print or is cut off
+  for (const said of ["window.location.search", "is not running the page", "No print window opened", "This copy of the manual is cut off"]) assert.ok(MANUAL.includes(said), said);
+
+  // no key, a wrong key, the key in a header alone, the fills key, another method: the 404 of an address that does not exist
+  const refused: Array<[string, Parameters<typeof brandAsk>[2]]> = [
+    ["/cerious/manual", {}],
+    ["/cerious/manual?k=not-the-key-0123456789", {}],
+    ["/cerious/manual", { headers: { authorization: `Bearer ${FEED_KEY}` } }],
+    [`/cerious/manual?k=${FILLS_KEY}`, {}],
+    [at, { method: "POST", body: "{}" }],
+  ];
+  for (const [path, opts] of refused) {
+    const no = await brandAsk(h, path, opts);
+    assert.deepEqual([no.status, no.body], [404, "not found"], `${opts?.method ?? "GET"} ${path.replace(FEED_KEY, "<key>")}`);
+  }
+  // it documents the feed, so without the feed it is not there; and a key past its end gets the line every page gets
+  assert.equal((await brandAsk({ ...h, feed: null }, at)).status, 404);
+  const ended = await brandAsk({ ...h, brand: brandState(CERIOUS, FEED_KEY, [], new Date(NOW - 1000).toISOString()) as BrandState }, at);
+  assert.deepEqual([ended.status, ended.body.includes("feedKey")], [410, false]);
+  // asking for the manual is not a call on the feed
+  assert.equal((feed.health().feed as { calls: number }).calls, 0);
 });
