@@ -261,6 +261,7 @@ test("lab venue: when Kalshi says too many, nothing more is asked for a while", 
   assert.deepEqual([said[0].t, said[0].read, said[9].t], [T0, "/markets/orderbooks", now - (HOLD_OFF_FIRST_MS - 1)], "the address without what was asked of it");
   assert.deepEqual(v.tooMany(9).map((s) => s.n), [10], "an account asks for the ones after the last it wrote down");
   assert.deepEqual(v.tooMany(10), []);
+  assert.equal((v.health() as { readsRefused: number }).readsRefused, 10, "one read refused each time");
   // another error than "too many" holds nothing off
   now += 1;
   status = 500;
@@ -688,6 +689,76 @@ const cells = (text: string): string[][] =>
     return out;
   });
 
+test("lab venue: reads refused in the same moment are one refusal, and the wait is not doubled by them", async () => {
+  let now = T0;
+  // each read waits here until it is let go, so that two can be on their way at once
+  const waiting: Array<(r: Response) => void> = [];
+  const fetchImpl = ((): Promise<Response> => new Promise<Response>((answer) => waiting.push(answer))) as unknown as typeof fetch;
+  const refuse = (retryAfter?: string): Response => new Response("{}", { status: 429, headers: retryAfter ? { "retry-after": retryAfter } : {} });
+  const fine = (): Response => new Response(JSON.stringify({ orderbooks: [] }), { status: 200, headers: { "content-type": "application/json" } });
+  const v = new KalshiLabVenue({ fetchImpl, base: "https://kalshi.test/trade-api/v2", now: () => now });
+  const health = (): { tooManyAnswers: number; readsRefused: number; holdingOffUntil: string | null } => v.health() as { tooManyAnswers: number; readsRefused: number; holdingOffUntil: string | null };
+  const until = (ms: number): string => new Date(ms).toISOString();
+
+  // the two paper accounts read at once, and both are refused, a millisecond apart
+  let a = v.books([PHI]);
+  let b = v.books([PHI]);
+  assert.equal(waiting.length, 2);
+  waiting[0](refuse());
+  await assert.rejects(a, /HTTP 429/);
+  now += 1;
+  waiting[1](refuse());
+  await assert.rejects(b, /HTTP 429/);
+  assert.deepEqual(v.tooMany(0), [{ n: 1, t: T0, read: "/markets/orderbooks", holdMs: 5000, named: false }], "kept once");
+  assert.deepEqual(health(), { ...health(), tooManyAnswers: 1, readsRefused: 2, holdingOffUntil: until(T0 + 5000) }, "5 seconds from the first, not 10: both reads are counted as refused");
+  now = T0 + 4999;
+  await assert.rejects(v.books([PHI]), /not asked/);
+
+  // refused again after the 5 seconds, both of them: 10 seconds, once
+  now = T0 + 5000;
+  a = v.books([PHI]);
+  b = v.books([PHI]);
+  waiting[2](refuse());
+  waiting[3](refuse());
+  await assert.rejects(a, /HTTP 429/);
+  await assert.rejects(b, /HTTP 429/);
+  assert.deepEqual(v.tooMany(1), [{ n: 2, t: T0 + 5000, read: "/markets/orderbooks", holdMs: 10_000, named: false }]);
+  assert.deepEqual([health().tooManyAnswers, health().readsRefused, health().holdingOffUntil], [2, 4, until(T0 + 15_000)]);
+
+  // a longer wait that Kalshi names with the second of a moment is kept; the moment is still one
+  now = T0 + 15_000;
+  a = v.books([PHI]);
+  b = v.books([PHI]);
+  waiting[4](refuse("3"));
+  await assert.rejects(a, /HTTP 429/);
+  now += 1;
+  waiting[5](refuse("20"));
+  await assert.rejects(b, /HTTP 429/);
+  assert.deepEqual([health().tooManyAnswers, health().readsRefused, health().holdingOffUntil], [3, 6, until(T0 + 15_001 + 20_000)]);
+
+  // a read sent before the hold-off and refused only after it has run out is a refusal of its own
+  now = T0 + 40_000;
+  a = v.books([PHI]);
+  b = v.books([PHI]);
+  waiting[6](refuse("2"));
+  await assert.rejects(a, /HTTP 429/);
+  now += 2000;
+  waiting[7](refuse("2"));
+  await assert.rejects(b, /HTTP 429/);
+  assert.deepEqual([health().tooManyAnswers, health().readsRefused, health().holdingOffUntil], [5, 8, until(T0 + 44_000)]);
+  assert.deepEqual(v.tooMany(3).map((s) => [s.n, s.t, s.holdMs, s.named]), [[4, T0 + 40_000, 2000, true], [5, T0 + 42_000, 2000, true]]);
+
+  // one of two answered and the other refused: the refusal is kept, and nothing is asked for 5 seconds
+  now = T0 + 44_000;
+  a = v.books([PHI]);
+  b = v.books([PHI]);
+  waiting[8](fine());
+  await a;
+  waiting[9](refuse());
+  await assert.rejects(b, /HTTP 429/);
+  assert.deepEqual([health().tooManyAnswers, health().readsRefused, health().holdingOffUntil], [6, 9, until(T0 + 49_000)], "an answer had ended the doubling: 5 seconds again");
+});
+
 test("lab: every stretch with no reading is written down, with the tickets whose rule was acting and what Kalshi said", async () => {
   const { lab, venue, cfg, state, log } = setUp();
   const iso = (ms: number): string => new Date(ms).toISOString();
@@ -722,7 +793,7 @@ test("lab: every stretch with no reading is written down, with the tickets whose
   assert.equal(existsSync(join(cfg.dir, "gaps.jsonl")), false, "readings that follow one another are not a gap, up to three turns of the loop apart");
   const g1 = venue.now;
 
-  // Kalshi says too many requests, twice in one millisecond (the two paper accounts read at the same moment):
+  // Kalshi says too many requests twice, and the two carry the same time (they are told apart by their number):
   // two readings do not come, and the price is under the stop loss when the next one does
   venue.said.push({ n: 1, t: g1 + 3000, read: "/markets/orderbooks", holdMs: 5000, named: false }, { n: 2, t: g1 + 3000, read: "/markets/orderbooks", holdMs: 10_000, named: false });
   await miss(2, "HTTP 429");

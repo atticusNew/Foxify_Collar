@@ -52,7 +52,7 @@ Limits to know, stated plainly:
 - "At risk" is what the ticket cost less the cash already taken out of it. Rules are set on that, so stake back on a ticket that was part locked returns the rest.
 - A stop loss the price is already under is refused. A stake back the price is already at is allowed, says so before it is set, and locks on the next reading.
 - A stop loss's wait counts only readings that followed one another. After a stretch with no reading (more than 15 seconds, or a restart) the wait starts again, and the record says so (`rule_wait_again`). The ticket's own rule line in the History says so too ("its wait started again once after a gap in the readings"), and the shadow run's page counts them.
-- If Kalshi answers "too many requests", nothing is asked of it for 5 seconds, doubling to a minute while it keeps saying so. No rule acts while prices are not being read.
+- If Kalshi answers "too many requests", nothing is asked of it for 5 seconds, doubling to a minute while it keeps saying so. Reads that were already on their way when it said so, and are refused too, are the same refusal: they do not lengthen the wait and are not counted a second time. No rule acts while prices are not being read.
 - Every such answer, and every stretch in which the prices of open tickets were not read, is written down with the tickets whose rule was acting at the time (see Gaps in the readings).
 - A rule ends 30 hours after it is set if nothing happened.
 
@@ -141,7 +141,7 @@ The columns of a `gap` row: `seconds`, `why` (what the first failed reading said
 
 What the file cannot say: what the price did inside the gap. It has the price before and the price after, both measured. A price that touched a level and came back within the gap leaves no mark here. Kalshi's own record of trades for that contract and minute is the place to look.
 
-Both paper accounts read through one reader, so a "too many requests" answer is a row in both files.
+Both paper accounts read through one reader, so a "too many requests" answer is a row in both files. Do not add the two files' counts together. When both accounts read at the same moment and both are refused, that is one row, not two.
 
 The summary on the History tab counts, on settled tickets: what they cost, what they ended at, what they would have ended at left alone, how many stake backs filled and then the ticket lost, how many stop losses filled and then the ticket won, and how many times a rule fired and the book did not fill it. It also shows the fees paid to take cash out of those tickets, by a rule or by hand. Cash taken out at the going price changes how results are spread across tickets, not what they add up to, so over many tickets the difference should settle a little under zero, by those fees or a little more. A difference well away from that on a few tickets is the games, not the rules.
 
