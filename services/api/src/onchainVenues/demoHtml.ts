@@ -216,7 +216,7 @@ button{font:inherit}
 .rules .chips button[aria-pressed="true"]{background:var(--gold);color:var(--gold-ink);border-color:var(--gold)}
 .det .sz{display:flex;justify-content:flex-start;gap:6px;padding:2px 0 9px}
 .sz button{flex:1;padding:5px 4px}
-.rules .fine{padding-top:8px;color:var(--faint);font-size:11.5px;line-height:1.5}
+.rules .fine{padding-top:8px;color:var(--dim);font-size:11.5px;line-height:1.5}
 .rules .pow{padding-top:8px}
 .det{margin-top:12px;padding:10px 12px;border-radius:var(--r);background:var(--card2);font-size:13px;font-variant-numeric:tabular-nums}
 .det div{display:flex;justify-content:space-between;gap:12px;padding:5px 0;border-bottom:1px solid var(--line);color:var(--dim)}

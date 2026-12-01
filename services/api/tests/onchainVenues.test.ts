@@ -2277,6 +2277,8 @@ test("onchain demo: the rules are drawn as ours: the finch cut from the lockup f
   const note = /<div class="note">([\s\S]*?)<\/div>/.exec(html)![1];
   assert.ok(note.includes("<span>A rule runs while this page is open. Atticus's fee is not included.</span>"));
   assert.ok(html.includes("The first to run ends the other. A fast move can close for less."));
+  // and that line is in the ink of the lines above it, not the faintest on the page: it says a stop can return less
+  assert.ok(css.includes(".rules .fine{padding-top:8px;color:var(--dim);") && !/\.fine\{[^}]*--faint/.test(css));
   // the desktop table's last column holds the line under the button and the pill beside it
   assert.ok(css.includes("minmax(0,.95fr) 250px;gap:10px"));
 });
