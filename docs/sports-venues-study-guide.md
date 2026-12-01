@@ -866,35 +866,35 @@ Underdog runs. Mechanics are in `docs/sports-venues-report.md` under "UDX, from 
 daily files".
 
 **What it is built on.** Every trade on a team to win a game in the NFL, college football,
-MLB, the NBA, the NHL and the WNBA in the files UDX publishes each day, 17 July to 20 November
-2026: 2,907 finished games, 2,865,071 retail tickets, $82.0 million paid. No key and no account
+MLB, the NBA, the NHL and the WNBA in the files UDX publishes each day, 17 July to 30 November
+2026: 3,266 finished games, 3,282,325 retail tickets, $93.9 million paid. No key and no account
 was used. Each game's start, its clubs' names and its result come from ESPN's public schedule.
 
-**The numbers to know (through 20 November 2026).**
+**The numbers to know (through 30 November 2026).**
 
-- 51% of retail tickets finished at $0.
+- 52% of retail tickets finished at $0.
 - 53% of those were ahead at some point in the game.
 - 54% of all retail tickets could have taken their whole stake back in play.
-- 450,037 of those then lost. They paid $12.3 million and got $0. With the lock, $12.3 million back.
-- If 10 in 100 lock: 154,234 more orders and 7.7 million more contracts on UDX.
+- 520,070 of those then lost. They paid $14.4 million and got $0. With the lock, $14.4 million back.
+- If 10 in 100 lock: 176,149 more orders and 9.0 million more contracts on UDX.
 - On the first look, with all of Lock in on every retail ticket: 2% finish at $0, and customers
-  whose team lost keep $21.7 million, 54¢ of each $1 lost.
+  whose team lost keep $25.2 million, 54¢ of each $1 lost.
 
 **The next version (section 6 of the page).**
 
-- 63% of retail tickets fell to half of what was paid at some point in play. 76% of those
+- 64% of retail tickets fell to half of what was paid at some point in play. 75% of those
   finished at $0. A loss limit there leaves them 43¢ on each dollar paid.
-- Retail tickets that finish at $0: 51% today, 35% with stake back, 2% with stake back and the
+- Retail tickets that finish at $0: 52% today, 36% with stake back, 2% with stake back and the
   loss limit together.
-- The cost: 440,426 tickets the limit closed went on to win.
-- The chance to take the stake back closed again within five minutes 57% of the time.
+- The cost: 522,200 tickets the limit closed went on to win.
+- The chance to take the stake back closed again within five minutes 58% of the time.
 - 11% of retail tickets were bought where stake back can never happen.
 
 **How UDX differs, in one line each.**
 
-- Combos are most of the exchange: 61% of its trades and 40% of the money. The files give a
+- Combos are most of the exchange: 62% of its trades and 42% of the money. The files give a
   combo a number and nothing of the games in it, so the page counts them and does not replay
-  them. Game winners in the six leagues are 25% of the money. This is the first thing they
+  them. Game winners in the six leagues are 24% of the money. This is the first thing they
   will ask about. The answer is that their own records say what each combo is made of, and the
   same count can be made on those.
 - The files give no result. The winner of every game is ESPN's. The page says so.
@@ -918,5 +918,16 @@ was used. Each game's start, its clubs' names and its result come from ESPN's pu
 - "Where did you get this?" From the files UDX publishes for anyone, and ESPN's schedule.
 - The same hold-back as Prospect's page applies: results, not how a lock is made.
 
-**Keeping it current.** The record is as of 20 November. To bring it up to date an agent runs
+**What UDX reports as volume, against the money.** UDX's own figure is notional: every contract
+counted as $1 whatever was paid for it. From the same files, 17 July to 30 November 2026, each
+trade counted once: $6.90 billion of notional and $963 million paid at the trades' prices, 14¢
+for each $1. Combos are 82% of the notional and 42% of the money, at 7¢ for each $1. Trades
+that are not combos are 18% of the notional and 58% of the money, at 46¢. In November alone:
+$3.84 billion of notional (up 94% on October), $419 million paid (up 31%), 11¢ for each $1,
+combos 87% of the notional. A combo's buyer puts down a few cents a contract and the other
+side the rest of the $1, so a month that grows in combos grows far more in notional than in
+money. These are sums of the builder's day totals (`day-<date>.stat.json` in its cache), not
+figures on the page.
+
+**Keeping it current.** The record is as of 30 November. To bring it up to date an agent runs
 the builder and commits the two files. It needs no key. There is no daily button for it yet.
