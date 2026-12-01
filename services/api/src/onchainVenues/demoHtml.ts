@@ -28,6 +28,16 @@
  * brings, while it is open: nothing is staged, so a rule set on a quiet game waits. A rule whose
  * price is already there runs at once.
  *
+ * The rules are the one part of a row drawn as ours and not as the host's: "Set a rule" is a
+ * pill with the Atticus finch and a gold outline (filled gold while its panel is open), the
+ * panel has a gold line along its top, and a rule that is on is gold (the switch, the level
+ * picked, the dot beside the line under the button). The words on the pill are the host's ink
+ * on a white page, where gold letters that small are hard to read, and gold on SX Bet's dark
+ * page. Each rule says what it does in one short line ("At 50c, $390.00 back, the rest rides"),
+ * and a stop loss says nothing until a level is picked. The credit under a panel and under the
+ * screen is the Atticus lockup, with no words beside it. The finch and the lockup are cut from
+ * the lockup file (mark.ts); they are drawn once at the top of the page and used from there.
+ *
  * A tap on Lock in, or a rule that runs, shows a short progress (a spinner and three words, a
  * few seconds) before the row reads done. Nothing is priced or placed in that time: it is the
  * wait a real one has.
@@ -52,11 +62,13 @@
  *
  * The desktop table needs a window 1280 points wide or more to hold its columns: at that width
  * the largest figure a cell can hold is inside its column, and so is the line under the
- * button. On a narrower window the page is the phone alone: the Mobile and Desktop switch is
+ * button with the rules pill beside it (the largest, "$1,200.00 more if it wins", had 13 points
+ * to spare in a column of 250 when measured in Inter). On a narrower window the page is the phone alone: the Mobile and Desktop switch is
  * not shown and ?view=desktop is not followed.
  */
 
 import { DEMO_LOCK_SIZES, type DemoLockSize } from "./demo";
+import { FINCH_PATH, FINCH_VIEWBOX, LOCKUP_VIEWBOX, MARK_GOLD, WORD_PATH } from "./mark";
 import { VENUES, VENUE_SHORT, type Venue } from "./types";
 
 export const DEMO_REFRESH_SEC = 30;
@@ -109,7 +121,7 @@ export function renderOnchainDemoHtml(): string {
 <title>Lock in · on-chain venues · demonstration</title>
 <meta name="description" content="One tap. Any on-chain market. Lock in on every open position takes cash out and leaves the rest riding, with stake back and a stop loss that run on their own, on the venue's own page. Demonstration: positions are simulated, prices are live.">
 <style>
-:root{--stage:#eceef2;--stage-ink:#0f1115;--stage-dim:#5f6775;--gold:#C9A227}
+:root{--stage:#eceef2;--stage-ink:#0f1115;--stage-dim:#5f6775;--gold:${MARK_GOLD};--goldwash:rgba(217,171,1,.1);--gold-ink:#0f1115}
 [data-host="polymarket"]{--bg:#fff;--card:#fff;--card2:#f4f5f7;--line:#e6e8ec;--ink:#23272d;--dim:#6b7280;--faint:#9aa1ad;--accent:#2e5cff;--accent-ink:#fff;--tab:#23272d;--up:#1a9d57;--down:#e23c3c;--upwash:rgba(26,157,87,.08);--r:9px;--font:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
 [data-host="sx_bet"]{--bg:#12161f;--card:#191e2a;--card2:#212736;--line:#2b3245;--ink:#f0f3f9;--dim:#828ba1;--faint:#5f6880;--accent:#2196f3;--accent-ink:#fff;--tab:#2196f3;--up:#36c98e;--down:#ff4d4d;--upwash:rgba(54,201,142,.1);--r:10px;--font:Poppins,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
 [data-host="limitless"]{--bg:#fff;--card:#fff;--card2:#f5f5f5;--line:#e5e5e5;--ink:#000;--dim:#737373;--faint:#a3a3a3;--accent:#c3ff00;--accent-ink:#000;--tab:#000;--up:#16a34a;--down:#ef4444;--upwash:rgba(22,163,74,.08);--r:8px;--font:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
@@ -174,37 +186,46 @@ button{font:inherit}
 .tg{appearance:none;flex:none;width:40px;border:1px solid var(--line);border-radius:var(--r);background:transparent;color:var(--dim);cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
 .tg svg{width:14px;height:14px;transition:transform .15s}
 .pos.open.d .tg svg{transform:rotate(180deg)}
-.sub{margin-top:6px;font-size:12px;color:var(--dim);display:flex;gap:10px;justify-content:space-between;font-variant-numeric:tabular-nums;white-space:nowrap}
+.sub{margin-top:6px;font-size:12px;color:var(--dim);display:flex;gap:8px;align-items:center;justify-content:space-between;font-variant-numeric:tabular-nums;white-space:nowrap}
 .sub span{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .sub a{flex:none;color:var(--dim);cursor:pointer;text-decoration:underline;text-underline-offset:2px}
 .sub .set{color:var(--ink);font-weight:600}
-.sub .set:before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--up);margin-right:6px;vertical-align:1px}
-.rules{margin-top:12px;padding:4px 12px 10px;border-radius:var(--r);background:var(--card2);font-size:13px;font-variant-numeric:tabular-nums}
+.sub .set:before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--gold);margin-right:6px;vertical-align:1px}
+.defs{position:absolute;width:0;height:0;overflow:hidden}
+.fx{width:15px;height:15px;flex:none;fill:currentColor;color:var(--gold)}
+.lk{display:inline-block;vertical-align:middle;width:72px;height:16px;fill:currentColor;color:var(--gold)}
+.rule{appearance:none;flex:none;display:inline-flex;align-items:center;gap:5px;border:1px solid var(--gold);border-radius:999px;background:var(--goldwash);color:var(--ink);font-size:12px;font-weight:650;line-height:1;padding:3px 8px 3px 6px;cursor:pointer;white-space:nowrap}
+[data-host="sx_bet"] .rule{color:var(--gold)}
+.rule:hover{background:rgba(217,171,1,.18)}
+.rule[aria-expanded="true"],[data-host="sx_bet"] .rule[aria-expanded="true"]{background:var(--gold);color:var(--gold-ink)}
+.rule[aria-expanded="true"] .fx{color:var(--gold-ink)}
+.rules{margin-top:12px;padding:6px 12px 10px;border-radius:var(--r);background:linear-gradient(var(--gold),var(--gold)) top/100% 2px no-repeat,var(--card2);font-size:13px;font-variant-numeric:tabular-nums}
 .rl{padding:10px 0;border-bottom:1px solid var(--line)}
 .rt{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:28px}
 .rt b{font-size:13.5px;font-weight:650;color:var(--ink);white-space:nowrap}
 .rl p{margin-top:4px;color:var(--dim);font-size:12.5px;line-height:1.45}
 .sw{appearance:none;flex:none;position:relative;width:40px;height:24px;border-radius:999px;border:1px solid var(--line);background:var(--card);cursor:pointer;padding:0}
 .sw:before{content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:var(--faint);transition:transform .15s}
-.sw[aria-checked="true"]{background:var(--up);border-color:var(--up)}
+.sw[aria-checked="true"]{background:var(--gold);border-color:var(--gold)}
 .sw[aria-checked="true"]:before{background:#fff;transform:translateX(16px)}
 .sw:disabled{cursor:default;opacity:.5}
 .chips{display:inline-flex;gap:6px;flex:none}
 .chips button{appearance:none;border:1px solid var(--line);border-radius:999px;background:var(--card);color:var(--ink);font-size:12.5px;font-weight:600;padding:4px 10px;cursor:pointer;white-space:nowrap;font-variant-numeric:tabular-nums}
 .chips button[aria-pressed="true"]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 .chips button:disabled{color:var(--faint);cursor:default}
+.rules .chips button[aria-pressed="true"]{background:var(--gold);color:var(--gold-ink);border-color:var(--gold)}
 .det .sz{display:flex;justify-content:flex-start;gap:6px;padding:2px 0 9px}
 .sz button{flex:1;padding:5px 4px}
 .rules .fine{padding-top:8px;color:var(--faint);font-size:11.5px;line-height:1.5}
-.rules .pow{padding-top:6px;font-size:11.5px;color:var(--faint)}
+.rules .pow{padding-top:8px}
 .det{margin-top:12px;padding:10px 12px;border-radius:var(--r);background:var(--card2);font-size:13px;font-variant-numeric:tabular-nums}
 .det div{display:flex;justify-content:space-between;gap:12px;padding:5px 0;border-bottom:1px solid var(--line);color:var(--dim)}
 .det dt{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .det dd{color:var(--ink);font-weight:600;white-space:nowrap}
 .det dd.up{color:var(--up)}
 .det p{padding-top:8px;color:var(--dim);font-size:12.5px;line-height:1.45}
-.det p.pow{font-size:11.5px;color:var(--faint)}
-.pow b{font-family:Georgia,"Times New Roman",serif;font-weight:400;color:var(--gold);font-size:13px;letter-spacing:.01em}
+.pow{line-height:1}
+.note .pow{padding-top:6px}
 .empty{padding:38px 18px;color:var(--dim);text-align:center;font-size:14px;line-height:1.5}
 .note{padding:10px 16px calc(22px + env(safe-area-inset-bottom));text-align:center;color:var(--faint);font-size:11.5px;line-height:1.55}
 .note span{display:block;text-wrap:balance}
@@ -233,7 +254,7 @@ button{font:inherit}
   body{background:var(--stage);color:var(--stage-ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
   .stage{display:grid;grid-template-columns:minmax(280px,340px) minmax(0,1fr);gap:44px;max-width:1400px;margin:0 auto;padding:34px 36px 48px;align-items:start}
   .pitch{display:block;position:sticky;top:34px}
-  .pitch .wm{font-family:Georgia,"Times New Roman",serif;color:var(--gold);font-size:21px;letter-spacing:.01em}
+  .pitch .wm .lk{display:block;width:127px;height:28px}
   .pitch h1{margin-top:22px;font-size:34px;line-height:1.08;letter-spacing:-.02em;font-weight:750}
   .pitch .lede{margin-top:14px;font-size:16px;line-height:1.5;color:var(--stage-dim)}
   .pitch .try{margin-top:22px;font-size:14.5px;font-weight:650}
@@ -259,7 +280,7 @@ button{font:inherit}
   .shell[data-view="desktop"] .nav span{padding:6px 0}
   .shell[data-view="desktop"] .ttl{padding:22px 24px 6px}
   .shell[data-view="desktop"] .ttl h2{font-size:24px}
-  .shell[data-view="desktop"] .thead,.shell[data-view="desktop"] .row{display:grid;grid-template-columns:minmax(0,2.9fr) minmax(0,1.15fr) minmax(0,.85fr) minmax(0,.85fr) minmax(0,.95fr) 246px;gap:10px;align-items:center}
+  .shell[data-view="desktop"] .thead,.shell[data-view="desktop"] .row{display:grid;grid-template-columns:minmax(0,2.9fr) minmax(0,1.15fr) minmax(0,.85fr) minmax(0,.85fr) minmax(0,.95fr) 250px;gap:10px;align-items:center}
   .shell[data-view="desktop"] .stats{display:contents}
   .shell[data-view="desktop"] .stats .c.f{min-width:0;text-align:left}
   .shell[data-view="desktop"] .wn{margin-left:0}
@@ -270,6 +291,7 @@ button{font:inherit}
   .shell[data-view="desktop"] .c.f b{font-size:14px;font-weight:500}
   .shell[data-view="desktop"] .go{padding:9px 10px;font-size:13.5px}
   .shell[data-view="desktop"] .tg{width:34px}
+  .shell[data-view="desktop"] .rule{font-size:11.5px;padding:3px 7px 3px 5px;gap:4px}
   .shell[data-view="desktop"] .det,.shell[data-view="desktop"] .rules{margin-left:auto;max-width:440px}
   .toast{bottom:40px}
 }
@@ -284,9 +306,10 @@ button{font:inherit}
 </style>
 </head>
 <body data-host="polymarket">
+<svg class="defs" aria-hidden="true"><symbol id="fx" viewBox="${FINCH_VIEWBOX}"><path id="fxp" fill-rule="evenodd" stroke="currentColor" stroke-width=".5" d="${FINCH_PATH}"/></symbol><symbol id="lk" viewBox="${LOCKUP_VIEWBOX}"><path fill-rule="evenodd" stroke="currentColor" stroke-width=".5" d="${WORD_PATH}"/><use href="#fxp"/></symbol></svg>
 <div class="stage">
 <aside class="pitch">
-  <div class="wm">Atticus</div>
+  <div class="wm"><svg class="lk" role="img" aria-label="Atticus"><use href="#lk"/></svg></div>
   <h1>One tap. Any on-chain market.</h1>
   <p class="lede">Lock in sits on every open position, on your own page. One tap takes cash out and leaves the rest riding, and your trader never leaves.</p>
   <p class="lede">Two rules run on their own once set. Stake back takes the stake out and leaves the rest riding. A stop loss closes the position at the level picked.</p>
@@ -306,7 +329,7 @@ button{font:inherit}
       <div class="ttl"><h2 id="title"></h2><span id="total"></span></div>
       <div class="thead" id="thead"></div>
       <div class="list" id="list"><div class="empty">Loading positions.</div></div>
-      <div class="note"><span>Demonstration. Simulated positions at live prices; nothing is bought.</span><span>Atticus's fee is not included. Not affiliated with or endorsed by any venue.</span><span class="pow">Powered by <b>Atticus</b></span></div>
+      <div class="note"><span>Demonstration. Simulated positions at live prices; nothing is bought.</span><span>A rule runs while this page is open. Atticus's fee is not included.</span><span>Not affiliated with or endorsed by any venue.</span><span class="pow"><svg class="lk" role="img" aria-label="Powered by Atticus"><use href="#lk"/></svg></span></div>
     </div>
   </div>
   ${contactHtml("contact")}
@@ -328,6 +351,9 @@ button{font:inherit}
   var usd=function(c){var n=Math.abs(c),d=Math.floor(n/100),r=String(n%100);if(r.length<2)r='0'+r;return (c<0?'-':'')+'$'+String(d).replace(/\\B(?=(\\d{3})+(?!\\d))/g,',')+'.'+r};
   var SHIELD='<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1 2.5 3v4.3c0 3.3 2.3 6.2 5.5 7.2 3.2-1 5.5-3.9 5.5-7.2V3L8 1Zm2.9 5.3-3.3 3.6a.6.6 0 0 1-.9 0L5.1 8.2a.6.6 0 1 1 .9-.8l1.1 1.2 2.9-3.1a.6.6 0 1 1 .9.8Z"/></svg>';
   var CHECK='<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"/></svg>';
+  /* our own mark, drawn once at the top of the page and used from there: the finch beside the rules, the word with the finch as the credit */
+  var FINCH='<svg class="fx" aria-hidden="true"><use href="#fx"/></svg>';
+  var POW='<p class="pow"><svg class="lk" role="img" aria-label="Powered by Atticus"><use href="#lk"/></svg></p>';
   var CHEV='<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>';
 
   function hostOf(v){for(var i=0;i<HOSTS.length;i++)if(HOSTS[i].venue===v)return HOSTS[i];return HOSTS[0]}
@@ -395,7 +421,7 @@ button{font:inherit}
     }
     var k=lockOf(p);
     var under=r?'<span class="set">'+ruleWords(h,r,p)+'</span>':'<span>'+usd(k.rideCents)+' more if it wins</span>';
-    return '<div class="btns"><button type="button" class="go" data-act="lock">'+SHIELD+'Lock in '+usd(k.cashCents)+'</button>'+tg+'</div><div class="sub">'+under+'<a data-act="rules" aria-expanded="'+(S.open===p.id&&S.tab==='r')+'">'+(r?'Edit':'Set a rule')+'</a></div>';
+    return '<div class="btns"><button type="button" class="go" data-act="lock">'+SHIELD+'Lock in '+usd(k.cashCents)+'</button>'+tg+'</div><div class="sub">'+under+'<button type="button" class="rule" data-act="rules" aria-expanded="'+(S.open===p.id&&S.tab==='r')+'">'+FINCH+(r?'Edit':'Set a rule')+'</button></div>';
   }
   /* the lock of a row: the three sizes to pick from, and what the one picked pays, in amounts */
   function details(h,p){
@@ -405,24 +431,22 @@ button{font:inherit}
       line('Lock in',usd(k.cashCents))+line('Paid',k.paid==='settled'?'When the game settles':'Now')+
       line('If your pick wins',usd(k.cashCents+k.rideCents),true)+line('If your pick loses',usd(k.cashCents))+
       (k.moreCents>0?line('The same on '+esc(h.name)+' now',usd(k.cashCents-k.moreCents))+line('Difference','+'+usd(k.moreCents),true):'')+
-      '<p>'+usd(k.cashCents)+' is paid '+(k.paid==='settled'?'when the game settles':'now')+', win or lose. The rest stays in the game: '+usd(k.rideCents)+' more if '+esc(p.pick)+' wins.</p><p class="pow">Powered by <b>Atticus</b></p></dl>';
+      '<p>'+usd(k.cashCents)+' is paid '+(k.paid==='settled'?'when the game settles':'now')+', win or lose. The rest stays in the game: '+usd(k.rideCents)+' more if '+esc(p.pick)+' wins.</p>'+POW+'</dl>';
   }
   /* the two rules of a row: what each does on this position, in amounts, and nothing of how */
   function rules(h,p){
     var r=S.rules[p.id]||{back:false,stop:null},b=p.back,on=r.back&&!!b,st=r.stop!==null?stopOf(p,r.stop):null;
     var backSays=!b?'Not available on this position.':
-      b.now?'Ready now. '+usd(b.now.cashCents)+' comes out, and the rest still pays '+usd(b.now.rideCents)+' if '+esc(p.pick)+' wins.':
-      'Runs at '+(h.odds?'odds of ':'')+lvl(h,b.atCents)+'. Your '+usd(p.stakeCents)+' stake comes out and the rest keeps riding.';
+      b.now?'Ready now \\u00b7 '+usd(b.now.cashCents)+' back, '+usd(b.now.rideCents)+' more if it wins':
+      'At '+lvl(h,b.atCents)+' \\u00b7 '+usd(p.stakeCents)+' back, the rest rides';
     var chips='';
     for(var i=0;i<p.stops.length;i++){var x=p.stops[i],picked=r.stop===x.atCents;chips+='<button type="button" data-act="stop" data-at="'+x.atCents+'" aria-pressed="'+picked+'"'+(x.hit&&!picked?' disabled':'')+'>'+lvl(h,x.atCents)+'</button>'}
-    var stopSays=!p.stops.length?'Not available on this position.':
-      st?'Closes the position at '+(h.odds?'odds of '+lvl(h,st.atCents)+' or longer':lvl(h,st.atCents)+' or under')+'. About '+usd(st.aboutCents)+' back.':
-      'Pick a level. The position closes if the price falls to it.';
+    /* nothing is said under the levels until one is picked */
+    var stopSays=!p.stops.length?'Not available on this position.':st?'At '+lvl(h,st.atCents)+' \\u00b7 about '+usd(st.aboutCents)+' back':'';
     return '<div class="rules">'+
       '<div class="rl"><div class="rt"><b>Stake back</b><button type="button" class="sw" role="switch" data-act="back" aria-label="Stake back" aria-checked="'+on+'"'+(b?'':' disabled')+'></button></div><p>'+backSays+'</p></div>'+
-      '<div class="rl"><div class="rt"><b>Stop loss</b><span class="chips">'+chips+'</span></div><p>'+stopSays+'</p></div>'+
-      '<p class="fine">A rule runs on its own while this page is open, and the first to run ends the other. A level is a price: a fast move can close for less.</p>'+
-      '<p class="pow">Powered by <b>Atticus</b></p></div>';
+      '<div class="rl"><div class="rt"><b>Stop loss</b><span class="chips">'+chips+'</span></div>'+(stopSays?'<p>'+stopSays+'</p>':'')+'</div>'+
+      '<p class="fine">The first to run ends the other. A fast move can close for less.</p>'+POW+'</div>';
   }
   /* what was done, for a row that is done: the amounts and the time, and nothing of how */
   function receipt(h,lk){
@@ -433,7 +457,7 @@ button{font:inherit}
     else rows=line('Locked in',usd(k.cashCents))+line('Paid',k.paid==='settled'?'When the game settles':'Now')+
       line('If your pick wins',usd(k.cashCents+k.rideCents),true)+line('If your pick loses',usd(k.cashCents))+
       (k.moreCents>0?line('The same on '+esc(h.name)+' then',usd(k.cashCents-k.moreCents))+line('Difference','+'+usd(k.moreCents),true):'')+(at?line('Locked',esc(at)):'');
-    return '<dl class="det">'+rows+'<p>Demonstration: nothing was bought.</p><p class="pow">Powered by <b>Atticus</b></p></dl>';
+    return '<dl class="det">'+rows+'<p>Demonstration: nothing was bought.</p>'+POW+'</dl>';
   }
   function render(){
     var h=hostOf(S.home),shell=$('shell');
