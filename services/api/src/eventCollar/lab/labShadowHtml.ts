@@ -59,13 +59,18 @@ function wrong(){
   S.problems.forEach(function(p){n[p.kind]=p});
   [['board','Looks at the board that failed'],['buy','Times a game\u2019s tickets could not be bought']].forEach(function(k){h+=fig(k[1],n[k[0]]?n[k[0]].times:0)});
   S.problems.forEach(function(p){if(p.kind!=='board'&&p.kind!=='buy')h+=fig(p.what,p.times)});
-  h+=fig('A stop loss\u2019s wait started again after a gap in the readings',S.waitsAgain+(S.waitsAgain===1?' time':' times'))+'</div>';
+  h+=fig('A stop loss\u2019s wait started again after a gap in the readings',S.waitsAgain+(S.waitsAgain===1?' time':' times'));
+  var g=S.gaps||{};
+  h+=fig('Kalshi said too many requests',(g.tooMany||0)+((g.tooMany||0)===1?' time':' times'));
+  h+=fig('Stretches the prices of open tickets were not read',(g.gaps||0)+(g.gaps?', the longest '+num(g.longestSec)+'s':''));
+  h+=fig('Of those, with a rule acting',g.withRuleActing||0);
+  h+=fig('A rule\u2019s level was passed while nothing was read',(g.levelPassed||0)+((g.levelPassed||0)===1?' time':' times'))+'</div>';
   if(S.problems.length){
     h+='<div class="scroll"><table><thead><tr><th class="l">What</th><th>Times</th><th>Last</th><th class="l">The last one</th></tr></thead><tbody>';
     S.problems.forEach(function(p){h+='<tr><td class="l">'+esc(p.what)+'</td><td>'+p.times+'</td><td>'+esc(when(p.lastAt))+'</td><td class="l wrap">'+esc(p.last)+'</td></tr>'});
     h+='</tbody></table></div>';
   }
-  h+='<p class="dim small">Counted for the whole run. A game not bought on one look is tried again on the next, a minute later, while its window lasts. A stop loss whose wait started again is named on its own ticket in the last games.</p>';
+  h+='<p class="dim small">Counted for the whole run. A game not bought on one look is tried again on the next, a minute later, while its window lasts. A stop loss whose wait started again is named on its own ticket in the last games. Each stretch with no reading, each time Kalshi said too many requests and each look or buy that failed is a row of the Gaps file, with its time.</p>';
   h+='<p class="dim small">Since this service last started, '+esc(when(S.serviceSince))+': '+(f.reads||0)+' reads asked of Kalshi, '+(f.failed||0)+' not answered. It said too many requests '+(f.tooManyAnswers||0)+' times, and '+(f.readsNotAsked||0)+' reads were held back while it did. The prices of open tickets missed '+(f.missedReads||0)+' readings.</p>';
   put('wrong',h);
 }
@@ -179,7 +184,7 @@ export function renderLabShadowHtml(): string {
   <section id="games"></section>
   <h2>Files</h2>
   <div class="card">
-    <p><a href="/api/lab/shadow/export/games.csv">Games</a>: every game decided, its three tickets side by side. <a href="/api/lab/shadow/export/tickets.csv">Tickets</a>. <a href="/api/lab/shadow/export/fills.csv">Fills</a>, each with the reading its rule fired on beside the one it filled on.</p>
+    <p><a href="/api/lab/shadow/export/games.csv">Games</a>: every game decided, its three tickets side by side. <a href="/api/lab/shadow/export/tickets.csv">Tickets</a>. <a href="/api/lab/shadow/export/fills.csv">Fills</a>, each with the reading its rule fired on beside the one it filled on. <a href="/api/lab/shadow/export/gaps.csv">Gaps</a>: every stretch the prices of open tickets were not read, with each ticket whose rule was acting and its price before and after, every time Kalshi said too many requests, and every look at the board or buy that failed.</p>
     <p class="dim small">The day by day log and prices: /api/lab/shadow/export/days, then log.jsonl?day= and prices.jsonl?day= beside it.</p>
   </div>
 </main>

@@ -52,7 +52,8 @@ Limits to know, stated plainly:
 - "At risk" is what the ticket cost less the cash already taken out of it. Rules are set on that, so stake back on a ticket that was part locked returns the rest.
 - A stop loss the price is already under is refused. A stake back the price is already at is allowed, says so before it is set, and locks on the next reading.
 - A stop loss's wait counts only readings that followed one another. After a stretch with no reading (more than 15 seconds, or a restart) the wait starts again, and the record says so (`rule_wait_again`). The ticket's own rule line in the History says so too ("its wait started again once after a gap in the readings"), and the shadow run's page counts them.
-- If Kalshi answers "too many requests", nothing is asked of it for 5 seconds, doubling to a minute while it keeps saying so. No rule acts while prices are not being read.
+- If Kalshi answers "too many requests", nothing is asked of it for 5 seconds, doubling to a minute while it keeps saying so. Reads that were already on their way when it said so, and are refused too, are the same refusal: they do not lengthen the wait and are not counted a second time. No rule acts while prices are not being read.
+- Every such answer, and every stretch in which the prices of open tickets were not read, is written down with the tickets whose rule was acting at the time (see Gaps in the readings).
 - A rule ends 30 hours after it is set if nothing happened.
 
 ## Crypto
@@ -117,8 +118,30 @@ In `/var/data/lab` on the service's disk:
 | `log-<day>.jsonl` | a line for everything that happened: `buy`, `lock`, `stake_back`, `stop_loss`, `rule_set`, `rule_fired`, `rule_miss`, `rule_wait_again`, `rule_end`, `settle`, `pause`, `reset`, and for combos `pick_result`, `last_leg` |
 | `prices-<day>.jsonl` | best buyer and best offer of every contract held, as they changed |
 | `state-<when>.json` | the account before each start over (the last 10) |
+| `gaps.jsonl` | every "too many requests" answer and every gap in the readings, a line each, only ever added to |
+| `gaps-<when>.jsonl` | the gaps before each start over (the last 10) |
+| `reading.json` | when the prices of open tickets were last read, and the best buyer of each, so a restart can say how long nothing was read. Removed when no ticket is open |
 
-Day files are kept 30 days and the folder is held under 150 MB. The Data tab downloads the tickets and the fills as CSV, and any day's log or prices.
+Day files are kept 30 days and the folder is held under 150 MB. The Data tab downloads the tickets, the fills and the gaps in the readings as CSV, and any day's log or prices. The log has the same things as lines: `too_many`, `reading_gap`, and on the shadow run `look_failed` and `buy_failed`.
+
+### Gaps in the readings
+
+The prices of open tickets are read every 3 seconds. A gap is a stretch between two readings in which one of these happened: a reading failed, the service restarted, or the two readings were more than 9 seconds apart (three turns). With no ticket open nothing is read, and that is not a gap.
+
+The gaps file (`lab-gaps.csv`, and `lab-shadow-gaps.csv` for the shadow run) has these kinds of row:
+
+| `kind` | What the row is |
+| --- | --- |
+| `too_many` | one "too many requests" answer from Kalshi: when, which read was refused, and how long nothing was asked after it (`seconds`). `why` says whether Kalshi named that wait |
+| `gap` | a stretch with no reading, from `at` to `until`. One row for each ticket whose rule was acting in it. A gap with no such ticket is one row with the ticket columns empty |
+| `gap_restart` | the same, when the service restarted in the stretch. It is measured from the last reading before the restart |
+| `look_failed`, `buy_failed` | shadow run only: a look at the board that failed, or a game whose tickets could not be bought, with the reason in `why` |
+
+The columns of a `gap` row: `seconds`, `why` (what the first failed reading said), `readings_missed`, `too_many_answers` (how many of those answers fell in the stretch), `tickets_open`, then for the ticket: `ticket`, `tag`, `team`, `rule`, `bid_before_c` and `bid_after_c` (the best buyer on the last reading before the gap and the first after, in cents), `level_passed` ("stop loss" or "stake back" when the price was on one side of the rule's level before the gap and on the other side after it), `wait` ("counting" when a stop loss's wait was running, "started again" when the gap made it start over), and `then_filled_c` (the price when the rule filled on the first reading after the gap).
+
+What the file cannot say: what the price did inside the gap. It has the price before and the price after, both measured. A price that touched a level and came back within the gap leaves no mark here. Kalshi's own record of trades for that contract and minute is the place to look.
+
+Both paper accounts read through one reader, so a "too many requests" answer is a row in both files. Do not add the two files' counts together. When both accounts read at the same moment and both are refused, that is one row, not two.
 
 The summary on the History tab counts, on settled tickets: what they cost, what they ended at, what they would have ended at left alone, how many stake backs filled and then the ticket lost, how many stop losses filled and then the ticket won, and how many times a rule fired and the book did not fill it. It also shows the fees paid to take cash out of those tickets, by a rule or by hand. Cash taken out at the going price changes how results are spread across tickets, not what they add up to, so over many tickets the difference should settle a little under zero, by those fees or a little more. A difference well away from that on a few tickets is the games, not the rules.
 
@@ -137,7 +160,7 @@ The test version buying on its own, to a plan fixed in advance, so that what sta
 - *What the venue sees*: for each kind of ticket, the contracts bought, the contracts traded on top of the buy when a rule takes cash out, and the fees on each, with both put per 100 contracts bought and per $100 paid so the three rows compare.
 - *What the ticket returned*: paid, returned, the same contracts left alone, the difference, and how many losing tickets ended with cash back.
 - *How the rules filled*: how often each rule filled, how often the team then went the other way, how far under its level a stop loss filled, and how many times a rule fired and the book filled nothing.
-- *What went wrong*, counted for the whole run and not only the last time: the looks at the board that failed, the times a game's tickets could not be bought, and the times a stop loss's wait started again after a gap in the readings. Under it, since the service last started: the reads asked of Kalshi and not answered, how often it said "too many requests", and the readings of open tickets' prices that were missed.
+- *What went wrong*, counted for the whole run and not only the last time: the looks at the board that failed, the times a game's tickets could not be bought, and the times a stop loss's wait started again after a gap in the readings. Then, also for the whole run: how many times Kalshi said "too many requests", how many stretches the prices of open tickets were not read and the longest, how many of those had a rule acting, and how many times a rule's level was passed while nothing was read. Each is a row of the gaps file, with its time. Under it, since the service last started: the reads asked of Kalshi and not answered, how often it said "too many requests", and the readings of open tickets' prices that were missed.
 - *The last games*, each with its three tickets side by side, and the games not bought with the reason.
 
 **How to read it.** The difference should settle a little under zero by the fees, as on the History tab: taking cash out at the going price spreads results differently, it does not add to them. The figures a venue would look at are the contracts and fees on top of the buy, and the share of losing tickets that end with cash back. Give it two to three weeks before reading any of them: on a few games they are the games, not the rules.
@@ -175,7 +198,7 @@ When the first ticket of a game cannot be bought, nothing is bought and the game
 
 **Changing the plan starts a new run.** When the service starts with another stake, price range, window, level or wait, the account and the games of the old run are put aside in dated files (`state-<when>.json`, `plan-<when>.json`) and the count starts again, so no figure mixes two plans. A deploy with the same plan carries on where it was. Another run number does the same with the plan left as it is, for when what the run can see has changed. Tickets open at that moment are put aside with the rest and are not settled, so start a new run when the page says "no open ticket". Take the number away again and the run goes back to the default, which is another new run.
 
-**What it keeps**, in `/var/data/lab-shadow`: the same files as the test version (`state.json`, `log-<day>.jsonl`, `prices-<day>.jsonl`), and `plan.json`: the plan, the run's number, what was decided for each game, the games on the board with no start, and the counts of what went wrong. Each ticket carries a tag, `shadow:<event>:<none, back or stop>`, which is the last column of the tickets file. The page downloads the games (one row a game, its three tickets side by side), the tickets and the fills as CSV. Day files are kept 30 days and the folder is held under 100 MB.
+**What it keeps**, in `/var/data/lab-shadow`: the same files as the test version (`state.json`, `log-<day>.jsonl`, `prices-<day>.jsonl`, `gaps.jsonl`, `reading.json`), and `plan.json`: the plan, the run's number, what was decided for each game, the games on the board with no start, and the counts of what went wrong. Each ticket carries a tag, `shadow:<event>:<none, back or stop>`, which is the last column of the tickets file. The page downloads the games (one row a game, its three tickets side by side), the tickets, the fills and the gaps in the readings as CSV (see Gaps in the readings; a game decided a look late can be put beside the `look_failed` rows by its time). Day files are kept 30 days and the folder is held under 100 MB.
 
 **What it asks of Kalshi.** One look at the board a minute (four reads, plus the scheduled starts it does not have yet), and the books of its open tickets every 3 seconds in one read. Public market data only, GET only, no key. Both paper accounts share one reader, so when Kalshi says "too many" both hold off.
 

@@ -47,6 +47,9 @@
  * WHAT WENT WRONG IS COUNTED TOO, for the whole run and not only the last time: the looks at
  * the board that failed, the times a game's tickets could not be bought, and the times a stop
  * loss's wait started again because the readings stopped (lab.ts keeps that on the rule).
+ * Each look and each buy that failed is also written in the account's own record of gaps
+ * (lab.ts, gaps.csv), with its time and why, beside the "too many requests" answers and the
+ * stretches with no reading: a game bought a look late can be put beside what Kalshi said.
  *
  * ON DISK, under the shadow run's own folder: the account's files (lab.ts), and
  *   plan.json            the plan, the run's number, what was decided for each game, the games
@@ -67,7 +70,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { join } from "node:path";
 import { MICRO_PER_CENT, PAYOUT } from "../../sportsVenues/lockMath";
 import { LIMIT_LEVELS } from "../../sportsVenues/tapeReplay";
-import { HOLD_SECONDS, Lab, type LabConfig, type LabDeps, type LabFill, type LabTicket } from "./lab";
+import { HOLD_SECONDS, Lab, type GapCount, type LabConfig, type LabDeps, type LabFill, type LabTicket } from "./lab";
 import { leagueOf, type LabGame } from "./labKalshi";
 
 const MINUTE_MS = 60_000;
@@ -317,6 +320,8 @@ export interface ShadowView {
   waitsAgain: number;
   /** what went wrong in this run, by where, each with how many times and the last one. Empty when nothing has */
   problems: ShadowProblem[];
+  /** the gaps in the readings and the "too many requests" answers of the account, counted (lab.ts) */
+  gaps: GapCount;
   /** when this service started: the feed's own counts are from then, not from the start of the run */
   serviceSince: string;
   recent: ShadowGameView[];
@@ -389,6 +394,8 @@ export class LabShadow {
     const fails = (this.state.fails ??= {});
     fails[kind] = { times: (fails[kind]?.times ?? 0) + 1, lastMs: this.lastErrorMs, last: this.lastError };
     this.dirty = true;
+    // not a file that could not be written: that one must not be answered by writing another
+    if (kind === "board" || kind === "buy") this.lab.remark(kind === "board" ? "look_failed" : "buy_failed", this.lastError);
     this.log(`[event-lab-shadow] ${this.lastError}`);
   }
 
@@ -809,6 +816,7 @@ export class LabShadow {
       misses,
       waitsAgain,
       problems,
+      gaps: this.lab.gaps(),
       serviceSince: new Date(this.startedMs).toISOString(),
       recent,
       feed: this.lab.health(),

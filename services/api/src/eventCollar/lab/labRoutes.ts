@@ -17,6 +17,7 @@
  *   POST /api/lab/reset                    {sure: "start over"}: a new paper account; the old one is kept in a file
  *   GET  /api/lab/export/tickets.csv       every ticket
  *   GET  /api/lab/export/fills.csv         every fill, with the reading a rule fired on beside the one it filled on
+ *   GET  /api/lab/export/gaps.csv          every stretch the open tickets' prices went unread, with the tickets whose rule was acting, and every "too many requests" answer
  *   GET  /api/lab/export/days              the days there is a log or a price file for
  *   GET  /api/lab/export/log.jsonl?day=    one day's log
  *   GET  /api/lab/export/prices.jsonl?day= one day's prices
@@ -26,8 +27,9 @@
  *   GET  /lab/shadow                              the page
  *   GET  /api/lab/shadow/state                    the plan, the games decided, the figures
  *   GET  /api/lab/shadow/export/games.csv         every game decided, its three tickets side by side
- *   GET  /api/lab/shadow/export/tickets.csv       its account's tickets, fills, days, log and prices,
- *        fills.csv, days, log.jsonl, prices.jsonl as the test version's own above
+ *   GET  /api/lab/shadow/export/tickets.csv       its account's tickets, fills, gaps, days, log and prices,
+ *        fills.csv, gaps.csv, days, log.jsonl,    as the test version's own above
+ *        prices.jsonl
  */
 
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -95,6 +97,7 @@ function exportFile(lab: Lab, res: ServerResponse, url: URL, under: string, name
   const file = path.slice(under.length);
   if (file === "tickets.csv") download(res, "text/csv; charset=utf-8", `${name}-tickets.csv`, lab.ticketsCsv());
   else if (file === "fills.csv") download(res, "text/csv; charset=utf-8", `${name}-fills.csv`, lab.fillsCsv());
+  else if (file === "gaps.csv") download(res, "text/csv; charset=utf-8", `${name}-gaps.csv`, lab.gapsCsv());
   else if (file === "days") json(res, 200, { ok: true, ...lab.days() });
   else if (file === "log.jsonl" || file === "prices.jsonl") {
     const kind = file === "log.jsonl" ? "log" : "prices";

@@ -31,6 +31,12 @@
  *
  * A read is tried once, with a short wait: the loop that calls this comes round again in a few
  * seconds, and a venue that is slow must not hold a rule back behind retries.
+ *
+ * Every time Kalshi says "too many requests" is kept with its time and the read it answered
+ * (`tooMany`), so the accounts that read through here can write it down (lab.ts, gaps.csv).
+ * Reads that were already on their way when it said so, and are refused as well, are the same
+ * moment: they are not kept as another time and do not lengthen the wait. Two accounts read
+ * through here at once, and one refusal of both was seen to double the wait (1 December 2026).
  */
 
 import { kalshiBase } from "../kalshiPublic";
@@ -116,6 +122,15 @@ export interface LabMarket {
   settle: number | null;
 }
 
+/** One time the venue said "too many requests": its number since the service started, when, the read it answered, how long nothing was asked after it, and whether the venue named that time itself. */
+export interface TooMany {
+  n: number;
+  t: number;
+  read: string;
+  holdMs: number;
+  named: boolean;
+}
+
 export interface LabVenue {
   readonly name: string;
   games(series: readonly string[], readStarts?: number): Promise<LabGame[]>;
@@ -127,6 +142,8 @@ export interface LabVenue {
   markets(contracts: readonly string[]): Promise<Map<string, LabMarket>>;
   theta(series: string): Promise<number>;
   health(): Record<string, unknown>;
+  /** the times it said "too many requests" after the one numbered `after`, oldest first. A venue that never says so has none */
+  tooMany?(after: number): TooMany[];
 }
 
 const cents4 = (dollars: unknown): number => {
@@ -262,6 +279,8 @@ export interface KalshiLabOptions {
 
 export const HOLD_OFF_FIRST_MS = 5_000;
 export const HOLD_OFF_MAX_MS = 60_000;
+/** the last of the times Kalshi said "too many requests" that are held here until an account has written them down */
+export const TOO_MANY_KEPT = 500;
 
 export class KalshiLabVenue implements LabVenue {
   readonly name = "Kalshi";
@@ -275,7 +294,12 @@ export class KalshiLabVenue implements LabVenue {
   private failed = 0;
   private lastOkMs = 0;
   private lastError = "";
-  private tooMany = 0;
+  private tooManyN = 0;
+  /** every read answered "too many requests", the ones of one moment each counted */
+  private refused = 0;
+  /** how many reads had been sent when the hold-off now running began: those were on their way already */
+  private sentAtHold = 0;
+  private readonly said: TooMany[] = [];
   private heldOff = 0;
   private holdMs = 0;
   private holdUntilMs = 0;
@@ -291,6 +315,8 @@ export class KalshiLabVenue implements LabVenue {
    * One attempt, no second try: the loop comes round again in a few seconds. When Kalshi says
    * "too many" (429) nothing more is asked of it for a while: the time it names, or 5 seconds
    * doubling to a minute while it keeps saying so. The hold-off ends on the first answer.
+   * A read sent before the hold-off began and refused while it runs is the same refusal: it
+   * is counted (`readsRefused`), and changes nothing but a longer wait Kalshi names with it.
    */
   private async read(path: string): Promise<unknown> {
     const wait = this.holdUntilMs - this.now();
@@ -299,13 +325,24 @@ export class KalshiLabVenue implements LabVenue {
       throw new Error(`not asked: Kalshi said too many requests, holding off ${Math.ceil(wait / 1000)}s more`);
     }
     this.reads += 1;
+    const sent = this.reads;
     try {
       const res = await this.fetchImpl(`${this.base}${path}`, { headers: { accept: "application/json", "user-agent": "atticus-event-demo" }, signal: AbortSignal.timeout(this.timeoutMs) });
       if (res.status === 429) {
         const named = Number(res.headers?.get?.("retry-after"));
-        this.holdMs = Math.min(HOLD_OFF_MAX_MS, this.holdMs ? this.holdMs * 2 : HOLD_OFF_FIRST_MS);
-        this.holdUntilMs = this.now() + (Number.isFinite(named) && named > 0 ? Math.min(HOLD_OFF_MAX_MS, named * 1000) : this.holdMs);
-        this.tooMany += 1;
+        const byKalshi = Number.isFinite(named) && named > 0;
+        const at = this.now();
+        this.refused += 1;
+        if (sent <= this.sentAtHold && at < this.holdUntilMs) {
+          if (byKalshi) this.holdUntilMs = Math.max(this.holdUntilMs, at + Math.min(HOLD_OFF_MAX_MS, named * 1000));
+        } else {
+          this.holdMs = Math.min(HOLD_OFF_MAX_MS, this.holdMs ? this.holdMs * 2 : HOLD_OFF_FIRST_MS);
+          this.holdUntilMs = at + (byKalshi ? Math.min(HOLD_OFF_MAX_MS, named * 1000) : this.holdMs);
+          this.sentAtHold = this.reads;
+          this.tooManyN += 1;
+          this.said.push({ n: this.tooManyN, t: at, read: path.split("?")[0], holdMs: this.holdUntilMs - at, named: byKalshi });
+          if (this.said.length > TOO_MANY_KEPT) this.said.shift();
+        }
       }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const body = await res.json();
@@ -462,6 +499,10 @@ export class KalshiLabVenue implements LabVenue {
     return theta;
   }
 
+  tooMany(after: number): TooMany[] {
+    return this.said.filter((s) => s.n > after);
+  }
+
   health(): Record<string, unknown> {
     return {
       venue: this.name,
@@ -470,7 +511,7 @@ export class KalshiLabVenue implements LabVenue {
       lastAnswerAt: this.lastOkMs ? new Date(this.lastOkMs).toISOString() : null,
       fees: Object.fromEntries([...this.fees].map(([s, f]) => [s, f.read ? f.theta : `${f.theta} (the standard fee: the series did not answer)`])),
       ...(this.lastError ? { lastError: this.lastError } : {}),
-      ...(this.tooMany ? { tooManyAnswers: this.tooMany, readsNotAsked: this.heldOff, holdingOffUntil: this.holdUntilMs > this.now() ? new Date(this.holdUntilMs).toISOString() : null } : {}),
+      ...(this.tooManyN ? { tooManyAnswers: this.tooManyN, readsRefused: this.refused, readsNotAsked: this.heldOff, holdingOffUntil: this.holdUntilMs > this.now() ? new Date(this.holdUntilMs).toISOString() : null } : {}),
     };
   }
 }

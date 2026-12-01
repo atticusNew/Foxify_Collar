@@ -16,9 +16,9 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } fro
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
-import { Lab, atRisk, effectivePaid, labConfigFromEnv, lockOptions, type LabConfig, type LabState } from "../src/eventCollar/lab/lab";
+import { GAP_LATE_TURNS, Lab, atRisk, effectivePaid, labConfigFromEnv, lockOptions, type LabConfig, type LabState, type LabTrouble } from "../src/eventCollar/lab/lab";
 import { buyForBudget, fewestToReturn, orderFee, parseBook, settleOrder, walkAsks, walkBids, type Book, type Level } from "../src/eventCollar/lab/labBook";
-import { HOLD_OFF_FIRST_MS, HOLD_OFF_MAX_MS, CONTRACT_NAME, KalshiLabVenue, gamesOf, parseLabMarket, startOfMilestones, thetaOfSeries, type LabGame, type LabMarket, type LabVenue } from "../src/eventCollar/lab/labKalshi";
+import { HOLD_OFF_FIRST_MS, HOLD_OFF_MAX_MS, CONTRACT_NAME, KalshiLabVenue, gamesOf, parseLabMarket, startOfMilestones, thetaOfSeries, type LabGame, type LabMarket, type LabVenue, type TooMany } from "../src/eventCollar/lab/labKalshi";
 import { handleLab, isLabPath } from "../src/eventCollar/lab/labRoutes";
 import { renderLabHtml } from "../src/eventCollar/lab/labHtml";
 
@@ -253,6 +253,15 @@ test("lab venue: when Kalshi says too many, nothing more is asked for a while", 
   assert.equal(h.tooManyAnswers, 10);
   assert.equal(h.readsNotAsked, 6);
   assert.equal(h.holdingOffUntil, new Date(now + 1).toISOString());
+  // each one is kept with its time, the read it answered and how long nothing was asked after it
+  const said = v.tooMany(0);
+  assert.deepEqual(said.map((s) => s.n), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  assert.deepEqual(said.map((s) => s.holdMs), [5_000, 10_000, 20_000, 40_000, 60_000, 60_000, 60_000, 60_000, 7_000, 5_000], "5 seconds doubling to a minute, the 7 seconds Kalshi named, and 5 again after an answer");
+  assert.deepEqual(said.map((s) => s.named), [false, false, false, false, false, false, false, false, true, false]);
+  assert.deepEqual([said[0].t, said[0].read, said[9].t], [T0, "/markets/orderbooks", now - (HOLD_OFF_FIRST_MS - 1)], "the address without what was asked of it");
+  assert.deepEqual(v.tooMany(9).map((s) => s.n), [10], "an account asks for the ones after the last it wrote down");
+  assert.deepEqual(v.tooMany(10), []);
+  assert.equal((v.health() as { readsRefused: number }).readsRefused, 10, "one read refused each time");
   // another error than "too many" holds nothing off
   now += 1;
   status = 500;
@@ -275,6 +284,10 @@ class FakeVenue implements LabVenue {
   results = new Map<string, number>();
   theta0 = THETA;
   down = false;
+  /** what a read says when the venue is down */
+  downWhy = "down";
+  /** the times it has said "too many requests" */
+  said: TooMany[] = [];
   calls = { books: 0, book: 0, markets: 0, games: 0 };
 
   set(contract: string, bids: Level[], asks: Level[] = []): void {
@@ -294,13 +307,16 @@ class FakeVenue implements LabVenue {
   }
   async books(contracts: readonly string[]): Promise<Map<string, Book>> {
     this.calls.books += 1;
-    if (this.down) throw new Error("down");
+    if (this.down) throw new Error(this.downWhy);
     const out = new Map<string, Book>();
     for (const c of contracts) {
       const b = this.seen.get(c);
       if (b) out.set(c, { t: this.now, ...b });
     }
     return out;
+  }
+  tooMany(after: number): TooMany[] {
+    return this.said.filter((s) => s.n > after);
   }
   async book(contract: string): Promise<Book | null> {
     this.calls.book += 1;
@@ -653,6 +669,277 @@ test("lab: a stop loss's wait counts only readings that followed one another", a
   const tk = view(lab).tickets[0];
   assert.match(tk.ruleHistory, /^Stop loss at \d+¢ for 30 seconds: filled \(its wait started again once after a gap in the readings\)$/, "said on the ticket's own line");
   assert.equal(tk.rule.waitsAgain, 1);
+});
+
+/** a CSV as rows of cells: quoted cells may hold a comma */
+const cells = (text: string): string[][] =>
+  text.trim().split("\n").map((line) => {
+    const out: string[] = [];
+    for (let i = 0; i <= line.length; i += 1) {
+      if (line[i] === '"') {
+        const end = line.indexOf('"', i + 1);
+        out.push(line.slice(i + 1, end));
+        i = end + 1;
+      } else {
+        const end = line.indexOf(",", i) < 0 ? line.length : line.indexOf(",", i);
+        out.push(line.slice(i, end));
+        i = end;
+      }
+    }
+    return out;
+  });
+
+test("lab venue: reads refused in the same moment are one refusal, and the wait is not doubled by them", async () => {
+  let now = T0;
+  // each read waits here until it is let go, so that two can be on their way at once
+  const waiting: Array<(r: Response) => void> = [];
+  const fetchImpl = ((): Promise<Response> => new Promise<Response>((answer) => waiting.push(answer))) as unknown as typeof fetch;
+  const refuse = (retryAfter?: string): Response => new Response("{}", { status: 429, headers: retryAfter ? { "retry-after": retryAfter } : {} });
+  const fine = (): Response => new Response(JSON.stringify({ orderbooks: [] }), { status: 200, headers: { "content-type": "application/json" } });
+  const v = new KalshiLabVenue({ fetchImpl, base: "https://kalshi.test/trade-api/v2", now: () => now });
+  const health = (): { tooManyAnswers: number; readsRefused: number; holdingOffUntil: string | null } => v.health() as { tooManyAnswers: number; readsRefused: number; holdingOffUntil: string | null };
+  const until = (ms: number): string => new Date(ms).toISOString();
+
+  // the two paper accounts read at once, and both are refused, a millisecond apart
+  let a = v.books([PHI]);
+  let b = v.books([PHI]);
+  assert.equal(waiting.length, 2);
+  waiting[0](refuse());
+  await assert.rejects(a, /HTTP 429/);
+  now += 1;
+  waiting[1](refuse());
+  await assert.rejects(b, /HTTP 429/);
+  assert.deepEqual(v.tooMany(0), [{ n: 1, t: T0, read: "/markets/orderbooks", holdMs: 5000, named: false }], "kept once");
+  assert.deepEqual(health(), { ...health(), tooManyAnswers: 1, readsRefused: 2, holdingOffUntil: until(T0 + 5000) }, "5 seconds from the first, not 10: both reads are counted as refused");
+  now = T0 + 4999;
+  await assert.rejects(v.books([PHI]), /not asked/);
+
+  // refused again after the 5 seconds, both of them: 10 seconds, once
+  now = T0 + 5000;
+  a = v.books([PHI]);
+  b = v.books([PHI]);
+  waiting[2](refuse());
+  waiting[3](refuse());
+  await assert.rejects(a, /HTTP 429/);
+  await assert.rejects(b, /HTTP 429/);
+  assert.deepEqual(v.tooMany(1), [{ n: 2, t: T0 + 5000, read: "/markets/orderbooks", holdMs: 10_000, named: false }]);
+  assert.deepEqual([health().tooManyAnswers, health().readsRefused, health().holdingOffUntil], [2, 4, until(T0 + 15_000)]);
+
+  // a longer wait that Kalshi names with the second of a moment is kept; the moment is still one
+  now = T0 + 15_000;
+  a = v.books([PHI]);
+  b = v.books([PHI]);
+  waiting[4](refuse("3"));
+  await assert.rejects(a, /HTTP 429/);
+  now += 1;
+  waiting[5](refuse("20"));
+  await assert.rejects(b, /HTTP 429/);
+  assert.deepEqual([health().tooManyAnswers, health().readsRefused, health().holdingOffUntil], [3, 6, until(T0 + 15_001 + 20_000)]);
+
+  // a read sent before the hold-off and refused only after it has run out is a refusal of its own
+  now = T0 + 40_000;
+  a = v.books([PHI]);
+  b = v.books([PHI]);
+  waiting[6](refuse("2"));
+  await assert.rejects(a, /HTTP 429/);
+  now += 2000;
+  waiting[7](refuse("2"));
+  await assert.rejects(b, /HTTP 429/);
+  assert.deepEqual([health().tooManyAnswers, health().readsRefused, health().holdingOffUntil], [5, 8, until(T0 + 44_000)]);
+  assert.deepEqual(v.tooMany(3).map((s) => [s.n, s.t, s.holdMs, s.named]), [[4, T0 + 40_000, 2000, true], [5, T0 + 42_000, 2000, true]]);
+
+  // one of two answered and the other refused: the refusal is kept, and nothing is asked for 5 seconds
+  now = T0 + 44_000;
+  a = v.books([PHI]);
+  b = v.books([PHI]);
+  waiting[8](fine());
+  await a;
+  waiting[9](refuse());
+  await assert.rejects(b, /HTTP 429/);
+  assert.deepEqual([health().tooManyAnswers, health().readsRefused, health().holdingOffUntil], [6, 9, until(T0 + 49_000)], "an answer had ended the doubling: 5 seconds again");
+});
+
+test("lab: every stretch with no reading is written down, with the tickets whose rule was acting and what Kalshi said", async () => {
+  const { lab, venue, cfg, state, log } = setUp();
+  const iso = (ms: number): string => new Date(ms).toISOString();
+  const kept = (): LabTrouble[] => readFileSync(join(cfg.dir, "gaps.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as LabTrouble);
+  const reading = (): { t: number; bids: Record<string, number> } => JSON.parse(readFileSync(join(cfg.dir, "reading.json"), "utf8")) as { t: number; bids: Record<string, number> };
+  const read = async (cents: number, afterMs: number): Promise<void> => {
+    venue.now += afterMs;
+    venue.down = false;
+    venue.set(PHI, [lv(cents)], [lv(cents + 1)]);
+    await lab.pass();
+  };
+  const miss = async (times: number, why: string): Promise<void> => {
+    venue.down = true;
+    venue.downWhy = why;
+    for (let i = 0; i < times; i += 1) {
+      venue.now += 3000;
+      await lab.pass();
+    }
+  };
+  // two tickets at 52 cents: T1 with a stop loss at 28 cents after 30 seconds, T2 with stake back at 69 cents
+  await buy50(lab);
+  await lab.setRule({ ticket: "T1", stopLoss: 50, holdSec: 30 });
+  await buy50(lab);
+  await lab.setRule({ ticket: "T2", stakeBack: true, holdSec: 0 });
+  assert.equal(existsSync(join(cfg.dir, "reading.json")), false, "nothing has been read by the loop yet");
+
+  await read(51, 3000);
+  const t1 = venue.now;
+  assert.deepEqual(reading(), { t: t1, bids: { [PHI]: 5100 } }, "the last reading is kept, for a restart to measure from");
+  await read(51, 3000);
+  await read(51, GAP_LATE_TURNS * 3000);
+  assert.equal(existsSync(join(cfg.dir, "gaps.jsonl")), false, "readings that follow one another are not a gap, up to three turns of the loop apart");
+  const g1 = venue.now;
+
+  // Kalshi says too many requests twice, and the two carry the same time (they are told apart by their number):
+  // two readings do not come, and the price is under the stop loss when the next one does
+  venue.said.push({ n: 1, t: g1 + 3000, read: "/markets/orderbooks", holdMs: 5000, named: false }, { n: 2, t: g1 + 3000, read: "/markets/orderbooks", holdMs: 10_000, named: false });
+  await miss(2, "HTTP 429");
+  await read(27, 3000);
+  const g2 = venue.now;
+  assert.deepEqual(kept(), [
+    { kind: "too_many", t: g1 + 3000, read: "/markets/orderbooks", holdMs: 5000, named: false },
+    { kind: "too_many", t: g1 + 3000, read: "/markets/orderbooks", holdMs: 10_000, named: false },
+    {
+      kind: "gap",
+      t: g1,
+      untilMs: g2,
+      why: "Kalshi said too many requests",
+      missed: 2,
+      tooMany: 2,
+      open: 2,
+      live: [
+        { ticket: "T1", team: "Philadelphia", rule: "stop loss at 28¢ for 30 seconds", before: 5100, after: 2700, passed: "stop loss" },
+        { ticket: "T2", team: "Philadelphia", rule: "stake back at 69¢", before: 5100, after: 2700 },
+      ],
+    },
+  ]);
+  assert.equal(state().tickets[0].rule?.ins.underSinceMs, g2, "the stop loss starts its wait on the reading after the gap");
+
+  // 21 seconds with no answer while the stop loss counts: its wait starts again, and the gap says which ticket
+  await miss(6, "HTTP 502");
+  await read(27, 3000);
+  const g3 = venue.now;
+  assert.deepEqual(kept()[3], {
+    kind: "gap",
+    t: g2,
+    untilMs: g3,
+    why: "Kalshi did not answer (HTTP 502)",
+    missed: 6,
+    tooMany: 0,
+    open: 2,
+    live: [
+      { ticket: "T1", team: "Philadelphia", rule: "stop loss at 28¢ for 30 seconds", before: 2700, after: 2700, counting: true, again: true },
+      { ticket: "T2", team: "Philadelphia", rule: "stake back at 69¢", before: 2700, after: 2700 },
+    ],
+  });
+  assert.equal(state().tickets[0].rule?.again, 1);
+
+  // one reading missed, and the price is past the stake back level on the next: it fills there, and the gap says at what
+  await miss(1, "The operation was aborted due to timeout");
+  await read(70, 3000);
+  const g4 = venue.now;
+  assert.deepEqual(kept()[4], {
+    kind: "gap",
+    t: g3,
+    untilMs: g4,
+    why: "Kalshi did not answer (The operation was aborted due to timeout)",
+    missed: 1,
+    tooMany: 0,
+    open: 2,
+    live: [
+      { ticket: "T1", team: "Philadelphia", rule: "stop loss at 28¢ for 30 seconds", before: 2700, after: 7000, counting: true },
+      { ticket: "T2", team: "Philadelphia", rule: "stake back at 69¢", before: 2700, after: 7000, passed: "stake back", filled: 7000 },
+    ],
+  });
+  assert.equal(state().fills[2]?.kind, "stake_back");
+
+  // no reading failed, but the next came 10 seconds on: more than three turns of the loop
+  await read(70, 10_000);
+  const g5 = venue.now;
+  assert.deepEqual(kept()[5], { kind: "gap", t: g4, untilMs: g5, why: "the readings came late", missed: 0, tooMany: 0, open: 2, live: [{ ticket: "T1", team: "Philadelphia", rule: "stop loss at 28¢ for 30 seconds", before: 7000, after: 7000 }] }, "the stake back is done: only the rule still acting is named");
+  await read(70, 3000);
+  assert.equal(kept().length, 6);
+  assert.deepEqual(lab.gaps(), { tooMany: 2, gaps: 4, restarts: 0, longestSec: 21, withRuleActing: 4, levelPassed: 2, waitsAgain: 1, lastAt: iso(g5) });
+  assert.deepEqual((view(lab) as unknown as { gaps: unknown }).gaps, lab.gaps(), "the page is given the same count");
+  assert.deepEqual(log().filter((l) => l.kind === "too_many" || l.kind === "reading_gap").map((l) => [l.kind, l.at]), [["too_many", g1 + 3000], ["too_many", g1 + 3000], ["reading_gap", g1], ["reading_gap", g2], ["reading_gap", g3], ["reading_gap", g4]], "and each is a line of the day's log");
+  const last = venue.now;
+
+  // the service restarts a minute on, and the price is under the stop loss when it reads again: measured from the last reading before
+  const again = new Lab(cfg, { venue, now: () => venue.now });
+  assert.equal(again.gaps().gaps, 4, "what was written down is counted again from the file");
+  venue.now += 60_000;
+  venue.set(PHI, [lv(27)], [lv(28)]);
+  await again.pass();
+  const g6 = venue.now;
+  assert.equal(kept().length, 7, "what the reader said before the restart is not written a second time");
+  assert.deepEqual(kept()[6], { kind: "gap", t: last, untilMs: g6, why: "the service restarted", missed: 0, tooMany: 0, restart: true, open: 2, live: [{ ticket: "T1", team: "Philadelphia", rule: "stop loss at 28¢ for 30 seconds", before: 7000, after: 2700, passed: "stop loss" }] });
+  assert.deepEqual([again.gaps().gaps, again.gaps().restarts, again.gaps().longestSec, again.gaps().levelPassed], [5, 1, 60, 3]);
+
+  // the file to take away: a row for each ticket whose rule was acting, in the order things happened
+  const rows = cells(again.gapsCsv());
+  assert.deepEqual(rows[0], ["at", "kind", "until", "seconds", "why", "readings_missed", "too_many_answers", "read_refused", "tickets_open", "ticket", "tag", "team", "rule", "bid_before_c", "bid_after_c", "level_passed", "wait", "then_filled_c"]);
+  assert.deepEqual(rows.slice(1), [
+    [iso(g1), "gap", iso(g2), "9", "Kalshi said too many requests", "2", "2", "", "2", "T1", "", "Philadelphia", "stop loss at 28¢ for 30 seconds", "51", "27", "stop loss", "", ""],
+    [iso(g1), "gap", iso(g2), "9", "Kalshi said too many requests", "2", "2", "", "2", "T2", "", "Philadelphia", "stake back at 69¢", "51", "27", "", "", ""],
+    [iso(g1 + 3000), "too_many", iso(g1 + 8000), "5", "no wait named: 5 seconds, doubling to a minute while it goes on", "", "", "/markets/orderbooks", "", "", "", "", "", "", "", "", "", ""],
+    [iso(g1 + 3000), "too_many", iso(g1 + 13_000), "10", "no wait named: 5 seconds, doubling to a minute while it goes on", "", "", "/markets/orderbooks", "", "", "", "", "", "", "", "", "", ""],
+    [iso(g2), "gap", iso(g3), "21", "Kalshi did not answer (HTTP 502)", "6", "0", "", "2", "T1", "", "Philadelphia", "stop loss at 28¢ for 30 seconds", "27", "27", "", "started again", ""],
+    [iso(g2), "gap", iso(g3), "21", "Kalshi did not answer (HTTP 502)", "6", "0", "", "2", "T2", "", "Philadelphia", "stake back at 69¢", "27", "27", "", "", ""],
+    [iso(g3), "gap", iso(g4), "6", "Kalshi did not answer (The operation was aborted due to timeout)", "1", "0", "", "2", "T1", "", "Philadelphia", "stop loss at 28¢ for 30 seconds", "27", "70", "", "counting", ""],
+    [iso(g3), "gap", iso(g4), "6", "Kalshi did not answer (The operation was aborted due to timeout)", "1", "0", "", "2", "T2", "", "Philadelphia", "stake back at 69¢", "27", "70", "stake back", "", "70"],
+    [iso(g4), "gap", iso(g5), "10", "the readings came late", "0", "0", "", "2", "T1", "", "Philadelphia", "stop loss at 28¢ for 30 seconds", "70", "70", "", "", ""],
+    [iso(last), "gap_restart", iso(g6), "60", "the service restarted", "0", "0", "", "2", "T1", "", "Philadelphia", "stop loss at 28¢ for 30 seconds", "70", "27", "stop loss", "", ""],
+  ]);
+
+  // the game ends: with no ticket open nothing is read, the last reading is let go, and that is not a gap
+  venue.results.set(PHI, 0);
+  for (let i = 0; i < 11; i += 1) {
+    venue.now += 3000;
+    venue.set(PHI, [lv(30)], [lv(31)]);
+    await again.pass();
+  }
+  assert.deepEqual(state().tickets.map((t) => t.state), ["settled", "settled"]);
+  assert.equal(existsSync(join(cfg.dir, "reading.json")), false);
+  venue.now += 600_000;
+  await again.pass();
+  assert.equal(kept().length, 7, "ten minutes with no ticket open: nothing to read, so nothing missed");
+
+  // what the account's owner remarks is a row of the same file
+  again.remark("look_failed", "the board: HTTP 429");
+  assert.deepEqual(cells(again.gapsCsv()).pop(), [iso(venue.now), "look_failed", "", "", "the board: HTTP 429", "", "", "", "", "", "", "", "", "", "", "", "", ""]);
+  assert.equal(again.gaps().gaps, 5, "and is not counted as a gap");
+
+  // starting over puts the gaps aside with the account
+  assert.equal((await again.reset({ sure: "start over" })).status, 200);
+  assert.equal(existsSync(join(cfg.dir, "gaps.jsonl")), false);
+  assert.equal(readdirSync(cfg.dir).filter((n) => /^gaps-\d{8}T\d{6}Z\.jsonl$/.test(n)).length, 1);
+  assert.deepEqual(again.gaps(), { tooMany: 0, gaps: 0, restarts: 0, longestSec: 0, withRuleActing: 0, levelPassed: 0, waitsAgain: 0, lastAt: null });
+  assert.equal(cells(again.gapsCsv()).length, 1, "the new account's file has its heading and no row");
+});
+
+test("lab: readings that were failing when the last ticket was settled are kept as a gap with no ticket to name", async () => {
+  const { lab, venue, cfg } = setUp();
+  await buy50(lab);
+  venue.now += 3000;
+  await lab.pass();
+  const from = venue.now;
+  // the books do not answer; the result does
+  const books = venue.books.bind(venue);
+  venue.books = async () => {
+    throw new Error("HTTP 503");
+  };
+  venue.results.set(PHI, 10_000);
+  for (let i = 0; i < 11; i += 1) {
+    venue.now += 3000;
+    await lab.pass();
+  }
+  venue.books = books;
+  const kept = readFileSync(join(cfg.dir, "gaps.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as LabTrouble);
+  assert.deepEqual(kept, [{ kind: "gap", t: from, untilMs: venue.now, why: "Kalshi did not answer (HTTP 503); the tickets were settled before a reading came", missed: 10, tooMany: 0, open: 0, live: [] }]);
+  assert.equal(existsSync(join(cfg.dir, "reading.json")), false);
 });
 
 test("lab: a stop loss that fires into an empty book fills nothing and tries again", async () => {
@@ -1086,6 +1373,10 @@ test("lab routes: the page, the JSON, the files, and what is refused", async () 
     const fills = (await (await fetch(`${at}/api/lab/export/fills.csv`)).text()).trim().split("\n");
     assert.deepEqual(fills.slice(1).map((r) => r.split(",").slice(0, 2).concat(r.split(",")[3])), [["F1", "T1", "buy"], ["F2", "T1", "lock"]]);
     assert.match(fills[1], /,93\.02,52,52,48\.3704,1\.6253,-49\.9957,/);
+    const gaps = await fetch(`${at}/api/lab/export/gaps.csv`);
+    assert.match(gaps.headers.get("content-disposition") ?? "", /attachment; filename="lab-gaps\.csv"/);
+    assert.equal(await gaps.text(), "at,kind,until,seconds,why,readings_missed,too_many_answers,read_refused,tickets_open,ticket,tag,team,rule,bid_before_c,bid_after_c,level_passed,wait,then_filled_c\n", "no gap yet: the heading alone");
+    assert.ok(html.includes("/api/lab/export/gaps.csv") && html.includes("S.gaps"), "the Data tab links the file and shows its count");
 
     const day = new Date(venue.now).toISOString().slice(0, 10);
     assert.deepEqual((await (await fetch(`${at}/api/lab/export/days`)).json()) as unknown, { ok: true, log: [day], prices: [] });

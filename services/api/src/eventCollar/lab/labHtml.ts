@@ -333,7 +333,9 @@ function history(){
 function data(){
   var box=$('data');
   if(!S||typing(box))return;
-  var h='<div class="card"><h3>Files</h3><p><a href="/api/lab/export/tickets.csv">Every ticket (CSV)</a> \u00b7 <a href="/api/lab/export/fills.csv">Every fill (CSV)</a></p>';
+  var g=S.gaps||{};
+  var h='<div class="card"><h3>Files</h3><p><a href="/api/lab/export/tickets.csv">Every ticket (CSV)</a> \u00b7 <a href="/api/lab/export/fills.csv">Every fill (CSV)</a> \u00b7 <a href="/api/lab/export/gaps.csv">Gaps in the readings (CSV)</a></p>';
+  h+='<p class="small">Gaps in the readings: every stretch the prices of open tickets were not read, with each ticket whose rule was acting and its price before and after, and every time Kalshi said too many requests. So far: '+(g.gaps||0)+' gaps'+(g.gaps?', the longest '+g.longestSec+'s, '+(g.withRuleActing||0)+' with a rule acting, a level passed in between '+(g.levelPassed||0)+' times':'')+'; Kalshi said too many requests '+(g.tooMany||0)+' times.</p>';
   if(days){
     h+='<p class="small">The log, a line for everything that happened: '+(days.log.length?days.log.slice(0,14).map(function(d){return '<a href="/api/lab/export/log.jsonl?day='+esc(d)+'">'+esc(d)+'</a>'}).join(' \u00b7 '):'<span class="dim">no day yet</span>')+'</p>';
     h+='<p class="small">The prices read, as they changed: '+(days.prices.length?days.prices.slice(0,14).map(function(d){return '<a href="/api/lab/export/prices.jsonl?day='+esc(d)+'">'+esc(d)+'</a>'}).join(' \u00b7 '):'<span class="dim">no day yet</span>')+'</p>';

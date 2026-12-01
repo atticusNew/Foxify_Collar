@@ -568,6 +568,10 @@ test("shadow run: what went wrong is counted for the whole run, and a stop loss 
   assert.deepEqual([v.problem, v.problemAt], ["the board: HTTP 429", new Date(venue.now).toISOString()]);
   assert.deepEqual(v.problems, [{ kind: "board", what: "Looks at the board that failed", times: 3, lastAt: new Date(venue.now).toISOString(), last: "the board: HTTP 429" }]);
   assert.equal(v.games.decided, 0);
+  // each look that failed is a row of the account's gaps file, with its time: a game bought a look late can be put beside it
+  const failed = shadow.lab.gapsCsv().trim().split("\n").slice(1).map((r) => r.split(",").slice(0, 5));
+  assert.deepEqual(failed, [29, 28, 27].map((min) => [new Date(START - min * MIN).toISOString(), "look_failed", "", "", "the board: HTTP 429"]));
+  assert.deepEqual([v.gaps.gaps, v.gaps.tooMany], [0, 0], "a look that failed is not a gap in the prices of open tickets");
   // it answers: the games are bought on the next look, inside their window still, and the count stays
   venue.boardDown = "";
   venue.now = START - 25 * MIN;
@@ -593,6 +597,10 @@ test("shadow run: what went wrong is counted for the whole run, and a stop loss 
   v = shadow.view();
   assert.equal(shadow.lab.record().fills.filter((f) => f.kind === "stop_loss").length, 0, "50 seconds at the level, and no cash out: nobody saw it stay there");
   assert.equal(v.waitsAgain, 1);
+  // the gap is counted, and names the ticket whose wait it broke
+  assert.deepEqual([v.gaps.gaps, v.gaps.longestSec, v.gaps.waitsAgain], [2, 40, 1]);
+  const broke = shadow.lab.gapsCsv().trim().split("\n").map((r) => r.split(",")).filter((r) => r[16] === "started again");
+  assert.deepEqual(broke.map((r) => [r[1], r[3], r[4], r[10], r[12], r[13], r[14]]), [["gap", "40", "the readings came late", "shadow:KXNHLGAME-26NOV25DALCHI:stop", "stop loss at 22¢ for 30 seconds", "15", "15"]], "Chicago bought at 40 cents: half of what is at risk is 22 cents");
   const line = (): string => game(shadow.view(), "KXNHLGAME-26NOV25DALCHI")?.arms?.find((a) => a.arm === "stop")?.rule ?? "";
   assert.match(line(), /^Stop loss at \d+¢ for 30 seconds: watching \(its wait started again once after a gap in the readings\)$/);
   // 30 seconds of readings that follow one another, and it fills: the ticket's line still says what happened on the way
@@ -628,7 +636,7 @@ test("shadow routes: the page, the figures and the files are read, and nothing i
     assert.match(html, /no order is sent/);
     assert.match(html, /The fills are paper/);
     assert.match(html, /What went wrong/);
-    for (const read of ["g.noStart", "S.noStartNow", "S.waitsAgain", "S.problems", "S.run"]) assert.ok(html.includes(read), `the page shows ${read}`);
+    for (const read of ["g.noStart", "S.noStartNow", "S.waitsAgain", "S.problems", "S.run", "S.gaps", "/api/lab/shadow/export/gaps.csv"]) assert.ok(html.includes(read), `the page shows ${read}`);
     const state = (await (await fetch(`${at}/api/lab/shadow/state`)).json()) as ShadowView;
     assert.deepEqual([state.ok, state.venue, state.games.bought, state.arms.map((a) => a.arm)], [true, "Kalshi", 2, [...ARMS]]);
     assert.deepEqual([state.run, state.games.noStart, state.noStartNow.games, state.waitsAgain, state.problems, state.serviceSince], [SHADOW_RUN, 0, 0, 0, [], new Date(T0).toISOString()]);
@@ -639,6 +647,10 @@ test("shadow routes: the page, the figures and the files are read, and nothing i
     assert.match(ticketsCsv.headers.get("content-disposition") ?? "", /lab-shadow-tickets\.csv/);
     assert.equal((await ticketsCsv.text()).trim().split("\n").length, 7);
     assert.equal((await (await fetch(`${at}/api/lab/shadow/export/fills.csv`)).text()).trim().split("\n").length, 7);
+    const gapsCsv = await fetch(`${at}/api/lab/shadow/export/gaps.csv`);
+    assert.match(gapsCsv.headers.get("content-disposition") ?? "", /lab-shadow-gaps\.csv/);
+    assert.match(await gapsCsv.text(), /^at,kind,until,seconds,why,/);
+    assert.deepEqual(state.gaps, { tooMany: 0, gaps: 0, restarts: 0, longestSec: 0, withRuleActing: 0, levelPassed: 0, waitsAgain: 0, lastAt: null });
     const days = (await (await fetch(`${at}/api/lab/shadow/export/days`)).json()) as { log: string[] };
     assert.deepEqual(days.log, ["2026-11-26"]);
     assert.equal((await fetch(`${at}/api/lab/shadow/export/log.jsonl?day=2026-11-26`)).status, 200);
