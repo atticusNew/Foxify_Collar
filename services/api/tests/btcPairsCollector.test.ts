@@ -69,6 +69,8 @@ function report(): PairsReport {
     pricedAt: new Date(NOW).toISOString(),
     spotUsd: 74812,
     spotSource: "BRTI",
+    spotBasis: "second",
+    settleAvgUsd: 74790,
     intervalSec: 10,
     historyPoints: 1,
     collectingSince: new Date(NOW).toISOString(),
@@ -189,7 +191,7 @@ test("warming up: 503 JSON before the first cycle; the stream sends retry and th
 test("launch payload: typed, versioned, the pair with spot and index, its tenor, the bands and the regime; env builds the collector with the curve's data dir as the default", () => {
   const d = report();
   const p = launchPayload(d, d.bundle[0]);
-  assert.deepEqual(Object.keys(p), ["type", "version", "at", "spotUsd", "index", "pair", "set", "bands", "regime"]);
+  assert.deepEqual(Object.keys(p), ["type", "version", "at", "spotUsd", "spotBasis", "settleAvgUsd", "index", "pair", "set", "bands", "regime"]);
   assert.equal(p.version, 1);
   assert.equal(p.pair, d.bundle[0]);
   assert.equal(p.set?.horizon, d.bundle[0].horizon);

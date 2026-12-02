@@ -11,11 +11,13 @@ import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { PairsCollector, launchPayload, pairsCollectorFromEnv, type PairsCollectorOptions } from "../src/btcCurve/pairsCollector";
 import type { LockEpisode, PairsReport } from "../src/btcCurve/pairs";
 import { parseCycleLine, type StoredCycle } from "../src/btcCurve/pairsCycles";
+import { pairsFeed } from "../src/btcCurve/brandFeed";
 import { DEFAULT_RULE } from "../src/btcCurve/pairsReplay";
 import { replayDays } from "../src/btcCurve/pairsReplayLoader";
 
 const KALSHI = "https://api.elections.kalshi.com/trade-api/v2";
 const POLY = "https://gateway.polymarket.us";
+const SECONDS = "https://data-api.binance.vision";
 const T0 = Date.parse("2026-11-10T21:16:00Z");
 const SPOT = 73_700;
 const STRIKES = [73000, 73250, 73500, 73750, 74000, 74250, 74500];
@@ -39,6 +41,8 @@ interface Fake {
   now: number;
   /** our clock moves this far every time it is read, so the reads within a cycle have different times */
   tickMs: number;
+  /** the exchange's price at a second, USD; null and the exchange does not answer. Flat at a premium to the index by default, which leaves the estimate at the published print. */
+  second: ((sec: number) => number) | null;
 }
 
 /**
@@ -49,7 +53,7 @@ interface Fake {
 function fake(): Fake {
   const overrides = new Map<string, Answer>();
   const calls: string[] = [];
-  const state = { now: T0, tickMs: 0 };
+  const state: { now: number; tickMs: number; second: ((sec: number) => number) | null } = { now: T0, tickMs: 0, second: () => SPOT + 68 };
   const money = (cents: number) => ({ value: (cents / 100).toFixed(4), currency: "USD" });
   const kMarket = (ticker: string, event: string, strikeType: string, floor: number, close: string, open: string, bid: number, ask: number) => ({
     ticker,
@@ -151,6 +155,15 @@ function fake(): Fake {
       }
       return { body: { series: [{ candles }] } };
     }
+    if (url.startsWith(`${SECONDS}/api/v3/klines`)) {
+      if (!state.second) return { status: 451, body: { msg: "unavailable" } };
+      const from = Number(u.searchParams.get("startTime")) / 1000;
+      const to = Math.min(Number(u.searchParams.get("endTime")) / 1000, from + 999);
+      const rows = [];
+      // a kline is stamped at its open; its close is the price a second later
+      for (let t = from; t < to; t += 1) rows.push([t * 1000, "0", "0", "0", state.second(t + 1).toFixed(2), "1"]);
+      return { body: rows };
+    }
     return { status: 404, body: { error: `no fake for ${url}` } };
   };
   const fetchImpl = (async (url: string) => {
@@ -177,6 +190,12 @@ function fake(): Fake {
     },
     set tickMs(v: number) {
       state.tickMs = v;
+    },
+    get second() {
+      return state.second;
+    },
+    set second(v: ((sec: number) => number) | null) {
+      state.second = v;
     },
   };
 }
@@ -240,6 +259,65 @@ test("a cycle prices each row off the two order books: Kalshi's top comes from i
   assert.equal(atm2.twoSided, false);
   assert.equal(atm2.lock?.yesOn, "kalshi", "Yes can only be bought where it is offered");
   assert.equal(logs.length, 0);
+});
+
+test("the index to the second: the headline and the model move with the exchange's last minute while the published average is kept beside it; without the exchange the cycle prices off the average and says so once", async () => {
+  const f = fake();
+  const { c, logs, dir } = collectorOn(f);
+  // the exchange stepped up $45 half a minute ago: $45 over where it stood, $22.50 over its own 60-second average
+  const stepAt = T0 / 1000 - 30;
+  const exchange = (sec: number) => SPOT + 68 + (sec > stepAt ? 45 : 0);
+  f.second = exchange;
+  const d = await c.collectOnce();
+  assert.deepEqual(d.errors, []);
+  assert.deepEqual(Object.keys(d.health).sort(), ["brti", "fifteen books", "hourly books", "kalshi", "kalshi 15m", "polymarket_us"], "the exchange is not a venue and has no health entry");
+  assert.equal(d.spotBasis, "second");
+  assert.equal(d.settleAvgUsd, SPOT, "the published print, which is what both venues settle on");
+  assert.equal(d.spotUsd, SPOT + 22.5, "the published average plus the exchange's distance from its own");
+  assert.equal(d.spotSource, "BRTI");
+  const html = page(c);
+  assert.match(html, /BRTI <b>\$73,723<\/b><small>BRTI · to the second, estimated · /);
+  assert.match(html, /Settles on <b>\$73,700<\/b><small>60-second average, as published<\/small>/);
+  assert.equal(c.health().spotBasis, "second");
+  const payload = launchPayload(d, d.bundle[0]);
+  assert.deepEqual([payload.spotUsd, payload.spotBasis, payload.settleAvgUsd], [SPOT + 22.5, "second", SPOT]);
+  assert.deepEqual([getJson(c, "/api/bundle").spotBasis, getJson(c, "/api/bundle").settleAvgUsd], ["second", SPOT]);
+  // the partner feed keeps the published figure: the estimate is not sent
+  assert.equal(pairsFeed(d).spotUsd, SPOT);
+  const line = readFileSync(join(dir, readdirSync(dir).filter((n) => n.startsWith("gaps-"))[0]), "utf8").trim().split("\n")[0];
+  const stored = parseCycleLine(line);
+  assert.ok(stored && "cycle" in stored);
+  assert.deepEqual([(stored as { cycle: StoredCycle }).cycle.spotUsd, (stored as { cycle: StoredCycle }).cycle.avgUsd], [SPOT + 22.5, SPOT]);
+  const model = d.hourly?.pairs[1].modelCents as number;
+  assert.equal(logs.length, 0);
+
+  // the exchange stops answering: the same cycle, priced off the published average
+  f.second = null;
+  f.now += 10_000;
+  const d2 = await c.collectOnce();
+  assert.deepEqual(d2.errors, []);
+  assert.ok(Object.values(d2.health).every((h) => h.ok), "no source the page depends on is down");
+  assert.equal(d2.spotBasis, "average");
+  assert.equal(d2.spotUsd, SPOT);
+  assert.equal(d2.settleAvgUsd, SPOT);
+  assert.ok((d2.hourly?.pairs[1].modelCents as number) < model, "the model is lower off the lower figure");
+  const html2 = page(c);
+  assert.match(html2, /BRTI <b>\$73,700<\/b><small>BRTI · 60-second average, about half a minute late · /);
+  assert.doesNotMatch(html2, /Settles on <b>/);
+  assert.equal(c.health().spotBasis, "average");
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], /no index to the second .* prices off the published 60-second average/);
+  f.now += 10_000;
+  await c.collectOnce();
+  assert.equal(logs.length, 1, "said once, not every cycle");
+
+  // back, and the seconds missed are read in one request: the step is now a full minute old, so the exchange sits on its own average
+  f.second = exchange;
+  f.now += 10_000;
+  const d4 = await c.collectOnce();
+  assert.equal(d4.spotBasis, "second");
+  assert.equal(d4.spotUsd, SPOT);
+  assert.deepEqual(logs.slice(1), ["[btc-pairs] index to the second again"]);
 });
 
 test("a book that answers 404 just after its window opened is that row's problem: plain words, no URL on the page, the URL in the JSON and the log, one attempt, the other tenor untouched", async () => {

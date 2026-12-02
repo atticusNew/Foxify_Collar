@@ -65,8 +65,10 @@ export interface StoredCycle {
   pricedAt: number;
   /** the collector's cadence, seconds */
   intervalSec: number;
-  /** the BRTI print the strikes were chosen around */
+  /** the index the strikes were chosen around: to the second since 2 Dec 2026 where `avgUsd` is present and differs, the published 60-second average before */
   spotUsd: number;
+  /** the published 60-second average of the index at this cycle; absent on lines written before it was kept */
+  avgUsd?: number;
   pairs: StoredPair[];
 }
 
@@ -103,7 +105,7 @@ export function storedPairOf(p: StrikePair): StoredPair {
 }
 
 /** The line for one cycle. `rows` is what the persistence window keeps; `pairs` is every pair priced. */
-export function storedCycleOf(sets: Array<HorizonSet | null>, at: { atMs: number; pricedAtMs: number; intervalSec: number; spotUsd: number }): StoredCycle {
+export function storedCycleOf(sets: Array<HorizonSet | null>, at: { atMs: number; pricedAtMs: number; intervalSec: number; spotUsd: number; avgUsd?: number }): StoredCycle {
   const pairs = sets.flatMap((s) => s?.pairs ?? []);
   return {
     at: at.atMs,
@@ -113,6 +115,7 @@ export function storedCycleOf(sets: Array<HorizonSet | null>, at: { atMs: number
     pricedAt: at.pricedAtMs,
     intervalSec: at.intervalSec,
     spotUsd: at.spotUsd,
+    ...(at.avgUsd !== undefined && at.avgUsd > 0 ? { avgUsd: at.avgUsd } : {}),
     pairs: pairs.map(storedPairOf),
   };
 }

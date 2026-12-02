@@ -175,7 +175,8 @@ export function pairsFeed(d: PairsReport): Record<string, unknown> {
     pricedAt: d.pricedAt,
     everySec: d.intervalSec,
     settlesOn: d.spotSource,
-    spotUsd: d.spotUsd,
+    // the published 60-second average, the figure both venues settle on; our estimate to the second is not part of this feed
+    spotUsd: d.settleAvgUsd,
     horizons: (["fifteen", "hourly", "daily"] as Horizon[]).flatMap((k) => horizon(d[k]) || []),
   };
 }
