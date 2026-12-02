@@ -130,7 +130,7 @@ export function serveBrand(req: IncomingMessage, res: ServerResponse, url: URL, 
     if (!host.pairs) return notFound(res);
     const d = host.pairs.latest;
     if (!d) return waiting("pairs", "First reading in progress. This page refreshes itself.");
-    return page(200, renderPairsHtml(d, { token: brand.key, base: `${brand.base}/pairs`, launchUrl: host.pairs.launchUrl, launchMode: host.pairs.launchMode, apiList: false }), "pairs");
+    return page(200, renderPairsHtml(d, { token: brand.key, base: `${brand.base}/pairs`, launchUrl: host.pairs.launchUrl, launchMode: host.pairs.launchMode, apiList: false, partner: true }), "pairs");
   }
   if (sub.startsWith("/pairs/")) {
     const call = sub.slice("/pairs".length);
