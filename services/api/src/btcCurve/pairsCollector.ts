@@ -22,7 +22,7 @@ import { DayKeeper, listDayFiles, maintainLines, parseBudgetMb, parseRetention, 
 import { KALSHI_15M, KALSHI_HOURLY, DAILY_WINDOW_MS, FIFTEEN_WINDOW_MS, HOURLY_WINDOW_MS, dailyLadderFrom, fetchFeeTheta, fetchOpenMarkets, fifteenLadderFrom, hourlyLadderFrom, kalshiOrderbookUrl, readTopOnce } from "./kalshiLadders";
 import { fetchBrtiCandles, fetchSeriesIdsBySlug, polyBookUrl, readBookOnce, readPolyUsLaddersForSeries } from "./polyUsLadders";
 import { mergeLadders } from "./analytics";
-import { IndexSeconds, SECOND_PRICE_SOURCE, fetchSecondPrices } from "./indexEstimate";
+import { IndexSeconds, SECOND_PRICE_SOURCE, fetchSecondPrices, fetchTradeSeconds } from "./indexEstimate";
 import { EPISODE_KEEP, EPISODE_LABEL, EPISODE_MIN_CYCLES, STALE_AFTER_SEC, bundleOf, closeEpisodes, emptyEpisodeBook, episodeOf, fifteenSet, gapHistoryKey, horizonSet, lockEpisodesReport, lockSightings, pairId, pruneEpisodes, recordGaps, regimeOf, reportErrors, selectStrikes, staleBoundsFrom, stepEpisodes, strikeLevels, unjudgedPairs, type Band, type EpisodeBook, type GapHistory, type Horizon, type HorizonSet, type LockEpisode, type PairsReport, type Place, type Regime, type StrikePair, type VenueUrls } from "./pairs";
 import { storedCycleOf } from "./pairsCycles";
 import { renderPairsBody, renderPairsHtml } from "./pairsHtml";
@@ -99,6 +99,8 @@ export interface LaunchPayload {
   spotBasis: "second" | "average";
   /** the published 60-second average of the index: the figure both venues settle on */
   settleAvgUsd: number;
+  /** the stamp of the index print the two figures were read at */
+  spotAt: string | null;
   index: "BRTI";
   pair: StrikePair;
   set: { horizon: Horizon; settlesAt: string; secondsToClose: number; stepUsd: number; sigmaUsd: number | null; pick: string | null } | null;
@@ -115,6 +117,7 @@ export function launchPayload(report: PairsReport, pair: StrikePair): LaunchPayl
     spotUsd: report.spotUsd,
     spotBasis: report.spotBasis,
     settleAvgUsd: report.settleAvgUsd,
+    spotAt: report.spotAt,
     index: "BRTI",
     pair,
     set: set ? { horizon: set.horizon, settlesAt: set.settlesAt, secondsToClose: set.secondsToClose, stepUsd: set.stepUsd, sigmaUsd: set.sigmaUsd, pick: set.pick } : null,
@@ -153,10 +156,13 @@ export class PairsCollector {
   lastError = "";
   private lastSpot = 0;
   private lastAvg = 0;
+  private lastSpotAtMs: number | null = null;
   /** [ms, usd] BRTI prints as published, one a second, each the average of the last 60 index prints; the last hour and a bit */
   private spots: Array<[number, number]> = [];
-  /** [ms, usd] one-second closes of the exchange price, the last few minutes */
-  private seconds: Array<[number, number]> = [];
+  /** [ms, usd] each exchange's price by the second, the last few minutes: Coinbase from its trades, Binance from its one-second closes */
+  private seconds: { coinbase: Array<[number, number]>; binance: Array<[number, number]> } = { coinbase: [], binance: [] };
+  /** how many of the two exchanges answered the last cycle, for health */
+  private secondSources = 0;
   /** whether the last cycle had the index to the second, so the log says a change once */
   private basis: "second" | "average" | null = null;
   private kalshiTheta: { at: number; value: number } | null = null;
@@ -341,19 +347,22 @@ export class PairsCollector {
 
     // the first cycle backfills the hour of index prints the regime gauge reads; after that, the last two minutes
     const brtiFromSec = this.spots.length ? nowMs / 1000 - 120 : nowMs / 1000 - SPOT_KEEP_MS / 1000;
-    const secondsFromSec = this.seconds.length ? this.seconds[this.seconds.length - 1][0] / 1000 - 5 : nowMs / 1000 - 180;
-    const [kalshiRaw, kalshi15Raw, polyLadders, brti, seconds] = await Promise.all([
+    const secondsFrom = (kept: Array<[number, number]>) => Math.max(nowMs / 1000 - 180, kept.length ? kept[kept.length - 1][0] / 1000 - 5 : 0);
+    const [kalshiRaw, kalshi15Raw, polyLadders, brti, coinbase, binance] = await Promise.all([
       this.timed("kalshi", health, () => fetchOpenMarkets(KALSHI_HOURLY, this.fetchImpl)),
       this.timed("kalshi 15m", health, () => fetchOpenMarkets(KALSHI_15M, this.fetchImpl)),
       this.timed("polymarket_us", health, () => readPolyUsLaddersForSeries(this.polySeriesIds?.value ?? [], this.fetchImpl, { upDown: true })),
       this.timed("brti", health, () => fetchBrtiCandles(brtiFromSec, nowMs / 1000, "1S", this.fetchImpl)),
-      // not a venue and not in `health`: without it the page prices off the 60-second average and says so
-      fetchSecondPrices(secondsFromSec, nowMs / 1000 + 1, this.fetchImpl, SECOND_TIMEOUT_MS).catch(() => null),
+      // not venues and not in `health`: either one carries the estimate, and without both the page prices off the 60-second average and says so
+      fetchTradeSeconds(secondsFrom(this.seconds.coinbase), nowMs / 1000 + 1, this.fetchImpl, SECOND_TIMEOUT_MS).catch(() => null),
+      fetchSecondPrices(secondsFrom(this.seconds.binance), nowMs / 1000 + 1, this.fetchImpl, SECOND_TIMEOUT_MS).catch(() => null),
     ]);
 
     if (brti) this.keepSpots(brti, nowMs);
-    if (seconds) this.keepSeconds(seconds, nowMs);
-    const index = new IndexSeconds(this.spots, this.seconds);
+    this.keepSeconds(this.seconds.coinbase, coinbase, nowMs);
+    this.keepSeconds(this.seconds.binance, binance, nowMs);
+    this.secondSources = (coinbase ? 1 : 0) + (binance ? 1 : 0);
+    const index = new IndexSeconds(this.spots, this.seconds.coinbase, this.seconds.binance);
     // a reading only from prints of this cycle: with none, the last good spot stands and nothing is estimated around an old print
     const reading = brti && brti.length ? index.reading() : null;
     let spotUsd = reading ? (reading.estUsd ?? reading.avgUsd) : 0;
@@ -367,6 +376,7 @@ export class PairsCollector {
     } else {
       this.lastSpot = spotUsd;
       this.lastAvg = settleAvgUsd;
+      this.lastSpotAtMs = reading ? reading.atMs : null;
     }
     this.noteBasis(spotBasis);
     const regime = this.spots.length >= 2 ? regimeOf(this.spots, nowMs) : null;
@@ -427,6 +437,7 @@ export class PairsCollector {
       spotSource,
       spotBasis,
       settleAvgUsd,
+      spotAt: this.lastSpotAtMs !== null ? new Date(this.lastSpotAtMs).toISOString() : null,
       intervalSec: this.intervalSec,
       historyPoints: Math.max(0, ...[...this.history.values()].map((a) => a.length)),
       collectingSince: this.collectingSince,
@@ -459,24 +470,28 @@ export class PairsCollector {
     if (drop) this.spots.splice(0, drop);
   }
 
-  /** The exchange's seconds newer than what is kept; the newest second is re-read every cycle because it was still open the last time. */
-  private keepSeconds(rows: Array<[number, number]>, nowMs: number): void {
-    if (!rows.length) return;
-    const firstMs = rows[0][0];
-    let keep = this.seconds.length;
-    while (keep > 0 && this.seconds[keep - 1][0] >= firstMs) keep -= 1;
-    this.seconds.length = keep;
-    for (const r of rows) this.seconds.push(r);
+  /**
+   * An exchange's seconds newer than what is kept; the newest seconds are re-read every cycle because the last one was still
+   * open the last time. A read that failed adds nothing, and what is kept ages out, so a source that stays out drops from the estimate.
+   */
+  private keepSeconds(kept: Array<[number, number]>, rows: Array<[number, number]> | null, nowMs: number): void {
+    if (rows && rows.length) {
+      const firstMs = rows[0][0];
+      let keep = kept.length;
+      while (keep > 0 && kept[keep - 1][0] >= firstMs) keep -= 1;
+      kept.length = keep;
+      for (const r of rows) kept.push(r);
+    }
     const from = nowMs - SECOND_KEEP_MS;
     let drop = 0;
-    while (drop < this.seconds.length && this.seconds[drop][0] < from) drop += 1;
-    if (drop) this.seconds.splice(0, drop);
+    while (drop < kept.length && kept[drop][0] < from) drop += 1;
+    if (drop) kept.splice(0, drop);
   }
 
   /** One log line when the index to the second stops being available, and one when it is back. */
   private noteBasis(basis: "second" | "average"): void {
     if (basis === this.basis) return;
-    if (basis === "average") this.log(`[btc-pairs] no index to the second (${SECOND_PRICE_SOURCE} did not give a full minute): the page prices off the published 60-second average, which runs about half a minute late`);
+    if (basis === "average") this.log(`[btc-pairs] no index to the second (${SECOND_PRICE_SOURCE}: neither gave a full minute): the page prices off the published 60-second average, which runs about half a minute late`);
     else if (this.basis === "average") this.log("[btc-pairs] index to the second again");
     this.basis = basis;
   }
@@ -581,6 +596,7 @@ export class PairsCollector {
       listeners: this.listeners.size,
       spotPrints: this.spots.length,
       spotBasis: this.latest?.spotBasis ?? null,
+      secondSourcesAnswering: this.secondSources,
       regime: this.latest?.regime?.label ?? null,
       tenors: this.latest ? { fifteen: Boolean(this.latest.fifteen), hourly: Boolean(this.latest.hourly), daily: Boolean(this.latest.daily) } : undefined,
       booksNotAnswering: this.latest?.errors?.length ?? 0,

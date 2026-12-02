@@ -8,7 +8,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { BOOK_NOT_SERVED_YET_MS, EPISODE_KEEP, EPISODE_LABEL, EPISODE_MIN_CYCLES, STALE_AFTER_SEC, bandOf, closeEpisodes, emptyEpisodeBook, episodeSummary, lockEpisodesReport, lockSightings, pruneEpisodes, stepEpisodes, unjudgedPairs, type EpisodeBook, type LockEpisode, type LockSighting, bookFailureOf, bundleOf, cleanScore, fifteenSet, gapHistoryKey, freshnessOf, horizonSet, kalshiEventTicker, legReadOf, lockOf, locksNow, pairId, persistenceOf, polyEventSlug, recordGaps, regimeOf, selectStrikes, staleBoundsFrom, gridStep, strikeLevels, type GapHistory, type PairsReport, type StrikePair, type VenueUrls } from "../src/btcCurve/pairs";
-import { settlementDist } from "../src/btcCurve/indexEstimate";
+import { fifteenWidths, settlementDist } from "../src/btcCurve/indexEstimate";
+import { normCdf } from "../src/btcCurve/model";
 import { LAUNCH_NO_ANSWER, pickLabel, readLine, renderPairsBody, renderPairsHtml } from "../src/btcCurve/pairsHtml";
 import type { Ladder, VenueQuote } from "../src/btcCurve/types";
 
@@ -342,6 +343,34 @@ test("fifteen: one strike, the price to beat, on both venues; a wide gap locks; 
   assert.equal(alone.pick, alone.pairs[0].poly?.id, "nothing scored: the money's own id");
 });
 
+test("two widths on the 15-minute contract only: a far price to beat is likelier than one normal says and a near one a little less sure; the hourly keeps the single normal", () => {
+  const now = Date.parse("2026-11-09T21:27:40Z");
+  const cents = (p: number) => Math.round(p * 1000) / 10;
+  const at = (spot: number) => {
+    const s = fifteenSet(fifteenLadder(), null, spot, now, new Map(), urls, { volPct: 48 });
+    const dist = settlementDist({ spotUsd: spot, volPct: 48, leftSec: 140 });
+    assert.ok(s && dist);
+    const z = (spot - 73158.07) / dist.sigmaUsd;
+    return { model: s.pairs[0].modelCents as number, z, single: cents(normCdf(z)) };
+  };
+  const w = fifteenWidths(140);
+  const near = at(73214);
+  assert.equal(near.model, cents(w.weight * normCdf(near.z / w.narrow) + (1 - w.weight) * normCdf(near.z / w.wide)));
+  assert.ok(near.model < near.single && near.single - near.model < 3, `0.9 of a sigma above: ${near.model} against ${near.single}`);
+  // three and a quarter sigmas under the price to beat: one normal says under a tenth of a cent, and about one such window in fifty closes above
+  const far = at(73158.07 - 200);
+  assert.ok(far.z < -3.2 && far.single <= 0.1, `single ${far.single}`);
+  assert.ok(far.model > 0.8 && far.model < 2, `two widths ${far.model}`);
+  // exactly at the price to beat the two agree
+  assert.equal(at(73158.07).model, 50);
+
+  // the hourly at the same vol: its column is the single normal around the index
+  const h = horizonSet("hourly", ladder(), null, 74812, NOW, new Map(), urls, { volPct: 48 });
+  const dist = settlementDist({ spotUsd: 74812, volPct: 48, leftSec: (Date.parse(ladder().settlesAt) - NOW) / 1000 });
+  assert.ok(h && dist);
+  for (const p of h.pairs) assert.equal(p.modelCents, cents(normCdf((74812 - p.strike) / dist.sigmaUsd)), `strike ${p.strike}`);
+});
+
 test("a failed book in plain words: a 404 in the first minutes after the open is the venue not serving the book yet; anything else is what happened; the listing's price is kept apart", () => {
   const opened = Date.parse("2026-11-09T21:15:00Z");
   const failed = (over: Partial<VenueQuote> = {}, failure: Partial<NonNullable<VenueQuote["failure"]>> = {}): VenueQuote => ({
@@ -595,6 +624,7 @@ test("a lock needs size: both sides under 100¢ with no size at one of the price
     spotSource: "BRTI",
     spotBasis: "second",
     settleAvgUsd: 74790,
+    spotAt: "2026-11-09T21:27:38.000Z",
     intervalSec: 10,
     historyPoints: 1,
     collectingSince: null,
@@ -879,6 +909,7 @@ test("page: the bundle, both tables, the lock arithmetic, the links, the refresh
     spotSource: "BRTI",
     spotBasis: "second",
     settleAvgUsd: 74790,
+    spotAt: "2026-11-09T21:27:38.000Z",
     intervalSec: 10,
     historyPoints: 3,
     collectingSince: new Date(NOW - 60_000).toISOString(),

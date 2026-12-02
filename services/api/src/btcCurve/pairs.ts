@@ -9,7 +9,7 @@
 
 import { midCents, takerFeeCents } from "./analytics";
 import { normCdf } from "./model";
-import { settlementDist } from "./indexEstimate";
+import { fifteenWidths, settlementDist, type TwoWidths } from "./indexEstimate";
 import type { BookReadFailureKind, BookStamp } from "./bookRead";
 import type { Ladder, Venue, VenueQuote } from "./types";
 
@@ -336,6 +336,8 @@ export interface PairsReport {
   spotBasis: "second" | "average";
   /** the published print: the 60-second average of the index, the figure both venues settle on */
   settleAvgUsd: number;
+  /** the stamp of the index print `spotUsd` and `settleAvgUsd` were read at; null before the first print */
+  spotAt: string | null;
   intervalSec: number;
   historyPoints: number;
   collectingSince: string | null;
@@ -667,10 +669,16 @@ export function regimeOf(series: Array<[number, number]>, nowMs: number): Regime
   return { m15, m60, label, reading };
 }
 
-/** Model probability the settlement value lands at or above `level`, cents; a normal around its mean, or the plain answer once nothing can move. */
-function modelAbove(meanUsd: number, level: number, sigmaUsd: number): number {
+/**
+ * Model probability the settlement value lands at or above `level`, cents: a normal around its
+ * mean, or two normals of different widths where `widths` is given, or the plain answer once
+ * nothing can move.
+ */
+function modelAbove(meanUsd: number, level: number, sigmaUsd: number, widths?: TwoWidths | null): number {
   if (!(sigmaUsd > 0)) return meanUsd >= level ? 100 : 0;
-  return Math.round(normCdf((meanUsd - level) / sigmaUsd) * 1000) / 10;
+  const z = (meanUsd - level) / sigmaUsd;
+  const p = widths ? widths.weight * normCdf(z / widths.narrow) + (1 - widths.weight) * normCdf(z / widths.wide) : normCdf(z);
+  return Math.round(p * 1000) / 10;
 }
 
 /**
@@ -780,7 +788,9 @@ function buildSet(
 ): HorizonSet {
   const levels = strikeLevels(ladder);
   const secondsToClose = Math.max(0, Math.round((Date.parse(ladder.settlesAt) - nowMs) / 1000));
-  const dist = settlementDist({ spotUsd, volPct: opts.volPct, leftSec: (Date.parse(ladder.settlesAt) - (opts.indexAtMs ?? nowMs)) / 1000, seenUsd: opts.closingSeenUsd });
+  const leftSec = (Date.parse(ladder.settlesAt) - (opts.indexAtMs ?? nowMs)) / 1000;
+  const dist = settlementDist({ spotUsd, volPct: opts.volPct, leftSec, seenUsd: opts.closingSeenUsd });
+  const widths = horizon === "fifteen" && dist ? fifteenWidths(leftSec) : null;
   const sigmaUsd = dist ? Math.round(dist.sigmaUsd) : null;
   const staleAfterSec = opts.staleAfterSec ?? STALE_AFTER_SEC[horizon];
   const kalshiQuotes = ladder.quotes.filter((q) => q.venue === "kalshi");
@@ -823,7 +833,7 @@ function buildSet(
       lock: lockOf(k, p),
       persistence: persistenceOf(history.get(gapHistoryKey(ladder.settlesAt, key)), gap),
       score: twoSided ? cleanScore(spread, depth, gap) : null,
-      modelCents: dist ? modelAbove(dist.meanUsd, strike, dist.sigmaUsd) : null,
+      modelCents: dist ? modelAbove(dist.meanUsd, strike, dist.sigmaUsd, widths) : null,
       errors,
       freshness: freshnessOf(kLeg?.read?.ageSec, pLeg?.read?.ageSec, staleAfterSec),
       staleAfterSec,
