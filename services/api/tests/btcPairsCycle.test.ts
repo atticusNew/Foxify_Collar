@@ -11,7 +11,9 @@ import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { PairsCollector, launchPayload, pairsCollectorFromEnv, type PairsCollectorOptions } from "../src/btcCurve/pairsCollector";
 import type { LockEpisode, PairsReport } from "../src/btcCurve/pairs";
 import { parseCycleLine, type StoredCycle } from "../src/btcCurve/pairsCycles";
-import { pairsFeed } from "../src/btcCurve/brandFeed";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { BrandFeed, pairsFeed } from "../src/btcCurve/brandFeed";
+import { CERIOUS, brandState, type BrandState } from "../src/btcCurve/brand";
 import { DEFAULT_RULE } from "../src/btcCurve/pairsReplay";
 import { replayDays } from "../src/btcCurve/pairsReplayLoader";
 
@@ -316,6 +318,38 @@ test("the index to the second: the headline and the model move with the exchange
   // the partner feed: `spotUsd` stays the published figure it always was, and the estimate travels beside it with its basis and its stamp
   const feed = pairsFeed(d);
   assert.deepEqual([feed.spotUsd, feed.settleAvgUsd, feed.indexUsd, feed.indexBasis, feed.indexAt], [SPOT, SPOT, SPOT + 22.5, "second", d.spotAt]);
+  // and the model as a table against the index, for an engine that has the index live: centred on our figure, good for one interval
+  type FeedTable = { index: string; from: number; step: number; count: number; center: number; computedAt: string; validUntil: string };
+  type FeedHorizon = { horizon: string; table: FeedTable | null; pairs: Array<{ strike: number; modelCents: number | null; modelAt?: number[]; modelAtEnd?: number[] }> };
+  const tenors = feed.horizons as FeedHorizon[];
+  assert.deepEqual(tenors.map((h) => h.horizon), ["fifteen", "hourly"]);
+  assert.equal(feed.goodUntil, new Date(Date.parse(d.at) + 30_000).toISOString());
+  assert.match(String(feed.tableUse), /your own live figure for the index/);
+  for (const h of tenors) {
+    assert.ok(h.table, h.horizon);
+    assert.deepEqual([h.table.index, h.table.center, h.table.computedAt, h.table.validUntil], ["BRTI", SPOT + 22.5, d.pricedAt, new Date(Date.parse(d.pricedAt) + 10_000).toISOString()]);
+    const mid = (h.table.count - 1) / 2;
+    for (const p of h.pairs) {
+      assert.ok(p.modelAt && p.modelAtEnd && p.modelCents !== null);
+      assert.deepEqual([p.modelAt.length, p.modelAtEnd.length], [h.table.count, h.table.count]);
+      // the middle entry is the index the reading was priced at, so it is the reading's own model to the tenth it is rounded to
+      assert.ok(Math.abs(p.modelAt[mid] - p.modelCents) <= 0.051, `${h.horizon} ${p.strike}: ${p.modelAt[mid]} against ${p.modelCents}`);
+      assert.ok(p.modelAt[0] < p.modelAt[h.table.count - 1], "Yes is worth more the higher the index");
+    }
+  }
+  // the 15-minute contract an hour's vol away from the money: ten seconds on, at the same index, the price has moved toward the side it is on
+  const fifteenRow = tenors[0].pairs[0];
+  const midFifteen = ((tenors[0].table as FeedTable).count - 1) / 2;
+  assert.notEqual((fifteenRow.modelAtEnd as number[])[midFifteen], (fifteenRow.modelAt as number[])[midFifteen]);
+  // asked later the table is worked as of then; asked once the reading has run out there is none, and the prices on the reading stay
+  const later = pairsFeed(d, Date.parse(d.pricedAt) + 7_300).horizons as FeedHorizon[];
+  assert.equal(later[1].table?.computedAt, new Date(Date.parse(d.pricedAt) + 7_000).toISOString());
+  const stale = pairsFeed(d, Date.parse(d.at) + 30_001).horizons as FeedHorizon[];
+  assert.deepEqual(stale.map((h) => [h.table, h.pairs.every((p) => p.modelAt === undefined && p.modelCents !== null)]), [[null, true], [null, true]]);
+  // inside the 15-minute contract's closing minute it has no table while the hourly keeps its own
+  const closing = pairsFeed({ ...d, at: "2026-11-10T21:29:10.000Z" }, Date.parse("2026-11-10T21:29:15Z")).horizons as FeedHorizon[];
+  assert.deepEqual(closing.map((h) => h.table !== null), [false, true]);
+  assert.doesNotMatch(JSON.stringify(feed), /binance|coinbase|volPct|sigma/i, "prices and times, and no input to the model");
   const line = readFileSync(join(dir, readdirSync(dir).filter((n) => n.startsWith("gaps-"))[0]), "utf8").trim().split("\n")[0];
   const stored = parseCycleLine(line);
   assert.ok(stored && "cycle" in stored);
@@ -351,6 +385,40 @@ test("the index to the second: the headline and the model move with the exchange
   assert.equal(d4.spotBasis, "second");
   assert.equal(d4.spotUsd, SPOT);
   assert.deepEqual(logs.slice(1), ["[btc-pairs] index to the second again"]);
+});
+
+test("the feed address works each table as of the moment it is asked, so a call between two readings still gets a table good from then", async () => {
+  const f = fake();
+  const { c } = collectorOn(f);
+  const d = await c.collectOnce();
+  const KEY = "a-partner-key-0123456789";
+  let now = T0 + 4_600;
+  const feed = new BrandFeed({ dataDir: mkdtempSync(join(tmpdir(), "partner-pairs-")), otherKeys: [KEY], now: () => now, log: () => undefined });
+  const host = { brand: brandState(CERIOUS, KEY, []) as BrandState, pairs: c };
+  const ask = (headers: Record<string, string>): { status: number; body: string } => {
+    const out = { status: 0, body: "" };
+    const res = { writeHead: (status: number) => ((out.status = status), res), end: (body?: string) => void (out.body = body ?? "") } as unknown as ServerResponse;
+    assert.equal(feed.serve({ url: "/cerious/feed/pairs", method: "GET", headers } as unknown as IncomingMessage, res, new URL("http://localhost/cerious/feed/pairs"), "/feed/pairs", host), true);
+    return out;
+  };
+  assert.equal(ask({}).status, 404, "no key, no address");
+  type Sent = { at: string; goodUntil: string; horizons: Array<{ horizon: string; table: { computedAt: string; validUntil: string; center: number } | null; pairs: Array<{ modelAt?: number[] }> }> };
+  const first = ask({ authorization: `Bearer ${KEY}` });
+  assert.equal(first.status, 200);
+  const sent = JSON.parse(first.body) as Sent;
+  assert.equal(sent.at, d.at);
+  // 4.6 seconds after the reading: as of the whole second, good for the ten seconds between readings
+  assert.deepEqual(sent.horizons.map((h) => [h.horizon, h.table?.computedAt, h.table?.validUntil, h.table?.center]), [
+    ["fifteen", new Date(T0 + 4_000).toISOString(), new Date(T0 + 14_000).toISOString(), SPOT],
+    ["hourly", new Date(T0 + 4_000).toISOString(), new Date(T0 + 14_000).toISOString(), SPOT],
+  ]);
+  // near the reading's end the table stops there; after it the answer still carries the books, and no table
+  now = T0 + 26_200;
+  const late = JSON.parse(ask({ "x-api-key": KEY }).body) as Sent;
+  assert.deepEqual(late.horizons.map((h) => h.table?.validUntil), [sent.goodUntil, sent.goodUntil]);
+  now = T0 + 31_000;
+  const over = JSON.parse(ask({ "x-api-key": KEY }).body) as Sent;
+  assert.deepEqual(over.horizons.map((h) => [h.table, h.pairs.length > 0, h.pairs.some((p) => p.modelAt)]), [[null, true, false], [null, true, false]]);
 });
 
 test("two exchanges carry the estimate: the mean of their distances when both answer, either alone when the other is out, and a refusal from one is never an error on the page", async () => {
