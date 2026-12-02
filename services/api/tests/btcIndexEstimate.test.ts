@@ -4,7 +4,7 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
-import { IndexSeconds, fetchSecondPrices, settlementDist } from "../src/btcCurve/indexEstimate";
+import { IndexSeconds, fetchSecondPrices, fetchTradeSeconds, fifteenWidths, settlementDist } from "../src/btcCurve/indexEstimate";
 
 const T = 1_796_000_000;
 
@@ -128,4 +128,73 @@ test("the exchange's seconds: stamped at the end of the second, sorted, bad rows
       });
     })) as unknown as typeof fetch;
   await assert.rejects(fetchSecondPrices(T, T + 3, hangs, 20), /aborted/);
+});
+
+test("two exchanges: the estimate takes the mean of their distances from their own averages, and one that is short of a full minute is left out", () => {
+  // the index stepped up $90 twenty seconds ago; one exchange saw $90 of it and the other $60
+  const { avg, raw } = sources((s) => (s > T - 20 ? 75_090 : 75_000), T - 200, T);
+  const other = sources((s) => (s > T - 20 ? 75_060 : 75_000), T - 200, T, -15).raw;
+  assert.equal(new IndexSeconds(avg, raw).reading()?.estUsd, 75_090);
+  assert.equal(new IndexSeconds(avg, other).reading()?.estUsd, 75_070);
+  assert.equal(new IndexSeconds(avg, raw, other).reading()?.estUsd, 75_080, "the mean of the two, whatever each one's premium");
+  assert.equal(new IndexSeconds(avg, raw, other.slice(-30)).reading()?.estUsd, 75_090, "half a minute of the second one is not enough: the first carries it");
+  assert.equal(new IndexSeconds(avg, [], other).reading()?.estUsd, 75_070, "and the second alone when the first is out");
+  assert.equal(new IndexSeconds(avg, [], []).reading()?.estUsd, null);
+});
+
+test("Coinbase by the second from its trades: the last trade of each second, stamped at its end, carried over quiet seconds; pages back to the second asked for and no further", async () => {
+  const urls: string[] = [];
+  const trade = (id: number, sec: number, price: number) => ({ trade_id: id, time: new Date(sec * 1000).toISOString().replace("Z", "123Z"), price: price.toFixed(2), size: "0.01", side: "sell" });
+  // newest first. Second T+3 (trades after T+2 up to T+3) holds two trades, T+2 none, T+1 one
+  const one = (async (url: string) => {
+    urls.push(url);
+    return new Response(JSON.stringify([trade(9, T + 2.5, 75_012), trade(8, T + 2.2, 75_011), trade(7, T + 0.4, 75_005), { trade_id: 6, time: "never", price: "1" }, trade(5, T - 0.5, 75_001)]), { status: 200 });
+  }) as unknown as typeof fetch;
+  assert.deepEqual(await fetchTradeSeconds(T, T + 5, one), [
+    [T * 1000, 75_001],
+    [(T + 1) * 1000, 75_005],
+    [(T + 2) * 1000, 75_005],
+    [(T + 3) * 1000, 75_012],
+    [(T + 4) * 1000, 75_012],
+    [(T + 5) * 1000, 75_012],
+  ]);
+  assert.match(urls[0], /\/products\/BTC-USD\/trades\?limit=1000$/);
+  assert.equal(urls.length, 1, "a page that is not full is the whole of it");
+  assert.deepEqual((await fetchTradeSeconds(T, T + 60, one)).pop(), [(T + 18) * 1000, 75_012], "a last trade is carried 15 seconds and no further: a venue that has stopped trading is not a price");
+
+  // a burst: a thousand trades a second. The read pages back with the oldest id until it has the second asked for
+  const pages: string[] = [];
+  const burst = (async (url: string) => {
+    pages.push(url);
+    const after = Number(new URL(url).searchParams.get("after") ?? 1_000_000);
+    const rows = [];
+    for (let id = after - 1; id > after - 1001; id -= 1) rows.push(trade(id, T + 10 - (1_000_000 - id) / 1000, 75_000 + Math.floor((1_000_000 - id) / 1000)));
+    return new Response(JSON.stringify(rows), { status: 200 });
+  }) as unknown as typeof fetch;
+  const got = await fetchTradeSeconds(T + 8, T + 10, burst);
+  assert.deepEqual(pages.map((u) => new URL(u).searchParams.get("after")), [null, "999000"]);
+  assert.deepEqual(got, [[(T + 8) * 1000, 75_002], [(T + 9) * 1000, 75_001], [(T + 10) * 1000, 75_000]]);
+  pages.length = 0;
+  const capped = await fetchTradeSeconds(T - 60, T + 10, burst);
+  assert.equal(pages.length, 4, "four pages at most: a minute it cannot cover is left to the other exchange");
+  assert.deepEqual(capped[0], [(T + 6) * 1000, 75_004]);
+
+  const refused = (async () => new Response("{}", { status: 429 })) as unknown as typeof fetch;
+  await assert.rejects(fetchTradeSeconds(T, T + 3, refused), /HTTP 429/);
+  const notList = (async () => new Response(JSON.stringify({ message: "x" }), { status: 200 })) as unknown as typeof fetch;
+  await assert.rejects(fetchTradeSeconds(T, T + 3, notList), /not a list/);
+  const empty = (async () => new Response("[]", { status: 200 })) as unknown as typeof fetch;
+  await assert.rejects(fetchTradeSeconds(T, T + 3, empty), /no trades/);
+});
+
+test("the 15-minute contract's two widths: nine in ten near the model's own five minutes out and more, one in five at twice it inside two minutes, and the wide one grows with the time left", () => {
+  const near = (w: { weight: number; narrow: number; wide: number }) => [w.weight, w.narrow, w.wide].map((v) => Math.round(v * 1000) / 1000);
+  assert.deepEqual(near(fifteenWidths(840)), [0.9, 1.05, 3.07]);
+  assert.deepEqual(near(fifteenWidths(600)), [0.9, 1.05, 2.885]);
+  assert.deepEqual(near(fifteenWidths(300)), [0.9, 1.05, 2.504]);
+  assert.deepEqual(near(fifteenWidths(210)), [0.85, 0.975, 2.308]);
+  assert.deepEqual(near(fifteenWidths(120)), [0.8, 0.9, 2]);
+  assert.deepEqual(near(fifteenWidths(30)), [0.8, 0.9, 2]);
+  assert.deepEqual(near(fifteenWidths(0)), [0.8, 0.9, 2]);
+  assert.deepEqual(near(fifteenWidths(86_400)), [0.9, 1.05, 4]);
 });

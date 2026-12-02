@@ -7,9 +7,13 @@
  * price to beat and the settlement value to the cent in all 665 fifteen-minute windows of
  * 25 Nov to 2 Dec 2026. As a spot price it runs about half a minute late.
  *
- * The estimate here puts the last minute's movement back: an exchange's one-second closes say
+ * The estimate here puts the last minute's movement back: an exchange's one-second prices say
  * how far the price now sits from its own 60-second average, and that distance is added to the
  * index's 60-second average. The exchange's standing premium or discount to the index cancels.
+ * Two exchanges are read, Coinbase BTC-USD and Binance BTCUSDT, and the distance is the mean of
+ * the two when both answer: over 12 hours to 2 Dec 2026 the estimate's 60-second change missed
+ * the exact one the published prints give by $4.19 (rms) with both, $4.42 with Coinbase alone
+ * and $4.59 with Binance alone. Either alone carries the estimate when the other is out.
  *
  * The settlement value is a 60-second average too, so the model prices that: a normal move of
  * the index to the closing minute, then the average of its 60 prints, the ones already printed
@@ -23,14 +27,18 @@ const MIN_RAW_IN_MINUTE = 55;
 /** how far behind the latest index print the estimate may sit, seconds */
 const MAX_ESTIMATE_LAG_SEC = 5;
 
-export const SECOND_PRICE_SOURCE = "Binance BTCUSDT, public market data";
+export const SECOND_PRICE_SOURCE = "Coinbase BTC-USD and Binance BTCUSDT, public market data";
 
 function secondPriceBase(): string {
   return (process.env.BTC_SECOND_PRICE_BASE || "https://data-api.binance.vision").replace(/\/$/, "");
 }
 
+function tradePriceBase(): string {
+  return (process.env.BTC_TRADE_PRICE_BASE || "https://api.exchange.coinbase.com").replace(/\/$/, "");
+}
+
 /**
- * One-second closes of the exchange price, `[ms, usd]`, stamped at the end of their second so a
+ * One-second closes of the Binance price, `[ms, usd]`, stamped at the end of their second so a
  * print lines up with the index candle of the same stamp. One request, at most 1,000 seconds.
  * Throws when the source does not answer in time or answers with something else.
  */
@@ -50,22 +58,75 @@ export async function fetchSecondPrices(fromSec: number, toSec: number, fetchImp
   return out.sort((a, b) => a[0] - b[0]);
 }
 
+/** trades a page; the venue's own most */
+const TRADE_PAGE = 1000;
+/** pages a read may take: a quiet minute is one page, a burst of a hundred trades a second needs more */
+const TRADE_MAX_PAGES = 4;
+/** seconds a quiet market's last trade price is carried forward; past it the second is left empty */
+const TRADE_CARRY_SEC = 15;
+
+/**
+ * The Coinbase price by the second from its public trades, `[ms, usd]`: the last trade of each
+ * second, stamped at the end of it, and carried forward over seconds with no trade. Trades come
+ * newest first, a thousand a page, so the read pages back until it reaches `fromSec` or has
+ * taken its pages; the seconds returned are the ones wholly covered. Throws when the venue does
+ * not answer in time or answers with something else.
+ */
+export async function fetchTradeSeconds(fromSec: number, toSec: number, fetchImpl: typeof fetch = fetch, timeoutMs = 4_000): Promise<Array<[number, number]>> {
+  const signal = AbortSignal.timeout(timeoutMs);
+  const last = new Map<number, number>();
+  let oldestSec = Infinity;
+  let newestSec = -Infinity;
+  let after: number | null = null;
+  for (let page = 0; page < TRADE_MAX_PAGES; page += 1) {
+    const url = `${tradePriceBase()}/products/BTC-USD/trades?limit=${TRADE_PAGE}${after !== null ? `&after=${after}` : ""}`;
+    const res = await fetchImpl(url, { headers: { accept: "application/json", "user-agent": "atticus-btc-pairs" }, signal });
+    if (!res.ok) throw new Error(`trade prices: HTTP ${res.status}`);
+    const rows = (await res.json()) as unknown;
+    if (!Array.isArray(rows)) throw new Error("trade prices: not a list");
+    let oldestId: number | null = null;
+    for (const r of rows as Array<{ trade_id?: unknown; time?: unknown; price?: unknown }>) {
+      const ms = Date.parse(String(r?.time ?? ""));
+      const price = Number(r?.price);
+      const id = Number(r?.trade_id);
+      if (!Number.isFinite(ms) || !(price > 0) || !Number.isFinite(id)) continue;
+      const sec = Math.ceil(ms / 1000);
+      // newest first: the first trade seen in a second is its last
+      if (!last.has(sec)) last.set(sec, price);
+      if (sec < oldestSec) oldestSec = sec;
+      if (sec > newestSec) newestSec = sec;
+      if (oldestId === null || id < oldestId) oldestId = id;
+    }
+    if (oldestId === null || rows.length < TRADE_PAGE || oldestSec <= fromSec) break;
+    after = oldestId;
+  }
+  if (!last.size) throw new Error("trade prices: no trades");
+  const out: Array<[number, number]> = [];
+  let price = 0;
+  const end = Math.min(Math.floor(toSec), newestSec + TRADE_CARRY_SEC);
+  for (let sec = Math.max(oldestSec, Math.floor(fromSec)); sec <= end; sec += 1) {
+    price = last.get(sec) ?? price;
+    if (price > 0) out.push([sec * 1000, price]);
+  }
+  return out;
+}
+
 export interface IndexReading {
   /** the stamp of the index print the reading is taken at, ms */
   atMs: number;
   /** the published print: the 60-second average of the index, which is what the venues settle on */
   avgUsd: number;
-  /** the index to the second; null when the exchange seconds are missing */
+  /** the index to the second; null when no exchange gave a full minute */
   estUsd: number | null;
 }
 
-/** The two series by whole second, for the estimate at any second of the last minutes. */
+/** The index average and the exchanges' prices by whole second, for the estimate at any second of the last minutes. */
 export class IndexSeconds {
   private readonly avg = new Map<number, number>();
-  private readonly raw = new Map<number, number>();
+  private readonly raws: Array<Map<number, number>> = [];
   readonly lastAvgSec: number | null;
 
-  constructor(avg: Array<[number, number]>, raw: Array<[number, number]>) {
+  constructor(avg: Array<[number, number]>, ...raws: Array<Array<[number, number]>>) {
     let last: number | null = null;
     for (const [ms, v] of avg) {
       if (!(v > 0)) continue;
@@ -73,7 +134,12 @@ export class IndexSeconds {
       this.avg.set(s, v);
       if (last === null || s > last) last = s;
     }
-    for (const [ms, v] of raw) if (v > 0) this.raw.set(Math.round(ms / 1000), v);
+    for (const raw of raws) {
+      if (!raw.length) continue;
+      const m = new Map<number, number>();
+      for (const [ms, v] of raw) if (v > 0) m.set(Math.round(ms / 1000), v);
+      this.raws.push(m);
+    }
     this.lastAvgSec = last;
   }
 
@@ -81,22 +147,36 @@ export class IndexSeconds {
     return this.avg.get(sec) ?? null;
   }
 
-  /** The index at `sec`: its 60-second average plus the exchange price's distance from its own. Null without both. */
-  estimateAt(sec: number): number | null {
-    const avg = this.avg.get(sec);
-    const now = this.raw.get(sec);
-    if (avg === undefined || now === undefined) return null;
+  /** How far one exchange's price at `sec` sits from its own 60-second average. Null without the second or a full enough minute. */
+  private distanceAt(raw: Map<number, number>, sec: number): number | null {
+    const now = raw.get(sec);
+    if (now === undefined) return null;
     let sum = 0;
     let n = 0;
     for (let s = sec - AVG_PRINTS + 1; s <= sec; s += 1) {
-      const v = this.raw.get(s);
+      const v = raw.get(s);
       if (v !== undefined) {
         sum += v;
         n += 1;
       }
     }
-    if (n < MIN_RAW_IN_MINUTE) return null;
-    return avg + now - sum / n;
+    return n < MIN_RAW_IN_MINUTE ? null : now - sum / n;
+  }
+
+  /** The index at `sec`: its 60-second average plus the exchanges' distance from their own, the mean over those that have it. Null without both. */
+  estimateAt(sec: number): number | null {
+    const avg = this.avg.get(sec);
+    if (avg === undefined) return null;
+    let sum = 0;
+    let n = 0;
+    for (const raw of this.raws) {
+      const d = this.distanceAt(raw, sec);
+      if (d !== null) {
+        sum += d;
+        n += 1;
+      }
+    }
+    return n ? avg + sum / n : null;
   }
 
   /** The latest reading: the newest index print, and the estimate at it or within a few seconds before it. */
@@ -168,4 +248,39 @@ export function settlementDist(input: { spotUsd: number; volPct: number | null |
   const seen = input.seenUsd;
   const meanUsd = seen !== null && seen !== undefined && seen > 0 ? (seen + toCome * spotUsd) / AVG_PRINTS : spotUsd;
   return { meanUsd, sigmaUsd: perSecond * Math.sqrt(averageVariance(toCome)) };
+}
+
+export interface TwoWidths {
+  /** the share of the time the narrow width holds */
+  weight: number;
+  /** the narrow width, in the model's own standard deviations */
+  narrow: number;
+  /** the wide one */
+  wide: number;
+}
+
+/**
+ * The 15-minute contract's two widths. A single normal at the trailing hour's vol has the middle
+ * about right and the tails too thin: on the 4,992 quarter-hour closes of 11 Oct to 2 Dec 2026,
+ * 9 to 12% of settlements fell outside two of its standard deviations where a normal has 5%.
+ * Two normals fix that: most of the time a width near the model's own, and one time in ten to
+ * one in five a width two to three times it. The figures were fitted on 11 Oct to 6 Nov 2026
+ * and scored on the 26 days after:
+ * the forecast error (Brier) fell at 14, 10, 5 and 2 minutes from the close (t -2.9, -3.2, -2.2,
+ * -1.6 by day) and was level at one minute, and 95% of settlements fell inside the model's
+ * middle 95% where 90% had. Against Kalshi's own trades of 25 Nov to 2 Dec the error fell by
+ * 0.0015 (t -3.2).
+ *
+ * It is not used on the hourly or the daily: there the same change did not lower the error at
+ * any reading and raised it inside the last ten minutes of the hour (t +5.4), a stretch that
+ * runs quieter than the rest.
+ */
+export function fifteenWidths(leftSec: number): TwoWidths {
+  const left = Math.max(1, leftSec);
+  const far = Math.min(1, Math.max(0, (left - 120) / 180));
+  return {
+    weight: 0.8 + 0.1 * far,
+    narrow: 0.9 + 0.15 * far,
+    wide: Math.min(4, Math.max(2, 2 + 0.55 * Math.log(left / 120))),
+  };
 }
