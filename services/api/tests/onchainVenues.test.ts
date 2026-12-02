@@ -6,12 +6,16 @@
  */
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { AggregatorApiError, streamKey, type LimitlessMarket, type Market, type MarketStream, type SportEvent, type StreamResult } from "../src/eventCollar/crossVenue/aggregatorMarkets";
 import { buildBoard } from "../src/onchainVenues/board";
 import { DEMO_BACK_MOST_PERCENT, DEMO_LOCK_SHARE, DEMO_LOCK_SIZES, DEMO_MAX_PER_LEAGUE, DEMO_MAX_POSITIONS, DEMO_MIN_GAIN_CENTS, DEMO_SIZES, DEMO_STOP_PERCENTS, backLevel, buildDemo, cheapestAcross, closeAtHome, fewestToReturn, leagueRank, quoteOf, stopLevel, type DemoMemo, type DemoPayload, type DemoPosition } from "../src/onchainVenues/demo";
 import { DEMO_DEFAULT_SIZE, DEMO_LOCK_STAGES, DEMO_SIZE_NAMES, DEMO_STAGE_MS, renderOnchainDemoHtml } from "../src/onchainVenues/demoHtml";
+import { FINCH_PATH, FINCH_VIEWBOX, LOCKUP_VIEWBOX, MARK_GOLD, WORD_PATH } from "../src/onchainVenues/mark";
 import { restingUsd, shareBook, sxOutcomeBook, walk } from "../src/onchainVenues/books";
 import { allInAskCents, allInBidCents } from "../src/onchainVenues/fees";
 import { notAFullSet } from "../src/onchainVenues/fullSet";
@@ -2078,7 +2082,7 @@ test("onchain demo: a rule is set in the row, waits for its price on a real read
   const ruleWords = pageFunction("ruleWords", { lvl });
   const lockOf = pageFunction("lockOf", { S }) as (p: unknown) => DemoPosition["locks"][number];
   const line = pageFunction("line");
-  const action = pageFunction("action", { S, hostOf: () => host.v, STAGES: [...DEMO_LOCK_STAGES], CHEV: "", CHECK: "", SHIELD: "", usd, amount, ruleWords, lockOf, RUN: { lock: "Lock in", back: "Stake back", stop: "Stop loss" }, DONE: { lock: "Locked", back: "Stake back", stop: "Stopped" } }) as (p: unknown) => string;
+  const action = pageFunction("action", { S, hostOf: () => host.v, STAGES: [...DEMO_LOCK_STAGES], CHEV: "", CHECK: "", SHIELD: "", FINCH: "<svg data-finch></svg>", usd, amount, ruleWords, lockOf, RUN: { lock: "Lock in", back: "Stake back", stop: "Stop loss" }, DONE: { lock: "Locked", back: "Stake back", stop: "Stopped" } }) as (p: unknown) => string;
   const text = (html: string): string => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
   // Balanced until a reader picks another size: three fifths out, two fifths riding
   assert.equal(lockOf(row()).size, DEMO_DEFAULT_SIZE);
@@ -2092,6 +2096,14 @@ test("onchain demo: a rule is set in the row, waits for its price on a real read
   for (const k of row().locks) assert.ok(k.cashCents < row().valueCents && k.rideCents > 0);
   S.size = {};
   assert.ok(action(row()).includes('data-act="lock"') && !/class="go"[^>]*disabled/.test(action(row())));
+  // the one link to the rules is a button with our finch before its words; it says whether its panel is open
+  assert.ok(action(row()).includes('<button type="button" class="rule" data-act="rules" aria-expanded="false"><svg data-finch></svg>Set a rule</button>'));
+  S.open = "polymarket:g:0";
+  S.tab = "r";
+  assert.ok(action(row()).includes('data-act="rules" aria-expanded="true"'));
+  S.tab = "d";
+  assert.ok(action(row()).includes('data-act="rules" aria-expanded="false"') && action(row()).includes('aria-label="Details" aria-expanded="true"'));
+  S.open = null;
   // a rule that is set is one line under the button, in the venue's own terms
   S.rules["polymarket:g:0"] = { back: true, stop: 20, p: waiting };
   assert.equal(text(action(waiting)), "Lock in $96.00 Stake back 39\u00a2 \u00b7 Stop 20\u00a2 Edit");
@@ -2100,6 +2112,7 @@ test("onchain demo: a rule is set in the row, waits for its price on a real read
   host.v = cents;
   S.rules["polymarket:g:0"] = { back: false, stop: 15, p: waiting };
   assert.equal(text(action(waiting)), "Lock in $96.00 Stop 15\u00a2 Edit");
+  assert.ok(action(waiting).includes('<span class="set">Stop 15\u00a2</span><button type="button" class="rule" data-act="rules" aria-expanded="false"><svg data-finch></svg>Edit</button>'));
   // while it runs, and when it is done
   S.busy["polymarket:g:0"] = { i: 1, kind: "back", p: row() };
   assert.equal(text(action(row())), "Executing\u2026 Stake back $150.15");
@@ -2119,9 +2132,11 @@ test("onchain demo: a rule is set in the row, waits for its price on a real read
   S.size = {};
 
   // the details of a row: the three sizes to pick from, and what the one picked pays if the pick wins and if it loses
-  const details = pageFunction("details", { lockOf, SIZES: DEMO_LOCK_SIZES.map((size) => [size, DEMO_SIZE_NAMES[size]]), line, usd, esc }) as (h: unknown, p: unknown) => string;
+  // the credit under a panel is the lockup, with no words of its own: it is stood in for here by the word "credit"
+  const POW = "<p>credit</p>";
+  const details = pageFunction("details", { lockOf, SIZES: DEMO_LOCK_SIZES.map((size) => [size, DEMO_SIZE_NAMES[size]]), line, usd, esc, POW }) as (h: unknown, p: unknown) => string;
   const balanced = details(cents, row());
-  assert.equal(text(balanced), "Max upside Balanced Max floor Lock in $146.25 Paid Now If your pick wins $346.25 If your pick loses $146.25 $146.25 is paid now, win or lose. The rest stays in the game: $200.00 more if Hawks wins. Powered by Atticus");
+  assert.equal(text(balanced), "Max upside Balanced Max floor Lock in $146.25 Paid Now If your pick wins $346.25 If your pick loses $146.25 $146.25 is paid now, win or lose. The rest stays in the game: $200.00 more if Hawks wins. credit");
   assert.deepEqual([...balanced.matchAll(/data-act="size" data-size="(\w+)" aria-pressed="(\w+)"/g)].map((m) => [m[1], m[2]]), [["upside", "false"], ["balanced", "true"], ["floor", "false"]]);
   S.size["polymarket:g:0"] = "upside";
   assert.ok(text(details(cents, row())).includes("Lock in $97.50 Paid Now If your pick wins $397.50 If your pick loses $97.50"));
@@ -2131,19 +2146,20 @@ test("onchain demo: a rule is set in the row, waits for its price on a real read
   assert.ok(text(details(cents, better)).includes("Lock in $150.00 Paid When the game settles If your pick wins $350.00 If your pick loses $150.00 The same on Polymarket now $146.25 Difference +$3.75 $150.00 is paid when the game settles, win or lose."));
   assert.ok(!/undefined|NaN|null/.test(text(balanced)));
 
-  // the rules of a row: what each does on this position, in amounts
-  const rules = pageFunction("rules", { S, usd, esc, lvl, stopOf }) as (h: unknown, p: unknown) => string;
+  // the rules of a row: what each does on this position, in amounts, each in one short line
+  const rules = pageFunction("rules", { S, usd, esc, lvl, stopOf, POW }) as (h: unknown, p: unknown) => string;
   const ready = text(rules(cents, row()));
-  assert.ok(ready.includes("Stake back Ready now. $150.15 comes out, and the rest still pays $192.00 if Hawks wins."), ready);
-  assert.ok(ready.includes("Stop loss 20\u00a2 15\u00a2 10\u00a2 Pick a level. The position closes if the price falls to it."), ready);
-  assert.ok(ready.includes("A level is a price: a fast move can close for less."));
-  assert.ok(text(rules(cents, waiting)).includes("Runs at 39\u00a2. Your $150.00 stake comes out and the rest keeps riding."));
-  assert.ok(text(rules(odds, waiting)).includes("Runs at odds of 2.56. Your $150.00 stake comes out and the rest keeps riding."));
+  // a stop loss says nothing until a level is picked, and the small print is one line
+  assert.equal(ready, "Stake back Ready now \u00b7 $150.15 back, $192.00 more if it wins Stop loss 20\u00a2 15\u00a2 10\u00a2 The first to run ends the other. A fast move can close for less. credit");
+  assert.equal(text(rules(cents, waiting)), "Stake back At 39\u00a2 \u00b7 $150.00 back, the rest rides Stop loss 20\u00a2 15\u00a2 10\u00a2 The first to run ends the other. A fast move can close for less. credit");
+  assert.ok(text(rules(odds, waiting)).startsWith("Stake back At 2.56 \u00b7 $150.00 back, the rest rides Stop loss 5.00 6.67 10.00 The first"));
+  assert.ok(!rules(cents, waiting).includes("<p></p>"), "no empty line under the levels");
   S.rules["polymarket:g:0"] = { back: true, stop: 15, p: waiting };
   const set = rules(cents, waiting);
   assert.ok(set.includes('data-act="back" aria-label="Stake back" aria-checked="true"') && set.includes('data-at="15" aria-pressed="true"') && set.includes('data-at="20" aria-pressed="false"'));
-  assert.ok(text(set).includes("Closes the position at 15\u00a2 or under. About $71.81 back."));
-  assert.ok(text(rules(odds, waiting)).includes("Closes the position at odds of 6.67 or longer. About $71.81 back."));
+  // what a stop returns is an estimate, and is said as one
+  assert.ok(text(set).includes("Stop loss 20\u00a2 15\u00a2 10\u00a2 At 15\u00a2 \u00b7 about $71.81 back The first to run"));
+  assert.ok(text(rules(odds, waiting)).includes("At 6.67 \u00b7 about $71.81 back"));
   S.rules = {};
   // a position with no stake back says so and its switch is off; a level the price is already under cannot be picked
   const none = rules(cents, row({ back: null, stops: [{ atCents: 20, aboutCents: 9_600, hit: true }, { atCents: 15, aboutCents: 7_181, hit: false }] }));
@@ -2180,7 +2196,7 @@ test("onchain demo: a rule is set in the row, waits for its price on a real read
   assert.deepEqual(rowsOf("sx_bet").map((p) => p.id), ["sx_bet:q:1"]);
 
   // the receipt of each: amounts and the time, and what is left
-  const receipt = pageFunction("receipt", { usd, esc, lvl, line }) as (h: unknown, lk: unknown) => string;
+  const receipt = pageFunction("receipt", { usd, esc, lvl, line, POW }) as (h: unknown, lk: unknown) => string;
   const when = Date.UTC(2026, 10, 30, 12, 0);
   const backed = text(receipt(cents, { ...row(), kind: "back", lockedAt: when }));
   assert.ok(backed.startsWith("Stake back $150.15 Your stake $150.00 Paid Now If your pick wins +$192.00 If your pick loses Nothing more to lose Ran "), backed);
@@ -2190,5 +2206,79 @@ test("onchain demo: a rule is set in the row, waits for its price on a real read
   assert.ok(now.startsWith("Locked in $146.25 Paid Now If your pick wins $346.25 If your pick loses $146.25 Locked ") && !now.includes("Difference"), now);
   const later = text(receipt(cents, { ...better, kind: "lock", took: better.locks[1], lockedAt: when }));
   assert.ok(later.startsWith("Locked in $150.00 Paid When the game settles If your pick wins $350.00 If your pick loses $150.00 The same on Polymarket then $146.25 Difference +$3.75 Locked "), later);
-  for (const r of [backed, stopped, now, later]) assert.ok(r.endsWith("Demonstration: nothing was bought. Powered by Atticus") && !/undefined|NaN/.test(r), r);
+  for (const r of [backed, stopped, now, later]) assert.ok(r.endsWith("Demonstration: nothing was bought. credit") && !/undefined|NaN/.test(r), r);
+});
+
+test("onchain demo: the rules are drawn as ours: the finch cut from the lockup file, gold where a rule is on, and the lockup as the credit", () => {
+  const html = renderOnchainDemoHtml();
+  const css = /<style>([\s\S]*?)<\/style>/.exec(html)![1];
+  const flat = (x: string): string => x.replace(/\s+/g, " ").trim();
+
+  // the mark is the lockup file's own shapes, not a drawing of them: every shape here is in the file, figure for figure
+  const file = flat(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "scripts", "assets", "atticus-lockup.svg"), "utf8"));
+  const shapes = (d: string): string[] => d.split(/(?=M )/).map(flat).filter(Boolean);
+  const finch = shapes(FINCH_PATH);
+  const word = shapes(WORD_PATH);
+  assert.equal(finch.length, 3, "the finch: its body and ring, its beak line, its eye");
+  assert.equal(word.length, 9);
+  for (const shape of [...finch, ...word]) assert.ok(shape.startsWith("M ") && shape.endsWith("Z") && file.includes(shape), `${shape.slice(0, 24)} is in the lockup file`);
+  assert.equal(new Set([...finch, ...word]).size, 12, "no shape twice");
+  // and they are the whole of the file's solid shape: the one drawn at full strength
+  const solid = /<path[^>]*fill-opacity="0\.992"[^>]*d="([^"]+)"/.exec(file);
+  assert.ok(solid, "the lockup file has its solid shape");
+  assert.deepEqual([...finch, ...word].sort(), shapes(solid[1]).sort());
+  // the finch is the right-hand end of the lockup, and the word is all to its left
+  const startX = (shape: string): number => Number(/^M ([\d.]+),/.exec(shape)![1]);
+  assert.ok(Math.min(...finch.map(startX)) > Math.max(...word.map(startX)));
+  // in the file's own gold
+  assert.equal(MARK_GOLD, "#d9ab01");
+  assert.ok(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "scripts", "assets", "README.md"), "utf8").includes(`gold ${MARK_GOLD}`));
+  assert.ok(css.includes(`--gold:${MARK_GOLD};`));
+
+  // drawn once at the top of the page, and used from there
+  assert.equal(html.split(FINCH_PATH).length, 2, "the finch's shapes are on the page once");
+  assert.equal(html.split(WORD_PATH).length, 2);
+  assert.ok(html.includes(`<symbol id="fx" viewBox="${FINCH_VIEWBOX}"><path id="fxp" `) && html.includes(`<symbol id="lk" viewBox="${LOCKUP_VIEWBOX}">`) && html.includes('<use href="#fxp"/></symbol>'));
+  assert.ok(html.includes(`var FINCH='<svg class="fx" aria-hidden="true"><use href="#fx"/></svg>';`));
+  assert.ok(html.includes(`var POW='<p class="pow"><svg class="lk" role="img" aria-label="Powered by Atticus"><use href="#lk"/></svg></p>';`));
+  assert.ok(css.includes(".defs{position:absolute;width:0;height:0;overflow:hidden}"));
+  // nothing is loaded for it
+  assert.ok(!/<img\b/i.test(html) && !/url\(/i.test(html) && !/href="https?:[^"]*\.svg/.test(html));
+
+  // the pill: a gold outline, the finch in gold, filled gold while its panel is open
+  assert.match(css, /\.rule\{[^}]*border:1px solid var\(--gold\);[^}]*background:var\(--goldwash\);color:var\(--ink\);[^}]*white-space:nowrap\}/);
+  assert.ok(css.includes(".fx{width:15px;height:15px;flex:none;fill:currentColor;color:var(--gold)}"));
+  assert.ok(css.includes('.rule[aria-expanded="true"],[data-host="sx_bet"] .rule[aria-expanded="true"]{background:var(--gold);color:var(--gold-ink)}'));
+  // gold letters only on the dark page: on a white one the words are the host's ink
+  assert.deepEqual([...css.matchAll(/\[data-host="(\w+)"\] \.rule\{color:var\(--gold\)\}/g)].map((m) => m[1]), ["sx_bet"]);
+  assert.ok(html.includes('[data-host="sx_bet"]{--bg:#12161f') && html.includes('[data-host="polymarket"]{--bg:#fff') && html.includes('[data-host="limitless"]{--bg:#fff'));
+  // a rule that is on is gold: the switch, the level picked, the dot beside the line under the button
+  assert.ok(css.includes('.sw[aria-checked="true"]{background:var(--gold);border-color:var(--gold)}'));
+  assert.ok(css.includes('.rules .chips button[aria-pressed="true"]{background:var(--gold);color:var(--gold-ink);border-color:var(--gold)}'));
+  assert.match(css, /\.sub \.set:before\{[^}]*background:var\(--gold\)/);
+  // the sizes of a lock are the host's, as they were
+  assert.ok(css.includes('.chips button[aria-pressed="true"]{background:var(--ink);color:var(--bg);border-color:var(--ink)}'));
+  // the panel has a gold line along its top
+  assert.match(css, /\.rules\{[^}]*background:linear-gradient\(var\(--gold\),var\(--gold\)\) top\/100% 2px no-repeat,var\(--card2\)/);
+  // the Lock in button is the host's own
+  assert.match(css, /\.go\{[^}]*background:var\(--accent\);color:var\(--accent-ink\)/);
+
+  // the credit is the lockup: no words beside it, and a reader of the screen aloud still hears whose it is
+  const words = html.replace(/<style>[\s\S]*?<\/style>/, "").replace(/<[^>]+>/g, " ");
+  assert.ok(!words.includes("Powered by"));
+  assert.equal((html.match(/aria-label="Powered by Atticus"/g) ?? []).length, 2, "under a panel, and under the screen");
+  assert.ok(html.includes('<div class="wm"><svg class="lk" role="img" aria-label="Atticus"><use href="#lk"/></svg></div>'));
+  for (const fn of ["details", "rules", "receipt"]) {
+    const from = html.indexOf(`  function ${fn}(`);
+    assert.ok(html.slice(from, html.indexOf("\n  }\n", from)).includes("+POW+"), `${fn}() ends with the credit`);
+  }
+
+  // that a rule runs only while the page is open is under the screen, where a phone has it too
+  const note = /<div class="note">([\s\S]*?)<\/div>/.exec(html)![1];
+  assert.ok(note.includes("<span>A rule runs while this page is open. Atticus's fee is not included.</span>"));
+  assert.ok(html.includes("The first to run ends the other. A fast move can close for less."));
+  // and that line is in the ink of the lines above it, not the faintest on the page: it says a stop can return less
+  assert.ok(css.includes(".rules .fine{padding-top:8px;color:var(--dim);") && !/\.fine\{[^}]*--faint/.test(css));
+  // the desktop table's last column holds the line under the button and the pill beside it
+  assert.ok(css.includes("minmax(0,.95fr) 250px;gap:10px"));
 });
