@@ -9,8 +9,9 @@
  *                                       fair prices against the futures price (macro/feed.ts)
  *   GET  <base>/feed/indexes/contract   ?ticker= one contract, with its own row of that table
  *   GET  <base>/feed/pairs              the BTC contracts matched across Kalshi and Polymarket
- *                                       US: both ids, both books, and what the pair costs to
- *                                       hold on both sides after both fees
+ *                                       US: both ids, both books, what the pair costs to hold
+ *                                       on both sides after both fees, and the model's price
+ *                                       as a table against the index (pairsTable.ts)
  *   POST <base>/fills                   the firm's own fills, so what was shown can be set
  *                                       against what was filled
  *   GET  <base>/fills                   how many fills have been taken today, for the sender
@@ -42,7 +43,8 @@ import { brandExpired, type BrandState } from "./brand";
 import { DayKeeper, listDayFiles, readLines, readablePath, utcDay, type DataHealth } from "./dayFiles";
 import type { MacroCollector } from "./macro/collector";
 import type { PairsCollector } from "./pairsCollector";
-import type { Horizon, HorizonSet, PairLeg, PairsReport } from "./pairs";
+import { modelVolPct, type Horizon, type HorizonSet, type PairLeg, type PairsReport } from "./pairs";
+import { pairsGoodUntilMs, pairsTable } from "./pairsTable";
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex, nofollow" };
 
@@ -148,32 +150,53 @@ export function headerKey(req: Pick<IncomingMessage, "headers">): string | null 
 
 const legOf = (l: PairLeg | null) => l && ({ id: l.id, bidCents: l.bidCents, askCents: l.askCents, bidQty: l.bidQty, askQty: l.askQty, feeTheta: l.feeTheta, readAgeSec: l.read?.ageSec ?? null });
 
-/** The matched BTC contracts on both venues, as a partner's engine is handed them: ids, books, and the cost of holding both sides. */
-export function pairsFeed(d: PairsReport): Record<string, unknown> {
-  const horizon = (h: HorizonSet | null) =>
-    h && {
+export const PAIRS_TABLE_USE =
+  "modelAt[i] and modelAtEnd[i] are our model's price of Yes, in cents, with the index at table.from + i * table.step: modelAt as of table.computedAt, modelAtEnd as of table.validUntil. Take your own live figure for the index, read between the two nearest entries in a straight line in each, then read between those two results by your clock. Outside the table or after validUntil there is no price: ask again. No table is given inside the last minute before a close, or once it would run into that minute. The model is a yardstick, not a quote, and carries no band.";
+
+/**
+ * The matched BTC contracts on both venues, as a partner's engine is handed them: ids, books,
+ * the cost of holding both sides, and each tenor's table of the model's price against the
+ * index as of `nowMs` (the time the reading was priced when not given).
+ */
+export function pairsFeed(d: PairsReport, nowMs: number = Date.parse(d.pricedAt)): Record<string, unknown> {
+  const goodUntilMs = pairsGoodUntilMs(d);
+  const volPct = modelVolPct(d.regime);
+  const horizon = (h: HorizonSet | null) => {
+    if (!h) return null;
+    const table = nowMs <= goodUntilMs ? pairsTable(h, { centerUsd: d.spotUsd, volPct, nowMs, maxValidSec: d.intervalSec, goodUntilMs }) : null;
+    return {
       horizon: h.horizon,
       settlesAt: h.settlesAt,
       secondsToClose: h.secondsToClose,
       kalshiEvent: h.kalshiEvent,
       polymarketUsEvent: h.polyEvent,
       staleAfterSec: h.staleAfterSec,
-      pairs: h.pairs.map((p) => ({
-        strike: p.strike,
-        kalshi: legOf(p.kalshi),
-        polymarketUs: legOf(p.poly),
-        twoSided: p.twoSided,
-        freshness: p.freshness,
-        // Yes on one venue and No on the other, after both fees: under 100 cents locks the difference at the size given
-        bothSides: p.lock ? { yesOn: p.lock.yesOn, noOn: p.lock.noOn, yesAtCents: p.lock.yesAtCents, noAtCents: p.lock.noAtCents, feesCents: p.lock.feesCents, costCents: p.lock.costCents, edgeCents: p.lock.edgeCents, qty: p.lock.qty } : null,
-      })),
+      table: table ? { index: "BRTI", from: table.from, step: table.step, count: table.count, center: table.center, computedAt: table.computedAt, validUntil: table.validUntil } : null,
+      pairs: h.pairs.map((p) => {
+        const row = table?.rows.get(p.strike);
+        return {
+          strike: p.strike,
+          kalshi: legOf(p.kalshi),
+          polymarketUs: legOf(p.poly),
+          twoSided: p.twoSided,
+          freshness: p.freshness,
+          // Yes on one venue and No on the other, after both fees: under 100 cents locks the difference at the size given
+          bothSides: p.lock ? { yesOn: p.lock.yesOn, noOn: p.lock.noOn, yesAtCents: p.lock.yesAtCents, noAtCents: p.lock.noAtCents, feesCents: p.lock.feesCents, costCents: p.lock.costCents, edgeCents: p.lock.edgeCents, qty: p.lock.qty } : null,
+          // the model's price of Yes on this reading, off `indexUsd` as of `indexAt`; the table gives it against the partner's own index
+          modelCents: p.modelCents,
+          ...(row ? { modelAt: row.at, modelAtEnd: row.atEnd } : {}),
+        };
+      }),
     };
+  };
   return {
     type: "atticus.btc_pairs",
     version: 1,
     at: d.at,
     pricedAt: d.pricedAt,
     everySec: d.intervalSec,
+    // the reading is current until then; past it, show nothing here as current
+    goodUntil: new Date(goodUntilMs).toISOString(),
     settlesOn: d.spotSource,
     // `spotUsd` keeps the meaning it had when the feed was first handed over: the published 60-second average
     spotUsd: d.settleAvgUsd,
@@ -182,6 +205,7 @@ export function pairsFeed(d: PairsReport): Record<string, unknown> {
     indexUsd: d.spotUsd,
     indexBasis: d.spotBasis,
     indexAt: d.spotAt,
+    tableUse: PAIRS_TABLE_USE,
     horizons: (["fifteen", "hourly", "daily"] as Horizon[]).flatMap((k) => horizon(d[k]) || []),
   };
 }
@@ -312,7 +336,7 @@ export class BrandFeed {
       if (!host.pairs) return notFound();
       count();
       const d = host.pairs.latest;
-      return d ? json(200, pairsFeed(d)) : json(503, { ok: false, error: "warming up: the first reading is in progress" });
+      return d ? json(200, pairsFeed(d, nowMs)) : json(503, { ok: false, error: "warming up: the first reading is in progress" });
     }
     const got = host.indexes?.feed(path, url) ?? null;
     if (!got) return notFound();
@@ -335,7 +359,7 @@ export class BrandFeed {
               { get: at("/feed/indexes/contract?ticker=<Kalshi ticker>"), what: "One contract, with its own row of the table." },
             ]
           : []),
-        ...(host.pairs ? [{ get: at("/feed/pairs"), what: "The BTC contracts matched across Kalshi and Polymarket US: both ids, both books, and what holding both sides costs after both fees." }] : []),
+        ...(host.pairs ? [{ get: at("/feed/pairs"), what: "The BTC contracts matched across Kalshi and Polymarket US: both ids, both books, what holding both sides costs after both fees, and a table of our model's price against the index. Read every everySec; a table is good until its validUntil." }] : []),
       ],
       fills: this.fillsKey
         ? { post: at("/fills"), key: "A separate key, for this address only, sent the same way.", what: `Your own fills, after the fact: {"fills":[{"id","ticker","side":"buy"|"sell","contract":"yes"|"no","priceCents","qty","at","feeCents","quoteAt"}]}. Up to ${FILLS_MAX_PER_REQUEST} a call. An id sent twice is kept once.` }

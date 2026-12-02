@@ -641,6 +641,52 @@ average again (`average`), and `indexAt` is the stamp. The partner's page says w
 the estimate and what both venues settle on, and does not say how the estimate is made or name
 an exchange; our own page does. The overview carries the published average.
 
+**The model as a table against the index** (`src/btcCurve/pairsTable.ts`). A reading is made
+every ten seconds and its model price is as of our own figure for the index at that reading. A
+partner's engine has the index tick by tick, so one price from us is old when it arrives. The
+feed therefore hands each tenor over as a table, the way the index ladders are handed over
+([index-ladders.md](index-ladders.md), "The feed for a partner's platform"):
+
+- `table` on each tenor: `index` (`BRTI`), `from`, `step`, `count`, `center` (our figure on
+  this reading), `computedAt` and `validUntil`.
+- on each pair: `modelCents`, the model's price of Yes on the reading itself, and two rows of
+  `count` entries, `modelAt` and `modelAtEnd`: the model's price of Yes, in cents to a
+  hundredth, with the index at `from + i x step`, as of `computedAt` and as of `validUntil`.
+- at the top: `goodUntil`, when the reading stops being current (three intervals after it was
+  made, half a minute at the least), and `tableUse`, the lookup in one sentence.
+
+The engine takes its own live index, reads between the two nearest entries in a straight line
+in each row, then between the two results by its clock. Time is the second axis because the
+width shrinks as the close nears: two minutes out a 15-minute contract's price off the money
+moves about a cent in ten seconds with the index standing still.
+
+The table is worked at the moment of the call, as of the whole second, and holds for one
+interval (ten seconds). It reaches four standard moves of the index over its own life plus a
+minute, never less than 0.15% of the index either side and never more than 2%, in 21 to 121
+entries, five to one standard deviation of the settlement value where the count allows. It
+does not outlive its reading. It ends a second before the closing minute opens, and inside
+that minute there is none: the settlement average is then already forming from prints the
+reading has and a table against the index level cannot carry. Without a vol, without an index
+figure, or past `goodUntil`, the tenor's `table` is null and the pairs carry their books and
+`modelCents` only.
+
+Read that way the table gives the model's own price to within 0.15 cents until 80 seconds
+before a close and within 0.25 cents in the last tables before the closing minute (the tests
+check every whole second and off-grid index levels at 15% to 110% vol). Run live on 2 December
+2026 (the service on public data, the feed read every three seconds for eight minutes, each new
+reading's index looked up in the oldest earlier table still in force, about nine seconds old,
+the index having moved $12 on average): the table missed the new reading's own model price by
+0.13 cents on the 15-minute, 0.22 on the hourly and 0.09 on the daily (mean; worst 0.75), where
+the model price of the reading before, which is what a partner holds without a table, missed it
+by 6.19, 3.24 and 0.40. What is left is mostly the hour's vol, which is read again on each
+reading and is not in a table until the next one. That is the error of
+the table against the model, not of the model against the market. The model is a yardstick:
+on 25 November to 2 December 2026 Kalshi's own middle price forecast the settlements better
+than it did on the 15-minute and on the hourly (below), so the table says where recent
+movement alone puts a contract, and is not a price to quote or take against on its own. It
+carries no band. What is sent is prices and times; the vol and the widths behind them are not
+in the feed.
+
 **Model.** The probability that the settlement value, the 60-second average into the close,
 lands at or above a strike; a band's is the difference of two. The index moves as a normal
 random walk from spot at the trailing hour's realized vol, `σ₁ = spot × vol / √(seconds in a

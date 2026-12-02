@@ -670,15 +670,24 @@ export function regimeOf(series: Array<[number, number]>, nowMs: number): Regime
 }
 
 /**
- * Model probability the settlement value lands at or above `level`, cents: a normal around its
+ * Model probability the settlement value lands at or above `level`, 0 to 1: a normal around its
  * mean, or two normals of different widths where `widths` is given, or the plain answer once
  * nothing can move.
  */
-function modelAbove(meanUsd: number, level: number, sigmaUsd: number, widths?: TwoWidths | null): number {
-  if (!(sigmaUsd > 0)) return meanUsd >= level ? 100 : 0;
+export function modelProb(meanUsd: number, level: number, sigmaUsd: number, widths?: TwoWidths | null): number {
+  if (!(sigmaUsd > 0)) return meanUsd >= level ? 1 : 0;
   const z = (meanUsd - level) / sigmaUsd;
-  const p = widths ? widths.weight * normCdf(z / widths.narrow) + (1 - widths.weight) * normCdf(z / widths.wide) : normCdf(z);
-  return Math.round(p * 1000) / 10;
+  return widths ? widths.weight * normCdf(z / widths.narrow) + (1 - widths.weight) * normCdf(z / widths.wide) : normCdf(z);
+}
+
+/** The same in cents of $1, to a tenth: what the page's model column and the Launch message carry. */
+function modelAbove(meanUsd: number, level: number, sigmaUsd: number, widths?: TwoWidths | null): number {
+  return Math.round(modelProb(meanUsd, level, sigmaUsd, widths) * 1000) / 10;
+}
+
+/** The vol the model reads: the trailing hour's realized, or the quarter hour's until the hour is in. */
+export function modelVolPct(regime: Regime | null): number | null {
+  return regime?.m60?.volPct ?? regime?.m15?.volPct ?? null;
 }
 
 /**
