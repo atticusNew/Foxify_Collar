@@ -11,8 +11,8 @@
  * What it must say, because of how Novig trades: a holder leaves a position by buying the other
  * team, so the files do not tell a customer getting out from a new customer on the other side,
  * and a team's price at a moment is one minus what was paid for the other team. The notes
- * at the foot say both, and that the fee is counted on every trade though it is charged only in
- * play.
+ * at the foot say both, and that the in-play fee is counted on every trade though a trade before
+ * the start pays less.
  *
  * There is no price of the moment to read here (the record is built from daily files), so the
  * card takes the price from the reader. Every other figure is read from the record.
@@ -311,7 +311,7 @@ ${why("The ask", `<p>Step one needs no change to the product and nothing shown t
 <li><b>Real prices.</b> A team's price at a moment is one minus what was paid for the other team at that moment, for the contracts in that trade. Every lock is worked out at such a price. The files carry no order book: a ticket larger than that trade would need more at that price than the files show.</li>
 <li><b>Time.</b> Trades are stamped to the millisecond. A game's start is its scheduled start in ${who}'s history.</li>
 <li><b>Retail.</b> A ticket that cost $${num(SMALL_USD)} or less. The larger ones are ${pct(all.n - retail.n, all.n, 1)} of tickets and ${pct(all.stake - retail.stake, all.stake)} of the money, would move the price, and are left out of every figure below the top strip.</li>
-<li><b>Fees.</b> ${who} charges the side that takes a price 6% of the price times one minus the price on each contract, at most 1.5¢, on trades in play, and nothing before the start. Here it is counted on every trade, on the purchase and again on the lock, so a ticket bought before the start is counted as costing a little more than it did.</li>
+<li><b>Fees.</b> ${who} charges the side that takes a price 6% of the price times one minus the price on each contract, at most 1.5¢, on trades in play. Before the start it charged nothing until 30 November 2026 and has charged half that rate since. Here the in-play rate is counted on every trade, on the purchase and again on the lock, so a ticket bought before the start is counted as costing a little more than it did.</li>
 <li><b>The next version.</b> Section 6 is the same replay under rules a customer could set in advance, each taken at the first price that meets it. A loss limit is counted at the first trade at or under its level, between 5¢ and 95¢; a ticket whose price fell under 5¢ in one step is not reached. It is measured, not yet built into a product.</li>
 <li><b>What this is not.</b> A forecast of how many customers lock, or of what a lock does to whether they come back.</li>
 </ul>`;
