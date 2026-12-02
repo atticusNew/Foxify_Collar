@@ -30,9 +30,11 @@
  *   position is on every other tape here.
  *
  *   The fee. It is not in the files. Novig charges a taker 0.06 x P x (1 - P) a contract once
- *   the game is live and nothing before (docs.novig.com, trading fees). It is counted here on
- *   every trade, before the start too, so a ticket bought before the start is counted as
- *   costing up to 1.5 cents a contract more than it did.
+ *   the game is live (docs.novig.com, trading fees). Before the start it charged nothing through
+ *   30 November 2026 and charges 0.03 x P x (1 - P) from 1 December 2026. The live rate is
+ *   counted here on every trade, before the start too, so a ticket bought before the start is
+ *   counted as costing more than it did: up to 1.5 cents a contract through November, up to
+ *   0.75 after.
  *
  *   The book. There is none in the files, so a lock is priced only at a trade.
  *

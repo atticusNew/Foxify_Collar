@@ -28,7 +28,7 @@ import {
   readReferenceBooks,
   referenceSourcesFromEnv,
   signedAsksForOpposing,
-  signedFeeAppliesPreGame,
+  signedFeeRate,
   signedLeagueCode,
   signedSource,
   type ReferenceBookSource,
@@ -125,8 +125,17 @@ test("reference books: the pair's two clubs resolve by canonical name from the t
 });
 
 // ---------------------------------------------------------------------------
-// signed_v3: bids on ours are the asks on the opposing side; the fee folds in only when it applies
+// signed_v3: bids on ours are the asks on the opposing side; the fee folds in at the phase's rate
 // ---------------------------------------------------------------------------
+
+/** a game line's fee rule as the venue's catalog sends it: 0.03 before the game is live, 0.06 in play; the flat fields repeat the live rate */
+const GAME_LINE_FEE = {
+  coefficient: "0.06",
+  makerCredit: "0.1",
+  charged: "WHEN_LIVE",
+  preGame: { coefficient: "0.03", makerCredit: "0" },
+  live: { coefficient: "0.06", makerCredit: "0.1" },
+};
 
 test("reference books: signed dialect turns the venue's bids on our club into asks on the opposing one, in exact milli units", () => {
   const book = {
@@ -140,25 +149,39 @@ test("reference books: signed dialect turns the venue's bids on our club into as
       theirs: [{ orderId: "d", price: "0.350", qty: 9000 }],
     },
   };
-  // charged only once live: pre-game the fee is zero
-  const preGame = signedAsksForOpposing(book, "ours", { coefficient: 0.06, charged: "WHEN_LIVE" });
-  assert.deepEqual(preGame, [
+  // a phase the venue does not charge (a null rate): the ask is 1 - our bid
+  const free = signedAsksForOpposing(book, "ours", { ...GAME_LINE_FEE, preGame: null });
+  assert.deepEqual(free, [
     { priceMilli: 380, sizeMilli: 20_000 },
     { priceMilli: 400, sizeMilli: 5_000 },
   ]);
-  // charged always: c x P x (1 - P) per contract, rounded up against the credit
-  const always = signedAsksForOpposing(book, "ours", { coefficient: 0.06, charged: "ALWAYS" });
-  assert.equal(always[0].priceMilli, 380 + Math.ceil((0.06 * 380 * 620) / 1000)); // 380 + 15 = 395
-  assert.equal(always[1].priceMilli, 400 + Math.ceil((0.06 * 400 * 600) / 1000)); // 400 + 15 = 415
+  // a game line before the start: the market's pre-game rate, c x P x (1 - P) per contract, rounded up against the credit
+  const preGame = signedAsksForOpposing(book, "ours", GAME_LINE_FEE);
+  assert.equal(preGame[0].priceMilli, 380 + Math.ceil((0.03 * 380 * 620) / 1000)); // 380 + 8 = 388
+  assert.equal(preGame[1].priceMilli, 400 + Math.ceil((0.03 * 400 * 600) / 1000)); // 400 + 8 = 408
+  // in play: the market's live rate
+  const inPlay = signedAsksForOpposing(book, "ours", GAME_LINE_FEE, true);
+  assert.equal(inPlay[0].priceMilli, 380 + Math.ceil((0.06 * 380 * 620) / 1000)); // 380 + 15 = 395
+  assert.equal(inPlay[1].priceMilli, 400 + Math.ceil((0.06 * 400 * 600) / 1000)); // 400 + 15 = 415
   assert.deepEqual(
-    always.map((l) => l.sizeMilli),
-    preGame.map((l) => l.sizeMilli),
+    inPlay.map((l) => l.sizeMilli),
+    free.map((l) => l.sizeMilli),
     "the fee moves price, never size",
   );
-  // unknown rule: taken as charged, the safe error for a reference
-  assert.equal(signedFeeAppliesPreGame(undefined), true);
-  assert.equal(signedFeeAppliesPreGame({ charged: "WHEN_LIVE" }), false);
-  assert.equal(signedFeeAppliesPreGame({ charged: "ALWAYS" }), true);
+  // the rate by phase, as the catalog gives it
+  assert.deepEqual(signedFeeRate(GAME_LINE_FEE, false), { coefficient: 0.03, charged: true });
+  assert.deepEqual(signedFeeRate(GAME_LINE_FEE, true), { coefficient: 0.06, charged: true });
+  assert.deepEqual(signedFeeRate({ ...GAME_LINE_FEE, preGame: null }, false), { coefficient: 0, charged: false }, "a null phase is not charged");
+  assert.deepEqual(signedFeeRate({ preGame: null, live: null }, true), { coefficient: 0, charged: false });
+  // the flat word WHEN_LIVE sits on game lines that charge before the start, so it never makes a pre-game fill free
+  assert.deepEqual(signedFeeRate({ coefficient: "0.06", charged: "WHEN_LIVE", preGame: { coefficient: "0.03" }, live: { coefficient: "0.06" } }, false), { coefficient: 0.03, charged: true });
+  // unknown: taken as charged, the safe error for a reference
+  assert.deepEqual(signedFeeRate(undefined, false), { coefficient: 0.06, charged: true }, "no fee rule: the published coefficient");
+  assert.deepEqual(signedFeeRate({ coefficient: "0.06", charged: "WHEN_LIVE" }, false), { coefficient: 0.06, charged: true }, "the flat rule alone does not say what a pre-game fill pays");
+  assert.deepEqual(signedFeeRate({ coefficient: "0.06", charged: "ALWAYS" }, false), { coefficient: 0.06, charged: true });
+  assert.deepEqual(signedFeeRate({ coefficient: "0.06", live: { coefficient: "0.06" } }, false), { coefficient: 0.06, charged: true }, "a phase the rule leaves out: the flat coefficient");
+  assert.deepEqual(signedFeeRate({ coefficient: "0.05", preGame: { coefficient: "abc" }, live: null }, false), { coefficient: 0.05, charged: true }, "a rate that cannot be read: the flat coefficient");
+  assert.deepEqual(signedFeeRate({ coefficient: "0.06", charged: "NEVER" }, true), { coefficient: 0, charged: false });
   assert.equal(signedAsksForOpposing(book, "ours", undefined)[0].priceMilli, 395, "no fee object: the published coefficient, charged");
   assert.deepEqual(signedAsksForOpposing(book, "nobody", undefined), [], "no bids on our side: nothing to buy on theirs");
 });
@@ -195,7 +218,7 @@ const SIGNED_MARKETS = [
     marketType: "MONEY",
     status: "OPEN",
     startsTs: Date.parse(LOCK),
-    fee: { coefficient: "0.06", makerCredit: "0.5", charged: "WHEN_LIVE" },
+    fee: GAME_LINE_FEE,
     outcomes: [
       { outcomeId: "o-nyy", name: "NYY", status: "TBD" },
       { outcomeId: "o-bos", name: "BOS", status: "TBD" },
@@ -232,16 +255,17 @@ test("reference books: the signed source finds the game in the league's winner m
   const ref = await src.read(pair(), NOW);
   assert.equal(ref.id, "signed_v3");
   assert.ok(ref.book, JSON.stringify(ref));
+  // before the start a game line carries its pre-game rate: 380 + ceil(0.03 x 380 x 620 / 1000) = 388, 390 + 8 = 398
   assert.deepEqual(ref.book.asks, [
-    { priceMilli: 380, sizeMilli: 300_000 },
-    { priceMilli: 390, sizeMilli: 500_000 },
+    { priceMilli: 388, sizeMilli: 300_000 },
+    { priceMilli: 398, sizeMilli: 500_000 },
   ]);
-  // the opposing outcome's own bids, what a hedge there could leave against: 0.370 x 10,000 contracts; a game market charges no fee pre-game
-  assert.deepEqual(ref.book.bids, [{ priceMilli: 370, sizeMilli: 100_000 }]);
+  // the opposing outcome's own bids, what a hedge there could leave against: 0.370 x 10,000 contracts, the same rate off: 370 - ceil(0.03 x 370 x 630 / 1000) = 363
+  assert.deepEqual(ref.book.bids, [{ priceMilli: 363, sizeMilli: 100_000 }]);
   assert.equal(ref.book.tokenId, "signed_v3:m-nyy-bos");
   assert.deepEqual(
     ref.listing,
-    { marketId: "m-nyy-bos", key: "e1", outcomes: { ours: { outcomeId: "o-nyy", name: "NYY" }, opposing: { outcomeId: "o-bos", name: "BOS" }, fee: { coefficient: 0.06, folded: false }, marketStatus: "OPEN" } },
+    { marketId: "m-nyy-bos", key: "e1", outcomes: { ours: { outcomeId: "o-nyy", name: "NYY" }, opposing: { outcomeId: "o-bos", name: "BOS" }, fee: { coefficient: 0.03, folded: true }, marketStatus: "OPEN" } },
     "the venue's market and event ids ride on the reference, with the two outcomes and the fee rule a hedge route there needs",
   );
   assert.equal(calls.length, 2, "one catalog read, one book read");
@@ -272,8 +296,8 @@ test("reference books: without a key the signed dialect reads the venue's public
   const ref = await signedSource(client).read(pair(), NOW);
   assert.ok(ref.book, JSON.stringify(ref));
   assert.deepEqual(ref.book.asks, [
-    { priceMilli: 380, sizeMilli: 300_000 },
-    { priceMilli: 390, sizeMilli: 500_000 },
+    { priceMilli: 388, sizeMilli: 300_000 },
+    { priceMilli: 398, sizeMilli: 500_000 },
   ]);
   assert.deepEqual(
     calls.map((c) => c.path),

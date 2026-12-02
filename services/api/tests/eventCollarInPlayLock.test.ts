@@ -23,7 +23,7 @@ import { planNovigOrder, rawAskMilliOf } from "../src/eventCollar/crossVenue/nov
 import { inPlayConfig } from "../src/eventCollar/crossVenue/shadowCounterfactuals";
 import { loadShadowPositions } from "../src/eventCollar/crossVenue/shadowLedger";
 import { DEFAULT_CROSS_CONFIG, type CrossQuoteResult } from "../src/eventCollar/crossVenue/types";
-import { signedAsksForOpposing, signedBidsForOpposing, signedEventLive, signedFeeAppliesLive, signedFeeAppliesPreGame, signedFeeMilli } from "../src/eventCollar/crossVenue/venueBooks";
+import { signedAsksForOpposing, signedBidsForOpposing, signedEventLive, signedFeeMilli, signedFeeRate } from "../src/eventCollar/crossVenue/venueBooks";
 import type { CandidateResult, GameMarketRow, OneQuoteInputs, OneQuoteResult } from "../scripts/eventProtectXDemoService";
 
 test("in play is on unless the switch says off; the bound after the start is four hours unless set", () => {
@@ -85,26 +85,32 @@ test("the pricer in play: refused past the start under the pre-game config, pric
   assert.ok(!decided.ok && decided.code === "mark_out_of_range");
 });
 
-test("a fee charged only once the game is live is in the price in play, and the order's limit comes back out at the venue's own ask", () => {
-  const fee = { coefficient: 0.06, charged: "WHEN_LIVE" };
+test("the fee is in the price at the phase's rate, before the game and in play, and the order's limit comes back out at the venue's own ask", () => {
+  // a game line as the catalog sends it: the flat fields repeat the live rate and say WHEN_LIVE, the phases say what each fill pays
+  const fee = { coefficient: "0.06", charged: "WHEN_LIVE", preGame: { coefficient: "0.03", makerCredit: "0" }, live: { coefficient: "0.06", makerCredit: "0.1" } };
   const book = { marketId: "m", orders: { ours: [{ orderId: "a", price: "0.620", qty: 2000 }], theirs: [{ orderId: "d", price: "0.350", qty: 9000 }] } };
-  // before the game: no fee, the ask is 1 - our bid
-  assert.equal(signedFeeAppliesPreGame(fee), false);
-  assert.deepEqual(signedAsksForOpposing(book, "ours", fee), [{ priceMilli: 380, sizeMilli: 20_000 }]);
-  assert.deepEqual(signedAsksForOpposing(book, "ours", fee, false), [{ priceMilli: 380, sizeMilli: 20_000 }]);
-  // in play: c x P x (1 - P) a unit, rounded up against the credit
-  assert.equal(signedFeeAppliesLive(fee), true);
+  // before the game: the pre-game rate on 1 - our bid, rounded up against the credit
+  assert.deepEqual(signedFeeRate(fee, false), { coefficient: 0.03, charged: true });
+  assert.equal(signedFeeMilli(0.03, 380), 8);
+  assert.deepEqual(signedAsksForOpposing(book, "ours", fee), [{ priceMilli: 388, sizeMilli: 20_000 }]);
+  assert.deepEqual(signedAsksForOpposing(book, "ours", fee, false), [{ priceMilli: 388, sizeMilli: 20_000 }]);
+  // in play: the live rate, twice the pre-game one
+  assert.deepEqual(signedFeeRate(fee, true), { coefficient: 0.06, charged: true });
   const feeMilli = signedFeeMilli(0.06, 380);
   assert.equal(feeMilli, 15);
   assert.deepEqual(signedAsksForOpposing(book, "ours", fee, true), [{ priceMilli: 395, sizeMilli: 20_000 }]);
-  // a hedge that leaves in play is paid the bid less the fee
-  assert.deepEqual(signedBidsForOpposing(book, "theirs", fee, false), [{ priceMilli: 350, sizeMilli: 90_000 }]);
+  // a hedge that leaves is paid the bid less the phase's fee
+  assert.deepEqual(signedBidsForOpposing(book, "theirs", fee, false), [{ priceMilli: 350 - signedFeeMilli(0.03, 350), sizeMilli: 90_000 }]);
   assert.deepEqual(signedBidsForOpposing(book, "theirs", fee, true), [{ priceMilli: 350 - signedFeeMilli(0.06, 350), sizeMilli: 90_000 }]);
-  // a market that never charges is never charged; an unknown rule is charged either way
-  assert.equal(signedFeeAppliesLive({ charged: "NEVER" }), false);
+  // a phase with a null rate is not charged; a market that never charges is never charged; an unknown rule is charged either way
+  assert.deepEqual(signedAsksForOpposing(book, "ours", { ...fee, preGame: null }), [{ priceMilli: 380, sizeMilli: 20_000 }]);
+  assert.deepEqual(signedBidsForOpposing(book, "theirs", { ...fee, preGame: null }), [{ priceMilli: 350, sizeMilli: 90_000 }]);
+  assert.deepEqual(signedFeeRate({ charged: "NEVER" }, true), { coefficient: 0, charged: false });
   assert.equal(signedAsksForOpposing(book, "ours", { coefficient: 0.06, charged: "NEVER" }, true)[0].priceMilli, 380);
   assert.equal(signedAsksForOpposing(book, "ours", undefined, true)[0].priceMilli, 395);
   assert.equal(signedAsksForOpposing(book, "ours", { coefficient: 0.06, charged: "ALWAYS" }, false)[0].priceMilli, 395);
+  // the flat rule alone no longer says a pre-game fill is free: charged, at the flat coefficient
+  assert.equal(signedAsksForOpposing(book, "ours", { coefficient: 0.06, charged: "WHEN_LIVE" }, false)[0].priceMilli, 395);
 
   // live is the venue's own word or our clock past the start, whichever comes first
   const start = "2026-11-10T00:10:00.000Z";
@@ -130,6 +136,10 @@ test("a fee charged only once the game is live is in the price in play, and the 
   const liveOrder = planNovigOrder(intent, { coefficient: 0.06, charged: true }, "atticus-x");
   assert.equal(liveOrder.limitMilli, 380, "in play: the fee comes off the walked price, the limit is the venue's ask");
   assert.equal(liveOrder.body.tif, "FOK");
+  // before the game the walked price carries the pre-game fee (388), and the same limit comes back out
+  assert.equal(rawAskMilliOf(388, { coefficient: 0.03, charged: true }), 380);
+  const preGameOrder = planNovigOrder({ ...intent, book: { ...intent.book, bestPriceMilli: 388, avgPriceMilli: 388, worstPriceMilli: 388 } }, { coefficient: 0.03, charged: true }, "atticus-x");
+  assert.equal(preGameOrder.limitMilli, 380, "before the game: the pre-game fee comes off the walked price, the limit is the venue's ask");
   // had the price been walked without the fee (the old pre-game fold used in play), the limit would sit under the ask and never fill
   const stale = planNovigOrder({ ...intent, book: { ...intent.book, worstPriceMilli: 380 } }, { coefficient: 0.06, charged: true }, "atticus-x");
   assert.ok(stale.limitMilli < 380, "a fee-less walk sent in play undercuts the book");

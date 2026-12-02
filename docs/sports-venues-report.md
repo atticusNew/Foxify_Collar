@@ -30,8 +30,8 @@ cheapest other side now (sides routed off Kalshi, mean saving per $1); the same 
 the venue furthest off the consensus.
 
 **§1 The board** (Reference + Engine). One game, two rows. Per venue: bid / ask on that team's
-"wins" contract, depth at the best level in $1 shares, and the fee as it applies now (Novig: "no
-fee" before tip-off; ProphetX: "fee 2% of winnings" on NFL and NBA, "fee 3.5%" on NHL; Crypto.com: "fee 2¢ a contract"). Consensus: each venue's two mids scaled to sum to 100, averaged over the
+"wins" contract, depth at the best level in $1 shares, and the fee as it applies now (Novig: "fee
+3.0%" before tip-off and "fee 6.0%" in play since 1 December 2026; ProphetX: "fee 2% of winnings" on NFL and NBA, "fee 3.5%" on NHL; Crypto.com: "fee 2¢ a contract"). Consensus: each venue's two mids scaled to sum to 100, averaged over the
 venues two-sided on the game. One gap column per venue: its scaled mid minus that mean. Last
 column, for a holder of this side: the other side's all-in ask (ask plus fee) on every venue, the
 cheapest named, the saving against Kalshi's own other side, and the depth at that level. The game
@@ -83,9 +83,11 @@ market's `feeCoefficient` (0.095 at Tier 1). `gameStartTime` gives the start.
 
 Novig: `GET https://api.novig.com/v3/public/catalog/markets?league={NBA,NFL,NHL}&marketType=MONEY`,
 unsigned. Outcomes are the two clubs by code with the best bid and size on each; a bid on one is
-the ask on the other. Contracts pay 1¢, so size is `qty / 100` in $1 shares. Fee `0.06`,
-`charged: WHEN_LIVE`, so the all-in price carries no fee before `startsTs` and the coefficient
-after. Matched to the Kalshi game by both clubs' codes and the ET date of `startsTs`. Novig lists
+the ask on the other. Contracts pay 1¢, so size is `qty / 100` in $1 shares. Fee: each market's own
+`fee.preGame.coefficient` before `startsTs` and `fee.live.coefficient` after (`0.03` and `0.06` on
+a game line since 1 December 2026; a `null` phase is not charged). The flat `fee.charged` is not
+used to decide a pre-game fee: Novig's docs say it reads `WHEN_LIVE` on markets that charge
+before the start. A rule the reader cannot make out is counted as charged. Matched to the Kalshi game by both clubs' codes and the ET date of `startsTs`. Novig lists
 the day's games, so its coverage is a subset of the board.
 
 ProphetX (`prophetx.ts`; host `https://www.prophetx.co`, `PROPHETX_PUBLIC_HOST` overrides): the
@@ -174,9 +176,13 @@ sum; size = min of the two best-level sizes; dollars = edge × size / 100.
 
 Cheapest other side for a holder of side s = min over venues of the all-in ask of ¬s; saving =
 Kalshi's all-in ask of ¬s minus that (0 when Kalshi is cheapest). Readings over the window are
-recomputed from the stored books with the fee that applied at the time, so Novig's pre-game 0
-and live 0.06 are both honoured historically, and so are ProphetX's fee on winnings and
-Crypto.com's fixed fee (stored with the reading).
+recomputed from the stored books with the fee stored with each reading, so Novig's pre-game and
+live rates are both honoured historically, and so are ProphetX's fee on winnings and
+Crypto.com's fixed fee. One stretch is stored wrong: from 1 December 2026, when Novig began
+charging 0.03 before the start, until the corrected reader went live (the change of 2 December
+2026), Novig's pre-game readings were stored with no fee. Figures that include those readings (the window, the
+crossings replay, the running holder count) show Novig up to 0.75¢ a contract cheaper than it
+was on them.
 
 The holder's view (§5), per reading (one side s of one game in one snapshot, counted while the
 consensus on s is between 5¢ and 95¢), for venue H as the holder's venue, with the fees stored
@@ -865,9 +871,11 @@ Each trade is in the file once for the taker and once for each maker.
   same price many times a second for hours before a game. They are 25% of the trades and
   0.04% of the money. Counted as tickets they were six in ten of the NHL's tickets in the week
   of 8 November and made its loss rate read 76%. Without them it reads 52%.
-- The fee is not in the files. Novig charges the taker 0.06 x P x (1 - P) a contract in play
-  and nothing before the start. The replay counts it on every trade, so a ticket bought
-  before the start is counted as costing up to 1.5¢ a contract more than it did.
+- The fee is not in the files. Novig charges the taker 0.06 x P x (1 - P) a contract in play.
+  Before the start it charged nothing through 30 November 2026 and charges 0.03 x P x (1 - P)
+  from 1 December 2026. The replay counts the in-play rate on every trade, so a ticket bought
+  before the start is counted as costing more than it did: up to 1.5¢ a contract through
+  November, up to 0.75¢ after.
 
 A game is counted once its market settled inside the days read, so all of its trades are in
 them. `capsuleOfNovig` turns a game into the capsule the tape replay takes, so `tapeReplay.ts`

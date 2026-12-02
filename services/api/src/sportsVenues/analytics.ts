@@ -3,8 +3,8 @@
  * de-vigged mids averaged, and every other number is a price, a fee or a difference of them.
  *
  * All-in: a taker pays ask + c·p·(1−p) and receives bid − c·p·(1−p), c the venue's coefficient
- * as it applies now (Novig's is 0 before tip-off). Order-level rounding (Kalshi rounds a fee up
- * to the cent per order) is ignored, as on the BTC page.
+ * as it applies now (Novig's is lower before tip-off than in play). Order-level rounding (Kalshi
+ * rounds a fee up to the cent per order) is ignored, as on the BTC page.
  *
  * A venue that instead takes a share g of a market's net winnings at settlement (ProphetX
  * outside its maker/taker leagues) charges nothing at the trade. Its fee is counted in full as

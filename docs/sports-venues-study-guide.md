@@ -30,7 +30,9 @@ The six tiles, in order:
    both sides at all-in asks the cheapest. Read it against the denominators: Novig 13 of 13 with
    Kalshi 26 of 41 means Novig is tightest on every game it lists and Kalshi is tightest where
    Novig is absent. The small line gives the mean both-sides cost over 100¢ per venue; pre-game
-   Novig's is a fraction of a cent because it charges no fee before tip-off.
+   Novig's was a fraction of a cent while it charged no fee before tip-off (through 30 November
+   2026); from 1 December 2026 it charges 3% of p(1−p) before tip-off, up to 1.5¢ more for the
+   two sides of a game.
 3. **Cheapest other side, now.** Of the sides where two or more venues quote the other side, how
    many are cheapest somewhere other than Kalshi, and the mean saving per $1 of position. This is
    the routing number.
@@ -46,7 +48,8 @@ The six tiles, in order:
 
 One game, two rows (away team, home team). Each venue column is bid / ask on that team's "wins"
 contract in cents, then depth at the best level (bid size × ask size, in $1 shares) and the fee as
-it applies now. "no fee" on Novig means the game has not started. ProphetX shows "fee 2% of
+it applies now. Novig shows "fee 3.0%" before the start and "fee 6.0%" in play (its rates since
+1 December 2026, read from each market; before that it showed "no fee" until the start). ProphetX shows "fee 2% of
 winnings" on NFL and NBA (nothing at the trade, 2% of what the position wins at settlement) and
 "fee 3.5%" on NHL (charged per contract at the trade, the same shape as Kalshi's at half the
 rate). The page counts the 2% in full on every buy, as if that side wins, so a ProphetX price is
@@ -62,8 +65,9 @@ It says a venue is off its peers; it does not say it is wrong.
 **Other side, cheapest** is the column to send someone to. For a holder of this row's team, it
 names the venue where the other team's contract is cheapest after fee, the all-in price, and what
 that saves against buying the other team on Kalshi itself. Under it: how many venues quote it and
-the size at that level. Pre-game the answer is usually Novig when Novig lists the game (no fee,
-half-cent ticks); after tip-off Novig's fee switches on and the answer moves.
+the size at that level. Pre-game the answer is often Novig when Novig lists the game (half-cent
+ticks, and half its in-play fee); after tip-off Novig's fee doubles and the answer moves. Until
+30 November 2026 Novig charged nothing before the start and was the answer more often.
 
 The game header line gives each venue's both-sides cost over 100¢ (spread plus fees), the
 tightest, and the best cross if one exists.
@@ -142,8 +146,10 @@ carries that small tail.
   side is cheapest and what routing saves per $1, pre-game and in play.
 - §2 is the strict version: not "cheaper", but "locks after both fees". It is mostly empty before
   tip-off, which is the honest answer, and fills in play.
-- Novig lists only the day's games and charges nothing before the start, so it is the pre-game
-  answer on its games; after tip-off its fee switches on and the answer moves.
+- Novig lists only the day's games. It charged nothing before the start through 30 November
+  2026, which made it the pre-game answer on its games. From 1 December 2026 it charges 3% of
+  p(1−p) before the start and 6% in play, so it is the pre-game answer less often, and the
+  answer still moves at tip-off.
 - ProphetX quotes within about a cent of Kalshi on the games it lists (18 of 43 on 11 November
   2026). Its fee is 2% of winnings on NFL and NBA and half Kalshi's per-contract rate on NHL.
   Before the start it was not the cheapest other side on any of those games that day, because
