@@ -686,6 +686,62 @@ worked out from the ages on the line, and the page says how many. Lines are five
 so a contract listed and gone between two of them is not in the list. The list is one contract
 a trade at the listed price: it is not a count of fills. Fills need a trader's own record.
 
+### The cash index against Kalshi's hourlies: measured, and closed as an opportunity
+
+A separate question from the fair price above: does a plain reading of the cash index, with no
+options in it, lead Kalshi's hourly book on the S&P 500 (`KXINXU`) and the Nasdaq 100
+(`KXNASDAQ100U`)? It was first seen on the Nasdaq hourlies on 4 November to 2 December 2026
+(20 days, one-minute index bars), and tested on 2 December on every day the public data
+reaches: 5 October to 2 December 2026, 42 trading days, 22 of them not looked at before. The
+model is a normal around the cash index at the last hour's realized movement. The index is
+Yahoo's public five-minute bars, so each reading is up to five minutes old (one-minute bars
+are served for about 29 days only). Kalshi's side is its public one-minute book and its public
+trades. Results are after Kalshi's taker fee, 0.07 x P x (1 - P), held to settlement, with
+errors across trading days. Nothing here was a live trade.
+
+**Against the quoted book, one contract a reading.** Taking Kalshi's quote when the model
+stood 3 cents or more beyond it:
+
+| | Readings | After the fee | t |
+|---|---|---|---|
+| Nasdaq, all 42 days | 228,314 | +4.02 cents | +2.5 |
+| Nasdaq, the 22 days not tested before | 113,010 | +4.06 cents | +1.7 |
+| Nasdaq, the 20 days it was found on | 115,304 | +3.99 cents | +1.9 |
+| Nasdaq, the less likely side only | 169,477 | +8.71 cents | +4.2 |
+| Nasdaq, the likelier side only | 58,837 | -9.49 cents | -5.9 |
+| Nasdaq, index reading 10 to 15 minutes old | 305,643 | +1.30 cents | +1.8 |
+| S&P, all 42 days | 272,520 | +0.39 cents | -0.0 |
+
+So on the Nasdaq the quoted book does trail the index, the result held on days it was not
+found on, and it is all on the less likely side (buying the side priced under 50). On the S&P
+there is nothing: Kalshi's own middle price forecast the settlement better than the model did
+(squared error 0.1666 against 0.1699), where on the Nasdaq the model was slightly ahead (0.2168
+against Kalshi's 0.2181).
+
+**Against the trades that happened.** The quoted book is one contract deep in this test. What
+the takers who traded on the model's side by 3 cents or more were paid, on Kalshi's own tape:
+
+| Nasdaq, 42 days | Trades | Contracts | Result after fees | A contract |
+|---|---|---|---|---|
+| Every taker (the control) | 75,537 | 31,757,860 | -$65,987 | -0.21 cents |
+| On the model's side by 3 cents or more | 17,121 | 12,381,837 | -$412,762 (fees $182,713) | -3.33 cents |
+| of which trades of 10,000 contracts and over | 270 | 10,413,208 | -$372,513 | -3.58 cents |
+| of which trades of under 100 contracts | 14,280 | 161,358 | -$3,129 | -1.94 cents |
+| Against the model by 3 cents or more | 43,523 | 12,943,938 | +$453,725 | +3.51 cents |
+
+Counted one contract a trade, the same trades on their less likely side made 7.67 cents (t
++2.7 across days) and on their likelier side lost 6.56 (t -3.6). On the S&P, takers on the
+model's side by 3 cents or more made 1.35 cents a contract (t +0.8), and one contract a trade
+lost 1.38 (t -2.1).
+
+**Verdict.** Closed as an opportunity at real size. The lead is measured and real on the
+Nasdaq at one contract on the less likely side, and the money that actually traded on the
+model's side lost: the size is not there at the quoted price, and the large trades on that
+side paid for it. No money goes to it and no page or feed carries it. What would reopen it:
+fills of our own at small size on the less likely side that hold up across 20 trading days or
+more, against a live index and not a bar five minutes old. The test was a one-off run on
+public data and its script is not in the repository; these figures are its record.
+
 ## Settings
 
 | Setting | Default | What it does |
