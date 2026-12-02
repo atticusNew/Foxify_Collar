@@ -36,7 +36,7 @@ export interface VenueListing {
   id: string;
   away: SideQuote;
   home: SideQuote;
-  /** taker fee coefficient c in c·p·(1−p) per $1 contract, as it applies RIGHT NOW (Novig's is 0 before tip-off) */
+  /** taker fee coefficient c in c·p·(1−p) per $1 contract, as it applies RIGHT NOW (Novig's is lower before tip-off than in play) */
   feeTheta: number;
   /** the coefficient the venue charges once the game is live, when it differs from feeTheta */
   feeThetaLive?: number;

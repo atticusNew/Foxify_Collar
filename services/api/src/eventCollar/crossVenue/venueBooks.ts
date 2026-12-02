@@ -125,7 +125,7 @@ export interface ReferenceListing {
 export interface ReferenceOutcomes {
   ours: { outcomeId: string; name: string };
   opposing: { outcomeId: string; name: string };
-  /** the fee coefficient and whether the book's levels carry it (pre-game, per the market's rule); 0 and not folded when the venue's fee is per account and not on the market */
+  /** the fee coefficient the book's levels carry, the market's own for the phase it was read in (pre-game or live), and whether they carry one; 0 and not folded when that phase is not charged, or the venue's fee is per account and not on the market */
   fee: { coefficient: number; folded: boolean };
   /** the market's status word as the catalog gave it, when it did */
   marketStatus?: string;
@@ -246,25 +246,46 @@ const asksBook = (asks: PmBookLevel[], ref: string): PmBook => ({
 /** the fee rule's standing coefficient when the catalog does not say; the venue published 0.06 */
 const SIGNED_DEFAULT_FEE_COEFFICIENT = 0.06;
 
-/** Does this fee apply to a pre-game order? Unknown rules are taken as charged: a reference that overstates cost is the safe error. */
-export function signedFeeAppliesPreGame(fee: RawVenueMarket["fee"]): boolean {
-  const charged = fee?.charged?.toUpperCase();
-  if (!charged) return true;
-  return charged !== "WHEN_LIVE" && charged !== "LIVE_ONLY" && charged !== "NEVER";
+/** The taker rate on a fill in one phase. A fill the venue does not charge has `charged` false and a coefficient of 0. */
+export interface SignedFeeRate {
+  coefficient: number;
+  charged: boolean;
 }
 
+const coefficientOf = (c: number | string | null | undefined): number | null => {
+  if (c === undefined || c === null || c === "") return null;
+  const n = Number(c);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+};
+const rateAt = (coefficient: number): SignedFeeRate => ({ coefficient, charged: coefficient > 0 });
+
 /**
- * Does this fee apply to an order placed once the event is live? Every rule but NEVER: game
- * markets charge only once live (WHEN_LIVE), which is exactly when an in-play hedge is bought.
+ * The market's taker rate for a fill matched before the event is in play (`live` false) or during
+ * it. The venue prices the two phases apart (a game line: 0.03 before, 0.06 in play), so the
+ * phase's own rate is read; a null phase is one the venue does not charge.
+ *
+ * Whatever the catalog does not say is taken as charged, at the market's flat coefficient or the
+ * published one: a reference that overstates cost is the safe error. That covers a market with
+ * no fee rule, a phase the rule leaves out, and the flat rule on its own. On the flat rule only
+ * NEVER means free: WHEN_LIVE does not say what a pre-game fill pays (the venue's own note; it
+ * reads WHEN_LIVE on game markets that charge before the start).
  */
-export function signedFeeAppliesLive(fee: RawVenueMarket["fee"]): boolean {
-  return fee?.charged?.toUpperCase() !== "NEVER";
+export function signedFeeRate(fee: RawVenueMarket["fee"], live: boolean): SignedFeeRate {
+  const flat = coefficientOf(fee?.coefficient) ?? SIGNED_DEFAULT_FEE_COEFFICIENT;
+  if (!fee) return rateAt(flat);
+  if (fee.preGame !== undefined || fee.live !== undefined) {
+    const phase = live ? fee.live : fee.preGame;
+    if (phase === null) return rateAt(0);
+    return rateAt(coefficientOf(phase?.coefficient) ?? flat);
+  }
+  return rateAt(fee.charged?.toUpperCase() === "NEVER" ? 0 : flat);
 }
 
 /**
  * Is the event live for the fee rule? The venue's own status word when it says so, or our clock
- * past the scheduled start. Either is enough: a book priced with a fee the venue then does not
- * charge fills cheaper than quoted; the other way round the order misses its limit.
+ * past the scheduled start. Either is enough: a book priced at the live rate while the venue
+ * still charges its lower pre-game one fills cheaper than quoted; the other way round the order
+ * misses its limit.
  */
 export function signedEventLive(statusWords: Array<string | undefined>, gameStartIso: string | undefined, now: Date): boolean {
   if (statusWords.some((s) => /IN_?GAME|LIVE/i.test(s ?? ""))) return true;
@@ -272,24 +293,17 @@ export function signedEventLive(statusWords: Array<string | undefined>, gameStar
   return Number.isFinite(start) && now.getTime() >= start;
 }
 
-/** The market's fee coefficient as the catalog gives it; the venue's published figure when it does not. */
-export function signedFeeCoefficient(fee: RawVenueMarket["fee"]): number {
-  const c = fee?.coefficient === undefined || fee.coefficient === null ? NaN : Number(fee.coefficient);
-  return Number.isFinite(c) && c >= 0 ? c : SIGNED_DEFAULT_FEE_COEFFICIENT;
-}
-
 /** The taker fee on one of our $1 units at a milli price, milli, rounded up against the credit: c x P x (1 - P). */
 export const signedFeeMilli = (coefficient: number, priceMilli: number): number => Math.ceil((coefficient * priceMilli * (1000 - priceMilli)) / 1000);
 
 /**
- * The asks for the opposing outcome from the venue's bids on ours, in exact milli units. With the
- * fee applying, each level's price carries c x P x (1 - P) rounded up against the credit. `live`
- * says the event is in play, when a fee charged only once live applies.
+ * The asks for the opposing outcome from the venue's bids on ours, in exact milli units. Each
+ * level's price carries the phase's fee, c x P x (1 - P) rounded up against the credit. `live`
+ * says the event is in play, when the market's live rate applies and not its pre-game one.
  */
 export function signedAsksForOpposing(book: RawVenueBook, ourOutcomeId: string, fee: RawVenueMarket["fee"], live = false): PmBookLevel[] {
   const bids = book.orders[ourOutcomeId] ?? [];
-  const coefficient = signedFeeCoefficient(fee);
-  const charged = live ? signedFeeAppliesLive(fee) : signedFeeAppliesPreGame(fee);
+  const { coefficient, charged } = signedFeeRate(fee, live);
   const levels: PmBookLevel[] = [];
   for (const o of bids) {
     const bidMilli = decimalToMilli(o.price, false);
@@ -304,12 +318,11 @@ export function signedAsksForOpposing(book: RawVenueBook, ourOutcomeId: string, 
 /**
  * The bids for the opposing outcome: what the venue's resting bids on it would pay a hedge that
  * leaves (novigOrders.ts leaves by buying our outcome at 1 - the bid, so the proceeds are the bid
- * less the fee on it when the fee applies). Best first, the fee taken off each level rounded up.
+ * less the phase's fee on it). Best first, the fee taken off each level rounded up.
  */
 export function signedBidsForOpposing(book: RawVenueBook, opposingOutcomeId: string, fee: RawVenueMarket["fee"], live = false): PmBookLevel[] {
   const bids = book.orders[opposingOutcomeId] ?? [];
-  const coefficient = signedFeeCoefficient(fee);
-  const charged = live ? signedFeeAppliesLive(fee) : signedFeeAppliesPreGame(fee);
+  const { coefficient, charged } = signedFeeRate(fee, live);
   const levels: PmBookLevel[] = [];
   for (const o of bids) {
     const b = decimalToMilli(o.price, false);
@@ -415,16 +428,16 @@ export function signedSource(client: VenueClient, opts: SignedSourceOptions = {}
       const ourOutcome = hit.outcomes.find((o) => clubNamed(clubs.template, clubs.ours, o.name))!;
       const oppOutcome = hit.outcomes.find((o) => clubNamed(clubs.template, clubs.opposing, o.name))!;
       const book = await client.getBook(hit.marketId);
-      // in play the market's live fee is in the price: the same rule the order client reads at the send (novigOrders.feeNow)
+      // the phase's own rate is in the price, pre-game or live: the same rule the order client reads at the send (novigOrders.feeNow)
       const live = signedEventLive([hit.status], pair.gameStartTime, now);
-      const folded = live ? signedFeeAppliesLive(hit.fee) : signedFeeAppliesPreGame(hit.fee);
+      const rate = signedFeeRate(hit.fee, live);
       const listing: ReferenceListing = {
         marketId: hit.marketId,
         ...(hit.eventId ? { key: hit.eventId } : {}),
         outcomes: {
           ours: { outcomeId: ourOutcome.outcomeId, name: ourOutcome.name },
           opposing: { outcomeId: oppOutcome.outcomeId, name: oppOutcome.name },
-          fee: { coefficient: signedFeeCoefficient(hit.fee), folded },
+          fee: { coefficient: rate.coefficient, folded: rate.charged },
           ...(hit.status ? { marketStatus: hit.status } : {}),
         },
       };

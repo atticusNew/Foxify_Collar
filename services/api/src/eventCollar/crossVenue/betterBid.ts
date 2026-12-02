@@ -35,8 +35,9 @@
  *                  rounded up per share; the coefficient is the market's own, 0.095 at the first
  *                  tier (polyUsCoefficient). Maker: nothing; that file says the fee is on the taker.
  *   Novig          Taker: signedFeeMilli (venueBooks.ts), coefficient x p x (1 - p) per unit,
- *                  charged on a game market only once the game is live (signedFeeAppliesPreGame,
- *                  signedFeeAppliesLive; novigOrders.ts point 3). Maker: nothing in the code. The
+ *                  the coefficient the market's own for the phase: one rate before the game is
+ *                  live and another in play (signedFeeRate; novigOrders.ts point 3), and
+ *                  `charged` false where a phase is free. Maker: nothing in the code. The
  *                  venue has NO SELL (novigOrders.ts point 4), so it can be W and cannot be V.
  *   ProphetX       By league (prophetxOrders.ts): on most games nothing at the match and
  *                  buyCostCents counts 2% of the net gain (DEFAULT_PROPHETX_FEE_BPS), taken at

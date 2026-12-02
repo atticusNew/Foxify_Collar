@@ -18,7 +18,7 @@ import { hedgeVenueOf, routeOfVenue, routeName } from "../src/eventCollar/crossV
 import { LiveHedgeExecutor, describeOrder } from "../src/eventCollar/crossVenue/liveHedge";
 import {
   NovigOrderClient,
-  feeChargedNow,
+  feeRateNow,
   gridPriceString,
   novigClientId,
   novigTradeConfigFromEnv,
@@ -84,7 +84,18 @@ function assertSigned(s: Seen): void {
   assert.ok(cryptoVerify(null, Buffer.from(canon, "utf8"), trade.publicKey, Buffer.from(s.headers["Novig-Signature"], "base64")), `signature on ${s.method} ${s.path}`);
 }
 
-const GAME_MARKET = (status = "OPEN", charged = "WHEN_LIVE") => ({
+/** a game line's fee rule as the venue's catalog sends it: 0.03 before the game is live, 0.06 in play; the flat fields repeat the live rate */
+const GAME_LINE_FEE = {
+  coefficient: "0.06",
+  makerCredit: "0.1",
+  charged: "WHEN_LIVE",
+  preGame: { coefficient: "0.03", makerCredit: "0" },
+  live: { coefficient: "0.06", makerCredit: "0.1" },
+};
+/** the same rule with a pre-game phase the venue does not charge (a null rate): a pre-game intent's prices are then the venue's raw ones */
+const FREE_PREGAME_FEE = { ...GAME_LINE_FEE, preGame: null };
+
+const GAME_MARKET = (status = "OPEN", fee: Record<string, unknown> = FREE_PREGAME_FEE) => ({
   marketId: MARKET,
   eventId: "ev-1",
   description: "Knicks at Celtics",
@@ -95,14 +106,14 @@ const GAME_MARKET = (status = "OPEN", charged = "WHEN_LIVE") => ({
     { outcomeId: OURS, name: "NYK", status: "TBD" },
     { outcomeId: OPP, name: "BOS", status: "TBD" },
   ],
-  fee: { coefficient: "0.06", makerCredit: "0.25", charged },
+  fee,
 });
 const CATALOG = {
   [`GET /v3/catalog/markets/${MARKET}`]: () => ({ status: 200, body: GAME_MARKET() }),
   "GET /v3/catalog/events/ev-1": () => ({ status: 200, body: { eventId: "ev-1", description: "Knicks at Celtics", sport: "BASKETBALL", league: "NBA", status: "OPEN_PREGAME", startsTs: 1_793_577_600_000 } }),
 };
 
-/** 20 units (2,000 contracts) of the opposing outcome, walked to a worst of 0.400 with no fee pre-game. */
+/** 20 units (2,000 contracts) of the opposing outcome, walked to a worst of 0.400 on a market that charges nothing pre-game. */
 const NV_LEG: NovigHedgeLeg = {
   action: "buy",
   venue: "novig",
@@ -133,7 +144,7 @@ test("novig grid: three bands, symmetric about one half; snapping down never pay
   assert.equal(gridPriceString(999), "0.999");
 });
 
-test("novig fee: c x P x (1 - P) per unit, folded by the book reader when charged, unfolded exactly for the limit; a game market charges only in game", () => {
+test("novig fee: c x P x (1 - P) per unit, folded by the book reader when charged, unfolded exactly for the limit; a game line pays one rate before the start and another in game", () => {
   assert.equal(signedFeeMilli(0.06, 500), 15, "1.5c on a dollar at even money");
   assert.equal(signedFeeMilli(0.06, 400), 15, "0.06 x 400 x 600 / 1000 = 14.4, rounded up against the credit");
   const fee = { coefficient: 0.06, charged: true };
@@ -144,11 +155,19 @@ test("novig fee: c x P x (1 - P) per unit, folded by the book reader when charge
     assert.equal(rawBidMilliOf(bidFolded, fee), p, `the raw bid behind a folded ${bidFolded} is ${p}`);
   }
   assert.equal(rawAskMilliOf(400, { coefficient: 0.06, charged: false }), 400, "no fee, no unfold");
-  assert.equal(feeChargedNow({ coefficient: "0.06", charged: "WHEN_LIVE" }, ["OPEN", "OPEN_PREGAME"]), false);
-  assert.equal(feeChargedNow({ coefficient: "0.06", charged: "WHEN_LIVE" }, ["OPEN", "OPEN_INGAME"]), true);
-  assert.equal(feeChargedNow({ coefficient: "0.06", charged: "ALWAYS" }, ["OPEN_PREGAME"]), true);
-  assert.equal(feeChargedNow({ coefficient: "0.06", charged: "NEVER" }, ["OPEN_INGAME"]), false);
-  assert.equal(feeChargedNow(undefined, ["OPEN_PREGAME"]), true, "an unknown rule is taken as charged");
+  // the rate an order placed now pays: the market's own for the phase, the phase by the event's status word
+  assert.deepEqual(feeRateNow(GAME_LINE_FEE, ["OPEN", "OPEN_PREGAME"]), { coefficient: 0.03, charged: true }, "a game line before the start pays the pre-game rate");
+  assert.deepEqual(feeRateNow(GAME_LINE_FEE, ["OPEN", "OPEN_INGAME"]), { coefficient: 0.06, charged: true }, "and the live rate once the event is in game");
+  assert.deepEqual(feeRateNow(FREE_PREGAME_FEE, ["OPEN", "OPEN_PREGAME"]), { coefficient: 0, charged: false }, "a null phase is not charged");
+  assert.deepEqual(feeRateNow(FREE_PREGAME_FEE, ["OPEN", "OPEN_INGAME"]), { coefficient: 0.06, charged: true });
+  assert.deepEqual(feeRateNow({ coefficient: "0.06", charged: "WHEN_LIVE" }, ["OPEN", "OPEN_PREGAME"]), { coefficient: 0.06, charged: true }, "the flat rule alone does not say a pre-game fill is free: charged");
+  assert.deepEqual(feeRateNow({ coefficient: "0.06", charged: "ALWAYS" }, ["OPEN_PREGAME"]), { coefficient: 0.06, charged: true });
+  assert.deepEqual(feeRateNow({ coefficient: "0.06", charged: "NEVER" }, ["OPEN_INGAME"]), { coefficient: 0, charged: false });
+  assert.deepEqual(feeRateNow(undefined, ["OPEN_PREGAME"]), { coefficient: 0.06, charged: true }, "an unknown rule is taken as charged");
+  // the pre-game rate unfolds the same way at half the size
+  for (const p of [37, 55, 120, 400, 500, 735, 945, 960]) {
+    assert.equal(rawAskMilliOf(p + signedFeeMilli(0.03, p), { coefficient: 0.03, charged: true }), p, `the raw ask behind a pre-game folded ${p + signedFeeMilli(0.03, p)} is ${p}`);
+  }
 });
 
 test("novig plan: a FOK buy of the hedge outcome at the walked worst (fee removed, snapped down), qty in one-cent contracts, a UUID client id derived from the receipt id; an unwind buys the holder's outcome at 1 - the walked worst bid", () => {
@@ -197,7 +216,7 @@ test("novig place: a filled buy — the fee rule read from the catalog, the subm
   assert.equal(r.avgPriceMilli, 395);
   assert.equal(r.status, "executed");
   assert.equal(r.via, undefined, "our own key on the venue: direct");
-  assert.match(r.note ?? "", /2000 contracts at 0.395, no fee pre-game/);
+  assert.match(r.note ?? "", /2000 contracts at 0.395, no fee on this market in this phase/);
   const post = v.seen.find((s) => s.method === "POST")!;
   assertSigned(post);
   assert.deepEqual(post.body, { clientId: novigClientId("atticus-r1"), outcomeId: OPP, price: "0.400", qty: 2000, tif: "FOK" });
@@ -205,6 +224,25 @@ test("novig place: a filled buy — the fee rule read from the catalog, the subm
   assert.equal(fills.query, "order=ord-1");
   assertSigned(fills);
   assert.equal(v.seen.filter((s) => s.path === "/v3/orders/ord-1").length, 2, "the 404 straight after the 201 is read again");
+});
+
+test("novig place: before the start a game line charges its pre-game rate; the limit unfolds at that rate and the fee on the fill is in the cost", async () => {
+  const v = fakeVenue({
+    [`GET /v3/catalog/markets/${MARKET}`]: () => ({ status: 200, body: GAME_MARKET("OPEN", GAME_LINE_FEE) }),
+    "GET /v3/catalog/events/ev-1": () => ({ status: 200, body: { eventId: "ev-1", description: "", sport: "BASKETBALL", league: "NBA", status: "OPEN_PREGAME", startsTs: 1_793_577_600_000 } }),
+    "POST /v3/orders": () => ({ status: 201, body: { orderId: "ord-pre" } }),
+    "GET /v3/orders/ord-pre": () => ({ status: 200, body: { orderId: "ord-pre", marketId: MARKET, outcomeId: OPP, price: "0.400", qty: 2000, remaining: 0, status: "FILLED", tif: "FOK", createdTs: 1 } }),
+    // 2,000 contracts at 0.400: $8.00, and 0.03 x 0.40 x 0.60 x 2,000 cents = $0.144 of fee
+    "GET /v3/portfolio/fills": () => ({ status: 200, body: { items: [{ fillId: "f1", orderId: "ord-pre", marketId: MARKET, outcomeId: OPP, qty: 2000, cost: "8.00000", fee: "0.14400", taker: true, ts: 1 }] } }),
+  });
+  // the book reader folded the pre-game fee into the walk: 400 + ceil(0.03 x 400 x 600 / 1000) = 408
+  const intent = { ...buyIntent(), book: { ...buyIntent().book, worstPriceMilli: 408, costCents: 816 } };
+  const r = await client(v).place(intent, "atticus-pre");
+  const post = v.seen.find((s) => s.method === "POST")!;
+  assert.equal((post.body as { price: string }).price, "0.400", "the pre-game fee comes back out: the limit is the venue's own ask");
+  assert.equal(r.costCents, 815, "$8.00 plus the $0.144 fee, cents up");
+  assert.equal(r.feesCents, 15);
+  assert.match(r.note ?? "", /fee \$0.1440/);
 });
 
 test("novig place: in game the fee is charged; the folded limit unfolds to the venue's price and the fee on the fill is in the cost", async () => {
@@ -440,15 +478,19 @@ test("novig route: an early close walks the hedge outcome's bids and hands over 
 
 test("novig route: the close's book is read by the ids on the record — the opposing outcome's bids with the fee off when it applies", async () => {
   const v = fakeVenue({
-    [`GET /v3/public/catalog/markets/${MARKET}`]: () => ({ status: 200, body: GAME_MARKET("OPEN", "ALWAYS") }),
+    [`GET /v3/public/catalog/markets/${MARKET}`]: () => ({ status: 200, body: GAME_MARKET("OPEN", { coefficient: "0.06", charged: "ALWAYS" }) }),
     [`GET /v3/public/catalog/markets/${MARKET}/book`]: () => ({ status: 200, body: { marketId: MARKET, orders: { [OURS]: [{ price: "0.600", qty: 1000 }], [OPP]: [{ price: "0.380", qty: 2500 }] } } }),
   });
   const book = await signedHedgeBook(new VenueClient({ host: HOST, fetchImpl: v.fetchImpl }), MARKET, OURS, OPP);
   assert.deepEqual(book.asks, [{ priceMilli: 400 + signedFeeMilli(0.06, 400), sizeMilli: 10_000 }], "a bid on ours at 0.600 is an ask on the opposing at 0.400, the fee on");
   assert.deepEqual(book.bids, [{ priceMilli: 380 - signedFeeMilli(0.06, 380), sizeMilli: 25_000 }], "a bid on the opposing at 0.380 is what the hedge leaves against, the fee off");
-  assert.deepEqual(signedBidsForOpposing({ marketId: MARKET, orders: { [OPP]: [{ price: "0.380", qty: 10 }, { price: "0.390", qty: 20 }] } }, OPP, { coefficient: "0.06", charged: "WHEN_LIVE" }), [
+  assert.deepEqual(signedBidsForOpposing({ marketId: MARKET, orders: { [OPP]: [{ price: "0.380", qty: 10 }, { price: "0.390", qty: 20 }] } }, OPP, FREE_PREGAME_FEE), [
     { priceMilli: 390, sizeMilli: 200 },
     { priceMilli: 380, sizeMilli: 100 },
-  ], "best first, no fee pre-game");
+  ], "best first, nothing off where the pre-game phase is free");
+  assert.deepEqual(signedBidsForOpposing({ marketId: MARKET, orders: { [OPP]: [{ price: "0.380", qty: 10 }, { price: "0.390", qty: 20 }] } }, OPP, GAME_LINE_FEE), [
+    { priceMilli: 390 - signedFeeMilli(0.03, 390), sizeMilli: 200 },
+    { priceMilli: 380 - signedFeeMilli(0.03, 380), sizeMilli: 100 },
+  ], "a game line before the start: the pre-game fee off each level");
   assert.ok(v.seen.every((s) => !s.headers["Novig-Key-Id"]), "the public catalog, unsigned");
 });

@@ -12,8 +12,9 @@
  *                feeCoefficient (0.095 at Tier 1).
  * Novig:         public catalog, MONEY markets per league, outcomes named by team code with the
  *                best bid and its size on each; a bid on one outcome is the ask on the other.
- *                Contracts pay 1¢, so size is qty/100 in $1 shares. Fee 0.06·p·(1−p), charged only
- *                once the game is live (the catalog says so on the market).
+ *                Contracts pay 1¢, so size is qty/100 in $1 shares. Fee c·p·(1−p), c the market's
+ *                own rate for the phase: one before the game is live and one in play (0.03 and
+ *                0.06 on a game line), read from the catalog row and never assumed.
  */
 
 import { fetchJsonWithRetry, kalshiBase } from "../eventCollar/kalshiPublic";
@@ -23,7 +24,7 @@ import { LEAGUE_TEMPLATES, type LeagueTemplate } from "../eventCollar/crossVenue
 import { parseGameTicker } from "../eventCollar/crossVenue/eventMatcher";
 import { POLY_US_CODES, polyUsAliases, polyUsEventSlugs, polyUsWinnerMarket, type PolyUsEvent, type PolyUsMarket } from "../eventCollar/crossVenue/polymarketUs";
 import { codesFor } from "../eventCollar/crossVenue/venueBooks";
-import { signedFeeAppliesPreGame, signedFeeCoefficient } from "../eventCollar/crossVenue/venueBooks";
+import { signedFeeRate } from "../eventCollar/crossVenue/venueBooks";
 import { VenueClient, type RawVenueMarket } from "../eventCollar/crossVenue/venuePositions";
 import type { Game, Side, SideQuote, VenueListing } from "./types";
 
@@ -275,8 +276,8 @@ export interface NovigOutcomeBid {
 /**
  * Novig's listing for one game from its catalog row: the two outcomes are the two clubs by code;
  * the best bid on each is on the row. Ask on a side = 100 − the best bid on the other, with that
- * bid's size. Fee charged only once live: `feeTheta` is 0 before the start and the live
- * coefficient after. Exported for tests.
+ * bid's size. `feeTheta` is the market's pre-game rate before the start and its live rate after,
+ * with the live rate beside it while the two differ. Exported for tests.
  */
 export function novigListingFrom(m: RawVenueMarket & { outcomes: NovigOutcomeBid[] }, game: Game, template: LeagueTemplate, nowMs: number): VenueListing | null {
   const awayCodes = codesFor(template, game.awayName);
@@ -299,15 +300,15 @@ export function novigListingFrom(m: RawVenueMarket & { outcomes: NovigOutcomeBid
     askQty: other.shares,
   });
   const live = Number.isFinite(m.startsTs) && m.startsTs <= nowMs;
-  const coefficient = signedFeeCoefficient(m.fee);
-  const preGame = signedFeeAppliesPreGame(m.fee);
+  const now = signedFeeRate(m.fee, live);
+  const inPlay = signedFeeRate(m.fee, true);
   return {
     venue: "novig",
     id: m.marketId,
     away: side(ab, hb),
     home: side(hb, ab),
-    feeTheta: preGame || live ? coefficient : 0,
-    ...(preGame ? {} : { feeThetaLive: coefficient }),
+    feeTheta: now.coefficient,
+    ...(inPlay.coefficient !== now.coefficient ? { feeThetaLive: inPlay.coefficient } : {}),
     awayName: a.name,
     homeName: h.name,
     startsAt: Number.isFinite(m.startsTs) ? new Date(m.startsTs).toISOString() : undefined,

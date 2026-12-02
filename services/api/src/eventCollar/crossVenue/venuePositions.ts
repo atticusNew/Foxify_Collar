@@ -213,8 +213,26 @@ export interface RawVenueMarket {
   league?: string;
   sport?: string;
   competition?: string;
-  /** the venue's fee rule for the market: c x P x (1 - P) per contract, charged always or only once live (numbers arrive as strings) */
-  fee?: { coefficient?: number | string; makerCredit?: number | string; charged?: string };
+  /**
+   * The venue's fee rule for the market: c x P x (1 - P) per contract, the taker's (numbers arrive
+   * as strings). `preGame` and `live` are the rate for a fill matched before the event is in play
+   * and during it; null is a phase the venue does not charge. The flat fields are the venue's
+   * older form and repeat the live rate: `charged` reads WHEN_LIVE on a game market that also
+   * charges before the start, so it does not say what a pre-game fill pays.
+   */
+  fee?: {
+    coefficient?: number | string;
+    makerCredit?: number | string;
+    charged?: string;
+    preGame?: RawVenueFeeRate | null;
+    live?: RawVenueFeeRate | null;
+  };
+}
+
+/** One phase's rate on a market's fee rule. */
+export interface RawVenueFeeRate {
+  coefficient?: number | string;
+  makerCredit?: number | string;
 }
 
 /** One resting order as the venue's book shows it: every order is a bid on its outcome, best first. */

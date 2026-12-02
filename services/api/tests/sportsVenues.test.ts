@@ -89,7 +89,7 @@ test("polymarket us: slugs try the venue's own spelling first, the long side mus
   assert.equal(polyUsListingFrom({ ...m, marketSides: [{ long: true, team: { abbreviation: "bos" } }] }, { bidCents: 1, askCents: 2, bidQty: 1, askQty: 1 }, game([]), NBA), null);
 });
 
-test("novig: outcomes by code, a bid on one side is the ask on the other, sizes in $1 shares, fee 0 before tip and the coefficient once live", () => {
+test("novig: outcomes by code, a bid on one side is the ask on the other, sizes in $1 shares, the market's pre-game rate before tip and its live rate after", () => {
   const m = {
     marketId: "m1",
     eventId: "e1",
@@ -97,7 +97,8 @@ test("novig: outcomes by code, a bid on one side is the ask on the other, sizes 
     marketType: "MONEY",
     status: "OPEN",
     startsTs: Date.parse(TIP),
-    fee: { coefficient: "0.06", charged: "WHEN_LIVE" },
+    // a game line as the catalog sends it: the flat fields repeat the live rate and say WHEN_LIVE
+    fee: { coefficient: "0.06", makerCredit: "0.1", charged: "WHEN_LIVE", preGame: { coefficient: "0.03", makerCredit: "0" }, live: { coefficient: "0.06", makerCredit: "0.1" } },
     outcomes: [
       { outcomeId: "o1", name: "CLE", status: "OPEN", bid: { price: "0.75", qty: 251393 } },
       { outcomeId: "o2", name: "CHA", status: "OPEN", bid: { price: "0.245", qty: 205865 } },
@@ -110,10 +111,18 @@ test("novig: outcomes by code, a bid on one side is the ask on the other, sizes 
   assert.equal(pre.home.askCents, 25);
   assert.equal(pre.away.bidQty, 2513.93);
   assert.equal(pre.away.askQty, 2058.65);
-  assert.equal(pre.feeTheta, 0);
+  assert.equal(pre.feeTheta, 0.03, "WHEN_LIVE on the flat rule does not make the pre-game fill free");
   assert.equal(pre.feeThetaLive, 0.06);
   const live = novigListingFrom(m, game([]), NBA, Date.parse(TIP) + 60_000)!;
   assert.equal(live.feeTheta, 0.06);
+  assert.equal(live.feeThetaLive, undefined, "in play there is no other rate to show");
+  // a phase the venue does not charge reads as no fee; a rule the catalog leaves unclear reads as charged
+  const freePre = novigListingFrom({ ...m, fee: { ...m.fee, preGame: null } }, game([]), NBA, NOW)!;
+  assert.deepEqual([freePre.feeTheta, freePre.feeThetaLive], [0, 0.06]);
+  const flatOnly = novigListingFrom({ ...m, fee: { coefficient: "0.06", charged: "WHEN_LIVE" } }, game([]), NBA, NOW)!;
+  assert.deepEqual([flatOnly.feeTheta, flatOnly.feeThetaLive], [0.06, undefined]);
+  const series = novigListingFrom({ ...m, fee: { coefficient: "0.03", charged: "ALWAYS", preGame: { coefficient: "0.03" }, live: { coefficient: "0.03" } } }, game([]), NBA, NOW)!;
+  assert.deepEqual([series.feeTheta, series.feeThetaLive], [0.03, undefined]);
   assert.equal(novigListingFrom({ ...m, outcomes: [m.outcomes[0]] }, game([]), NBA, NOW), null);
   assert.equal(etDate(Date.parse("2026-11-10T03:30:00Z")), "2026-11-09");
 });

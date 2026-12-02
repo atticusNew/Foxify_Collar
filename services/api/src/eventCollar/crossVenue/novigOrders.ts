@@ -21,9 +21,10 @@
  *      by 0.001. The limit is the walked worst price snapped DOWN to the grid on a buy, so the
  *      order never pays over the walk. The grid is symmetric about 0.5, so 1 - a bid on the grid
  *      is on the grid too, which is what the book reader hands over.
- *   3. THE FEE IS THE TAKER'S, WHEN CHARGED. c x P x (1 - P) per contract, P the fill price; game
- *      markets charge only once the event is live (fee.charged WHEN_LIVE), futures always. The
- *      book reader folds the fee into every level only when it applies (venueBooks.ts), so the
+ *   3. THE FEE IS THE TAKER'S, AT THE PHASE'S RATE. c x P x (1 - P) per contract, P the fill price.
+ *      Each market carries one rate for a fill before the event is in play and one for a fill
+ *      during it (fee.preGame, fee.live: a game line 0.03 and 0.06; null is a phase not charged).
+ *      The book reader folds the phase's fee into every level (venueBooks.signedFeeRate), so the
  *      intent's prices are all in; this file takes the fee back out to find the venue's raw limit,
  *      reading the market's fee rule at order time so a game gone live is priced as live.
  *   4. NO SELL. Every order is a buy of an outcome. To leave a hedge the writer buys the OTHER
@@ -44,7 +45,7 @@ import { actionOf, type HedgeIntent } from "./hedgeExecutor";
 import { dollarsToMicro } from "./kalshiOrders";
 import { orderNotReadError, type LiveOrderHook, type LiveOrderResult } from "./liveHedge";
 import { decimal5ToCents } from "./novigAccount";
-import { signedFeeCoefficient, signedFeeMilli } from "./venueBooks";
+import { signedFeeMilli, signedFeeRate } from "./venueBooks";
 import { VenueApiError, VenueClient, signedHeaders, type RawVenueMarket, type VenueSigner } from "./venuePositions";
 
 export const NOVIG_FINAL = new Set(["FILLED", "CANCELED", "CANCELLED", "REJECTED"]);
@@ -126,13 +127,12 @@ export function rawBidMilliOf(effectiveMilli: number, fee: NovigFeeNow): number 
   return 1000;
 }
 
-/** Does the market's rule charge an order placed now? ALWAYS does; WHEN_LIVE once the event is in game; NEVER does not. */
-export function feeChargedNow(fee: RawVenueMarket["fee"], statusWords: Array<string | undefined>): boolean {
-  const charged = fee?.charged?.toUpperCase();
-  if (!charged) return true;
-  if (charged === "NEVER") return false;
-  if (charged === "WHEN_LIVE" || charged === "LIVE_ONLY") return statusWords.some((s) => /IN_?GAME|LIVE/i.test(s ?? ""));
-  return true;
+/**
+ * The rate the market charges an order placed now: its live rate once the event is in game (the
+ * venue decides by the event's status at the match, not by the clock), its pre-game rate until then.
+ */
+export function feeRateNow(fee: RawVenueMarket["fee"], statusWords: Array<string | undefined>): NovigFeeNow {
+  return signedFeeRate(fee, statusWords.some((s) => /IN_?GAME|LIVE/i.test(s ?? "")));
 }
 
 /** The venue's `clientId` is a UUID; the executor's receipt id is not. The same receipt id always maps to the same UUID. */
@@ -295,10 +295,10 @@ export class NovigOrderClient {
         const ev = await this.catalog.getEvent(m.eventId).catch(() => null);
         if (ev) statuses.push(ev.status);
       }
-      return { coefficient: signedFeeCoefficient(m.fee), charged: feeChargedNow(m.fee, statuses), source: "catalog" };
+      return { ...feeRateNow(m.fee, statuses), source: "catalog" };
     } catch {
       // unknown rule: charged, at the published coefficient; the limit then errs low, never over the walk
-      return { coefficient: signedFeeCoefficient(undefined), charged: true, source: "default" };
+      return { ...signedFeeRate(undefined, true), source: "default" };
     }
   }
 
@@ -350,7 +350,7 @@ export class NovigOrderClient {
     const notes: string[] = [];
     if (fee.source === "default") notes.push("fee rule unread; the limit assumed the fee charged");
     if (!sell) {
-      notes.push(`${sum.contracts} contracts at ${(sum.costMicro / sum.contracts / 10_000).toFixed(3)}${sum.feeMicro > 0 ? `, fee $${(sum.feeMicro / 1_000_000).toFixed(4)}` : fee.charged ? "" : ", no fee pre-game"}`);
+      notes.push(`${sum.contracts} contracts at ${(sum.costMicro / sum.contracts / 10_000).toFixed(3)}${sum.feeMicro > 0 ? `, fee $${(sum.feeMicro / 1_000_000).toFixed(4)}` : fee.charged ? "" : ", no fee on this market in this phase"}`);
     } else {
       // the offset: every contract of the holder's outcome bought settles against one hedge contract
       notes.push(`offset bought: ${sum.contracts} contracts of outcome ${plan.body.outcomeId} at ${(sum.costMicro / sum.contracts / 10_000).toFixed(3)}; the pair settles at the game and the proceeds land then, not today`);
