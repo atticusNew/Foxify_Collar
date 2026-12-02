@@ -54,7 +54,8 @@ own machine. This page holds no keys and does not use that feed.
 
 ## The page
 
-A strip (BRTI, the cleanest pair now, the regime, refresh and health), then three compact
+A strip (BRTI to the second with the published 60-second average beside it, the cleanest pair
+now, the regime, refresh and health), then three compact
 tables: the 15-minute window (one row, the price to beat), next close and the 5 PM ET daily
 (three strikes each: below, at the money, above). Per row: strike (with its distance from spot in
 dollars and in sigmas), Kalshi Yes bid / ask with sizes, Polymarket US Yes bid / ask with sizes,
@@ -273,6 +274,8 @@ Launch fetches the tenor's picked pair from `/pairs/api/pair?id=<Kalshi ticker>`
   "version": 1,
   "at": "2026-11-09T21:17:03.000Z",
   "spotUsd": 105412.5,
+  "spotBasis": "second",
+  "settleAvgUsd": 105398.21,
   "index": "BRTI",
   "pair": {
     "horizon": "hourly",
@@ -373,7 +376,7 @@ curve service (with `?k=<token>` when the service has one):
 | Route | Returns |
 | --- | --- |
 | `GET /pairs/api/pairs` | the whole report: the three tenors with their pairs and bands, the regime, bundle, health |
-| `GET /pairs/api/bundle` | `{ at, spotUsd, index, bundle: LaunchPayload[] }`, cleanest first |
+| `GET /pairs/api/bundle` | `{ at, spotUsd, spotBasis, settleAvgUsd, index, bundle: LaunchPayload[] }`, cleanest first |
 | `GET /pairs/api/pair?horizon=fifteen\|hourly\|daily&place=below\|atm\|above\|pick` | one pair as a launch payload; `pick` is the tenor's default Launch target |
 | `GET /pairs/api/pair?id=<Kalshi ticker \| Polymarket US slug>` | the same, by id |
 | `GET /pairs/api/episodes` | `{ label, minCycles, keptPerTenorBeforeToday, open: Episode[], episodes: Episode[] }`: every lock episode kept, newest first |
@@ -404,7 +407,8 @@ A line now keeps `at` and `rows` exactly as they were and adds:
 | `v` | `2` |
 | `pricedAt` | ms; when the books were in and the pairs priced. Every read age is measured to it |
 | `intervalSec` | the collector's cadence |
-| `spotUsd` | the BRTI print the strikes were chosen around |
+| `spotUsd` | the index the strikes were chosen around: the estimate to the second on lines that carry `avgUsd` (when the exchange's seconds were missing the two are equal), the published 60-second average on older lines |
+| `avgUsd` | the published 60-second average of the index at this cycle; on lines written from 2 Dec 2026 |
 | `pairs` | every pair the cycle priced: `horizon`, `place`, `strike`, `key`, `settlesAt`, `staleAfterSec`, and `kalshi` and `poly`, each `{ id, bidCents, askCents, bidQty, askQty, feeTheta, ageSec, fetchAgeSec, cacheAgeSec, venueAgeSec }` or `null`; `errors` (`[{ venue, kind }]`) when a book did not answer |
 
 A line is written every cycle, pairs or not, so a missing line is a missed cycle. Old lines
@@ -518,8 +522,13 @@ the 10 second lag.
 2. Polymarket US events for the three series (ids resolved by slug, cached 10 minutes); the
    up/down family is read as a one-strike ladder at the price to beat (opt-in in the reader, so
    the curve report's strike ladders are untouched).
-3. BRTI 1-second prints: the last hour and five minutes on the first cycle, the last two minutes
-   after that, kept in memory for the regime gauge; the last close is spot.
+3. BRTI as published, one print a second: the last hour and five minutes on the first cycle, the
+   last two minutes after that, kept in memory for the regime gauge. Each print is the average of
+   the last 60 index prints (see "The index on this page"), so it is the settlement figure and
+   not the index at that second. One more call reads an exchange's one-second closes for the
+   last three minutes (then only what is new), with a 4 second limit of its own; spot is the
+   index to the second estimated from the two, or the published average when the exchange does
+   not answer.
 4. The 15-minute window is the market closing soonest more than 30 seconds out and within 16
    minutes. "Next close" is the contract closing soonest within 90 minutes on either venue; "daily"
    the one closing soonest beyond that within 36 hours. Where both venues share the close their
@@ -530,8 +539,9 @@ the 10 second lag.
    two venues), once each, with no retry. Each read keeps its fetch time, the venue's cache age
    and the venue's stamp, or the reason it failed. Kalshi's price and size both come from this
    read, not from the cached market list.
-6. The regime: realized vol from one-minute index samples over the last 15 and 60 minutes, their
-   ranges and net moves; one sigma to each close at the hour's vol.
+6. The regime: realized vol from one-minute samples of the published prints over the last 15 and
+   60 minutes, their ranges and net moves; one sigma of the settlement value at each close at
+   the hour's vol.
 7. Per pair: both legs with their read ages, fresh or stale against the tenor's bound, Kalshi mid
    minus Polymarket US mid, both spreads summed, the thinnest of the four best levels, the
    cheaper way to own both sides after fees, the gap's persistence over the window, a clean
@@ -578,12 +588,51 @@ give, positive when a cross makes the range free or better. This is the trade a 
 means by "Yes just below plus No just above": a short-volatility, defined-risk range. The venues
 already price it as the band's implied probability; the edge, if any, is in reading the regime.
 
-**Model.** A normal move around spot of one sigma, where sigma is spot times the trailing hour's
-realized vol times the square root of the time to the close in years. The model probability of
-settling at or above a strike is `Φ((spot − strike) / σ)`; a band's is the difference of two.
+**The index on this page.** The only public source of BRTI is Polymarket US's price history, and
+each of its one-second candles is the simple average of the last 60 index prints (the raw answer
+carries `tickCount: 60` and one price for open, high, low and close). That average is what both
+venues settle on: over 25 Nov to 2 Dec 2026 the print stamped one second before a quarter hour
+equalled Kalshi's price to beat and settlement value to the cent in 665 windows of 665. As a
+spot price it runs about half a minute late and moves about $0.70 a second where an exchange
+price moves about $4.60.
+
+Spot on the page is therefore an estimate: `average(t) + exchange(t) − mean of the exchange's
+last 60 seconds`, with Binance BTCUSDT one-second closes from its public market-data host
+(`BTC_SECOND_PRICE_BASE`). The exchange's standing premium to the index cancels. The report says
+which it is: `spotBasis` is `second` for the estimate and `average` when the exchange did not
+answer and the page fell back to the published print; `settleAvgUsd` is always the published
+print. The exchange is not a venue and has no entry in `health`; a change either way is logged
+once. The partner feed (`/cerious/feed/pairs`) and the overview carry the published average,
+not the estimate.
+
+**Model.** The probability that the settlement value, the 60-second average into the close,
+lands at or above a strike; a band's is the difference of two. The index moves as a normal
+random walk from spot at the trailing hour's realized vol, `σ₁ = spot × vol / √(seconds in a
+year)` a second. With `L` seconds from the latest index print to the close:
+
+- `L > 60`: the mean is spot and the variance is `σ₁² × (L − 61 + 20.5)`. The averaging takes
+  about 40 seconds off the time the index has to move, which matters inside the last few
+  minutes (a fifth off the width two minutes out) and not an hour out.
+- `L ≤ 60`: the closing average has started. Its prints already in are fixed: their sum is 60
+  times the published average less the prints from before the minute opened, which are read
+  from the estimate. With `n = L − 1` prints to come the mean is `(sum in + n × spot) / 60` and
+  the variance `σ₁² × n(n+1)(2n+1) / 6 / 3600`. At the last print the answer is known.
+
 It is a yardstick from the index's own last hour, not an options smile (the curve report has
 that), so it answers "what does recent movement alone say" and nothing more. At 50% on $75,000,
 one sigma is about $400 an hour and $200 a quarter hour.
+
+What was measured, on Kalshi's 15-minute windows of that week (Brier score, lower is better,
+against the model the page now runs): the model as it was, off the published average with no
+closing average, was worse by 0.0055 on the 15-minute (t 28) and by 0.0014 on the hourly (t 6).
+Against Kalshi's own middle price the model is still the worse forecast, by 0.0049 on the
+15-minute and 0.0020 on the hourly: it is a yardstick beside the books, not a better price than
+them.
+Two limits stand. The realized vol is still read from the published prints, which are smoother
+than the index, so it is about a fifth low (median 30.7% against 38.5%); using the index's own
+vol helped on the 15-minute and hurt on the hourly, so it was left. And a normal is too narrow
+far from the close: the move to the close was about 1.6 times the model's one sigma an hour and
+half an hour out, 1.3 times ten minutes out, and about right inside five minutes.
 
 **Regime.** Realized vol over the last 15 minutes against the last 60 (one-minute log returns,
 population standard deviation, annualized over 525,600 minutes). Under 0.7 contained, over 1.4
@@ -597,6 +646,7 @@ On `atticus-btc-curve` (the mount) or the standalone script:
 | Var | Default | Meaning |
 | --- | --- | --- |
 | `BTC_CURVE_PAIRS` | on | `0` turns the mount off (curve service only) |
+| `BTC_SECOND_PRICE_BASE` | `https://data-api.binance.vision` | host of the exchange's one-second closes (`/api/v3/klines`), read for the index to the second; no key |
 | `BTC_PAIRS_INTERVAL_SEC` | 10 | floor 5 |
 | `BTC_PAIRS_DATA_DIR` | `<BTC_CURVE_DATA_DIR>/pairs` (mount), `/tmp/btc-pairs` (standalone) | gap history and lock episodes |
 | `BTC_PAIRS_RETAIN_DAYS` | unset: every day is kept (on the mount, unset follows `BTC_CURVE_RETAIN_DAYS`) | a whole number of days keeps that window and deletes older day files; `0`, `all`, `none` keep everything; a value that cannot be read keeps everything and says so on `/healthz` |
@@ -634,5 +684,9 @@ routes at the root on `:8880`.
   the clean score reads that as thin, and the lock's size is the thinner of the two levels taken.
 - The regime and the model use the last hour of index prints held in memory; after a restart the
   first cycle backfills them from the BRTI history endpoint, so there is no cold period.
+- Spot to the second depends on one exchange's public data host. Without it the page prices off
+  the published average and says so in the strip; nothing else on the page changes. The
+  estimate assumes the exchange and the index move together over a minute, which held over the
+  week measured (correlation 0.993 second by second) and is not a property anyone promises.
 - The pick follows the cleanest pair until a row's **use** is pressed; a chosen row that leaves
   the three-strike window as spot moves hands the pick back to the cleanest.
