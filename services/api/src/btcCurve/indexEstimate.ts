@@ -233,6 +233,11 @@ function averageVariance(n: number): number {
   return (n * (n + 1) * (2 * n + 1)) / 6 / (AVG_PRINTS * AVG_PRINTS);
 }
 
+/** One standard deviation of the index's move in a second at `volPct` a year, USD. */
+export function moveASecondUsd(spotUsd: number, volPct: number): number {
+  return (spotUsd * (volPct / 100)) / Math.sqrt(SECONDS_PER_YEAR);
+}
+
 export interface SettlementDist {
   /** where the settlement value is expected, USD */
   meanUsd: number;
@@ -251,7 +256,7 @@ export interface SettlementDist {
 export function settlementDist(input: { spotUsd: number; volPct: number | null | undefined; leftSec: number; seenUsd?: number | null }): SettlementDist | null {
   const { spotUsd, volPct, leftSec } = input;
   if (!(spotUsd > 0) || volPct === null || volPct === undefined || !(volPct > 0) || !(leftSec > 0)) return null;
-  const perSecond = (spotUsd * (volPct / 100)) / Math.sqrt(SECONDS_PER_YEAR);
+  const perSecond = moveASecondUsd(spotUsd, volPct);
   const left = Math.round(leftSec);
   if (left > AVG_PRINTS) {
     return { meanUsd: spotUsd, sigmaUsd: perSecond * Math.sqrt(left - AVG_PRINTS - 1 + averageVariance(AVG_PRINTS)) };
