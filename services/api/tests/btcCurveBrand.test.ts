@@ -321,7 +321,7 @@ test("the partner's pairs page says what each figure is and not how it is made: 
   const ours = renderPairsHtml(FIX.pairs, { token: KEY, base: "/pairs" });
   const recipe = /Binance|Coinbase|BTCUSDT|BTC-USD|realized vol, read from|two widths|sits from its own|held fixed|trailing hour/;
   assert.doesNotMatch(partner, recipe);
-  assert.match(ours, /Coinbase BTC-USD and Binance BTCUSDT, public market data/);
+  assert.match(ours, /Binance BTCUSDT and Coinbase BTC-USD, public market data/);
   assert.match(ours, /two widths/);
   // what the partner is told: which figure is the estimate, what both venues settle on, and how wide the model has measured
   assert.match(partner, /the headline figure is our estimate of the index at this second\. It is an estimate\./);

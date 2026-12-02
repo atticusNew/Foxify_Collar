@@ -46,6 +46,8 @@ interface Fake {
   second: ((sec: number) => number) | null;
   /** Coinbase's price at a second, USD; null and it does not answer. Until it is set it follows `second` at its own premium, answering when that does. */
   trade: ((sec: number) => number) | null | undefined;
+  /** how old the copy of Coinbase's trades is, seconds: its edge holds one for up to five */
+  tradeAgeSec: number;
 }
 
 /**
@@ -56,7 +58,7 @@ interface Fake {
 function fake(): Fake {
   const overrides = new Map<string, Answer>();
   const calls: string[] = [];
-  const state: { now: number; tickMs: number; second: ((sec: number) => number) | null; trade: ((sec: number) => number) | null | undefined } = { now: T0, tickMs: 0, second: () => SPOT + 68, trade: undefined };
+  const state: { now: number; tickMs: number; second: ((sec: number) => number) | null; trade: ((sec: number) => number) | null | undefined; tradeAgeSec: number } = { now: T0, tickMs: 0, second: () => SPOT + 68, trade: undefined, tradeAgeSec: 0 };
   const money = (cents: number) => ({ value: (cents / 100).toFixed(4), currency: "USD" });
   const kMarket = (ticker: string, event: string, strikeType: string, floor: number, close: string, open: string, bid: number, ask: number) => ({
     ticker,
@@ -172,7 +174,8 @@ function fake(): Fake {
       const price = state.trade === undefined ? (second ? (sec: number) => second(sec) - 56 : null) : state.trade;
       if (!price) return { status: 503, body: { message: "unavailable" } };
       // one trade a second, half a second before its end, newest first; the id is the second
-      const newest = Math.min(Math.ceil(state.now / 1000), Number(u.searchParams.get("after") ?? Infinity) - 1);
+      // a trade half a second into each second: the newest one the copy holds is the last before the time the copy was made
+      const newest = Math.min(Math.floor((state.now - state.tradeAgeSec * 1000 + 500) / 1000), Number(u.searchParams.get("after") ?? Infinity) - 1);
       const rows = [];
       for (let sec = newest; sec > newest - Number(u.searchParams.get("limit")); sec -= 1) rows.push({ trade_id: sec, time: new Date(sec * 1000 - 500).toISOString(), price: price(sec).toFixed(2), size: "0.01", side: "buy" });
       return { body: rows };
@@ -215,6 +218,12 @@ function fake(): Fake {
     },
     set trade(v: ((sec: number) => number) | null | undefined) {
       state.trade = v;
+    },
+    get tradeAgeSec() {
+      return state.tradeAgeSec;
+    },
+    set tradeAgeSec(v: number) {
+      state.tradeAgeSec = v;
     },
   };
 }
@@ -348,6 +357,8 @@ test("two exchanges carry the estimate: the mean of their distances when both an
   const f = fake();
   const { c, logs } = collectorOn(f);
   const stepAt = T0 / 1000 - 30;
+  // asked 0.7 s into a second, with a Coinbase trade 0.5 s into it: the copy is fresh and its last whole second is the index print's own
+  f.now = T0 + 700;
   // Coinbase stepped up $40 half a minute ago and Binance $50: $20 and $25 over their own averages
   f.trade = (sec) => SPOT + 12 + (sec > stepAt ? 40 : 0);
   f.second = (sec) => SPOT + 68 + (sec > stepAt ? 50 : 0);
@@ -365,9 +376,18 @@ test("two exchanges carry the estimate: the mean of their distances when both an
 
   // Coinbase is out instead: Binance alone
   f.second = binance;
+  const coinbase = f.trade;
   f.trade = null;
   const d3 = await collectorOn(f).c.collectOnce();
   assert.deepEqual([d3.spotBasis, d3.spotUsd], ["second", SPOT + 25]);
+
+  // Coinbase answers with a copy a few seconds old, as its cache serves most of the time: it is not blended in, and Binance carries the print
+  f.trade = coinbase;
+  f.tradeAgeSec = 3;
+  const d3b = await collectorOn(f).c.collectOnce();
+  assert.deepEqual([d3b.spotBasis, d3b.spotUsd], ["second", SPOT + 25]);
+  f.tradeAgeSec = 0;
+  f.trade = null;
 
   // on the running collector a source that stays out drops from the estimate once its kept seconds stop reaching the latest print
   f.now += 10_000;

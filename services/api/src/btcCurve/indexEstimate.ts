@@ -10,10 +10,16 @@
  * The estimate here puts the last minute's movement back: an exchange's one-second prices say
  * how far the price now sits from its own 60-second average, and that distance is added to the
  * index's 60-second average. The exchange's standing premium or discount to the index cancels.
- * Two exchanges are read, Coinbase BTC-USD and Binance BTCUSDT, and the distance is the mean of
- * the two when both answer: over 12 hours to 2 Dec 2026 the estimate's 60-second change missed
- * the exact one the published prints give by $4.19 (rms) with both, $4.42 with Coinbase alone
- * and $4.59 with Binance alone. Either alone carries the estimate when the other is out.
+ * Two exchanges are read, Binance BTCUSDT and Coinbase BTC-USD. Over 12 hours to 2 Dec 2026 the
+ * estimate's 60-second change missed the exact one the published prints give by $4.59 (rms)
+ * with Binance, $4.42 with Coinbase and $4.19 with the mean of the two, each read to the second.
+ * An exchange reading that is not to the second costs far more than the choice of exchange:
+ * $7.12 one second old, $11.73 three, $16.49 six, against $29.23 with no exchange at all.
+ * Binance's one-second closes are current when asked. Coinbase's public trades are served from
+ * a five-second cache, so its newest whole second is usually a few seconds behind the index
+ * print. So only whole seconds are used, the mean is taken where both have the second, and in
+ * practice Binance carries the estimate and Coinbase stands in, a few seconds old, when
+ * Binance does not answer.
  *
  * The settlement value is a 60-second average too, so the model prices that: a normal move of
  * the index to the closing minute, then the average of its 60 prints, the ones already printed
@@ -24,10 +30,14 @@ const SECONDS_PER_YEAR = 365 * 24 * 60 * 60;
 const AVG_PRINTS = 60;
 /** exchange seconds needed inside the minute before the estimate is trusted */
 const MIN_RAW_IN_MINUTE = 55;
-/** how far behind the latest index print the estimate may sit, seconds */
-const MAX_ESTIMATE_LAG_SEC = 5;
+/**
+ * How far behind the latest index print the estimate may sit, seconds. It is carried to the
+ * print by the average's own move, which is a sixtieth of the index's, so every second behind
+ * costs about what the index moves in a second; past this the published average is no worse.
+ */
+const MAX_ESTIMATE_LAG_SEC = 8;
 
-export const SECOND_PRICE_SOURCE = "Coinbase BTC-USD and Binance BTCUSDT, public market data";
+export const SECOND_PRICE_SOURCE = "Binance BTCUSDT and Coinbase BTC-USD, public market data";
 
 function secondPriceBase(): string {
   return (process.env.BTC_SECOND_PRICE_BASE || "https://data-api.binance.vision").replace(/\/$/, "");
@@ -62,15 +72,17 @@ export async function fetchSecondPrices(fromSec: number, toSec: number, fetchImp
 const TRADE_PAGE = 1000;
 /** pages a read may take: a quiet minute is one page, a burst of a hundred trades a second needs more */
 const TRADE_MAX_PAGES = 4;
-/** seconds a quiet market's last trade price is carried forward; past it the second is left empty */
-const TRADE_CARRY_SEC = 15;
 
 /**
  * The Coinbase price by the second from its public trades, `[ms, usd]`: the last trade of each
- * second, stamped at the end of it, and carried forward over seconds with no trade. Trades come
- * newest first, a thousand a page, so the read pages back until it reaches `fromSec` or has
- * taken its pages; the seconds returned are the ones wholly covered. Throws when the venue does
- * not answer in time or answers with something else.
+ * second, stamped at the end of it; a second with no trade between two that have one carries
+ * the price before it. Trades come newest first, a thousand a page, so the read pages back
+ * until it reaches `fromSec` or has taken its pages.
+ *
+ * The answer is a copy the venue's edge holds for five seconds, so the newest trade in it can be
+ * that old and the second it falls in may not be over. That second is left out and nothing is
+ * carried past it: the series ends at the last whole second the copy shows, and a later read
+ * fills in the rest. Throws when the venue does not answer in time or answers with something else.
  */
 export async function fetchTradeSeconds(fromSec: number, toSec: number, fetchImpl: typeof fetch = fetch, timeoutMs = 4_000): Promise<Array<[number, number]>> {
   const signal = AbortSignal.timeout(timeoutMs);
@@ -103,10 +115,10 @@ export async function fetchTradeSeconds(fromSec: number, toSec: number, fetchImp
   if (!last.size) throw new Error("trade prices: no trades");
   const out: Array<[number, number]> = [];
   let price = 0;
-  const end = Math.min(Math.floor(toSec), newestSec + TRADE_CARRY_SEC);
-  for (let sec = Math.max(oldestSec, Math.floor(fromSec)); sec <= end; sec += 1) {
+  const end = Math.min(Math.floor(toSec), newestSec - 1);
+  for (let sec = oldestSec; sec <= end; sec += 1) {
     price = last.get(sec) ?? price;
-    if (price > 0) out.push([sec * 1000, price]);
+    if (price > 0 && sec >= Math.floor(fromSec)) out.push([sec * 1000, price]);
   }
   return out;
 }
@@ -187,7 +199,7 @@ export class IndexSeconds {
     for (let s = last; s >= last - MAX_ESTIMATE_LAG_SEC; s -= 1) {
       const est = this.estimateAt(s);
       const avgThen = this.avg.get(s);
-      // carried to the latest print by the average's own move, which is a sixtieth of the index's: a second or two costs nothing
+      // carried to the latest print by the average's own move; what the index did in those seconds is the cost
       if (est !== null && avgThen !== undefined) return { atMs: last * 1000, avgUsd, estUsd: Math.round((est + (avgUsd - avgThen)) * 100) / 100 };
     }
     return { atMs: last * 1000, avgUsd, estUsd: null };

@@ -142,7 +142,19 @@ test("two exchanges: the estimate takes the mean of their distances from their o
   assert.equal(new IndexSeconds(avg, [], []).reading()?.estUsd, null);
 });
 
-test("Coinbase by the second from its trades: the last trade of each second, stamped at its end, carried over quiet seconds; pages back to the second asked for and no further", async () => {
+test("only whole seconds are blended: where one exchange stops a few seconds short the other carries the print alone, and alone it is carried up to eight seconds and no further", () => {
+  // the index stepped up $90 three seconds ago. The fresh exchange has it; the other one's copy stops five seconds back, before the step
+  const { avg, raw } = sources((s) => (s > T - 3 ? 75_090 : 75_000), T - 200, T);
+  const stale = sources((s) => (s > T - 3 ? 75_090 : 75_000), T - 200, T - 5, 12).raw;
+  assert.equal(new IndexSeconds(avg, raw).reading()?.estUsd, 75_090);
+  assert.equal(new IndexSeconds(avg, stale, raw).reading()?.estUsd, 75_090, "the stale copy is not averaged in: it has no second at the print");
+  // alone, the stale copy is carried by the average's own move: $4.50 of the $90 step, which is what being five seconds old costs here
+  assert.equal(new IndexSeconds(avg, stale).reading()?.estUsd, 75_004.5);
+  assert.equal(new IndexSeconds(avg, sources(() => 75_000, T - 200, T - 8).raw).reading()?.estUsd, 75_004.5, "eight seconds old is still used");
+  assert.equal(new IndexSeconds(avg, sources(() => 75_000, T - 200, T - 9).raw).reading()?.estUsd, null, "nine is not: the page says average");
+});
+
+test("Coinbase by the second from its trades: the last trade of each whole second, stamped at its end; the newest second, which may not be over, is left out and nothing is carried past it; pages back to the second asked for and no further", async () => {
   const urls: string[] = [];
   const trade = (id: number, sec: number, price: number) => ({ trade_id: id, time: new Date(sec * 1000).toISOString().replace("Z", "123Z"), price: price.toFixed(2), size: "0.01", side: "sell" });
   // newest first. Second T+3 (trades after T+2 up to T+3) holds two trades, T+2 none, T+1 one
@@ -150,17 +162,15 @@ test("Coinbase by the second from its trades: the last trade of each second, sta
     urls.push(url);
     return new Response(JSON.stringify([trade(9, T + 2.5, 75_012), trade(8, T + 2.2, 75_011), trade(7, T + 0.4, 75_005), { trade_id: 6, time: "never", price: "1" }, trade(5, T - 0.5, 75_001)]), { status: 200 });
   }) as unknown as typeof fetch;
-  assert.deepEqual(await fetchTradeSeconds(T, T + 5, one), [
+  // the copy served can be five seconds old: asked at T+8, it still ends at the trade of T+2.5, and the series stops at the last whole second it shows
+  assert.deepEqual(await fetchTradeSeconds(T, T + 8, one), [
     [T * 1000, 75_001],
     [(T + 1) * 1000, 75_005],
     [(T + 2) * 1000, 75_005],
-    [(T + 3) * 1000, 75_012],
-    [(T + 4) * 1000, 75_012],
-    [(T + 5) * 1000, 75_012],
   ]);
   assert.match(urls[0], /\/products\/BTC-USD\/trades\?limit=1000$/);
   assert.equal(urls.length, 1, "a page that is not full is the whole of it");
-  assert.deepEqual((await fetchTradeSeconds(T, T + 60, one)).pop(), [(T + 18) * 1000, 75_012], "a last trade is carried 15 seconds and no further: a venue that has stopped trading is not a price");
+  assert.deepEqual(await fetchTradeSeconds(T + 2, T + 8, one), [[(T + 2) * 1000, 75_005]], "a quiet second asked for on its own still carries the price before it");
 
   // a burst: a thousand trades a second. The read pages back with the oldest id until it has the second asked for
   const pages: string[] = [];
@@ -173,7 +183,7 @@ test("Coinbase by the second from its trades: the last trade of each second, sta
   }) as unknown as typeof fetch;
   const got = await fetchTradeSeconds(T + 8, T + 10, burst);
   assert.deepEqual(pages.map((u) => new URL(u).searchParams.get("after")), [null, "999000"]);
-  assert.deepEqual(got, [[(T + 8) * 1000, 75_002], [(T + 9) * 1000, 75_001], [(T + 10) * 1000, 75_000]]);
+  assert.deepEqual(got, [[(T + 8) * 1000, 75_002], [(T + 9) * 1000, 75_001]]);
   pages.length = 0;
   const capped = await fetchTradeSeconds(T - 60, T + 10, burst);
   assert.equal(pages.length, 4, "four pages at most: a minute it cannot cover is left to the other exchange");
