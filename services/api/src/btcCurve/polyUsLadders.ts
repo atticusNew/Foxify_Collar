@@ -343,7 +343,12 @@ export async function withPolyUsDepth(quotes: VenueQuote[], fetchImpl: typeof fe
   await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, worker));
 }
 
-/** BRTI candles — the settlement index of both venues, published 1/s. `bucket` is one of 1S 5S 15S 1M 5M 15M 1H 1D. */
+/**
+ * BRTI candles, the settlement index of both venues. `bucket` is one of 1S 5S 15S 1M 5M 15M 1H 1D.
+ * A one-second candle is not the index at that second: it is the average of the last 60 index
+ * prints (the raw answer carries `tickCount: 60`), which is the figure the venues settle on and
+ * runs about half a minute behind the index. See indexEstimate.ts.
+ */
 export async function fetchBrtiCandles(
   fromSec: number,
   toSec: number,

@@ -127,7 +127,7 @@ function pairsSection(d: PairsReport | null, on: boolean, href: string): string 
   const none = (listed: string): string => (down ? "Not read on this reading." : listed);
   const regime = d.regime?.label ? `<span>Index now <b>${esc(d.regime.label)}</b> <small>${esc(d.regime.reading.replace(/^[a-z]+: /, ""))}</small></span>` : "";
   return `${head}
-${notAnswering(d.health)}<div class="strip"><span>BRTI <b>${usd(d.spotUsd, 2)}</b> <small>the index both venues settle on</small></span><span>As of <b>${etTime(d.pricedAt)}</b> <small>read every ${d.intervalSec}s</small></span>${regime}</div>
+${notAnswering(d.health)}<div class="strip"><span>BRTI <b>${usd(d.settleAvgUsd, 2)}</b> <small>60-second average, what both venues settle on</small></span><span>As of <b>${etTime(d.pricedAt)}</b> <small>read every ${d.intervalSec}s</small></span>${regime}</div>
 <div class="tbl"><table><thead><tr><th>Tenor</th><th>Strike</th><th>Kalshi<br>Yes bid / ask · size</th><th>Polymarket US<br>Yes bid / ask · size</th><th>Kalshi − Polymarket US<br>mids</th><th>Both sides<br>after fees</th></tr></thead><tbody>
 ${tenorRow(d.fifteen, "Next 15 minutes, up or down", none("No 15-minute window is open on either venue. The next opens on the quarter hour."))}
 ${tenorRow(d.hourly, "Hourly, next close", none("No contract closes within 90 minutes on either venue."))}

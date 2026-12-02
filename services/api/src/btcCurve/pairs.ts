@@ -9,6 +9,7 @@
 
 import { midCents, takerFeeCents } from "./analytics";
 import { normCdf } from "./model";
+import { fifteenWidths, settlementDist, type TwoWidths } from "./indexEstimate";
 import type { BookReadFailureKind, BookStamp } from "./bookRead";
 import type { Ladder, Venue, VenueQuote } from "./types";
 
@@ -219,7 +220,7 @@ export interface StrikePair {
   score: number | null;
   /** why the score is what it is, or why there is none */
   reading: string;
-  /** realized-vol model: probability BRTI settles at or above the strike, cents of $1; null without a sigma */
+  /** realized-vol model: probability the 60-second average into the close lands at or above the strike, cents of $1; null without a vol */
   modelCents: number | null;
   /**
    * Books that did not answer this cycle (one per venue at most). That venue's leg is then null,
@@ -280,7 +281,11 @@ interface RealizedWindow {
   rangeUsd: number;
   /** last minus first, USD */
   netUsd: number;
-  /** realized vol from one-minute returns, percent per year; null with too few samples */
+  /**
+   * realized vol from one-minute returns of the published prints, percent per year; null with too
+   * few samples. The prints are 60-second averages of the index, so this reads about a fifth
+   * under the index's own vol (the square root of two thirds, in theory and as measured).
+   */
   volPct: number | null;
   /** one-minute samples used */
   n: number;
@@ -306,7 +311,7 @@ export interface HorizonSet {
   pairs: StrikePair[];
   /** the ranges between the strikes, Yes just below plus No just above */
   bands: Band[];
-  /** one standard deviation of BRTI to the close at the trailing realized vol, USD; null without a vol */
+  /** one standard deviation of the settlement value (the 60-second average into the close) at the trailing realized vol, USD; null without a vol */
   sigmaUsd: number | null;
   /** the id the tenor's Launch button sends by default: the cleanest scored pair on a read that is not stale, else the money on the same terms, else none */
   pick: string | null;
@@ -324,8 +329,15 @@ export interface PairsReport {
   at: string;
   /** when the books had been read and the pairs were priced (ISO); every read age is as of this moment */
   pricedAt: string;
+  /** the index to the second where it can be estimated (`spotBasis` second), else the published 60-second average */
   spotUsd: number;
   spotSource: string;
+  /** second: the estimate to the second; average: the published 60-second average, about half a minute late as a spot price */
+  spotBasis: "second" | "average";
+  /** the published print: the 60-second average of the index, the figure both venues settle on */
+  settleAvgUsd: number;
+  /** the stamp of the index print `spotUsd` and `settleAvgUsd` were read at; null before the first print */
+  spotAt: string | null;
   intervalSec: number;
   historyPoints: number;
   collectingSince: string | null;
@@ -657,16 +669,16 @@ export function regimeOf(series: Array<[number, number]>, nowMs: number): Regime
   return { m15, m60, label, reading };
 }
 
-/** One standard deviation of the index over the minutes to the close at the given annualized vol, USD. Exported for tests. */
-export function sigmaToClose(spotUsd: number, volPct: number | null | undefined, minutes: number): number | null {
-  if (!(spotUsd > 0) || volPct === null || volPct === undefined || !(volPct > 0) || !(minutes > 0)) return null;
-  return Math.round(spotUsd * (volPct / 100) * Math.sqrt(minutes / MINUTES_PER_YEAR));
-}
-
-/** Model probability the index settles at or above `level`, cents; a normal move of one sigma around spot. */
-function modelAbove(spotUsd: number, level: number, sigmaUsd: number | null): number | null {
-  if (sigmaUsd === null || !(sigmaUsd > 0)) return null;
-  return Math.round(normCdf((spotUsd - level) / sigmaUsd) * 1000) / 10;
+/**
+ * Model probability the settlement value lands at or above `level`, cents: a normal around its
+ * mean, or two normals of different widths where `widths` is given, or the plain answer once
+ * nothing can move.
+ */
+function modelAbove(meanUsd: number, level: number, sigmaUsd: number, widths?: TwoWidths | null): number {
+  if (!(sigmaUsd > 0)) return meanUsd >= level ? 100 : 0;
+  const z = (meanUsd - level) / sigmaUsd;
+  const p = widths ? widths.weight * normCdf(z / widths.narrow) + (1 - widths.weight) * normCdf(z / widths.wide) : normCdf(z);
+  return Math.round(p * 1000) / 10;
 }
 
 /**
@@ -674,7 +686,7 @@ function modelAbove(spotUsd: number, level: number, sigmaUsd: number | null): nu
  * way across both venues (Yes at the lower strike on either, No at the upper on either), and
  * measured in sigmas. Exported for tests.
  */
-export function bandOf(lowerPair: StrikePair, upperPair: StrikePair, spotUsd: number, sigmaUsd: number | null): Band {
+export function bandOf(lowerPair: StrikePair, upperPair: StrikePair, sigmaUsd: number | null): Band {
   const mid = (l: PairLeg | null) => (l && l.bidCents > 0 && l.askCents > 0 && l.askCents < 100 ? (l.bidCents + l.askCents) / 2 : null);
   const implied = (a: number | null, b: number | null) => (a !== null && b !== null ? Math.round((a - b) * 100) / 100 : null);
   const impliedKalshi = implied(mid(lowerPair.kalshi), mid(upperPair.kalshi));
@@ -701,8 +713,8 @@ export function bandOf(lowerPair: StrikePair, upperPair: StrikePair, spotUsd: nu
       }
     }
   }
-  const lowerModel = modelAbove(spotUsd, lowerPair.strike, sigmaUsd);
-  const upperModel = modelAbove(spotUsd, upperPair.strike, sigmaUsd);
+  const lowerModel = lowerPair.modelCents;
+  const upperModel = upperPair.modelCents;
   return {
     lower: lowerPair.strike,
     upper: upperPair.strike,
@@ -720,6 +732,10 @@ export function bandOf(lowerPair: StrikePair, upperPair: StrikePair, spotUsd: nu
 export interface SetOptions {
   /** trailing realized vol, percent per year, for the sigma to the close and the model column */
   volPct?: number | null;
+  /** the stamp of the index print `spotUsd` was read at, ms; the time left to the close is counted from it. Defaults to the cycle's own time. */
+  indexAtMs?: number;
+  /** inside the closing minute: the sum of the closing average's prints already in, USD (IndexSeconds.closingSeenUsd) */
+  closingSeenUsd?: number | null;
   /** when the books had been read, ms; read ages are measured to it. Defaults to the cycle's own time. */
   pricedAtMs?: number;
   /** seconds beyond which a book copy is stale on this tenor; defaults to STALE_AFTER_SEC */
@@ -772,7 +788,10 @@ function buildSet(
 ): HorizonSet {
   const levels = strikeLevels(ladder);
   const secondsToClose = Math.max(0, Math.round((Date.parse(ladder.settlesAt) - nowMs) / 1000));
-  const sigmaUsd = sigmaToClose(spotUsd, opts.volPct, secondsToClose / 60);
+  const leftSec = (Date.parse(ladder.settlesAt) - (opts.indexAtMs ?? nowMs)) / 1000;
+  const dist = settlementDist({ spotUsd, volPct: opts.volPct, leftSec, seenUsd: opts.closingSeenUsd });
+  const widths = horizon === "fifteen" && dist ? fifteenWidths(leftSec) : null;
+  const sigmaUsd = dist ? Math.round(dist.sigmaUsd) : null;
   const staleAfterSec = opts.staleAfterSec ?? STALE_AFTER_SEC[horizon];
   const kalshiQuotes = ladder.quotes.filter((q) => q.venue === "kalshi");
   const polyQuotes = ladder.quotes.filter((q) => q.venue === "polymarket_us");
@@ -814,7 +833,7 @@ function buildSet(
       lock: lockOf(k, p),
       persistence: persistenceOf(history.get(gapHistoryKey(ladder.settlesAt, key)), gap),
       score: twoSided ? cleanScore(spread, depth, gap) : null,
-      modelCents: modelAbove(spotUsd, strike, sigmaUsd),
+      modelCents: dist ? modelAbove(dist.meanUsd, strike, dist.sigmaUsd, widths) : null,
       errors,
       freshness: freshnessOf(kLeg?.read?.ageSec, pLeg?.read?.ageSec, staleAfterSec),
       staleAfterSec,
@@ -824,7 +843,7 @@ function buildSet(
 
   const pairs = strikes.map(([place, strike]) => pairAt(place, strike));
   const bands: Band[] = [];
-  for (let j = 1; j < pairs.length; j += 1) bands.push(bandOf(pairs[j - 1], pairs[j], spotUsd, sigmaUsd));
+  for (let j = 1; j < pairs.length; j += 1) bands.push(bandOf(pairs[j - 1], pairs[j], sigmaUsd));
   const money = pairs.find((p) => p.place === "atm") ?? pairs[0];
   const i = levels.indexOf(money.strike);
   const context =

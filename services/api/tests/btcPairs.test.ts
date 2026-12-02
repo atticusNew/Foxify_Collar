@@ -7,7 +7,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { BOOK_NOT_SERVED_YET_MS, EPISODE_KEEP, EPISODE_LABEL, EPISODE_MIN_CYCLES, STALE_AFTER_SEC, bandOf, closeEpisodes, emptyEpisodeBook, episodeSummary, lockEpisodesReport, lockSightings, pruneEpisodes, stepEpisodes, unjudgedPairs, type EpisodeBook, type LockEpisode, type LockSighting, bookFailureOf, bundleOf, cleanScore, fifteenSet, gapHistoryKey, freshnessOf, horizonSet, kalshiEventTicker, legReadOf, lockOf, locksNow, pairId, persistenceOf, polyEventSlug, recordGaps, regimeOf, selectStrikes, sigmaToClose, staleBoundsFrom, gridStep, strikeLevels, type GapHistory, type PairsReport, type StrikePair, type VenueUrls } from "../src/btcCurve/pairs";
+import { BOOK_NOT_SERVED_YET_MS, EPISODE_KEEP, EPISODE_LABEL, EPISODE_MIN_CYCLES, STALE_AFTER_SEC, bandOf, closeEpisodes, emptyEpisodeBook, episodeSummary, lockEpisodesReport, lockSightings, pruneEpisodes, stepEpisodes, unjudgedPairs, type EpisodeBook, type LockEpisode, type LockSighting, bookFailureOf, bundleOf, cleanScore, fifteenSet, gapHistoryKey, freshnessOf, horizonSet, kalshiEventTicker, legReadOf, lockOf, locksNow, pairId, persistenceOf, polyEventSlug, recordGaps, regimeOf, selectStrikes, staleBoundsFrom, gridStep, strikeLevels, type GapHistory, type PairsReport, type StrikePair, type VenueUrls } from "../src/btcCurve/pairs";
+import { fifteenWidths, settlementDist } from "../src/btcCurve/indexEstimate";
+import { normCdf } from "../src/btcCurve/model";
 import { LAUNCH_NO_ANSWER, pickLabel, readLine, renderPairsBody, renderPairsHtml } from "../src/btcCurve/pairsHtml";
 import type { Ladder, VenueQuote } from "../src/btcCurve/types";
 
@@ -209,10 +211,10 @@ function prints(quietUsd: number, loudUsd: number, start = NOW - 60 * 60_000): A
 }
 
 test("sigma and regime: one sigma to the close from the trailing vol; the last 15 minutes against the hour say contained, steady or expanding", () => {
-  assert.equal(sigmaToClose(75000, 50, 60), 401, "about $400 an hour at 50% on $75k");
-  assert.equal(sigmaToClose(75000, 50, 15), 200);
-  assert.equal(sigmaToClose(75000, null, 60), null);
-  assert.equal(sigmaToClose(75000, 50, 0), null);
+  assert.equal(Math.round(settlementDist({ spotUsd: 75000, volPct: 50, leftSec: 3600 })?.sigmaUsd ?? 0), 398, "about $400 an hour at 50% on $75k; the closing average takes about 40 seconds off the hour");
+  assert.equal(Math.round(settlementDist({ spotUsd: 75000, volPct: 50, leftSec: 900 })?.sigmaUsd ?? 0), 196);
+  assert.equal(settlementDist({ spotUsd: 75000, volPct: null, leftSec: 3600 }), null);
+  assert.equal(settlementDist({ spotUsd: 75000, volPct: 50, leftSec: 0 }), null);
 
   const expanding = regimeOf(prints(20, 400), NOW);
   assert.ok(expanding.m15 && expanding.m60);
@@ -237,8 +239,8 @@ test("sigma and regime: one sigma to the close from the trailing vol; the last 1
 test("band: Yes just below plus No just above; the venues' mids imply it, the cheapest legs price it, the model and the sigmas size it", () => {
   const s = horizonSet("hourly", ladder(), null, 74812, NOW, new Map(), urls, { volPct: 50 });
   assert.ok(s);
-  // 40 minutes at 50% on $74,812: sigma about $326
-  assert.equal(s.sigmaUsd, 326);
+  // 40 minutes at 50% on $74,812, the settlement value being the 60-second average into the close: sigma about $324
+  assert.equal(s.sigmaUsd, 324);
   assert.equal(s.bands.length, 2);
   const b = s.bands[0];
   assert.equal(b.lower, 74500);
@@ -256,7 +258,8 @@ test("band: Yes just below plus No just above; the venues' mids imply it, the ch
   assert.equal(b.cost.qty, 100);
   assert.ok(Math.abs((b.edgeCents as number) + 4.29) < 0.02, "the band costs 4.29¢ over what the venues' own mids say");
   assert.equal(b.sigmas, 0.77);
-  // model: P(>= 74500) − P(>= 74750) under a $327 normal around 74,812
+  // model: P(>= 74500) − P(>= 74750) under a $324 normal around 74,812, the two rows' own figures
+  assert.equal(b.modelCents, Math.round(((s.pairs[0].modelCents as number) - (s.pairs[1].modelCents as number)) * 10) / 10);
   assert.ok(b.modelCents !== null && b.modelCents > 25 && b.modelCents < 32, `model ${b.modelCents}`);
   assert.ok((s.pairs[1].modelCents as number) > 55 && (s.pairs[1].modelCents as number) < 60, "the money is a little above spot");
 
@@ -264,16 +267,15 @@ test("band: Yes just below plus No just above; the venues' mids imply it, the ch
   const x = bandOf(
     { ...s.pairs[0], poly: { ...(s.pairs[0].poly as NonNullable<typeof s.pairs[0]["poly"]>), askCents: 50 } },
     { ...s.pairs[1], kalshi: { ...(s.pairs[1].kalshi as NonNullable<typeof s.pairs[1]["kalshi"]>), bidCents: 60 } },
-    74812,
     null,
   );
   assert.ok(x.cost && x.cost.legs[0].venue === "polymarket_us" && x.cost.legs[1].venue === "kalshi");
   assert.ok(x.cost.costCents < 0 && (x.edgeCents as number) > 0, `a band bought below zero is a cross: ${x.cost.costCents}`);
   assert.equal(x.sigmas, null);
-  assert.equal(x.modelCents, null);
+  assert.equal(x.modelCents, b.modelCents, "the band's model is the rows' own, whatever the sigma shown");
 
   // no bid at the upper strike anywhere: the band cannot be bought, the mids may still imply it
-  const none = bandOf(s.pairs[0], { ...s.pairs[1], kalshi: null, poly: null }, 74812, 326);
+  const none = bandOf(s.pairs[0], { ...s.pairs[1], kalshi: null, poly: null }, 324);
   assert.equal(none.cost, null);
   assert.equal(none.impliedCents, null);
   assert.equal(none.edgeCents, null);
@@ -285,6 +287,30 @@ test("band: Yes just below plus No just above; the venues' mids imply it, the ch
   assert.equal(noVol.pairs[1].modelCents, null);
   assert.equal(noVol.bands[0].cost?.costCents, b.cost.costCents);
   assert.equal(noVol.pick, pairId(noVol.pairs[0]), "three equal scores: the pick is the one with the smallest carry");
+});
+
+test("the closing minute: the model prices the 60-second average, so prints already in below the price to beat outweigh an index that has just moved above it", () => {
+  const ladder15 = fifteenLadder();
+  const closeMs = Date.parse(ladder15.settlesAt);
+  const now = closeMs - 20_000;
+  // the index print is a second old: 21 seconds to the close, 20 prints of the closing average still to come
+  const base = { volPct: 48, indexAtMs: now - 1_000 };
+  // 40 prints are in at $73,100 each; the index now stands at $73,214, $56 above the price to beat of $73,158.07
+  const seen = fifteenSet(ladder15, null, 73214, now, new Map(), urls, { ...base, closingSeenUsd: 40 * 73_100 });
+  assert.ok(seen);
+  // mean (40 x 73,100 + 20 x 73,214) / 60 = 73,138, $20 under the price to beat; 20 prints at 48% move the average by about $6
+  assert.equal(seen.sigmaUsd, 6);
+  assert.ok((seen.pairs[0].modelCents as number) < 1, `two thirds of the average is already in below: ${seen.pairs[0].modelCents}`);
+  // without the prints already in, the same second reads as all but certain the other way: the fault this model replaces
+  const blind = fifteenSet(ladder15, null, 73214, now, new Map(), urls, base);
+  assert.ok(blind && (blind.pairs[0].modelCents as number) > 99);
+  // every print in: the answer is the average itself, no vol needed to say which side
+  const done = fifteenSet(ladder15, null, 73214, closeMs - 500, new Map(), urls, { volPct: 48, indexAtMs: closeMs - 1_000, closingSeenUsd: 60 * 73_158.07 });
+  assert.ok(done);
+  assert.equal(done.sigmaUsd, 0);
+  assert.equal(done.pairs[0].modelCents, 100, "at or above the price to beat is Up");
+  const under = fifteenSet(ladder15, null, 73214, closeMs - 500, new Map(), urls, { volPct: 48, indexAtMs: closeMs - 1_000, closingSeenUsd: 60 * 73_158.06 });
+  assert.equal(under?.pairs[0].modelCents, 0);
 });
 
 test("fifteen: one strike, the price to beat, on both venues; a wide gap locks; no bands; the pick is the one row", () => {
@@ -305,9 +331,9 @@ test("fifteen: one strike, the price to beat, on both venues; a wide gap locks; 
   assert.equal(p.gapCents, -22, "Kalshi 51/52 against Poly 73/74");
   assert.ok(p.lock && p.lock.yesOn === "kalshi" && p.lock.noOn === "polymarket_us" && p.lock.edgeCents > 17, `Yes K 52 + No P 27 + fees locks ${p.lock?.edgeCents}`);
   assert.ok(p.score !== null && p.score < 60, "mids 22¢ apart score low on agreement");
-  // 140 seconds at 48% on $73,214: sigma about $74; spot $56 above the price to beat
-  assert.equal(s.sigmaUsd, 74);
-  assert.ok((p.modelCents as number) > 70 && (p.modelCents as number) < 80, `model ${p.modelCents}`);
+  // 140 seconds at 48% on $73,214: the index has 79 seconds to move before the closing average starts, so sigma is about $62 and not the $74 of a plain 140 seconds; spot $56 above the price to beat
+  assert.equal(s.sigmaUsd, 62);
+  assert.ok((p.modelCents as number) > 78 && (p.modelCents as number) < 85, `model ${p.modelCents}`);
   assert.equal(pickLabel(p), "$73,158.07 price to beat");
 
   assert.equal(fifteenSet({ ...fifteenLadder(), buckets: [], quotes: [] }, null, 73214, NOW, new Map(), urls), null);
@@ -315,6 +341,34 @@ test("fifteen: one strike, the price to beat, on both venues; a wide gap locks; 
   const alone = fifteenSet({ ...fifteenLadder(), quotes: fifteenLadder().quotes.filter((q) => q.venue === "polymarket_us") }, null, 73214, NOW, new Map(), urls);
   assert.ok(alone && alone.pairs[0].kalshi === null && alone.pairs[0].poly);
   assert.equal(alone.pick, alone.pairs[0].poly?.id, "nothing scored: the money's own id");
+});
+
+test("two widths on the 15-minute contract only: a far price to beat is likelier than one normal says and a near one a little less sure; the hourly keeps the single normal", () => {
+  const now = Date.parse("2026-11-09T21:27:40Z");
+  const cents = (p: number) => Math.round(p * 1000) / 10;
+  const at = (spot: number) => {
+    const s = fifteenSet(fifteenLadder(), null, spot, now, new Map(), urls, { volPct: 48 });
+    const dist = settlementDist({ spotUsd: spot, volPct: 48, leftSec: 140 });
+    assert.ok(s && dist);
+    const z = (spot - 73158.07) / dist.sigmaUsd;
+    return { model: s.pairs[0].modelCents as number, z, single: cents(normCdf(z)) };
+  };
+  const w = fifteenWidths(140);
+  const near = at(73214);
+  assert.equal(near.model, cents(w.weight * normCdf(near.z / w.narrow) + (1 - w.weight) * normCdf(near.z / w.wide)));
+  assert.ok(near.model < near.single && near.single - near.model < 3, `0.9 of a sigma above: ${near.model} against ${near.single}`);
+  // three and a quarter sigmas under the price to beat: one normal says under a tenth of a cent, and about one such window in fifty closes above
+  const far = at(73158.07 - 200);
+  assert.ok(far.z < -3.2 && far.single <= 0.1, `single ${far.single}`);
+  assert.ok(far.model > 0.8 && far.model < 2, `two widths ${far.model}`);
+  // exactly at the price to beat the two agree
+  assert.equal(at(73158.07).model, 50);
+
+  // the hourly at the same vol: its column is the single normal around the index
+  const h = horizonSet("hourly", ladder(), null, 74812, NOW, new Map(), urls, { volPct: 48 });
+  const dist = settlementDist({ spotUsd: 74812, volPct: 48, leftSec: (Date.parse(ladder().settlesAt) - NOW) / 1000 });
+  assert.ok(h && dist);
+  for (const p of h.pairs) assert.equal(p.modelCents, cents(normCdf((74812 - p.strike) / dist.sigmaUsd)), `strike ${p.strike}`);
 });
 
 test("a failed book in plain words: a 404 in the first minutes after the open is the venue not serving the book yet; anything else is what happened; the listing's price is kept apart", () => {
@@ -568,6 +622,9 @@ test("a lock needs size: both sides under 100¢ with no size at one of the price
     pricedAt: new Date(NOW).toISOString(),
     spotUsd: 73214,
     spotSource: "BRTI",
+    spotBasis: "second",
+    settleAvgUsd: 74790,
+    spotAt: "2026-11-09T21:27:38.000Z",
     intervalSec: 10,
     historyPoints: 1,
     collectingSince: null,
@@ -850,6 +907,9 @@ test("page: the bundle, both tables, the lock arithmetic, the links, the refresh
     pricedAt: new Date(NOW).toISOString(),
     spotUsd: 74812,
     spotSource: "BRTI",
+    spotBasis: "second",
+    settleAvgUsd: 74790,
+    spotAt: "2026-11-09T21:27:38.000Z",
     intervalSec: 10,
     historyPoints: 3,
     collectingSince: new Date(NOW - 60_000).toISOString(),

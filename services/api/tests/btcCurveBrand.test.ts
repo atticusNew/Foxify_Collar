@@ -68,7 +68,7 @@ test("brand addresses: its own paths only, and every tab carries the key and the
 
 const PAGES: Array<{ tab: "overview" | "pairs" | "curve" | "sports"; label: string; html: () => string }> = [
   { tab: "overview", label: "Overview", html: () => renderBrandOverview(overviewInput()) },
-  { tab: "pairs", label: "BTC pairs", html: () => renderPairsHtml(FIX.pairs, { token: KEY, base: "/cerious/pairs", apiList: false }) },
+  { tab: "pairs", label: "BTC pairs", html: () => renderPairsHtml(FIX.pairs, { token: KEY, base: "/cerious/pairs", apiList: false, partner: true }) },
   { tab: "curve", label: "BTC curve", html: () => renderCurveHtml(FIX.curve, { refreshSec: 60, lockSection: false }) },
   { tab: "sports", label: "Sports", html: () => renderSportsHtml(FIX.sports, { refreshSec: 60, lockPages: false, holderSection: false }) },
 ];
@@ -314,6 +314,23 @@ function get(h: BrandHost, path: string, method = "GET"): { served: boolean } & 
   const served = serveBrand({ url: path, method, headers: {} } as IncomingMessage, res, new URL(path, "http://localhost"), h);
   return { served, ...out };
 }
+
+test("the partner's pairs page says what each figure is and not how it is made: no exchange is named and no recipe is given, while our own page keeps both", () => {
+  const { host: h } = host();
+  const partner = get(h, `/cerious/pairs?k=${KEY}`).body;
+  const ours = renderPairsHtml(FIX.pairs, { token: KEY, base: "/pairs" });
+  const recipe = /Binance|Coinbase|BTCUSDT|BTC-USD|realized vol, read from|two widths|sits from its own|held fixed|trailing hour/;
+  assert.doesNotMatch(partner, recipe);
+  assert.match(ours, /Binance BTCUSDT and Coinbase BTC-USD, public market data/);
+  assert.match(ours, /two widths/);
+  // what the partner is told: which figure is the estimate, what both venues settle on, and how wide the model has measured
+  assert.match(partner, /the headline figure is our estimate of the index at this second\. It is an estimate\./);
+  assert.match(partner, /Width: measured on the 4,992 quarter-hour closes of 11 Oct to 2 Dec 2026/);
+  assert.match(partner, /read their far strikes as a little likelier than shown/);
+  // and the fields his engine receives are named on his page
+  for (const field of ["spotBasis", "settleAvgUsd", "spotAt"]) assert.ok(partner.includes(`<code>${field}</code>`), field);
+  assert.ok(!partner.includes("\u2014"), "no em dash");
+});
 
 test("brand addresses on a host: the four pages under the key, the two calls the pairs page makes, and nothing else", () => {
   const { host: h, calls } = host();
