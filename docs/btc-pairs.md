@@ -528,9 +528,9 @@ the 10 second lag.
    the last 60 index prints (see "The index on this page"), so it is the settlement figure and
    not the index at that second. Two more calls read two exchanges' prices by the second
    for the last three minutes (then only what is new), each with a 4 second limit of its own:
-   Coinbase BTC-USD from its public trades and Binance BTCUSDT from its one-second closes. Spot
+   Binance BTCUSDT from its one-second closes and Coinbase BTC-USD from its public trades. Spot
    is the index to the second estimated from them, or the published average when neither
-   answers.
+   gives a whole second within eight seconds of the latest print.
 4. The 15-minute window is the market closing soonest more than 30 seconds out and within 16
    minutes. "Next close" is the contract closing soonest within 90 minutes on either venue; "daily"
    the one closing soonest beyond that within 36 hours. Where both venues share the close their
@@ -600,20 +600,32 @@ price moves about $4.60.
 
 Spot on the page is therefore an estimate: `average(t) + exchange(t) − mean of the exchange's
 last 60 seconds`. The exchange's standing premium to the index cancels. Two exchanges are read,
-neither with a key: Coinbase BTC-USD by its public trades (the last trade of each second, a
-quiet second carrying the last price; `BTC_TRADE_PRICE_BASE`) and Binance BTCUSDT by its
-one-second closes (`BTC_SECOND_PRICE_BASE`). When both give a full minute the distance used is
-the mean of the two; either alone carries the estimate when the other is out, so a host that
-one of them refuses still has the index to the second.
+neither with a key: Binance BTCUSDT by its one-second closes (`BTC_SECOND_PRICE_BASE`) and
+Coinbase BTC-USD by its public trades (the last trade of each whole second, a quiet second
+carrying the price before it; `BTC_TRADE_PRICE_BASE`).
 
 Measured over 12 hours to 2 Dec 2026 (43,141 seconds) against the one thing the published
 prints give exactly (60 times the change in the print is the index now less the index a minute
-ago): the estimate's own 60-second change missed that by $4.19 (rms) with both exchanges,
-$4.42 with Coinbase alone and $4.59 with Binance alone, and the differences are real (t 7.4
-and 2.9 on ten-minute blocks). If the misses a minute apart are independent that is about $3.0,
-$3.1 and $3.3 on the estimate itself. Kraken and Bitstamp trade too seldom by the second to
-help ($7.61 and $10.18 alone, and adding either made the blend worse). The published average
-read as spot misses by $29.23, and by $56.32 in the fastest tenth of minutes.
+ago), with each exchange read to the second: the estimate's own 60-second change missed that by
+$4.59 (rms) with Binance, $4.42 with Coinbase and $4.19 with the mean of the two, and the
+differences are real (t 7.4 and 2.9 on ten-minute blocks). If the misses a minute apart are
+independent that is about $3.3, $3.1 and $3.0 on the estimate itself. Kraken and Bitstamp
+trade too seldom by the second to help ($7.61 and $10.18 alone, and adding either made the
+blend worse). The published average read as spot misses by $29.23, and by $56.32 in the
+fastest tenth of minutes.
+
+How old the exchange reading is matters far more than which exchange it is. The same Coinbase
+series one second old misses by $7.12, three seconds old by $11.73, six by $16.49. Binance's
+host gives the second just closed when asked. Coinbase's public trades are a copy its edge
+holds for five seconds (`cache-control: max-age=5`; the newest trade was 0 to 5.3 seconds old
+over 30 asks, 2.9 at the median). So only whole seconds are used: the second the newest trade
+falls in is left out and nothing is carried past it, the mean of the two is taken only where
+both have the second, and a reading is used up to eight seconds behind the print (carried by
+the average's own move) and not past that. In practice Binance carries the estimate, Coinbase
+joins on the cycles its copy is fresh, and Coinbase stands in a few seconds old when Binance
+does not answer, which is still about half the error of the published average. An earlier
+version carried Coinbase's last trade forward and averaged it in: run live for 25 minutes that
+missed by $5.85 where the same seconds rebuilt afterwards from complete data missed by $4.09.
 
 The report says which it is: `spotBasis` is `second` for the estimate and `average` when neither
 exchange answered and the page fell back to the published print; `settleAvgUsd` is always the
@@ -736,10 +748,10 @@ routes at the root on `:8880`.
   first cycle backfills them from the BRTI history endpoint, so there is no cold period.
 - Spot to the second depends on two exchanges' public data hosts, either of which is enough.
   Without both the page prices off the published average and says so in the strip; nothing else
-  on the page changes. The estimate assumes the exchanges and the index move together over a
-  minute, which held over the 12 hours measured (correlation 0.993 second by second for each)
-  and is not a property anyone promises. In a burst of more than about 400 trades a second
-  Coinbase's last minute does not fit in the four pages a read takes, and Binance carries the
-  estimate alone until it does.
+  on the page changes. On Coinbase alone the estimate is a few seconds old and about three times
+  less exact than on Binance, because Coinbase's public trades are served from a five-second
+  cache; a live feed of either exchange would remove that. The estimate assumes the exchanges
+  and the index move together over a minute, which held over the 12 hours measured (correlation
+  0.993 second by second for each) and is not a property anyone promises.
 - The pick follows the cleanest pair until a row's **use** is pressed; a chosen row that leaves
   the three-strike window as spot moves hands the pick back to the cleanest.
