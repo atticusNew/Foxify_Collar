@@ -263,11 +263,14 @@ behind, known only to about ±163 and ±177. What the rules change is who ends w
 
 ## 8. Decisions for the founder
 
-1. Take section 5 to counsel, yes or no.
-2. Who outside the US holds the builder profile and the test account.
-3. Step 1 alone first (my recommendation), or wait and build both steps together.
-4. Whether to ask ProphetX about Direct Link while counsel works. It is the one US-facing route
-   whose shape is already published.
+**Decided 2 December 2026:** section 5 goes to counsel, and nothing is built until question 1 is
+answered. ProphetX is not asked about Direct Link for now, and Hyperliquid's depth is not
+checked.
+
+Still open:
+
+1. Who outside the US holds the builder profile and the test account.
+2. Step 1 alone first (my recommendation), or wait and build both steps together.
 
 ## Sources and limits
 
