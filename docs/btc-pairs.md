@@ -276,6 +276,7 @@ Launch fetches the tenor's picked pair from `/pairs/api/pair?id=<Kalshi ticker>`
   "spotUsd": 105412.5,
   "spotBasis": "second",
   "settleAvgUsd": 105398.21,
+  "spotAt": "2026-11-09T21:17:01.000Z",
   "index": "BRTI",
   "pair": {
     "horizon": "hourly",
@@ -525,10 +526,11 @@ the 10 second lag.
 3. BRTI as published, one print a second: the last hour and five minutes on the first cycle, the
    last two minutes after that, kept in memory for the regime gauge. Each print is the average of
    the last 60 index prints (see "The index on this page"), so it is the settlement figure and
-   not the index at that second. One more call reads an exchange's one-second closes for the
-   last three minutes (then only what is new), with a 4 second limit of its own; spot is the
-   index to the second estimated from the two, or the published average when the exchange does
-   not answer.
+   not the index at that second. Two more calls read two exchanges' prices by the second
+   for the last three minutes (then only what is new), each with a 4 second limit of its own:
+   Coinbase BTC-USD from its public trades and Binance BTCUSDT from its one-second closes. Spot
+   is the index to the second estimated from them, or the published average when neither
+   answers.
 4. The 15-minute window is the market closing soonest more than 30 seconds out and within 16
    minutes. "Next close" is the contract closing soonest within 90 minutes on either venue; "daily"
    the one closing soonest beyond that within 36 hours. Where both venues share the close their
@@ -597,13 +599,35 @@ spot price it runs about half a minute late and moves about $0.70 a second where
 price moves about $4.60.
 
 Spot on the page is therefore an estimate: `average(t) + exchange(t) − mean of the exchange's
-last 60 seconds`, with Binance BTCUSDT one-second closes from its public market-data host
-(`BTC_SECOND_PRICE_BASE`). The exchange's standing premium to the index cancels. The report says
-which it is: `spotBasis` is `second` for the estimate and `average` when the exchange did not
-answer and the page fell back to the published print; `settleAvgUsd` is always the published
-print. The exchange is not a venue and has no entry in `health`; a change either way is logged
-once. The partner feed (`/cerious/feed/pairs`) and the overview carry the published average,
-not the estimate.
+last 60 seconds`. The exchange's standing premium to the index cancels. Two exchanges are read,
+neither with a key: Coinbase BTC-USD by its public trades (the last trade of each second, a
+quiet second carrying the last price; `BTC_TRADE_PRICE_BASE`) and Binance BTCUSDT by its
+one-second closes (`BTC_SECOND_PRICE_BASE`). When both give a full minute the distance used is
+the mean of the two; either alone carries the estimate when the other is out, so a host that
+one of them refuses still has the index to the second.
+
+Measured over 12 hours to 2 Dec 2026 (43,141 seconds) against the one thing the published
+prints give exactly (60 times the change in the print is the index now less the index a minute
+ago): the estimate's own 60-second change missed that by $4.19 (rms) with both exchanges,
+$4.42 with Coinbase alone and $4.59 with Binance alone, and the differences are real (t 7.4
+and 2.9 on ten-minute blocks). If the misses a minute apart are independent that is about $3.0,
+$3.1 and $3.3 on the estimate itself. Kraken and Bitstamp trade too seldom by the second to
+help ($7.61 and $10.18 alone, and adding either made the blend worse). The published average
+read as spot misses by $29.23, and by $56.32 in the fastest tenth of minutes.
+
+The report says which it is: `spotBasis` is `second` for the estimate and `average` when neither
+exchange answered and the page fell back to the published print; `settleAvgUsd` is always the
+published print, and `spotAt` is the stamp of the index print both were read at. The exchanges
+are not venues and have no entry in `health`; `/healthz` counts how many answered the last
+cycle (`secondSourcesAnswering`) and does not name them. A change of basis either way is logged
+once.
+
+The partner feed (`/cerious/feed/pairs`) carries both figures: `spotUsd` and `settleAvgUsd` are
+the published average (`spotUsd` keeps the meaning it had when the feed was first handed over),
+`indexUsd` is the estimate, `indexBasis` says whether it is one (`second`) or the published
+average again (`average`), and `indexAt` is the stamp. The partner's page says which figure is
+the estimate and what both venues settle on, and does not say how the estimate is made or name
+an exchange; our own page does. The overview carries the published average.
 
 **Model.** The probability that the settlement value, the 60-second average into the close,
 lands at or above a strike; a band's is the difference of two. The index moves as a normal
@@ -628,11 +652,36 @@ closing average, was worse by 0.0055 on the 15-minute (t 28) and by 0.0014 on th
 Against Kalshi's own middle price the model is still the worse forecast, by 0.0049 on the
 15-minute and 0.0020 on the hourly: it is a yardstick beside the books, not a better price than
 them.
-Two limits stand. The realized vol is still read from the published prints, which are smoother
-than the index, so it is about a fifth low (median 30.7% against 38.5%); using the index's own
-vol helped on the 15-minute and hurt on the hourly, so it was left. And a normal is too narrow
-far from the close: the move to the close was about 1.6 times the model's one sigma an hour and
-half an hour out, 1.3 times ten minutes out, and about right inside five minutes.
+**The width.** Measured on the 4,992 quarter-hour closes of 11 Oct to 2 Dec 2026 (60 days of
+index prints were read; the first eight only feed the vol), the settlement value landed inside
+the model's one sigma 63% of the time and inside two 88% an hour out and 90% ten minutes out,
+where a normal has 68% and 95%: the middle is about right and the tails are too thin. About one close in ten is a far larger move than the last
+hour's vol allows for. The misses are largest in the hours of 13:00 to 15:00, 21:00 and 01:00
+UTC.
+
+On the 15-minute contract the model column therefore uses two widths: with weight `w` a normal
+of `a` times the model's sigma, and otherwise one of `b` times it. Five minutes out and more
+`w = 0.90`, `a = 1.05`; inside two minutes `w = 0.80`, `a = 0.90`; a straight line between.
+`b = 2 + 0.55 × ln(seconds left / 120)`, held between 2 and 4, which is 3.1 at the open of the
+window and 2 inside two minutes. The figures were fitted on 11 Oct to 6 Nov and scored on the
+26 days after: the Brier score fell at 14, 10, 5 and 2 minutes out (0.2338 to 0.2331, 0.1959
+to 0.1945, 0.1302 to 0.1296, 0.0714 to 0.0712; t -2.9, -3.2, -2.2, -1.6 across days) and was
+level at one minute, and 95% of settlements fell inside the model's middle 95%. Against
+Kalshi's own trades of 25 Nov to 2 Dec it took the gap to Kalshi's middle from 0.0049 to 0.0034
+(t -3.2 against the single normal).
+
+The hourly and the daily keep the single normal. The same two widths did not lower their error
+at any reading on a common set of strikes (0.1757 to 0.1754 an hour out, 0.1376 to 0.1379 half
+an hour out) and raised it inside the last ten minutes of the hour (0.0824 to 0.0832, t +5.4):
+the stretch from ten to the hour to the hour runs quieter than the rest (7% of closes outside
+two sigmas against 11 to 12% on the other quarters), so the single normal is already wide
+enough there. On Kalshi's hourly trades of the week the change was worse by 0.0008 (t +1.8).
+Their far strikes should be read as a little likelier than the column shows.
+
+What was tried and left: the index's own vol in place of the published prints' (which read
+about a fifth low, median 30.7% against 38.5%), a blend of the last hour and the last day, and
+the same clock hour on the seven days before. Each widened the model everywhere, which fixed
+the count of misses and made the price worse near the close (t +1.5 to +6.5).
 
 **Regime.** Realized vol over the last 15 minutes against the last 60 (one-minute log returns,
 population standard deviation, annualized over 525,600 minutes). Under 0.7 contained, over 1.4
@@ -646,7 +695,8 @@ On `atticus-btc-curve` (the mount) or the standalone script:
 | Var | Default | Meaning |
 | --- | --- | --- |
 | `BTC_CURVE_PAIRS` | on | `0` turns the mount off (curve service only) |
-| `BTC_SECOND_PRICE_BASE` | `https://data-api.binance.vision` | host of the exchange's one-second closes (`/api/v3/klines`), read for the index to the second; no key |
+| `BTC_TRADE_PRICE_BASE` | `https://api.exchange.coinbase.com` | host of Coinbase's public trades (`/products/BTC-USD/trades`), read for the index to the second; no key |
+| `BTC_SECOND_PRICE_BASE` | `https://data-api.binance.vision` | host of Binance's one-second closes (`/api/v3/klines`), read for the index to the second; no key |
 | `BTC_PAIRS_INTERVAL_SEC` | 10 | floor 5 |
 | `BTC_PAIRS_DATA_DIR` | `<BTC_CURVE_DATA_DIR>/pairs` (mount), `/tmp/btc-pairs` (standalone) | gap history and lock episodes |
 | `BTC_PAIRS_RETAIN_DAYS` | unset: every day is kept (on the mount, unset follows `BTC_CURVE_RETAIN_DAYS`) | a whole number of days keeps that window and deletes older day files; `0`, `all`, `none` keep everything; a value that cannot be read keeps everything and says so on `/healthz` |
@@ -684,9 +734,12 @@ routes at the root on `:8880`.
   the clean score reads that as thin, and the lock's size is the thinner of the two levels taken.
 - The regime and the model use the last hour of index prints held in memory; after a restart the
   first cycle backfills them from the BRTI history endpoint, so there is no cold period.
-- Spot to the second depends on one exchange's public data host. Without it the page prices off
-  the published average and says so in the strip; nothing else on the page changes. The
-  estimate assumes the exchange and the index move together over a minute, which held over the
-  week measured (correlation 0.993 second by second) and is not a property anyone promises.
+- Spot to the second depends on two exchanges' public data hosts, either of which is enough.
+  Without both the page prices off the published average and says so in the strip; nothing else
+  on the page changes. The estimate assumes the exchanges and the index move together over a
+  minute, which held over the 12 hours measured (correlation 0.993 second by second for each)
+  and is not a property anyone promises. In a burst of more than about 400 trades a second
+  Coinbase's last minute does not fit in the four pages a read takes, and Binance carries the
+  estimate alone until it does.
 - The pick follows the cleanest pair until a row's **use** is pressed; a chosen row that leaves
   the three-strike window as spot moves hands the pick back to the cleanest.
