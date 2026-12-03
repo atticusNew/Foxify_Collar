@@ -5,12 +5,19 @@
  *   npx tsx scripts/memberAppLocal.ts            the page on http://127.0.0.1:8930/app
  *
  * The stand-in (tests/eventCollarMemberVenueStandIn.ts) holds an account with a few game-winner
- * positions and a book for each. Connect on the page (the stand-in approves at once), then move a
- * price from another terminal and watch the page and the rules follow it:
+ * positions and a book for each, and two combo tickets priced by one scripted firm. Connect on the
+ * page (the stand-in approves at once), then move a price from another terminal and watch the
+ * page and the rules follow it:
  *
  *   curl "http://127.0.0.1:8931/book?id=m-bos&bid=0.64&ask=0.66"     the Celtics' book: best bid, best offer (&size=300)
  *   curl "http://127.0.0.1:8931/fill?mode=none"                      orders fill: full, partial or none
+ *   curl "http://127.0.0.1:8931/cash?id=m-c1&amount=4.80"            the firm's cash out for a whole ticket, in dollars (no amount: follow the books)
+ *   curl "http://127.0.0.1:8931/leg?id=m-c1&leg=m-bos&result=won"    a ticket's pick: won, lost or open
  *   curl "http://127.0.0.1:8931/state"                               positions, balance, the orders received
+ *
+ * The tickets: m-c1 is Celtics + Heat + Kings (100 contracts, $10.00), m-c2 is Celtics + Heat with
+ * the Celtics already in (50 contracts, $15.00), so its row is on its last pick. A combo built on
+ * the Games tab is m-built-1, m-built-2 and so on (/state lists them).
  *
  * MEMBER_LOCAL_PORT moves the page's port (the control port is one above it, the venue two);
  * MEMBER_LOCAL_HOLD_S is how long a stop must stay met before its order goes (5 here, 30 in service).
@@ -22,7 +29,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MemberSessions, memberAppConfigFromEnv } from "../src/eventCollar/crossVenue/memberApp";
 import type { GameMarketRow, OneQuoteResult } from "./eventProtectXDemoService";
-import { standInMarket, venueStandIn } from "../tests/eventCollarMemberVenueStandIn";
+import { standInCombo, standInMarket, standInOther, venueStandIn } from "../tests/eventCollarMemberVenueStandIn";
 
 const PORT = Number(process.env.MEMBER_LOCAL_PORT) || 8930;
 const HOLD_S = process.env.MEMBER_LOCAL_HOLD_S !== undefined && Number.isFinite(Number(process.env.MEMBER_LOCAL_HOLD_S)) ? Number(process.env.MEMBER_LOCAL_HOLD_S) : 5;
@@ -39,23 +46,58 @@ async function run(): Promise<void> {
   process.env.EVENT_SHADOW_LOCK_KEY = "local-lock-key-0123";
   for (const k of ["MEMBER_APP_HOST", "MEMBER_APP_HOSTNAME", "MEMBER_APP_ACCESS_CODES", "EVENT_SHADOW_TERMS_VERSION", "EVENT_SHADOW_TERMS_URL"]) delete process.env[k];
   const worker = await import("./eventShadowWorker");
-  const venue = await venueStandIn(PORT + 2);
+  const venue = await venueStandIn(PORT + 2, { combos: true });
 
   const hours = (h: number) => new Date(Date.now() + h * 3_600_000).toISOString();
   const day = (iso: string) => iso.slice(2, 10).replace(/-/g, "");
-  const games: Array<{ id: string; code: string; club: string; other: string; start: string; bid: string; ask: string; held: [string, string] | null; live?: boolean }> = [
-    { id: "m-bos", code: "BOS", club: "Boston Celtics", other: "Los Angeles Lakers", start: hours(3), bid: "0.52", ask: "0.54", held: ["100.00", "-0.50"] },
-    { id: "m-mia", code: "MIA", club: "Miami Heat", other: "New York Knicks", start: hours(4), bid: "0.56", ask: "0.58", held: ["40.00", "-0.55"] },
-    { id: "m-den", code: "DEN", club: "Denver Nuggets", other: "Utah Jazz", start: hours(-1), bid: "0.41", ask: "0.43", held: ["60.00", "-0.35"], live: true },
-    { id: "m-sac", code: "SAC", club: "Sacramento Kings", other: "Golden State Warriors", start: hours(26), bid: "0.45", ask: "0.47", held: null },
+  const games: Array<{ id: string; away: string; code: string; club: string; other: string; start: string; bid: string; ask: string; held: [string, string] | null; live?: boolean }> = [
+    { id: "m-bos", away: "m-lal", code: "BOS", club: "Boston Celtics", other: "Los Angeles Lakers", start: hours(3), bid: "0.52", ask: "0.54", held: ["100.00", "-0.50"] },
+    { id: "m-mia", away: "m-nyk", code: "MIA", club: "Miami Heat", other: "New York Knicks", start: hours(4), bid: "0.56", ask: "0.58", held: ["40.00", "-0.55"] },
+    { id: "m-den", away: "m-uta", code: "DEN", club: "Denver Nuggets", other: "Utah Jazz", start: hours(-1), bid: "0.41", ask: "0.43", held: ["60.00", "-0.35"], live: true },
+    { id: "m-sac", away: "m-gsw", code: "SAC", club: "Sacramento Kings", other: "Golden State Warriors", start: hours(26), bid: "0.45", ask: "0.47", held: null },
   ];
   const rows: GameMarketRow[] = [];
   for (const g of games) {
     venue.markets[g.id] = standInMarket(g.id, g.club, g.other, g.start, [[g.bid, "400"], [(Number(g.bid) - 0.01).toFixed(2), "600"]], [[g.ask, "400"]], g.live ? { event_status: "in_progress" } : {});
+    // the other club in the same game, a cent either side of what is left of the dollar: what a last pick is covered with
+    venue.markets[g.away] = standInOther(venue.markets[g.id], g.away, [[(1 - Number(g.ask)).toFixed(2), "400"]], [[(1.01 - Number(g.bid)).toFixed(2), "400"]]);
     if (g.held) venue.positions.push({ market_id: g.id, position: g.held[0], average_open_premium: g.held[1] });
     rows.push({ ticker: `KXNBAGAME-${day(g.start)}X${g.code}-${g.code}`, league: "nba", sideName: g.club, title: "Winner?", dateIso: g.start.slice(0, 10), closeTimeIso: g.start, markCents: Math.round(Number(g.bid) * 100), startIso: g.start, protectable: true, protectableUntilIso: g.start });
   }
   venue.balance = "500.00";
+  venue.markets["m-c1"] = standInCombo("m-c1", hours(26), [{ market_id: "m-bos" }, { market_id: "m-mia" }, { market_id: "m-sac" }]);
+  venue.markets["m-c2"] = standInCombo("m-c2", hours(4), [{ market_id: "m-bos", result: "won" }, { market_id: "m-mia" }]);
+  // a ticket's picks as the stand-in holds them: the two above, and any built on the Games tab (m-built-1, ...)
+  const picksOf = (id: string): Array<{ market_id: string; result?: string }> | null => {
+    const m = venue.markets[id] as { rules?: unknown; legs?: Array<{ market_id: string; result?: string }> } | undefined;
+    return m && String(m.rules) === "combo" && Array.isArray(m.legs) ? m.legs : null;
+  };
+  venue.positions.push({ market_id: "m-c1", position: "100.00", average_open_premium: "-0.10" }, { market_id: "m-c2", position: "50.00", average_open_premium: "-0.30" });
+  // the scripted firm cashes a ticket out at 88c on the dollar of its picks' best bids multiplied (a pick that is in counts
+  // in full, one that missed ends it), so moving a book moves the ticket; /cash names an amount for one ticket instead
+  const firm = venue.combo!;
+  firm.quoteLifeMs = 240_000;
+  const named = new Map<string, number>();
+  const cashFor = (id: string, quantity: number): string | null => {
+    const picks = picksOf(id);
+    if (!picks) return null;
+    if (named.has(id)) return named.get(id)!.toFixed(2);
+    let per = 0.88;
+    for (const l of picks) per *= l.result === "won" ? 1 : l.result === "lost" ? 0 : Number(venue.markets[l.market_id]?.bids?.[0]?.price ?? 0);
+    return (per * quantity).toFixed(2);
+  };
+  firm.cashOutFor = cashFor;
+  // a request open on a ticket follows the books, as a firm's price does
+  const said = new Map<string, string>();
+  setInterval(() => {
+    for (const p of venue.positions) {
+      const open = firm.openOn(p.market_id);
+      const amount = open ? cashFor(p.market_id, Number(p.position)) : null;
+      if (!open || amount === null || said.get(open) === amount) continue;
+      said.set(open, amount);
+      firm.quote(open, amount, firm.quoteLifeMs);
+    }
+  }, 1000);
 
   const { config } = memberAppConfigFromEnv(
     { MEMBER_APP_HOST: venue.base, MEMBER_APP_CLIENT_ID: "local", MEMBER_APP_CLIENT_SECRET: "local", MEMBER_APP_TOKEN_KEY: "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff", MEMBER_APP_TOKENS_PATH: join(dir, "member-tokens.json"), REFERENCE_BOOK_OUTCOME_COMPETITIONS: "nba=NBA" },
@@ -69,7 +111,8 @@ async function run(): Promise<void> {
     memberSessions: new MemberSessions(config),
     memberOrder: { waitMs: 800, pollMs: 100 },
     memberInPlay: true,
-    memberComboRfq: false,
+    memberComboRfq: true,
+    memberLastLeg: true,
     memberDemo: true,
     memberBuy: { on: true, maxOrderCents: 50_000, notes: [] },
     memberRules: { on: true, holdMs: HOLD_S * 1000, tickMs: TICK_MS, path: join(dir, "member-rules.jsonl") },
@@ -100,8 +143,26 @@ async function run(): Promise<void> {
       venue.fillMode = mode;
       return send(200, { ok: true, fillMode: mode });
     }
-    if (url.pathname === "/state") return send(200, { ok: true, balance: venue.balance, positions: venue.positions, orders: venue.orders, fillMode: venue.fillMode });
-    return send(404, { ok: false, message: "/book, /fill or /state" });
+    if (url.pathname === "/cash") {
+      const id = url.searchParams.get("id") ?? "";
+      const amount = Number(url.searchParams.get("amount"));
+      const held = Number(venue.positions.find((p) => p.market_id === id)?.position ?? 0);
+      if (!picksOf(id) || !(held > 0)) return send(400, { ok: false, message: "id names a ticket held (m-c1, m-c2, or one built here: m-built-1); amount is dollars for the whole ticket, or leave it out to follow the books again" });
+      if (url.searchParams.get("amount") === null || !(amount >= 0)) named.delete(id);
+      else named.set(id, amount);
+      return send(200, { ok: true, id, amount: cashFor(id, held), requestOpen: Boolean(firm.openOn(id)) });
+    }
+    if (url.pathname === "/leg") {
+      const id = url.searchParams.get("id") ?? "";
+      const leg = picksOf(id)?.find((l) => l.market_id === url.searchParams.get("leg"));
+      const result = url.searchParams.get("result");
+      if (!leg || (result !== "won" && result !== "lost" && result !== "open")) return send(400, { ok: false, message: "id names a ticket (m-c1, m-c2, or one built here: m-built-1); leg one of its picks (m-bos, m-mia, m-sac); result is won, lost or open" });
+      if (result === "open") delete leg.result;
+      else leg.result = result;
+      return send(200, { ok: true, id, legs: picksOf(id) });
+    }
+    if (url.pathname === "/state") return send(200, { ok: true, balance: venue.balance, positions: venue.positions, orders: venue.orders, fillMode: venue.fillMode, tickets: venue.positions.filter((p) => picksOf(p.market_id)).map((p) => ({ id: p.market_id, picks: picksOf(p.market_id), cashOut: cashFor(p.market_id, Number(p.position)) })) });
+    return send(404, { ok: false, message: "/book, /fill, /cash, /leg or /state" });
   }).listen(PORT + 1, "127.0.0.1");
 
   console.log(`[member app, local] page http://127.0.0.1:${PORT}/app · control http://127.0.0.1:${PORT + 1} · stand-in venue ${venue.base} · stop hold ${HOLD_S}s · files in ${dir}`);
