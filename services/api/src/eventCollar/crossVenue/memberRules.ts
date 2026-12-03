@@ -69,7 +69,9 @@
  * The firms are not asked on every read. The legs' own bids multiplied (`comboWorthOf`) say
  * roughly what a ticket is worth; only when that is within half again of the stop's level, or
  * cannot be told (a pick with no market under it, or no bid), is a cash out request kept open,
- * and then the firms' amount alone decides. The accept carries a floor a twentieth under the
+ * and then the firms' amount alone decides. The estimate is read in the firms' terms: they can
+ * pay under the picks' prices multiplied, so it is scaled by what they last paid against it
+ * (`comboWorthScaled`), and a stop with no amount read since the service started asks once. The accept carries a floor a twentieth under the
  * amount read (`comboFloorOf`): a stop takes what is there, not a price that fell away under it.
  * They are also asked once when a stop is set with no amount standing: a ticket cashes out for
  * less than it cost from the moment it is bought, so a level it is already at is refused at the
@@ -262,6 +264,21 @@ export function comboWorthOf(payoutCents: number, legs: ComboLegRead[]): number 
   }
   return worth;
 }
+
+/** The firms' amount for a ticket beside the estimate it was read at. */
+export interface ComboStopSeen {
+  cashCents: number;
+  worthCents: number;
+}
+
+/**
+ * The estimate in the firms' own terms: scaled by what they last paid against it. Where firms pay
+ * under the picks' prices multiplied, an estimate read as it stands would have a stop asked about
+ * late, after the cash out is already under its level. Only ever scaled down: asking sooner is
+ * the safe side. With nothing seen yet the estimate stands as it is.
+ */
+export const comboWorthScaled = (worthCents: number | null, seen: ComboStopSeen | null): number | null =>
+  worthCents === null || !seen || !(seen.worthCents > 0) || seen.cashCents >= seen.worthCents ? worthCents : mulDiv(worthCents, Math.max(0, seen.cashCents), seen.worthCents, "down");
 
 /** Whether the firms are asked: the estimate is within half again of the level, or there is none. */
 export const comboStopNear = (stop: ComboStopPlan, worthCents: number | null): boolean => worthCents === null || worthCents * 100 <= stop.atCashCents * COMBO_STOP_NEAR_PERCENT;
@@ -557,6 +574,8 @@ export class MemberRuleStore {
   readonly under = new Map<string, number>();
   /** a rule that could not act on its last look (a cover the offers do not fund) is not looked at again before this */
   readonly notBefore = new Map<string, number>();
+  /** each ticket stop's last read of the firms' amount, beside the estimate then; not kept across a restart, so a restart reads once again */
+  readonly seen = new Map<string, ComboStopSeen>();
 
   constructor(private readonly path: string | null) {
     if (path) for (const r of replayRuleEvents(readRuleEvents(path))) this.byId.set(r.id, r);
@@ -608,6 +627,7 @@ export class MemberRuleStore {
     this.write({ type: "rule_stop_off", at, id, cashCents });
     dropComboStop(r, at, cashCents);
     this.under.delete(id);
+    this.seen.delete(id);
     return r;
   }
   tried(id: string, at: string, t: { kind: RuleKind; contracts: number; limitPriceCents: number; note: string }): MemberRule | null {
@@ -626,6 +646,7 @@ export class MemberRuleStore {
     r.endedAt = ran.at;
     this.under.delete(id);
     this.notBefore.delete(id);
+    this.seen.delete(id);
     return r;
   }
   end(id: string, at: string, why: RuleEndWhy): MemberRule | null {
@@ -637,6 +658,7 @@ export class MemberRuleStore {
     r.endedAt = at;
     this.under.delete(id);
     this.notBefore.delete(id);
+    this.seen.delete(id);
     return r;
   }
 }

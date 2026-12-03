@@ -250,7 +250,7 @@ import { askLevels, bidLevels, buyBackRecordOf, centsPerDollarOf, executeLimitOr
 import { COMBO_LEGS_CEILING, COMBO_MIN_LEGS, COMBO_REQUEST_LIFE_MS, ComboDesk, ComboError, comboBuyTerms, comboMaxLegsOf, comboCashOutTerms, comboPriceString, comboTickMicroOf, isMoneyString, isRfqId, type ComboBest, type ComboLegAsk, type ComboPlaced, type ComboRequest } from "../src/eventCollar/crossVenue/memberCombo";
 import { MICRO_PER_CENT, MICRO_PER_DOLLAR, MILLI_PER_CONTRACT, decimalUnits, divInt, mulDiv } from "../src/eventCollar/crossVenue/exactDecimal";
 import { appendMemberBuy, buyRecordOf, buyStillGood, loadMemberBuys, memberBuyFromEnv, memberBuyTotals, memberBuyView, memberBuysOf, parseBuyShown, parseSpendCents, quoteBuy, usdWords, type BuyQuote, type MemberBuyRecord, type MemberBuySettings, type MemberComboPick } from "../src/eventCollar/crossVenue/memberBuy";
-import { MemberRuleStore, RULE_LIFE_MS, RULE_MAX_TRIES, comboFloorOf, comboRulePlanView, comboRuleTermsFor, comboStopFirstRead, comboStopNear, comboStopStep, comboWorthOf, coverOrderOf, memberRulesFromEnv, parseRuleAsk, rulePlanView, ruleStep, ruleTermsFor, ruleView, type MemberRule, type MemberRuleSettings, type RuleAction, type RuleAsk, type RuleEndWhy } from "../src/eventCollar/crossVenue/memberRules";
+import { MemberRuleStore, RULE_LIFE_MS, RULE_MAX_TRIES, comboFloorOf, comboRulePlanView, comboRuleTermsFor, comboStopFirstRead, comboStopNear, comboStopStep, comboWorthOf, comboWorthScaled, coverOrderOf, memberRulesFromEnv, parseRuleAsk, rulePlanView, ruleStep, ruleTermsFor, ruleView, type MemberRule, type MemberRuleSettings, type RuleAction, type RuleAsk, type RuleEndWhy } from "../src/eventCollar/crossVenue/memberRules";
 import { coverBuysOf, coverCapVenueContracts, gameCanEndLevel, heldCovers, lastLegOf, memberLastLegFromEnv, opponentMarketOf, quoteCover, type CoverQuote } from "../src/eventCollar/crossVenue/memberCover";
 import type { MemberComboSale, MemberSaleComparison, MemberSaleRecord } from "../src/eventCollar/crossVenue/shadowLedger";
 import type { RawOutcomeMarket } from "../src/eventCollar/crossVenue/venueMarkets";
@@ -2618,7 +2618,7 @@ async function memberRuleFire(rule: MemberRule): Promise<void> {
  * A stop not yet armed (set with no amount to read) takes its first amount here: over the level
  * arms it, on the record; at the level or under it ends the rule unrun, and the ticket stays.
  */
-async function memberComboStopLook(rule: MemberRule, nowMs: number): Promise<void> {
+async function memberComboStopLook(rule: MemberRule, nowMs: number, worthCents: number | null): Promise<void> {
   const store = memberRuleStore();
   const stop = rule.combo?.stop;
   if (!stop) return;
@@ -2631,6 +2631,7 @@ async function memberComboStopLook(rule: MemberRule, nowMs: number): Promise<voi
     if (!priced.ok) ruleRefused(rule, priced.body);
     return;
   }
+  if (worthCents !== null && worthCents > 0) store.seen.set(rule.id, { cashCents: whole.cashNowCents, worthCents });
   if (!rule.combo?.armed) {
     const first = comboStopFirstRead(stop, whole.cashNowCents);
     // already at the level: the stop never runs. Stake back, when the rule is that too, stays on its own
@@ -2827,12 +2828,14 @@ export async function memberRulesTick(nowMs: number = Date.now()): Promise<void>
               return { state: l.state, bidMicro: m ? (bidLevels(m)[0]?.priceMicro ?? null) : null, maxPriceMicro: m ? maxPriceMicroOf(m) : null };
             }),
           );
-          // a stop still to be armed needs the firms' amount whatever the picks say; an armed one only when the ticket is near its level
-          if (r.combo.armed && !comboStopNear(r.combo.stop, worth)) {
+          // a stop still to be armed needs the firms' amount whatever the picks say; an armed one only when the ticket is near its
+          // level, the picks' prices read as the firms last paid against them (an armed stop with nothing read yet asks once)
+          const seen = store.seen.get(r.id) ?? null;
+          if (r.combo.armed && seen && !comboStopNear(r.combo.stop, comboWorthScaled(worth, seen))) {
             store.under.delete(r.id);
             continue;
           }
-          fire(r, memberComboStopLook(r, nowMs));
+          fire(r, memberComboStopLook(r, nowMs, worth));
           continue;
         }
         const m = markets.find((x) => x.market_id === r.marketId);

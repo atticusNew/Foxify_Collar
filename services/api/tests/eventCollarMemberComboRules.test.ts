@@ -21,6 +21,7 @@ import {
   comboRulePlanView,
   comboRuleTermsFor,
   comboStopFirstRead,
+  comboWorthScaled,
   comboStopNear,
   comboStopPlansOf,
   comboStopStep,
@@ -142,6 +143,10 @@ test("what a member may ask for on a ticket: the stop where the venue cashes com
 test("a ticket's stop runs only on a fall it saw: the firms' amount over the level arms it, on the record; a first amount already at the level ends it unrun", () => {
   const stop = { percent: 50 as const, atCashCents: 500 };
   assert.deepEqual([comboStopFirstRead(stop, 501), comboStopFirstRead(stop, 500), comboStopFirstRead(stop, 1)], ["armed", "already_met", "already_met"]);
+  // the picks' estimate read as the firms last paid against it: $6.00 against $13.31 puts a ticket the picks call $11.52 at $5.19,
+  // near a $5.00 stop where $11.52 is not; never scaled up, and left as it is with nothing seen or nothing to scale by
+  assert.deepEqual([comboWorthScaled(1152, { cashCents: 600, worthCents: 1331 }), comboStopNear(stop, 1152), comboStopNear(stop, 519)], [519, false, true]);
+  assert.deepEqual([comboWorthScaled(1152, { cashCents: 3000, worthCents: 1331 }), comboWorthScaled(1152, null), comboWorthScaled(null, { cashCents: 600, worthCents: 1331 }), comboWorthScaled(1152, { cashCents: 600, worthCents: 0 })], [1152, 1152, null, 1152]);
   const rule: MemberRule = {
     id: "ra1", member: "m-a", holder: "m-a", ticker: "STXCOMBO-M-A1", marketId: "m-a1", sideName: "2-leg combo", eventTitle: "A + B", eventTimeIso: "2026-12-04T03:00:00.000Z",
     contracts: 100, venueContracts: 100, costCents: 1000, entryCents: 10, maxPriceMicro: DOLLAR, back: null, stop: null,
@@ -345,6 +350,8 @@ test("shadow worker rules on a combo: a stop is the venue's cash out for the who
   // c5 and c6: two picks open, 40 for $10, for a stop set while the firms say nothing
   venue.markets["m-c5"] = standInCombo("m-c5", START, [{ market_id: "m-mia" }, { market_id: "m-den" }]);
   venue.markets["m-c6"] = standInCombo("m-c6", START, [{ market_id: "m-bos" }, { market_id: "m-den" }]);
+  // c7: the same again, for firms that pay well under the picks' prices multiplied
+  venue.markets["m-c7"] = standInCombo("m-c7", START, [{ market_id: "m-bos" }, { market_id: "m-den" }]);
   // w1: a ticket built on the venue itself, as the venue lists one: no leg list, the picks as words ("Red Wings, Maple Leafs"),
   // each a nickname of two words, in a league the configured competition map does not name, and no short name on the listing
   const ice = (id: string, home: string, away: string) => {
@@ -365,9 +372,10 @@ test("shadow worker rules on a combo: a stop is the venue's cash out for the who
     { market_id: "m-c4", position: "40.00", average_open_premium: "-0.25" },
     { market_id: "m-c5", position: "40.00", average_open_premium: "-0.25" },
     { market_id: "m-c6", position: "40.00", average_open_premium: "-0.25" },
+    { market_id: "m-c7", position: "40.00", average_open_premium: "-0.25" },
     { market_id: "m-w1", position: "40.00", average_open_premium: "-0.25" },
   ];
-  const [C1, C2, C3, C4, C5, C6, W1] = ["m-c1", "m-c2", "m-c3", "m-c4", "m-c5", "m-c6", "m-w1"].map(comboTickerOf);
+  const [C1, C2, C3, C4, C5, C6, C7, W1] = ["m-c1", "m-c2", "m-c3", "m-c4", "m-c5", "m-c6", "m-c7", "m-w1"].map(comboTickerOf);
   const { config } = memberAppConfigFromEnv(
     { MEMBER_APP_HOST: venue.base, MEMBER_APP_CLIENT_ID: "cid", MEMBER_APP_CLIENT_SECRET: "sec", MEMBER_APP_TOKEN_KEY: KEY_HEX, MEMBER_APP_TOKENS_PATH: join(dir, "member-tokens.json"), REFERENCE_BOOK_OUTCOME_COMPETITIONS: "nba=NBA" },
     { redirectUri: "http://127.0.0.1/cb", storePath: join(dir, "unused.json") },
@@ -675,6 +683,26 @@ test("shadow worker rules on a combo: a stop is the venue's cash out for the who
     firm.answers = true;
     accepts = frames("accept").length;
 
+    // THE FIRMS PAY UNDER THE PICKS' PRICES. c7's picks put it near $13.31 ($40 x 0.52 x 0.64); the firms' cash out is $6.00, over
+    // the $5.00 stop, which is armed at the set. By the picks alone the ticket is far from the level (over $7.50) and the firms
+    // would not be asked again until their own amount was long under it. Read as they last paid, $6.00 against $13.31, it is near
+    firm.cashOutFor = (id) => (id === "m-c7" ? "6.00" : null);
+    set = await post("/api/shadow/member/rule", { ticker: C7, stakeBack: false, stop: 50 });
+    assert.deepEqual([set.body.rule.stop, ruleLines().at(-1)?.rule.combo.armed], [{ percent: 50, cashCents: 500 }, true], JSON.stringify(set.body));
+    firm.cashOutFor = null;
+    const c7Rfq = firm.openOn("m-c7") as string;
+    await beat();
+    // no pick moves; the firms' amount falls to $4.00: read, held, and then the whole ticket is cashed out
+    firm.quote(c7Rfq, "4.00");
+    await sleep(20);
+    await beat();
+    assert.equal(frames("accept").length, accepts, "held: not yet");
+    await sleep(60);
+    await beat();
+    assert.deepEqual(frames("accept").slice(accepts).map((p) => [p.rfq_id, p.amount]), [[c7Rfq, "3.80"]]);
+    assert.equal(venue.positions.some((p) => p.market_id === "m-c7"), false);
+    accepts = frames("accept").length;
+
     // A RULE ASKED FOR WITH A BUY: the ticket shows what can be set; the buy fills; the rule is set from what was paid
     const q = await get(`/api/shadow/member/buy/quote?ticker=${encodeURIComponent(SAC)}&spend=2000`);
     assert.equal(q.body.ok, true, JSON.stringify(q.body));
@@ -725,7 +753,7 @@ test("shadow worker rules on a combo: a stop is the venue's cash out for the who
     // THE RECORD carries no token, and replays to what ran
     const raw = readFileSync(rulesPath, "utf8");
     assert.ok(!/stxapp_|Bearer|refresh/i.test(raw), "never a token");
-    assert.deepEqual(new MemberRuleStore(rulesPath).all().filter((r) => r.state === "done").map((r) => [r.ticker, r.ran?.kind]), [[C1, "stop"], [C3, "cover"], [C6, "stop"]]);
+    assert.deepEqual(new MemberRuleStore(rulesPath).all().filter((r) => r.state === "done").map((r) => [r.ticker, r.ran?.kind]), [[C1, "stop"], [C3, "cover"], [C6, "stop"], [C7, "stop"]]);
   } finally {
     worker.server.close();
     venue.close();
