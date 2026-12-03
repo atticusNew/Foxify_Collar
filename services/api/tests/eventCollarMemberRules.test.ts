@@ -393,7 +393,7 @@ test("shadow worker rule routes: a member sets stake back and a stop on a positi
     assert.ok(
       pageOn.includes(`BIRD + (ruleOn(p) ? "Rule on" : "Set a rule")`) &&
         pageOn.includes(`role="switch" aria-checked="' + backOn + '" aria-label="Stake back" data-rback="1"`) &&
-        pageOn.includes(`'<div class="ael-fine">Runs with this page closed' + (backOn && picked ? " · first to run ends the other" : "")`) &&
+        pageOn.includes(`" with this page closed" + (backOn && picked && !o.withBuy ? " · first to run ends the other" : "") + "</div></div>"`) &&
         pageOn.includes(`api("/api/shadow/member/rule", "POST", { ticker: p.ticker, stakeBack: !!next.stakeBack, stop: next.stop == null ? null : next.stop })`) &&
         pageOn.includes("if (!st.open) st.ruleOpen = false;") &&
         pageOn.includes(`(lock || inPanel ? "" : ruleStrip(p))`),

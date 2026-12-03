@@ -33,6 +33,7 @@ import {
 import type { VenueLevel } from "../src/eventCollar/crossVenue/memberSale";
 import type { GameMarketRow, OneQuoteResult } from "../scripts/eventProtectXDemoService";
 import { standInCombo, standInMarket, standInOther, venueStandIn } from "./eventCollarMemberVenueStandIn";
+import { memberAppHtml } from "../scripts/memberAppHtml";
 
 const DOLLAR = 1_000_000;
 const level = (cents: number, contracts: number): VenueLevel => ({ priceMicro: cents * 10_000, quantityMilli: contracts * 1000 });
@@ -211,6 +212,36 @@ const DAY = START.slice(2, 10).replace(/-/g, "");
 const tickerOf = (code: string) => `KXNBAGAME-${DAY}X${code}-${code}`;
 const [SAC, PHX, POR, OKC] = ["SAC", "PHX", "POR", "OKC"].map(tickerOf);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+test("the member page: a combo's rule is drawn in cash and at the last pick, a rule can be picked on the buy ticket and on the combo slip and goes with the buy, and the script still parses", () => {
+  const html = memberAppHtml({ venueName: "STX", configured: true, recordUrl: "https://record.example", buy: true, lastLeg: true, rules: true });
+  const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1]);
+  assert.ok(scripts.length >= 1);
+  // compiled, not run: a slip in the page's one long script is a blank page for every member
+  for (const body of scripts) assert.doesNotThrow(() => new Function(body), "the page's script parses");
+  const has = (needle: string, times = 1) => assert.equal(html.split(needle).length - 1, times, needle);
+  // How it works says what the two rules are on a combo, and that stake back there spends the balance
+  has("<p>On a combo, stop loss cashes out the whole ticket once STX's price for it is at the amount you pick or under. Stake back waits for the last pick, then buys the other team in that game from your STX balance, so a miss there still brings back what the ticket cost.</p>");
+  has("Set once, on a pick you hold or with the buy; a rule runs on its own, with this page closed.");
+  // the section: cash for the whole ticket, the last pick, and the one line that says whose money the buy is
+  has(`"At the last pick · <b>" + usd(plan.back.backCents) + "</b> back if it misses"`);
+  has(`"Whole ticket out at <b>" + usd(picked.cashCents) + "</b> or under"`);
+  has(`'<div class="ael-fine">Stake back buys the other team from your ' + esc(VN) + " balance</div>"`);
+  has(`(combo ? usd(s.cashCents) : cents(s.atCents))`);
+  // a combo with no price standing, and one on its last pick, still reach the rule
+  has("ruleFoot(p, st) + legsHtml(p)", 2);
+  // a closed row, a rule that ended on its own, and what ran while nobody looked
+  has(`const RULE_END = { not_filled: "no fill", balance: "balance short", over_cap: "over the buy limit" };`);
+  has(`n.ran === "cover" ? "Stake back ran · bought <b>" + esc(nickOf(n.coverSide)) + "</b> · " + usd(n.spentCents || 0)`);
+  has(`lineHtml("off", b.byRule ? "Stake back" : "Bought"`);
+  has(`(mr.atCashCents != null ? usd(mr.atCashCents) + " for the ticket" : cents(mr.atCents))`);
+  // with a buy: closed until asked for, nothing picked for the member, sent only when something is picked; the answer says on, or not on and why
+  has(`{ open: false, back: false, stop: null }`, 5);
+  has(`(w ? ruleBits(w, true) : "Set a rule")`);
+  has(`rule ? { rule: rule } : {}`, 2);
+  has(`'<div class="ael-fine ael-warn">Rule not set · ' + esc(d.ruleError) + "</div>"`);
+  has(`(o.withBuy ? "Set when the buy fills · runs" : "Runs") + " with this page closed"`);
+});
 
 test("shadow worker rules on a combo: a stop is the venue's cash out for the whole ticket, asked for only near its level and run after the hold with a floor; stake back buys the other club at the last pick from the balance; a rule asked for with a buy is set from the fill", async () => {
   const dir = mkdtempSync(join(tmpdir(), "shadow-combo-rules-"));
