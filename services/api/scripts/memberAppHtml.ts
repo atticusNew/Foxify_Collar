@@ -2110,7 +2110,15 @@ const JS = String.raw`
     acctKey = key;
     const who = document.getElementById("menu-who");
     if (who) { who.hidden = !m.connected; who.innerHTML = m.connected ? (m.avatarUrl ? '<img src="' + esc(m.avatarUrl) + '" alt="">' : "") + "<b>" + (m.handle ? "@" + esc(m.handle) : esc(VN) + " connected") + "</b>" : ""; }
-    const d = document.getElementById("disconnect"); if (d) { d.hidden = !m.connected; d.onclick = () => void disconnect(); }
+    const d = document.getElementById("disconnect"); if (d) {
+      d.hidden = !m.connected;
+      // disconnecting ends every rule: with one standing, the first tap says so and the second disconnects
+      d.onclick = (e) => {
+        const n = S.positions.filter((p) => ruleOn(p)).length;
+        if (n && !d.hasAttribute("data-sure")) { e.stopPropagation(); d.setAttribute("data-sure", "1"); d.textContent = "Disconnect and end " + (n === 1 ? "your rule" : "your " + n + " rules"); return; }
+        void disconnect();
+      };
+    }
   };
   const tabsHtml = () => {
     const live = S.positions.filter((p) => p.ticker && p.lock && p.lock.status !== "closed").length;
@@ -2311,7 +2319,11 @@ const JS = String.raw`
   };
   // the menu: one button in the top bar; a tap on an item, outside it, or Esc closes it
   const menuB = document.getElementById("menu-b"), menu = document.getElementById("menu");
-  const closeMenu = () => { if (menu && !menu.hidden) { menu.hidden = true; menuB.setAttribute("aria-expanded", "false"); } };
+  const closeMenu = () => {
+    if (!menu || menu.hidden) return;
+    menu.hidden = true; menuB.setAttribute("aria-expanded", "false");
+    const d = document.getElementById("disconnect"); if (d && d.hasAttribute("data-sure")) { d.removeAttribute("data-sure"); d.textContent = "Disconnect " + VN; }
+  };
   if (menuB && menu) {
     menuB.onclick = (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; menuB.setAttribute("aria-expanded", String(!menu.hidden)); };
     menu.addEventListener("click", (e) => { if (e.target.closest(".mi")) closeMenu(); });

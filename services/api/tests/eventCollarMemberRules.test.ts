@@ -407,6 +407,8 @@ test("shadow worker rule routes: a member sets stake back and a stop on a positi
         pageOn.includes("ruleNews(r.json.rules && r.json.rules.news);"),
       "a rule's lock is named for the rule",
     );
+    // disconnecting ends every rule, so with one standing the menu says so on the first tap and disconnects on the second
+    assert.ok(pageOn.includes(`if (n && !d.hasAttribute("data-sure")) { e.stopPropagation(); d.setAttribute("data-sure", "1"); d.textContent = "Disconnect and end " + (n === 1 ? "your rule" : "your " + n + " rules"); return; }`), "a disconnect with a rule standing is asked twice");
     assert.deepEqual(await health(), { on: true, tickMs: 3000, holdSec: 0, watching: 0 });
     pos = await get("/api/shadow/positions?fresh=1");
     assert.deepEqual(pos.body.rules, { on: true, holdSec: 0, news: [] });
