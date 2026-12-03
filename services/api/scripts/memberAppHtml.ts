@@ -61,6 +61,8 @@ export interface MemberAppPageOptions {
   comboMaxLegs?: number;
   /** a combo's last pick can be kept open here (MEMBER_APP_LAST_LEG, with the buy ticket on): How it works says how */
   lastLeg?: boolean;
+  /** rules can be set on a position (MEMBER_APP_RULES; memberRules.ts): How it works says what they do and that they place an order with the page closed */
+  rules?: boolean;
 }
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch] as string);
@@ -123,12 +125,14 @@ ${CSS}
     <div class="full" id="how-full" hidden>
       <h3>Leaving</h3>
       <p>On a single game, Leave early buys it back before it settles. A combo lock stays to settlement.</p>
+      ${o.rules ? `<h3>Stake back and stop loss</h3>
+      <p>Set once on a single pick; a rule runs on its own, with this page closed. <b>Stake back</b> takes out what you paid at the first price that covers it; the rest rides. <b>Stop loss</b> closes the whole position at the price you pick, or for less on a fast move. The first to run ends the other.</p>` : ""}
       <h3>Combos</h3>
       <p>A combo is locked whole: ${VN}'s firms name a cash out price for the ticket, you see it, and the lock takes it, never for less than shown. You can ask for as long as the ticket is live, a leg that has already won included; a ticket with a missed leg is over.${o.buy ? ` Where ${VN} runs combos you can build one on the Games tab: switch to Combo, pick 2 to ${Number.isInteger(o.comboMaxLegs) ? o.comboMaxLegs : 5} games and name a stake. ${VN}'s firms price it, and it pays only if every pick wins.` : ""}${o.lastLeg ? ` With one pick left and every other pick in, you can also keep the ticket open: buy the other team in the last game, here, for an amount you name. If your last pick loses, those contracts pay you; if it wins, the ticket pays as before. A game that ends level pays neither.` : ""}</p>
       <h3>Connecting</h3>
       <p>You sign in on ${VN}'s own page and allow five permissions once: read your profile, balance, portfolio and orders, and place orders. You can revoke them on ${VN} at any time. This page never holds your money, your login or your keys.</p>
       <h3>Your orders</h3>
-      <p>An order is placed only when you tap, in your own ${VN} account, and shows in your ${VN} orders.</p>
+      <p>An order is placed only when you tap${o.rules ? ", or when a rule you set runs" : ""}, in your own ${VN} account, and shows in your ${VN} orders.</p>
       <h3>The other side</h3>
       <p>No one is on the other side of a lock, nothing is hedged for you, and there is no fee. Every lock fills on ${VN}, where you hold the position.</p>
       <h3>The record</h3>
@@ -167,6 +171,8 @@ export interface PrivacyPageOptions {
   buy?: boolean;
   /** a combo's last pick can be kept open (MEMBER_APP_LAST_LEG): that buy is named among the orders the page places */
   lastLeg?: boolean;
+  /** rules can be set on a position (MEMBER_APP_RULES): the order a rule places, and the record of the rule, are named */
+  rules?: boolean;
 }
 
 /** THE PRIVACY PAGE: what the page reads, writes, stores and never holds, in plain words, in the same skin. Linked from the foot and named on the venue's app registration. */
@@ -206,12 +212,12 @@ ${CSS}
 <p>With your consent, given on ${V}'s own page: your ${V} user id, account id, handle and avatar; your balance; your open positions; and your orders. Positions and balance are read when you open the page and kept for at most fifteen seconds.</p>
 
 <h2>What it writes</h2>
-<p>Only the orders you tap: ${o.buy ? "<b>one buy</b> of a side you pick on the Games tab, or of a combo you build there, for the amount you name; " : ""}${o.lastLeg ? "<b>one buy</b> of the other team in a combo's last game, when you ask for it; " : ""}<b>one order</b> to lock a position you hold, or part of it${o.buy ? ";" : ","} and, if you choose to leave early, <b>one buy</b> of the same contracts. On a combo, ${V} places the order in your account when you take its firms' price. Nothing else is ever placed. Every order is attributed to this app in your ${V} order history.</p>
+<p>Only the orders you tap: ${o.buy ? "<b>one buy</b> of a side you pick on the Games tab, or of a combo you build there, for the amount you name; " : ""}${o.lastLeg ? "<b>one buy</b> of the other team in a combo's last game, when you ask for it; " : ""}<b>one order</b> to lock a position you hold, or part of it${o.buy ? ";" : ","} and, if you choose to leave early, <b>one buy</b> of the same contracts. On a combo, ${V} places the order in your account when you take its firms' price.${o.rules ? " A rule you set on a position places <b>one order</b> to lock it, or part of it, when its price is reached, with this page closed; switching the rule off, or disconnecting, ends it." : ""} Nothing else is ever placed. Every order is attributed to this app in your ${V} order history.</p>
 
 <h2>What it stores</h2>
 <ul>
 <li>The connection token ${V} issues, sealed (AES-GCM) on our server and deleted when you disconnect here or revoke the app on ${V}.</li>
-<li>A record of each lock${o.buy ? " and of each buy placed from this page" : ""}: the market, the size, the prices, the times.</li>
+<li>A record of each lock${o.buy ? " and of each buy placed from this page" : ""}: the market, the size, the prices, the times.</li>${o.rules ? "\n<li>Each rule you set: the position, its prices, when it was set and what it did.</li>" : ""}
 </ul>
 <p>It never stores your ${V} login, a payment method or money. <b>Your funds stay in your ${V} account at all times.</b></p>
 
@@ -579,7 +585,7 @@ h2.grp[hidden] { display: none; }
 .hist .pos-t .name { font-size: 15px; }
 
 /* the toast: one line, at the foot */
-.toast { position: fixed; left: 50%; bottom: calc(22px + env(safe-area-inset-bottom)); transform: translateX(-50%) translateY(8px); background: var(--ael-bg-raise); border: 1px solid var(--ael-accent-line); color: var(--ael-fg-strong); font-size: 14px; padding: 11px 16px; border-radius: 999px; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5); z-index: 7; opacity: 0; transition: opacity 0.2s, transform 0.2s; white-space: nowrap; }
+.toast { position: fixed; left: 0; right: 0; width: fit-content; margin: 0 auto; bottom: calc(22px + env(safe-area-inset-bottom)); transform: translateY(8px); background: var(--ael-bg-raise); border: 1px solid var(--ael-accent-line); color: var(--ael-fg-strong); font-size: 14px; padding: 11px 16px; border-radius: 999px; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5); z-index: 7; opacity: 0; transition: opacity 0.2s, transform 0.2s; white-space: nowrap; }
 .toast b { color: var(--ael-accent-text); font-variant-numeric: tabular-nums; }
 .toast { display: inline-flex; align-items: center; gap: 9px; }
 .toast .tt { min-width: 0; }
@@ -588,7 +594,9 @@ h2.grp[hidden] { display: none; }
 .bal .delta { display: inline-block; margin-left: 8px; padding: 2px 8px; border-radius: 999px; font-size: 12.5px; font-weight: 600; color: var(--ael-accent-text); background: var(--ael-accent-wash, rgba(245, 158, 11, 0.14)); border: 1px solid var(--ael-accent-line); font-variant-numeric: tabular-nums; animation: ael-rise 0.35s ease-out; vertical-align: 2px; }
 .bal .delta.neg { color: var(--ael-soft); background: var(--ael-bg); border-color: var(--ael-border); }
 @keyframes ael-rise { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
-.toast.on { opacity: 1; transform: translateX(-50%); }
+.toast.on { opacity: 1; transform: none; }
+.toast.quiet { border-color: var(--ael-edge); }
+.toast.quiet .tk { display: none; }
 .toast[hidden] { display: none; }
 
 /* the line, the panel and the slip: the extension's grammar, the venue's palette */
@@ -687,6 +695,36 @@ h2.grp[hidden] { display: none; }
 .ael-shape-b:hover { color: var(--ael-fg-strong); }
 .ael-shape-b[aria-pressed="true"] { border-color: var(--ael-accent); background: var(--ael-accent-wash-2); color: var(--ael-fg-strong); font-weight: 600; }
 .ael-fine { font-size: 12.5px; color: var(--ael-muted); text-align: left; margin: 0 0 4px; line-height: 1.45; }
+/* a rule on a position (stake back, stop loss): the pill beside Lock in, the section it opens, the strip a closed row carries */
+.ael-bird { flex: none; width: 15px; height: 15px; display: block; }
+.ael-rule { appearance: none; display: inline-flex; flex: none; align-items: center; gap: 6px; min-height: 44px; padding: 0 12px 0 9px; border: 1px solid var(--ael-accent-line); border-radius: 999px; background: transparent; color: var(--ael-fg-strong); font: inherit; font-size: 13.5px; font-weight: 600; white-space: nowrap; cursor: pointer; transition: background 0.12s, border-color 0.12s; }
+.ael-rule:hover { background: var(--ael-accent-wash); border-color: var(--ael-accent); }
+.ael-rule[aria-expanded="true"], .ael-rule.ael-set { background: var(--ael-accent-wash-2); border-color: var(--ael-accent); }
+.ael-rules { margin: 12px 0 4px; padding: 2px 12px 10px; border-radius: var(--ael-radius); background: linear-gradient(var(--ael-accent), var(--ael-accent)) top / 100% 2px no-repeat, var(--ael-bg-deep); font-variant-numeric: tabular-nums; }
+.ael-panel > .ael-rules:first-child { margin-top: 12px; }
+.ael-rl { padding: 10px 0; border-bottom: 1px solid var(--ael-divider); }
+.ael-rt { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 30px; }
+.ael-rt b { font-size: 14px; font-weight: 600; color: var(--ael-fg-strong); white-space: nowrap; }
+.ael-rn { font-size: 12.5px; color: var(--ael-dim); }
+.ael-rd { margin-top: 3px; font-size: 12.5px; color: var(--ael-muted); line-height: 1.45; }
+.ael-rd b { font-weight: 600; color: var(--ael-soft); }
+.ael-rl.ael-ron .ael-rd, .ael-rl.ael-ron .ael-rd b { color: var(--ael-accent-text); }
+.ael-sw { appearance: none; flex: none; position: relative; width: 44px; height: 26px; padding: 0; border: 1px solid var(--ael-border-hover); border-radius: 999px; background: var(--ael-bg-raise); cursor: pointer; transition: background 0.15s, border-color 0.15s; }
+.ael-sw i { position: absolute; top: 2px; left: 2px; width: 20px; height: 20px; border-radius: 50%; background: var(--ael-muted); transition: transform 0.15s, background 0.15s; }
+.ael-sw[aria-checked="true"] { background: var(--ael-accent); border-color: var(--ael-accent); }
+.ael-sw[aria-checked="true"] i { background: var(--ael-accent-ink); transform: translateX(18px); }
+.ael-sw:disabled, .ael-chips button:disabled { cursor: default; opacity: 0.45; }
+.ael-chips { display: inline-flex; flex: none; gap: 6px; }
+.ael-chips button { appearance: none; min-width: 48px; min-height: 30px; padding: 0 10px; border: 1px solid var(--ael-border-hover); border-radius: 999px; background: transparent; color: var(--ael-soft); font: inherit; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer; }
+.ael-chips button:hover:not(:disabled) { border-color: var(--ael-accent-line); color: var(--ael-fg-strong); }
+.ael-chips button[aria-pressed="true"] { background: var(--ael-accent); border-color: var(--ael-accent); color: var(--ael-accent-ink); }
+.ael-rules .ael-fine { margin: 8px 0 0; font-size: 12px; color: var(--ael-dim); }
+.ael-rules .ael-fine.ael-err { color: #ffb4b4; }
+.ael-rstrip { appearance: none; display: flex; align-items: center; gap: 7px; width: 100%; min-height: 30px; padding: 5px 12px 5px 11px; border: 0; border-top: 1px solid var(--ael-divider); background: var(--ael-accent-wash); color: var(--ael-accent-text); font: inherit; font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; text-align: left; cursor: pointer; }
+button.ael-rstrip:hover { background: var(--ael-accent-wash-2); }
+.ael-rstrip.ael-rend { background: transparent; color: var(--ael-dim); font-weight: 500; cursor: default; }
+.ael-rstrip.ael-rend .ael-bird { filter: grayscale(1); opacity: 0.6; }
+@media (pointer: coarse) { .ael-chips button { min-height: 36px; min-width: 52px; } .ael-rstrip { min-height: 36px; } }
 .ael-fine.ael-err { color: #ffb4b4; }
 /* the third-party line that closes every open panel: one small centred line, with room to spare at 375px */
 .ael-disclose { font-size: 11px; color: var(--ael-dim); text-align: center; margin: 12px 0 0; line-height: 1.4; letter-spacing: 0.01em; }
@@ -791,6 +829,7 @@ const JS = String.raw`
   const WARN = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.5 1.8 13.5h12.4z"/><path d="M8 6.5v3.2M8 11.6v.2"/></svg>';
   const CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="#1a1200" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
   const DISCLOSE = '<div class="ael-disclose">Lock in by Atticus, a third party; not a product of ' + VN + '.</div>';
+  const BIRD = '<img class="ael-bird" src="/app/bird.png" alt="">';
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
   const usd = (c) => (c < 0 ? "-" : "") + "$" + (Math.abs(c) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const signed = (c) => (c >= 0 ? "+" : "-") + "$" + (Math.abs(c) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -914,8 +953,9 @@ const JS = String.raw`
     have.forEach((el) => el.remove());
   };
   let toastT = 0;
-  const toast = (html) => {
+  const toast = (html, quiet) => {
     if (!toastEl) return;
+    toastEl.classList.toggle("quiet", !!quiet);
     toastEl.innerHTML = '<span class="tk" aria-hidden="true"></span><span class="tt">' + html + "</span>"; toastEl.hidden = false;
     requestAnimationFrame(() => toastEl.classList.add("on"));
     clearTimeout(toastT);
@@ -1024,12 +1064,15 @@ const JS = String.raw`
       const ms = src.memberSale;
       if (ms) rows += '<div class="ael-dl">Locked</div><div class="ael-dv"><b>' + ms.soldContracts + " of " + (ms.soldContracts + ms.keptContracts) + "</b> at " + cents(ms.avgPriceCents) + (when ? " · " + when : "") + "</div>";
       else if (when) rows += '<div class="ael-dl">Locked</div><div class="ael-dv">' + when + "</div>";
+      // a lock a rule placed: which rule, and the price it was set at (the receipt carries it on its lock)
+      const mr = src.memberRule || (src.lock && src.lock.memberRule);
+      if (mr) rows += '<div class="ael-dl">Rule</div><div class="ael-dv"><b>' + ruleTag(mr.kind) + "</b> · set at " + cents(mr.atCents) + "</div>";
       // on Portfolio the panel's own third line says what landed in the balance; a History row has no panel above it
       if (ms && src0) rows += '<div class="ael-dl">Cash</div><div class="ael-dv"><b>' + usd(ms.cashNowCents) + "</b> in your " + esc(VN) + ' balance <span class="ael-dim">· ' + esc(ms.status || "filled") + "</span></div>";
       if (src.memberBuyBack) rows += '<div class="ael-dl">Bought back</div><div class="ael-dv"><b>' + src.memberBuyBack.boughtContracts + " at " + cents(src.memberBuyBack.avgPriceCents) + "</b> · cost " + usd(src.memberBuyBack.costCents) + "</div>";
       if (src.venueSettlement) rows += '<div class="ael-dl">' + esc(VN) + ' settled</div><div class="ael-dv"><b>' + esc(src.venueSettlement.result || "") + "</b>" + (src.venueSettlement.payoutCents != null ? " · " + usd(src.venueSettlement.payoutCents) + " on the riding contracts" : "") + "</div>";
     }
-    rows += '<div class="ael-dwide"><button type="button" class="ael-tg ael-full" data-full="' + (locked ? "locked" : "offer") + '">' + (locked ? "The order and the rules" : "How it works and the rules") + TGC + "</button></div>";
+    rows += '<div class="ael-dwide"><button type="button" class="ael-tg ael-full" data-full="' + (locked ? "locked" : "offer") + '">' + (locked ? "The order and " : "How it works and ") + esc(VN) + " rules" + TGC + "</button></div>";
     return '<div class="ael-details"><div class="ael-drows">' + rows + "</div></div>";
   };
   // one lock in full, for the sheet: how it works on this position (or the order as it filled), the rules, the terms.
@@ -1054,7 +1097,7 @@ const JS = String.raw`
     // a combo settles under the venue's own combo rules, one sentence; a single has the league's sentences for a tie, a postponement, a game called off, a corrected result
     const comboRec = p.combo || !!(ms && ms.combo);
     const rules = comboRec ? "<p>" + esc((src && src.comboNote) || (ms && ms.keptContracts === 0 ? "Nothing rides after this lock: the cash is yours whatever the legs do." : VN + " settles the riding contracts by its own combo rules: a voided leg drops out and the ticket re-prices. The contracts you locked stay locked.")) + "</p>" : rulesGrid(src, t);
-    if (rules) h += "<h3>Rules</h3>" + rules;
+    if (rules) h += "<h3>" + esc(VN) + " rules</h3>" + rules;
     h += "<h3>Terms</h3><p>" + termsWords(src) + "</p>";
     return h + '<div class="links"><button type="button" class="lnk" data-how="1">How Lock in works</button><a href="/app/privacy">Privacy</a>' + (CFG.recordUrl ? '<a href="' + esc(CFG.recordUrl) + '" rel="noopener">Public record</a>' : "") + "</div>";
   };
@@ -1104,13 +1147,74 @@ const JS = String.raw`
       return '<div class="leg"><span class="ld ' + esc(l.state) + '"></span><span class="ln">' + esc(l.side) + (sub ? "<small>" + sub + "</small>" : "") + "</span>" + right + "</div>";
     }).join("") + "</div>";
   };
+  // ---- a rule on a position: stake back, a stop loss (set once; the service places the order when the price is reached) ----
+  const rst = (st) => st.rl || (st.rl = { err: null });
+  const ruleOn = (p) => (p.rule && p.rule.state === "watching" ? p.rule : null);
+  const ruleTag = (k) => (k === "stake_back" || k === "back" ? "Stake back" : "Stop loss");
+  // what a closed row says of its rule: the prices it waits for, or, for a day, that it ended on its own
+  const ruleStrip = (p) => {
+    const r = p.rule;
+    if (!r) return "";
+    if (r.state === "watching") { const bits = []; if (r.back) bits.push("Stake back " + cents(r.back.atCents)); if (r.stop) bits.push("Stop " + cents(r.stop.atCents)); return '<button type="button" class="ael-rstrip" data-rstrip="1" aria-label="Edit the rule">' + BIRD + "<span>" + bits.join(" · ") + "</span></button>"; }
+    if (r.state === "ended") return '<div class="ael-rstrip ael-rend">' + BIRD + "<span>Rule ended · " + (r.why === "not_filled" ? "no fill" : "position changed") + "</span></div>";
+    return "";
+  };
+  const rulePill = (p, st) => (p.rulePlan ? '<button type="button" class="ael-rule' + (ruleOn(p) ? " ael-set" : "") + '" data-tg="ruleOpen" aria-expanded="' + !!st.ruleOpen + '">' + BIRD + (ruleOn(p) ? "Rule on" : "Set a rule") + "</button>" : "");
+  // the section: two rows and one line. A change saves on the tap; nothing here places an order.
+  const rulesHtml = (p, st) => {
+    const plan = p.rulePlan;
+    if (!plan) return "";
+    const r = ruleOn(p), x = rst(st);
+    const backOn = !!(r && r.back), stopPct = r && r.stop ? r.stop.percent : null;
+    const ready = plan.back && p.bidCents != null && p.bidCents >= plan.back.atCents;
+    const back = '<div class="ael-rl' + (backOn ? " ael-ron" : "") + '"><div class="ael-rt"><b>Stake back</b>' + (plan.back ? '<button type="button" class="ael-sw" role="switch" aria-checked="' + backOn + '" aria-label="Stake back" data-rback="1"><i></i></button>' : '<span class="ael-rn">Not on this pick</span>') + "</div>" +
+      (plan.back ? '<div class="ael-rd">' + (ready ? "Ready now" : "At " + cents(plan.back.atCents)) + " · <b>" + usd(plan.back.backCents) + "</b> back, the rest rides</div>" : "") + "</div>";
+    const picked = stopPct != null ? (plan.stops.find((s) => s.percent === stopPct) || r.stop) : null;
+    const chips = plan.stops.map((s) => '<button type="button" data-rstop="' + s.percent + '" aria-pressed="' + (stopPct === s.percent) + '"' + (s.met && stopPct !== s.percent ? " disabled" : "") + ">" + cents(s.atCents) + "</button>").join("");
+    const stop = '<div class="ael-rl' + (picked ? " ael-ron" : "") + '"><div class="ael-rt"><b>Stop loss</b>' + (chips ? '<span class="ael-chips" role="group" aria-label="Stop loss price">' + chips + "</span>" : '<span class="ael-rn">Not on this pick</span>') + "</div>" +
+      (picked ? '<div class="ael-rd">At ' + cents(picked.atCents) + " · about <b>" + usd(picked.aboutCents) + "</b> back</div>" : "") + "</div>";
+    return '<div class="ael-rules">' + back + stop + (x.err ? '<div class="ael-fine ael-err">' + esc(x.err) + "</div>" : "") + '<div class="ael-fine">Runs with this page closed' + (backOn && picked ? " · first to run ends the other" : "") + "</div></div>";
+  };
+  const ruleSave = async (p, next) => {
+    const st = stateOf(posKey(p)), x = rst(st);
+    // one order or one change at a time on a row: while it is out, a read of the positions leaves the row as drawn
+    if (st.busy) return;
+    p = currentPos(p);
+    const plan = p.rulePlan;
+    if (!plan) return;
+    const prev = p.rule;
+    st.busy = "rule"; x.err = null;
+    // drawn at once, as asked; the service's answer replaces it
+    const stopPlan = next.stop != null ? plan.stops.find((s) => s.percent === next.stop) : null;
+    p.rule = next.stakeBack || stopPlan ? { state: "watching", back: next.stakeBack && plan.back ? { atCents: plan.back.atCents, backCents: plan.back.backCents } : null, stop: stopPlan ? { percent: stopPlan.percent, atCents: stopPlan.atCents, aboutCents: stopPlan.aboutCents } : null } : undefined;
+    paintRow(p);
+    const r = await api("/api/shadow/member/rule", "POST", { ticker: p.ticker, stakeBack: !!next.stakeBack, stop: next.stop == null ? null : next.stop });
+    st.busy = null; st.doneAt = Date.now();
+    const cur = currentPos(p);
+    if (r.ok && r.json && r.json.ok) cur.rule = r.json.rule || undefined;
+    else { cur.rule = prev; x.err = !r.ok ? "The service could not be reached." : r.json && r.json.code === "terms_not_accepted" ? "Accept the terms at the top of this page first." : words(r.json, "The rule could not be set."); }
+    paintRow(cur);
+  };
+  // a rule that ran, or ended on its own, while nobody was looking: said once on this device
+  const NEWS_KEY = "ael-rule-news";
+  const ruleNews = (news) => {
+    if (!news || !news.length) return;
+    let seen = []; try { seen = JSON.parse(localStorage.getItem(NEWS_KEY) || "[]"); } catch (e) { seen = []; }
+    const fresh = news.filter((n) => seen.indexOf(n.id) < 0);
+    if (!fresh.length) return;
+    try { localStorage.setItem(NEWS_KEY, JSON.stringify(news.map((n) => n.id).concat(seen).slice(0, 40))); } catch (e) {}
+    const n = fresh[0];
+    toast(n.ran ? ruleTag(n.ran) + " ran · " + esc(nickOf(n.side)) + " · <b>" + usd(n.cashCents) + "</b> back" : "Rule ended · " + esc(nickOf(n.side)) + " · no fill", !n.ran);
+    if (fresh.some((f) => f.ran)) { void loadAccount(true); if (S.history) void loadHistory(); }
+  };
+
   // the word budget: a closed row is the tag, one figure and at most six words; a helper line inside an open
   // panel is one line at 375px (about 45 characters); anything longer belongs under Details or in How it works
   const rowHtml = (p) => {
     const st = stateOf(p.ticker || p.id);
     const nick = nickOf(p.side);
     const lock = p.lock && p.lock.status !== "closed" ? p.lock : null;
-    let line, panel = "";
+    let line, panel = "", inPanel = false;
     if (!p.ticker) {
       const w = reasonWords(p);
       if (w[2] === "parlay") {
@@ -1138,7 +1242,8 @@ const JS = String.raw`
       const ms = lock.memberSale || {};
       // a combo locked whole: one figure, nothing riding (the ticket leaves Portfolio at the next read and stays on History)
       const wholeDone = !!(p.combo && ms.keptContracts === 0);
-      line = lineHtml("on", "Locked in", wholeDone ? "<b>" + usd(lock.floorTotalCents) + "</b> for the whole ticket, win or lose" : "<b>" + usd(lock.floorTotalCents) + "</b> or <b>" + usd(lock.capTotalCents) + "</b>", st.open);
+      // a lock a rule placed carries the rule's name; the figures read the same as a lock by hand
+      line = lineHtml("on", lock.memberRule ? ruleTag(lock.memberRule.kind) : "Locked in", wholeDone ? "<b>" + usd(lock.floorTotalCents) + "</b> for the whole ticket, win or lose" : "<b>" + usd(lock.floorTotalCents) + "</b> or <b>" + usd(lock.capTotalCents) + "</b>", st.open);
       if (st.open) {
         const meta = [esc(fmtAt(lock.at))];
         if (st.justNow && st.ms) meta.push("filled " + (st.ms < 100 ? "at once" : "in " + (st.ms / 1000).toFixed(1) + "s"));
@@ -1189,14 +1294,18 @@ const JS = String.raw`
           (p.combo ? '<div class="ael-fine" style="margin-top:8px">' + esc(VN) + "'s cash out price · never less than shown" + (whole ? "" : " · the rest rides") + "</div>" + (CFG.demo ? '<div class="ael-fine">Demo price · may not match a real market</div>' : "") : "") +
           (live && !p.combo ? '<div class="ael-fine ael-live" style="margin-top:8px">Live price · never less than shown</div>' : "") +
           (t.depthLimited ? '<div class="ael-fine ael-warn" style="margin-top:8px">' + esc(VN) + "'s " + takers + " take " + t.soldContracts + " of " + wantOf(st, p.contracts, t) + " · the rest rides</div>" : "") +
-          '<div class="ael-offer-acts"><button type="button" class="ael-go ael-pillgo' + (busy ? " ael-busy" : "") + '" data-act="lock"' + (busy ? " disabled" : "") + ">" + (busy ? BUSYW : SHIELD + "Lock in") + '</button><span class="ael-links"><button type="button" class="ael-tg" data-tg="details" aria-expanded="' + st.details + '">Details' + TGC + "</button></span></div>" +
+          '<div class="ael-offer-acts"><button type="button" class="ael-go ael-pillgo' + (busy ? " ael-busy" : "") + '" data-act="lock"' + (busy ? " disabled" : "") + ">" + (busy ? BUSYW : SHIELD + "Lock in") + "</button>" + rulePill(p, st) + '<span class="ael-links"><button type="button" class="ael-tg" data-tg="details" aria-expanded="' + st.details + '">Details' + TGC + "</button></span></div>" +
           (st.err ? '<div class="ael-fine ael-err">' + esc(st.err) + "</div>" : "") +
           (p.combo ? coverHtml(p, st, false) + legsHtml(p) : "") +
+          (st.ruleOpen ? rulesHtml(p, st) : "") +
           (!S.inPlay && p.startsIso ? '<div class="ael-fine" style="margin-top:8px">Lock in until ' + cutoffClock(p) + "</div>" : "") +
           (st.details ? detailsHtml(p, st, false) : "") + "</div>";
+        inPanel = !!(st.ruleOpen && p.rulePlan);
       }
     }
-    return '<div class="ael-box">' + line + panel + "</div>";
+    // a row with no offer standing (no bids this second, a pause) still shows its rule and lets it be changed
+    if (!panel && !lock && st.ruleOpen && p.rulePlan) panel = '<div class="ael-panel ael-on">' + rulesHtml(p, st) + "</div>";
+    return '<div class="ael-box">' + line + (lock || inPanel ? "" : ruleStrip(p)) + panel + "</div>";
   };
   const posKey = (p) => p.ticker || p.id;
   // the row's position as the page holds it now (a read may have replaced the object a button was bound to)
@@ -1230,12 +1339,16 @@ const JS = String.raw`
   const bindRow = (el, p) => {
     const st = stateOf(posKey(p));
     const line = el.querySelector(".ael-line");
-    if (line && !line.classList.contains("ael-line-wait") && !(line.classList.contains("ael-line-off") && !line.classList.contains("t-parlay"))) line.onclick = () => { st.open = !st.open; if (st.open && p.lock && p.lock.status !== "closed" && !st.rcpt && p.ticker) loadReceipt(p); paintRow(p); if (st.open && p.combo && !(p.lock && p.lock.status !== "closed") && !(st.quote && st.quote.ok)) void quoteFor(p, true); if (st.open) coverStart(p); };
+    if (line && !line.classList.contains("ael-line-wait") && !(line.classList.contains("ael-line-off") && !line.classList.contains("t-parlay"))) line.onclick = () => { st.open = !st.open; if (!st.open) st.ruleOpen = false; if (st.open && p.lock && p.lock.status !== "closed" && !st.rcpt && p.ticker) loadReceipt(p); paintRow(p); if (st.open && p.combo && !(p.lock && p.lock.status !== "closed") && !(st.quote && st.quote.ok)) void quoteFor(p, true); if (st.open) coverStart(p); };
     el.querySelectorAll("[data-camt]").forEach((b) => { b.onclick = () => { cvOf(st).other = ""; clearTimeout(cvT); coverSetSpend(p, Number(b.getAttribute("data-camt"))); }; });
     const cother = el.querySelector("[data-cother]"); if (cother) cother.oninput = () => coverOther(p, cother.value);
     const cgo = el.querySelector("[data-cgo]"); if (cgo) cgo.onclick = () => void coverNow(p);
     el.querySelectorAll("[data-tg]").forEach((b) => { b.onclick = (e) => { e.stopPropagation(); const k = b.getAttribute("data-tg"); st[k] = !st[k]; paintRow(p); }; });
     el.querySelectorAll("[data-full]").forEach((b) => { b.onclick = (e) => { e.stopPropagation(); openFull(fullHtml(p, st, b.getAttribute("data-full") === "locked")); }; });
+    // the rule: the strip opens the section (and the row, when it has an offer); the switch and the prices save on the tap
+    const strip = el.querySelector("[data-rstrip]"); if (strip) strip.onclick = () => { const offer = !!(st.quote && st.quote.ok); if (offer) { st.ruleOpen = true; st.open = true; } else st.ruleOpen = !st.ruleOpen; paintRow(currentPos(p)); };
+    const rback = el.querySelector("[data-rback]"); if (rback) rback.onclick = () => { const c = currentPos(p), r = ruleOn(c); void ruleSave(c, { stakeBack: !(r && r.back), stop: r && r.stop ? r.stop.percent : null }); };
+    el.querySelectorAll("[data-rstop]").forEach((b) => { b.onclick = () => { const c = currentPos(p), r = ruleOn(c), pct = Number(b.getAttribute("data-rstop")); void ruleSave(c, { stakeBack: !!(r && r.back), stop: r && r.stop && r.stop.percent === pct ? null : pct }); }; });
     el.querySelectorAll(".ael-shape-b").forEach((b) => { b.onclick = () => { st.tier = b.getAttribute("data-tier"); rememberTier(st.tier); paintRow(p); }; });
     el.querySelectorAll("[data-act]").forEach((b) => {
       b.onclick = () => {
@@ -1930,10 +2043,11 @@ const JS = String.raw`
     if (r.status === "settled") { const won = r.result === "yes" || r.result === "win"; return ["Settled", (combo ? (won ? "All legs hit · " : "A leg missed · ") : nick + (won ? " won · " : " lost · ")) + "<b>" + usd(won ? (r.capTotalCents || r.protectedCents || 0) : (r.floorTotalCents || r.protectedCents || 0)) + "</b> all in", won ? "on" : "off"]; }
     if (r.status === "closed") { const bb = r.memberBuyBack; return ["Left early", "net <b>" + signed(r.closeNetCents || 0) + "</b>" + (bb ? " · bought back " + bb.boughtContracts + " at " + cents(bb.avgPriceCents) : ""), "off"]; }
     if (r.status === "void") return ["Void", "the game was called off; the lock stands, the riding contracts were settled by " + VN, "off"];
-    if (wholeLock(r)) return ["Locked in", "<b>" + usd(r.floorTotalCents || 0) + "</b> for the whole ticket, win or lose", "on"];
-    return ["Locked in", "<b>" + usd(r.floorTotalCents || 0) + "</b> or <b>" + usd(r.capTotalCents || 0) + "</b>", "on"];
+    if (wholeLock(r)) return [r.memberRule ? ruleTag(r.memberRule.kind) : "Locked in", combo ? "<b>" + usd(r.floorTotalCents || 0) + "</b> for the whole ticket, win or lose" : "<b>" + usd(r.floorTotalCents || 0) + "</b> back · nothing riding", "on"];
+    return [r.memberRule ? ruleTag(r.memberRule.kind) : "Locked in", "<b>" + usd(r.floorTotalCents || 0) + "</b> or <b>" + usd(r.capTotalCents || 0) + "</b>", "on"];
   };
-  const wholeLock = (r) => !!(r.memberSale && r.memberSale.combo && r.memberSale.keptContracts === 0);
+  // a lock with nothing left riding (a combo locked whole, a stop that closed the position) has no row on Portfolio: History holds it from the start
+  const wholeLock = (r) => !!(r.memberSale && r.memberSale.keptContracts === 0);
   const histHead = (r) => r.memberSale && r.memberSale.combo
     ? '<div class="pos-h">' + PARLAY_MARK + '<div class="pos-t"><div class="name">' + esc((r.memberSale.combo.legs ? r.memberSale.combo.legs + "-leg " : "") + "Combo") + '</div><div class="evt"><b>' + esc(r.event || "") + "</b>" + (r.eventTimeIso ? " · last leg " + esc(fmtAt(r.eventTimeIso)) : "") + "</div></div></div>"
     : '<div class="pos-h">' + markHtml(r.side) + '<div class="pos-t"><div class="name">' + esc(r.side) + '<small>to win</small></div><div class="evt"><b>' + esc(opponentWords(r.side, r.event)) + "</b>" + (r.eventTimeIso ? " · " + esc(fmtAt(r.eventTimeIso)) : "") + "</div></div></div>";
@@ -2091,6 +2205,7 @@ const JS = String.raw`
       // a row with an order out, or one whose order came back after this read began, keeps what the page holds: the read cannot know the order's result
       S.positions = rows.map((p) => { const key = posKey(p); const prev = before.get(key); const st = stateOf(key); if (prev && (st.busy || began <= (st.doneAt || 0))) return prev; const was = prev && prev.lock && prev.lock.status !== "closed"; const is = p.lock && p.lock.status !== "closed"; if (was && !is && !st.closedNow) { st.quote = null; st.quoteAt = 0; } if (is && st.closedNow) st.closedNow = null; return p; });
       S.posAt = Date.now(); S.posErr = null;
+      ruleNews(r.json.rules && r.json.rules.news);
       // the service is still finding out whether the venue runs combos (its first look since a restart): read again shortly, twice at most
       if (r.json.comboRfqPending && (S.comboAsks || 0) < 2) { S.comboAsks = (S.comboAsks || 0) + 1; setTimeout(() => void loadPositions(false), 2500); }
     } else if (r.ok && r.json && r.json.error === "venue_read_failed") S.posErr = VN + " could not be read: " + (r.json.message || "");

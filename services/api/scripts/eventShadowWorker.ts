@@ -6927,7 +6927,7 @@ function route(req: IncomingMessage, res: ServerResponse, url: URL): void {
       return;
     }
     if (url.pathname === `${MEMBER_APP_PATH}/privacy`) {
-      sendHtml(res, 200, memberPrivacyHtml({ venueName: VENUE_NAMES[MEMBER_VENUE], recordUrl: RECORD_URL, appUrl: isMemberAppHost(req) ? "/" : MEMBER_APP_PATH, ...(MEMBER_APP_CONTACT ? { contact: MEMBER_APP_CONTACT } : {}), ...(MEMBER_ACCESS.on ? { accessDays: ACCESS_DAYS } : {}), buy: memberBuy.on, lastLeg: memberLastLegOn() }));
+      sendHtml(res, 200, memberPrivacyHtml({ venueName: VENUE_NAMES[MEMBER_VENUE], recordUrl: RECORD_URL, appUrl: isMemberAppHost(req) ? "/" : MEMBER_APP_PATH, ...(MEMBER_APP_CONTACT ? { contact: MEMBER_APP_CONTACT } : {}), ...(MEMBER_ACCESS.on ? { accessDays: ACCESS_DAYS } : {}), buy: memberBuy.on, lastLeg: memberLastLegOn(), rules: memberRulesOn() }));
       return;
     }
     if (url.pathname === MEMBER_ACCESS_PATH) {
@@ -6966,7 +6966,7 @@ function route(req: IncomingMessage, res: ServerResponse, url: URL): void {
       const headers: Record<string, string> = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex, nofollow" };
       if (memberSessions && !memberCookieValue(req)) headers["set-cookie"] = memberCookieHeader(randomBytes(32).toString("base64url"));
       res.writeHead(200, headers);
-      res.end(memberAppHtml({ venueName: VENUE_NAMES[MEMBER_VENUE], configured: Boolean(memberSessions), recordUrl: RECORD_URL, ...(MEMBER_APP_VENUE_URL ? { venueUrl: MEMBER_APP_VENUE_URL } : {}), buy: memberBuy.on, demo: memberDemo, comboMaxLegs: memberComboMaxLegs, lastLeg: memberLastLegOn() }));
+      res.end(memberAppHtml({ venueName: VENUE_NAMES[MEMBER_VENUE], configured: Boolean(memberSessions), recordUrl: RECORD_URL, ...(MEMBER_APP_VENUE_URL ? { venueUrl: MEMBER_APP_VENUE_URL } : {}), buy: memberBuy.on, demo: memberDemo, comboMaxLegs: memberComboMaxLegs, lastLeg: memberLastLegOn(), rules: memberRulesOn() }));
       return;
     }
     if (LOCK_PATHS.has(url.pathname)) {

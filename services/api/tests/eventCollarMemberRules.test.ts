@@ -371,8 +371,42 @@ test("shadow worker rule routes: a member sets stake back and a stop on a positi
     await worker.memberRulesTick();
     assert.equal(venue.marketReads, reads, "off: nothing read");
 
+    // off, the pages say nothing of a rule: an order is placed only on a tap
+    const pageOff = await (await fetch(`${base}/app`, { headers: ck })).text();
+    assert.ok(!pageOff.includes("Stake back and stop loss") && pageOff.includes("<p>An order is placed only when you tap, in your own STX account, and shows in your STX orders.</p>"), "off: How it works has no rule");
+    assert.ok(!(await (await fetch(`${base}/app/privacy`)).text()).includes("A rule you set"), "off: the privacy page has no rule");
+
     // ON
     worker.wireLockEngine({ ...engine, memberRules: { on: true } });
+    // the page says, before anything is set, that a rule places an order with the page closed, and that a stop can close for less
+    const pageOn = await (await fetch(`${base}/app`, { headers: ck })).text();
+    assert.ok(
+      pageOn.includes("<h3>Stake back and stop loss</h3>") &&
+        pageOn.includes("a rule runs on its own, with this page closed") &&
+        pageOn.includes("<b>Stop loss</b> closes the whole position at the price you pick, or for less on a fast move.") &&
+        pageOn.includes("<p>An order is placed only when you tap, or when a rule you set runs, in your own STX account, and shows in your STX orders.</p>"),
+      "on: How it works says what a rule does and that it places an order",
+    );
+    const privacyOn = await (await fetch(`${base}/app/privacy`)).text();
+    assert.ok(privacyOn.includes("A rule you set on a position places <b>one order</b>") && privacyOn.includes("<li>Each rule you set: the position, its prices, when it was set and what it did.</li>"), "on: the privacy page names the order a rule places and what is kept");
+    // the controls: one pill beside Lock in, a switch and three prices, saved on the tap; a closed row carries its rule; closing the row closes the section
+    assert.ok(
+      pageOn.includes(`BIRD + (ruleOn(p) ? "Rule on" : "Set a rule")`) &&
+        pageOn.includes(`role="switch" aria-checked="' + backOn + '" aria-label="Stake back" data-rback="1"`) &&
+        pageOn.includes(`'<div class="ael-fine">Runs with this page closed' + (backOn && picked ? " · first to run ends the other" : "")`) &&
+        pageOn.includes(`api("/api/shadow/member/rule", "POST", { ticker: p.ticker, stakeBack: !!next.stakeBack, stop: next.stop == null ? null : next.stop })`) &&
+        pageOn.includes("if (!st.open) st.ruleOpen = false;") &&
+        pageOn.includes(`(lock || inPanel ? "" : ruleStrip(p))`),
+      "the rule controls",
+    );
+    // a lock a rule placed carries the rule's name on the row, in Details and on History; what ran while nobody looked is said once
+    assert.ok(
+      pageOn.includes(`lineHtml("on", lock.memberRule ? ruleTag(lock.memberRule.kind) : "Locked in"`) &&
+        pageOn.includes("const mr = src.memberRule || (src.lock && src.lock.memberRule);") &&
+        pageOn.includes(`const NEWS_KEY = "ael-rule-news";`) &&
+        pageOn.includes("ruleNews(r.json.rules && r.json.rules.news);"),
+      "a rule's lock is named for the rule",
+    );
     assert.deepEqual(await health(), { on: true, tickMs: 3000, holdSec: 0, watching: 0 });
     pos = await get("/api/shadow/positions?fresh=1");
     assert.deepEqual(pos.body.rules, { on: true, holdSec: 0, news: [] });
