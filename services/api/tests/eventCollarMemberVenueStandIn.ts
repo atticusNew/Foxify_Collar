@@ -2,8 +2,11 @@
  * A small stand-in for the member venue's REST API, for tests and for running the hosted page on
  * a laptop (scripts/memberAppLocal.ts): the OAuth code grant (an authorize page that approves at
  * once, the token endpoint with PKCE), the profile, the balance, positions, markets with their
- * books, orders that fill against the book as it stands, the fills. Nothing here is the venue's
- * own behaviour beyond the shapes the member app reads; a test sets the book and the fill mode.
+ * books, orders that fill against the book as it stands, the fills. With `combos` it also runs
+ * the venue's combo negotiation socket (eventCollarComboStandIn.ts): one scripted firm that
+ * answers a cash out or a new combination, and binds as an order in the same account. Nothing here
+ * is the venue's own behaviour beyond the shapes the member app reads; a test sets the book and
+ * the fill mode.
  */
 
 import { createHash } from "node:crypto";
@@ -11,6 +14,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import type { RawMemberPosition } from "../src/eventCollar/crossVenue/memberApp";
 import type { RawOutcomeMarket } from "../src/eventCollar/crossVenue/venueMarkets";
+import { attachComboStandIn, type ComboStandIn } from "./eventCollarComboStandIn";
 
 export interface VenueStandIn {
   base: string;
@@ -31,6 +35,20 @@ export interface VenueStandIn {
   feePerContract: string;
   /** reads of the markets endpoint by id (the rules' watch is one of these a beat per member) */
   marketReads: number;
+  /** the combo negotiation socket, when the stand-in was started with `combos`; null otherwise */
+  combo: ComboStandIn | null;
+  /** whether the order a combo bind places fills */
+  comboFill: "full" | "none";
+}
+
+/** The other club's market in the same game as `of`: the same event and start, the two clubs in each other's place. */
+export function standInOther(of: RawOutcomeMarket, id: string, bids: Array<[string, string]>, offers: Array<[string, string]>): RawOutcomeMarket {
+  return { ...of, market_id: id, rules: "away_winner", bids: bids.map(([price, quantity]) => ({ price, quantity })), offers: offers.map(([price, quantity]) => ({ price, quantity })) };
+}
+
+/** A combination ticket as the venue lists it: its picks by market id, each with its result once it is in ("won", "lost"). */
+export function standInCombo(id: string, start: string, legs: Array<{ market_id: string; result?: string }>, over: Partial<RawOutcomeMarket> = {}): RawOutcomeMarket {
+  return { ...standInMarket(id, "", "", start, [], []), rules: "combo", competition: "Combo", sport: "Combo", event_title: `${legs.length}-Leg Combo`, symbol: `${id} combo`, participants: [], legs, ...over } as RawOutcomeMarket;
 }
 
 /** A game winner market as the venue lists it: `winner` to win, bids and offers as [price, quantity] in dollars and contracts. */
@@ -56,7 +74,7 @@ export function standInMarket(id: string, winner: string, other: string, start: 
   };
 }
 
-export async function venueStandIn(port = 0): Promise<VenueStandIn> {
+export async function venueStandIn(port = 0, opts: { combos?: boolean } = {}): Promise<VenueStandIn> {
   const codes = new Map<string, string>();
   const access = new Set<string>();
   const refresh = new Set<string>();
@@ -82,6 +100,8 @@ export async function venueStandIn(port = 0): Promise<VenueStandIn> {
     balance: "250.00",
     feePerContract: "0.00",
     marketReads: 0,
+    combo: null,
+    comboFill: "full",
   };
   const json = (res: ServerResponse, status: number, body: unknown) => {
     res.writeHead(status, { "content-type": "application/json" });
@@ -198,8 +218,45 @@ export async function venueStandIn(port = 0): Promise<VenueStandIn> {
       return json(res, 404, { error: "not found" });
     })().catch((err: unknown) => json(res, 500, { error: String(err) }));
   });
+  if (opts.combos) {
+    const isCombo = (m: RawOutcomeMarket | undefined) => Boolean(m && /combo/i.test(String(m.rules ?? "")));
+    V.combo = attachComboStandIn(server, {
+      userId: "u1",
+      tokenOk: (t) => access.has(t),
+      holding: (id) => {
+        const pos = V.positions.find((p) => p.market_id === id);
+        return isCombo(V.markets[id]) && pos ? Number(pos.position) : null;
+      },
+      legOpen: (id) => V.markets[id]?.status === "open" && V.markets[id]?.trading !== false,
+      legShut: () => false,
+      balanceCents: () => Math.round(Number(V.balance) * 100),
+      // a bind is the venue's own placement in the member's account: it posts like any order
+      bind: (o) => {
+        const id = `ord-${++seq}`;
+        let marketId = o.marketId;
+        if (!marketId) {
+          marketId = `m-built-${seq}`;
+          const start = o.legs.map((l) => String(V.markets[l.market_id]?.event_start ?? "")).sort().at(-1) ?? new Date().toISOString();
+          V.markets[marketId] = standInCombo(marketId, start, o.legs.map((l) => ({ market_id: l.market_id })));
+        }
+        const filled = V.comboFill === "none" ? 0 : o.quantity;
+        const fills = filled > 0 ? [{ price: o.price, filled: String(filled) }] : [];
+        orders.set(id, { id, status: filled >= o.quantity ? "filled" : "open", action: o.side, market_id: marketId, order_type: "limit", price: o.price, quantity: String(o.quantity), filled: String(filled), avg_price: filled > 0 ? o.price : null, client_order_id: null, fills });
+        const moved = filled * Number(o.price);
+        const pos = V.positions.find((x) => x.market_id === marketId);
+        if (pos) pos.position = (Number(pos.position) + (o.side === "sell" ? -filled : filled)).toFixed(2);
+        else if (o.side === "buy" && filled > 0) V.positions.push({ market_id: marketId, position: filled.toFixed(2), average_open_premium: `-${o.price}` });
+        V.positions = V.positions.filter((p) => Number(p.position) > 0);
+        V.balance = (Number(V.balance) + (o.side === "sell" ? moved : -moved)).toFixed(2);
+        return { orderId: id, marketId };
+      },
+    });
+  }
   await new Promise<void>((r) => server.listen(port, "127.0.0.1", () => r()));
   V.base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  V.close = () => server.close();
+  V.close = () => {
+    V.combo?.close();
+    server.close();
+  };
   return V;
 }

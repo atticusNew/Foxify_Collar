@@ -431,7 +431,7 @@ test("shadow worker rule routes: a member sets stake back and a stop on a positi
     assert.equal((await get("/api/shadow/member/rule")).status, 405);
     for (const bad of [{ stakeBack: true }, { ticker: BOS }, { ticker: BOS, stakeBack: true, stop: 40 }, { ticker: BOS, stakeBack: "on", stop: null }]) assert.equal((await post("/api/shadow/member/rule", bad)).status, 400, JSON.stringify(bad));
     set = await post("/api/shadow/member/rule", { ticker: "STXCOMBO-M-COMBO", stakeBack: true, stop: null });
-    assert.deepEqual([set.status, set.body.code, set.body.message], [409, "rule_single_only", "A rule is set on a single pick. A combo is locked whole, by hand."]);
+    assert.deepEqual([set.status, set.body.code, set.body.message], [409, "not_held", "Your STX account holds no such combo."], "a combo takes a rule in its own shape (eventCollarMemberComboRules.test.ts); one that is not held takes none");
     set = await post("/api/shadow/member/rule", { ticker: tickerOf("NYK"), stakeBack: true, stop: null });
     assert.deepEqual([set.status, set.body.code], [409, "not_held"]);
     // the Suns are bid at 30c against 60c paid: a stop at half is already reached, one at a third is not

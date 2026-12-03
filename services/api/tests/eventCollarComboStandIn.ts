@@ -71,6 +71,8 @@ export interface ComboStandIn {
   /** the tokens the handshakes carried (the test checks none of them leaks anywhere else) */
   tokens: string[];
   openCount(): number;
+  /** the newest request still open on a combo market (a cash out), by its id; null when there is none */
+  openOn(marketId: string): string | null;
   /** move the best on a request: a new amount, or null to empty it */
   quote(rfqId: string, amount: string | null, lifeMs?: number): void;
   /** end a request from the venue's side */
@@ -102,6 +104,7 @@ export function attachComboStandIn(server: Server, hooks: ComboStandInHooks): Co
     refusedHandshakes: 0,
     tokens: [],
     openCount: () => [...negs.values()].filter((n) => !n.over).length,
+    openOn: (marketId) => [...negs.values()].filter((n) => !n.over && n.marketId === marketId).at(-1)?.id ?? null,
     quote: (rfqId, amount, lifeMs) => {
       const n = negs.get(rfqId);
       if (!n || n.over) return;

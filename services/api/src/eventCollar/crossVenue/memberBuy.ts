@@ -310,13 +310,15 @@ export interface MemberBuyLine {
   picks?: string[];
   /** a cover of a combination's last leg: the ticket, by its picks */
   coverFor?: string;
+  /** the cover was placed by the stake back the member had set on the ticket (memberRules.ts), not by a tap */
+  byRule?: true;
 }
 
 /** One member's own buys, newest first. Only the lines written under that member's alias; no order id, no fills. */
 export function memberBuysOf(records: readonly MemberBuyRecord[], holder: string): MemberBuyLine[] {
   return records
     .filter((r) => r.holder === holder)
-    .map((r) => ({ at: r.at, ticker: r.ticker, league: r.league, side: r.side, event: r.event, eventTimeIso: r.eventTimeIso, contracts: r.boughtContracts, avgPriceCents: r.avgPriceCents, costCents: r.costCents, ...(r.feeCents !== undefined ? { feeCents: r.feeCents } : {}), payoutCents: r.payoutCents, ...(r.combo ? { picks: r.combo.picks.map((x) => x.side) } : {}), ...(r.cover ? { coverFor: r.cover.combo } : {}) }))
+    .map((r) => ({ at: r.at, ticker: r.ticker, league: r.league, side: r.side, event: r.event, eventTimeIso: r.eventTimeIso, contracts: r.boughtContracts, avgPriceCents: r.avgPriceCents, costCents: r.costCents, ...(r.feeCents !== undefined ? { feeCents: r.feeCents } : {}), payoutCents: r.payoutCents, ...(r.combo ? { picks: r.combo.picks.map((x) => x.side) } : {}), ...(r.cover ? { coverFor: r.cover.combo, ...(r.cover.rule ? { byRule: true as const } : {}) } : {}) }))
     .sort((a, b) => b.at.localeCompare(a.at));
 }
 

@@ -246,9 +246,10 @@ export interface ShadowOpenRecord {
   /**
    * With route "member_sale": the order was placed by a rule the member had set on the position
    * (memberRules.ts), not by a tap. Which rule, when it was set and the level it was set at, in
-   * cents of $1. Absent on a lock by hand.
+   * cents of $1; a stop on a combination ticket carries its level as cash for the whole ticket
+   * too (atCashCents). Absent on a lock by hand.
    */
-  memberRule?: { id: string; kind: "stake_back" | "stop_loss"; setAt: string; atCents: number };
+  memberRule?: { id: string; kind: "stake_back" | "stop_loss"; setAt: string; atCents: number; atCashCents?: number };
   /**
    * With source "lock", on a real-money lock only: the real order that bought the whole hedge
    * before this line was written (hedgeFirst.ts). Its presence is what makes the lock count
