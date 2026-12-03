@@ -131,6 +131,8 @@ export interface MemberCoverOf {
   combo: string;
   /** the pick left open, by its club */
   leg: string;
+  /** the order was placed by the stake back the member had set on the ticket (memberRules.ts), not by a tap: which rule, and when it was set */
+  rule?: { id: string; setAt: string };
 }
 
 /** One ticket's cover as the member holds it now. Contracts in our $1 units; money in cents. */

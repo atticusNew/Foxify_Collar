@@ -56,6 +56,37 @@
  * the rules standing now are its replay. It carries the member's alias, the market and the
  * levels, never a token.
  *
+ * A COMBINATION TICKET has no book: nothing rests on it, and the venue's firms price it only when
+ * asked (memberCombo.ts), for the whole of what is held. So the two rules take another shape on it:
+ *   stop loss    the first time the firms' cash out for the whole ticket is a set share of what
+ *                it cost or less (the same shares), and stays there for the hold: the ticket is
+ *                cashed out whole. The level is cash for the ticket, not a price.
+ *   stake back   at the last pick. Once one pick is left and every other one has won, the service
+ *                buys the other club in that last game, in the member's own account and from
+ *                their own balance (memberCover.ts): the fewest contracts whose pay, less what
+ *                they cost at the order's limit, is what the ticket cost. The ticket is not
+ *                touched and rides. It is a buy, so it needs the balance to be there.
+ * The firms are not asked on every read. The legs' own bids multiplied (`comboWorthOf`) say
+ * roughly what a ticket is worth; only when that is within half again of the stop's level, or
+ * cannot be told (a pick with no market under it, or no bid), is a cash out request kept open,
+ * and then the firms' amount alone decides. The accept carries a floor a twentieth under the
+ * amount read (`comboFloorOf`): a stop takes what is there, not a price that fell away under it.
+ * They are also asked once when a stop is set with no amount standing: a ticket cashes out for
+ * less than it cost from the moment it is bought, so a level it is already at is refused at the
+ * set (as on a single pick) and is never run the second it is asked for.
+ *
+ * THE IDENTITY ON A COMBO, at each end. The ticket cost S and pays P if every pick wins.
+ *   stop ran, the whole ticket cashed out to a firm for C, venue fee f:
+ *     every pick wins   member  C - S - f        the firm  P - C       venue  f
+ *     a pick misses     member  C - S - f        the firm  -C          venue  f
+ *   stake back ran at the last pick, k of the other club bought for B, each paying 1, fee f:
+ *     last pick wins    member  P - S - B - f    the sellers  B        venue  f
+ *     last pick misses  member  k - S - B - f    the sellers  B - k    venue  f
+ *   ours, always        0
+ * The stop's lines sum to P - S and -S, the stake back's to P - S and -S: what the ticket pays
+ * less what it cost, as with no rule. And k is sized so that k - B >= S at the order's limit: a
+ * whole fill returns the stake when the last pick misses, less the venue's fee.
+ *
  * THE NUMBERS ARE INTEGERS: whole venue contracts, whole cents, micro-dollars per contract. A
  * level that does not land on a cent goes against the member's figure: the stake-back price up,
  * the stop's price and what it keeps down.
@@ -171,19 +202,126 @@ export function stopPlansOf(p: RulePosition): StopPlan[] {
 
 export const rulePlanOf = (p: RulePosition): { back: BackPlan | null; stops: StopPlan[] } => ({ back: backPlanOf(p), stops: stopPlansOf(p) });
 
-export type RuleKind = "back" | "stop";
+// ---------------------------------------------------------------------------
+// a combination ticket
+// ---------------------------------------------------------------------------
+
+/** the legs' own prices must put a ticket within this of its stop's level before the firms are asked, whole percent of the level */
+export const COMBO_STOP_NEAR_PERCENT = 150;
+/** the accept's floor, whole percent of the amount the stop read */
+export const COMBO_STOP_FLOOR_PERCENT = 95;
+
+export interface ComboStopPlan {
+  percent: RuleStopLevel;
+  /** the firms' cash out for the whole ticket at or under which the stop runs, cents (down) */
+  atCashCents: number;
+}
+
+/** The stop levels a ticket can have: each share of the cost that is a cent a contract or more. */
+export function comboStopPlansOf(p: RulePosition): ComboStopPlan[] {
+  const n = Math.floor(p.venueContracts);
+  if (!(n >= 1) || !Number.isSafeInteger(p.costCents) || p.costCents <= 0) return [];
+  const out: ComboStopPlan[] = [];
+  for (const percent of RULE_STOP_LEVELS) {
+    const atCashCents = divInt(p.costCents * percent, 100, "down");
+    if (atCashCents >= n) out.push({ percent, atCashCents });
+  }
+  return out;
+}
+
+/** One pick of a ticket as the watch reads it: where it stands, and its market's best bid when it is still open. */
+export interface ComboLegRead {
+  state: "pending" | "live" | "won" | "lost" | "void";
+  bidMicro: number | null;
+  maxPriceMicro: number | null;
+}
+
+/**
+ * Roughly what a ticket is worth, cents: what it pays times each open pick's best bid. 0 when a
+ * pick has missed; null when an open pick has no bid to read. An estimate, only ever used to
+ * decide whether to ask the firms: picks in one game move together, and a firm prices that.
+ */
+export function comboWorthOf(payoutCents: number, legs: ComboLegRead[]): number | null {
+  if (legs.length === 0) return null;
+  let worth = payoutCents;
+  for (const l of legs) {
+    if (l.state === "lost") return 0;
+    if (l.state === "won" || l.state === "void") continue;
+    if (l.bidMicro === null || l.maxPriceMicro === null || !(l.maxPriceMicro > 0) || l.bidMicro <= 0) return null;
+    worth = mulDiv(worth, Math.min(l.bidMicro, l.maxPriceMicro), l.maxPriceMicro, "down");
+  }
+  return worth;
+}
+
+/** Whether the firms are asked: the estimate is within half again of the level, or there is none. */
+export const comboStopNear = (stop: ComboStopPlan, worthCents: number | null): boolean => worthCents === null || worthCents * 100 <= stop.atCashCents * COMBO_STOP_NEAR_PERCENT;
+
+/**
+ * One read of the firms' cash out against a ticket's stop: whether it runs now, and since when it
+ * has been met without a break. Pure, like `ruleStep`.
+ */
+export function comboStopStep(stop: ComboStopPlan, cashCents: number, nowMs: number, underSinceMs: number | null, holdMs: number): { fire: boolean; underSinceMs: number | null } {
+  if (cashCents > stop.atCashCents) return { fire: false, underSinceMs: null };
+  const since = underSinceMs ?? nowMs;
+  return { fire: nowMs - since >= holdMs, underSinceMs: since };
+}
+
+/** The least the stop's accept takes for the ticket, cents: a twentieth under the amount it read, never under a cent. */
+export const comboFloorOf = (cashCents: number): number => Math.max(1, divInt(cashCents * COMBO_STOP_FLOOR_PERCENT, 100, "down"));
+
+export interface CoverOrder {
+  /** whole venue contracts of the other club */
+  contracts: number;
+  /** the order's limit, venue cents a contract (up) */
+  limitPriceCents: number;
+  /** the most the order can cost, and what the contracts pay if the last pick misses, cents */
+  maxCostCents: number;
+  paysCents: number;
+}
+
+/**
+ * Stake back at the last pick, the order: the fewest contracts k of the other club, no more than
+ * `cap` (one for each dollar the ticket pays, memberCover.coverCapVenueContracts), with a limit
+ * price L on the offers such that the offers up to L hold k and what k pay less k x L is the
+ * stake or more. Null when no depth of the offers does it: the other club costs too much for the
+ * ticket to return its stake (the last pick is the long shot), or the offers are too thin.
+ */
+export function coverOrderOf(asks: VenueLevel[], stakeCents: number, maxPriceMicro: number, cap: number): CoverOrder | null {
+  if (!Number.isSafeInteger(stakeCents) || stakeCents <= 0 || !(maxPriceMicro > 0) || !(cap >= 1)) return null;
+  let depth = 0;
+  for (const l of asks) {
+    const q = divInt(l.quantityMilli, MILLI_PER_CONTRACT, "down");
+    const limit = divInt(l.priceMicro, MICRO_PER_CENT, "up");
+    if (q <= 0 || limit <= 0) continue;
+    depth += q;
+    const edgeMicro = maxPriceMicro - limit * MICRO_PER_CENT;
+    if (edgeMicro <= 0 || centsPerDollarOf(limit * MICRO_PER_CENT, maxPriceMicro, "up") > RULE_MAX_CENTS) return null;
+    const k = divInt(stakeCents * MICRO_PER_CENT + edgeMicro - 1, edgeMicro, "down");
+    // a higher price only asks for more contracts
+    if (k > cap) return null;
+    if (k <= depth) return { contracts: k, limitPriceCents: limit, maxCostCents: k * limit, paysCents: mulDiv(k, maxPriceMicro, MICRO_PER_CENT, "down") };
+  }
+  return null;
+}
+
+/** `cover` is stake back at a combo's last pick: a buy of the other club, not a close. */
+export type RuleKind = "back" | "stop" | "cover";
 export type RuleState = "watching" | "done" | "ended";
 /** why a rule ended without running */
-export type RuleEndWhy = "cancelled" | "replaced" | "locked" | "position_changed" | "game_over" | "not_filled" | "disconnected" | "terms" | "expired";
+export type RuleEndWhy = "cancelled" | "replaced" | "locked" | "position_changed" | "game_over" | "not_filled" | "disconnected" | "terms" | "expired" | "balance" | "over_cap";
 
 export interface RuleRan {
   kind: RuleKind;
   at: string;
-  /** venue contracts asked for and filled, and what the fills paid, cents */
+  /** venue contracts asked for and filled, and what the fills paid, cents (0 on a cover: it is a buy) */
   requestedContracts: number;
   filledContracts: number;
   cashCents: number;
   orderId: string | null;
+  /** a cover: the club bought, what the fills cost and what they pay if the last pick misses, cents */
+  side?: string;
+  spentCents?: number;
+  paysCents?: number;
 }
 
 export interface MemberRule {
@@ -205,6 +343,8 @@ export interface MemberRule {
   maxPriceMicro: number;
   back: Pick<BackPlan, "mostContracts" | "atPriceCents" | "atCents"> | null;
   stop: StopPlan | null;
+  /** a combination ticket's rule: its stop in cash for the whole ticket, stake back at the last pick, and when its first game starts. `back` and `stop` are null on one. */
+  combo?: { stop: ComboStopPlan | null; lastPick: boolean; legs: number; firstStartIso: string | null };
   state: RuleState;
   setAt: string;
   /** the watch ends here whatever happens */
@@ -313,6 +453,20 @@ export function ruleTermsFor(pos: RulePosition, ask: RuleAsk, bestBidMicro: numb
   return { ok: true, back, stop };
 }
 
+/**
+ * The parts of a rule for a ticket and this ask, or why not. `stops` says the venue cashes combos
+ * out here; `lastPick` that the last pick can be covered on this ticket (every open pick is a
+ * game with another club to buy, and more than one is still open); `cashCents` is the firms'
+ * amount standing now, when there is one: a stop already met is refused, as on a single.
+ */
+export function comboRuleTermsFor(pos: RulePosition, ask: RuleAsk, can: { stops: boolean; lastPick: boolean; cashCents: number | null }): { ok: true; stop: ComboStopPlan | null; lastPick: boolean } | { ok: false; code: RuleSetRefusal } {
+  if (ask.stakeBack && !can.lastPick) return { ok: false, code: "back_unavailable" };
+  const stop = ask.stop === null || !can.stops ? null : (comboStopPlansOf(pos).find((s) => s.percent === ask.stop) ?? null);
+  if (ask.stop !== null && !stop) return { ok: false, code: "stop_unavailable" };
+  if (stop && can.cashCents !== null && can.cashCents <= stop.atCashCents) return { ok: false, code: "stop_met" };
+  return { ok: true, stop, lastPick: ask.stakeBack };
+}
+
 // ---------------------------------------------------------------------------
 // the record: an append-only file of events, replayed
 // ---------------------------------------------------------------------------
@@ -371,6 +525,8 @@ export class MemberRuleStore {
   private readonly byId = new Map<string, MemberRule>();
   /** since when each rule's stop has been met without a break; not kept across a restart, so a restart starts the hold again */
   readonly under = new Map<string, number>();
+  /** a rule that could not act on its last look (a cover the offers do not fund) is not looked at again before this */
+  readonly notBefore = new Map<string, number>();
 
   constructor(private readonly path: string | null) {
     if (path) for (const r of replayRuleEvents(readRuleEvents(path))) this.byId.set(r.id, r);
@@ -421,6 +577,7 @@ export class MemberRuleStore {
     r.ran = ran;
     r.endedAt = ran.at;
     this.under.delete(id);
+    this.notBefore.delete(id);
     return r;
   }
   end(id: string, at: string, why: RuleEndWhy): MemberRule | null {
@@ -431,6 +588,7 @@ export class MemberRuleStore {
     r.why = why;
     r.endedAt = at;
     this.under.delete(id);
+    this.notBefore.delete(id);
     return r;
   }
 }
@@ -448,15 +606,28 @@ export function rulePlanView(pos: RulePosition, bestBidMicro: number | null) {
   };
 }
 
+/** What can be set on a combination ticket, as the page draws it: the stop's levels in cash for the whole ticket, stake back at the last pick. */
+export function comboRulePlanView(pos: RulePosition, can: { stops: boolean; lastPick: boolean; cashCents: number | null }) {
+  return {
+    combo: true,
+    back: can.lastPick ? { lastPick: true, backCents: pos.costCents } : null,
+    stops: (can.stops ? comboStopPlansOf(pos) : []).map((s) => ({ percent: s.percent, cashCents: s.atCashCents, ...(can.cashCents !== null && can.cashCents <= s.atCashCents ? { met: true } : {}) })),
+  };
+}
+
 /** A rule as the page draws it: what is set, where it stands, what it did. */
 export function ruleView(r: MemberRule) {
+  const parts = r.combo
+    ? { combo: true, back: r.combo.lastPick ? { lastPick: true, backCents: r.costCents } : null, stop: r.combo.stop ? { percent: r.combo.stop.percent, cashCents: r.combo.stop.atCashCents } : null }
+    : { back: r.back ? { atCents: r.back.atCents, backCents: r.costCents } : null, stop: r.stop ? { percent: r.stop.percent, atCents: r.stop.atCents, aboutCents: r.stop.aboutCents } : null };
   return {
     id: r.id,
     state: r.state,
     setAt: r.setAt,
-    back: r.back ? { atCents: r.back.atCents, backCents: r.costCents } : null,
-    stop: r.stop ? { percent: r.stop.percent, atCents: r.stop.atCents, aboutCents: r.stop.aboutCents } : null,
-    ...(r.ran ? { ran: { kind: r.ran.kind, at: r.ran.at, cashCents: r.ran.cashCents, filledContracts: r.ran.filledContracts, requestedContracts: r.ran.requestedContracts } } : {}),
+    ...parts,
+    ...(r.ran
+      ? { ran: { kind: r.ran.kind, at: r.ran.at, cashCents: r.ran.cashCents, filledContracts: r.ran.filledContracts, requestedContracts: r.ran.requestedContracts, ...(r.ran.kind === "cover" ? { side: r.ran.side ?? null, spentCents: r.ran.spentCents ?? 0, paysCents: r.ran.paysCents ?? 0 } : {}) } }
+      : {}),
     ...(r.why ? { why: r.why } : {}),
     ...(r.endedAt ? { endedAt: r.endedAt } : {}),
   };

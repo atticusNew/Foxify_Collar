@@ -126,7 +126,8 @@ ${CSS}
       <h3>Leaving</h3>
       <p>On a single game, Leave early buys it back before it settles. A combo lock stays to settlement.</p>
       ${o.rules ? `<h3>Stake back and stop loss</h3>
-      <p>Set once on a single pick; a rule runs on its own, with this page closed. <b>Stake back</b> takes out what you paid at the first price that covers it; the rest rides. <b>Stop loss</b> closes the whole position at the price you pick, or for less on a fast move. The first to run ends the other.</p>` : ""}
+      <p>Set once, on a pick you hold or with the buy; a rule runs on its own, with this page closed. <b>Stake back</b> takes out what you paid at the first price that covers it; the rest rides. <b>Stop loss</b> closes the whole position at the price you pick, or for less on a fast move. The first to run ends the other.</p>
+      <p>On a combo, stop loss cashes out the whole ticket once ${VN}'s price for it is at the amount you pick or under. Stake back waits for the last pick, then buys the other team in that game from your ${VN} balance, so a miss there still brings back what the ticket cost.</p>` : ""}
       <h3>Combos</h3>
       <p>A combo is locked whole: ${VN}'s firms name a cash out price for the ticket, you see it, and the lock takes it, never for less than shown. You can ask for as long as the ticket is live, a leg that has already won included; a ticket with a missed leg is over.${o.buy ? ` Where ${VN} runs combos you can build one on the Games tab: switch to Combo, pick 2 to ${Number.isInteger(o.comboMaxLegs) ? o.comboMaxLegs : 5} games and name a stake. ${VN}'s firms price it, and it pays only if every pick wins.` : ""}${o.lastLeg ? ` With one pick left and every other pick in, you can also keep the ticket open: buy the other team in the last game, here, for an amount you name. If your last pick loses, those contracts pay you; if it wins, the ticket pays as before. A game that ends level pays neither.` : ""}</p>
       <h3>Connecting</h3>
@@ -488,7 +489,7 @@ h2.grp[hidden] { display: none; }
 .leg .lp.dim { color: var(--ael-faint); }
 .leg .ls .lp { color: inherit; opacity: 0.85; margin-left: 2px; }
 .legs-h { font-size: 12px; color: var(--ael-dim); margin: 8px 0 2px; letter-spacing: 0.04em; text-transform: uppercase; }
-.ael-offer-acts + .legs-h { margin-top: 14px; }
+.ael-offer-acts + .legs-h, .ael-rules + .legs-h { margin-top: 14px; }
 
 /* the games: what the venue lists that we protect, by day */
 .gbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 18px; }
@@ -573,6 +574,15 @@ h2.grp[hidden] { display: none; }
 .cv .ael-go, .cv .ael-go.ael-quiet { margin-top: 10px; }
 .cv .ael-go.ael-quiet { display: flex; width: 100%; height: 44px; border-color: var(--ael-accent-line); font-size: 15px; }
 .ticket .tk-more { display: flex; justify-content: flex-end; margin: -4px 0 0; }
+/* a rule set with the buy: one quiet pill above the button, closed until asked for */
+.ticket .tk-rule { display: flex; margin: 10px 0 2px; }
+.ticket .tk-rule .ael-rule { min-height: 34px; max-width: 100%; font-size: 13px; }
+.ticket .tk-rule .ael-rule span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ticket .ael-rules { margin: 8px 0 4px; background: linear-gradient(var(--ael-accent), var(--ael-accent)) top / 100% 2px no-repeat, var(--ael-bg-raise); }
+.ticket .ael-fine.tk-ruled { display: flex; align-items: center; gap: 6px; color: var(--ael-accent-text); }
+.ticket .ael-fine.tk-ruled .ael-bird { flex: none; }
+.slip .ticket { max-height: calc(100vh - 72px); max-height: calc(100dvh - 72px); overflow-y: auto; overscroll-behavior: contain; }
+@media (pointer: coarse) { .ticket .tk-rule .ael-rule { min-height: 40px; } }
 .ticket .ael-details { margin-top: 0; }
 .ticket .ael-dv a { color: var(--ael-soft); white-space: nowrap; }
 .ticket .ael-dv a svg { width: 11px; height: 11px; display: inline-block; vertical-align: -1px; margin-left: 3px; }
@@ -703,7 +713,7 @@ h2.grp[hidden] { display: none; }
 .ael-rules { margin: 12px 0 4px; padding: 2px 12px 10px; border-radius: var(--ael-radius); background: linear-gradient(var(--ael-accent), var(--ael-accent)) top / 100% 2px no-repeat, var(--ael-bg-deep); font-variant-numeric: tabular-nums; }
 .ael-panel > .ael-rules:first-child { margin-top: 12px; }
 .ael-rl { padding: 10px 0; border-bottom: 1px solid var(--ael-divider); }
-.ael-rt { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 30px; }
+.ael-rt { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; min-height: 30px; }
 .ael-rt b { font-size: 14px; font-weight: 600; color: var(--ael-fg-strong); white-space: nowrap; }
 .ael-rn { font-size: 12.5px; color: var(--ael-dim); }
 .ael-rd { margin-top: 3px; font-size: 12.5px; color: var(--ael-muted); line-height: 1.45; }
@@ -1066,7 +1076,7 @@ const JS = String.raw`
       else if (when) rows += '<div class="ael-dl">Locked</div><div class="ael-dv">' + when + "</div>";
       // a lock a rule placed: which rule, and the price it was set at (the receipt carries it on its lock)
       const mr = src.memberRule || (src.lock && src.lock.memberRule);
-      if (mr) rows += '<div class="ael-dl">Rule</div><div class="ael-dv"><b>' + ruleTag(mr.kind) + "</b> · set at " + cents(mr.atCents) + "</div>";
+      if (mr) rows += '<div class="ael-dl">Rule</div><div class="ael-dv"><b>' + ruleTag(mr.kind) + "</b> · set at " + (mr.atCashCents != null ? usd(mr.atCashCents) + " for the ticket" : cents(mr.atCents)) + "</div>";
       // on Portfolio the panel's own third line says what landed in the balance; a History row has no panel above it
       if (ms && src0) rows += '<div class="ael-dl">Cash</div><div class="ael-dv"><b>' + usd(ms.cashNowCents) + "</b> in your " + esc(VN) + ' balance <span class="ael-dim">· ' + esc(ms.status || "filled") + "</span></div>";
       if (src.memberBuyBack) rows += '<div class="ael-dl">Bought back</div><div class="ael-dv"><b>' + src.memberBuyBack.boughtContracts + " at " + cents(src.memberBuyBack.avgPriceCents) + "</b> · cost " + usd(src.memberBuyBack.costCents) + "</div>";
@@ -1152,28 +1162,60 @@ const JS = String.raw`
   const ruleOn = (p) => (p.rule && p.rule.state === "watching" ? p.rule : null);
   const ruleTag = (k) => (k === "stake_back" || k === "back" ? "Stake back" : "Stop loss");
   // what a closed row says of its rule: the prices it waits for, or, for a day, that it ended on its own
+  // a rule in a few words: a single pick's prices; on a combo, the last pick and the cash for the whole ticket
+  const ruleBits = (r, brief) => { const bits = []; if (r.back) bits.push(r.combo ? (brief ? "Stake back" : "Stake back at the last pick") : "Stake back " + cents(r.back.atCents)); if (r.stop) bits.push("Stop " + (r.combo ? usd(r.stop.cashCents) : cents(r.stop.atCents))); return bits.join(" · "); };
+  const RULE_END = { not_filled: "no fill", balance: "balance short", over_cap: "over the buy limit" };
+  // what a closed row says of its rule: what it waits for, or, for a day, that it ended on its own
   const ruleStrip = (p) => {
     const r = p.rule;
     if (!r) return "";
-    if (r.state === "watching") { const bits = []; if (r.back) bits.push("Stake back " + cents(r.back.atCents)); if (r.stop) bits.push("Stop " + cents(r.stop.atCents)); return '<button type="button" class="ael-rstrip" data-rstrip="1" aria-label="Edit the rule">' + BIRD + "<span>" + bits.join(" · ") + "</span></button>"; }
-    if (r.state === "ended") return '<div class="ael-rstrip ael-rend">' + BIRD + "<span>Rule ended · " + (r.why === "not_filled" ? "no fill" : "position changed") + "</span></div>";
+    if (r.state === "watching") return '<button type="button" class="ael-rstrip" data-rstrip="1" aria-label="Edit the rule">' + BIRD + "<span>" + ruleBits(r) + "</span></button>";
+    if (r.state === "ended") return '<div class="ael-rstrip ael-rend">' + BIRD + "<span>Rule ended · " + (RULE_END[r.why] || "position changed") + "</span></div>";
     return "";
   };
   const rulePill = (p, st) => (p.rulePlan ? '<button type="button" class="ael-rule' + (ruleOn(p) ? " ael-set" : "") + '" data-tg="ruleOpen" aria-expanded="' + !!st.ruleOpen + '">' + BIRD + (ruleOn(p) ? "Rule on" : "Set a rule") + "</button>" : "");
-  // the section: two rows and one line. A change saves on the tap; nothing here places an order.
+  // the pill and its section inside a combo's panel that has no Lock in button to sit beside
+  const ruleFoot = (p, st) => (p.rulePlan ? '<div class="ael-offer-acts">' + rulePill(p, st) + "</div>" + (st.ruleOpen ? rulesHtml(p, st) : "") : "");
+  // the two rows, drawn the same wherever a rule is: on a position (saved on the tap), on a buy ticket and on the combo slip
+  // (sent with the buy). A single pick's stop is a price; a combo's is cash for the whole ticket.
+  const ruleRows = (plan, backOn, stopPct, o) => {
+    const combo = !!plan.combo, none = '<span class="ael-rn">Not on this ' + (combo ? "ticket" : "pick") + "</span>";
+    const back = '<div class="ael-rl' + (backOn ? " ael-ron" : "") + '"><div class="ael-rt"><b>Stake back</b>' + (plan.back ? '<button type="button" class="ael-sw" role="switch" aria-checked="' + backOn + '" aria-label="Stake back" data-rback="1"><i></i></button>' : none) + "</div>" +
+      (plan.back ? '<div class="ael-rd">' + (combo ? "At the last pick · <b>" + usd(plan.back.backCents) + "</b> back if it misses" : (o.ready ? "Ready now" : "At " + cents(plan.back.atCents)) + " · <b>" + usd(plan.back.backCents) + "</b> back, the rest rides") + "</div>" : "") + "</div>";
+    const picked = stopPct != null ? (plan.stops.find((s) => s.percent === stopPct) || o.stop || null) : null;
+    const chips = plan.stops.map((s) => '<button type="button" data-rstop="' + s.percent + '" aria-pressed="' + (stopPct === s.percent) + '"' + (s.met && stopPct !== s.percent ? " disabled" : "") + ">" + (combo ? usd(s.cashCents) : cents(s.atCents)) + "</button>").join("");
+    const stop = '<div class="ael-rl' + (picked ? " ael-ron" : "") + '"><div class="ael-rt"><b>Stop loss</b>' + (chips ? '<span class="ael-chips" role="group" aria-label="Stop loss ' + (combo ? "amount" : "price") + '">' + chips + "</span>" : none) + "</div>" +
+      (picked ? '<div class="ael-rd">' + (combo ? "Whole ticket out at <b>" + usd(picked.cashCents) + "</b> or under" : "At " + cents(picked.atCents) + " · about <b>" + usd(picked.aboutCents) + "</b> back") + "</div>" : "") + "</div>";
+    return '<div class="ael-rules">' + back + stop + (o.err ? '<div class="ael-fine ael-err">' + esc(o.err) + "</div>" : "") +
+      (combo && backOn ? '<div class="ael-fine">Stake back buys the other team from your ' + esc(VN) + " balance</div>" : "") +
+      '<div class="ael-fine">' + (o.withBuy ? "Set when the buy fills · runs" : "Runs") + " with this page closed" + (backOn && picked && !o.withBuy ? " · first to run ends the other" : "") + "</div></div>";
+  };
+  // the section on a position: a change saves on the tap; nothing here places an order
   const rulesHtml = (p, st) => {
     const plan = p.rulePlan;
     if (!plan) return "";
-    const r = ruleOn(p), x = rst(st);
-    const backOn = !!(r && r.back), stopPct = r && r.stop ? r.stop.percent : null;
-    const ready = plan.back && p.bidCents != null && p.bidCents >= plan.back.atCents;
-    const back = '<div class="ael-rl' + (backOn ? " ael-ron" : "") + '"><div class="ael-rt"><b>Stake back</b>' + (plan.back ? '<button type="button" class="ael-sw" role="switch" aria-checked="' + backOn + '" aria-label="Stake back" data-rback="1"><i></i></button>' : '<span class="ael-rn">Not on this pick</span>') + "</div>" +
-      (plan.back ? '<div class="ael-rd">' + (ready ? "Ready now" : "At " + cents(plan.back.atCents)) + " · <b>" + usd(plan.back.backCents) + "</b> back, the rest rides</div>" : "") + "</div>";
-    const picked = stopPct != null ? (plan.stops.find((s) => s.percent === stopPct) || r.stop) : null;
-    const chips = plan.stops.map((s) => '<button type="button" data-rstop="' + s.percent + '" aria-pressed="' + (stopPct === s.percent) + '"' + (s.met && stopPct !== s.percent ? " disabled" : "") + ">" + cents(s.atCents) + "</button>").join("");
-    const stop = '<div class="ael-rl' + (picked ? " ael-ron" : "") + '"><div class="ael-rt"><b>Stop loss</b>' + (chips ? '<span class="ael-chips" role="group" aria-label="Stop loss price">' + chips + "</span>" : '<span class="ael-rn">Not on this pick</span>') + "</div>" +
-      (picked ? '<div class="ael-rd">At ' + cents(picked.atCents) + " · about <b>" + usd(picked.aboutCents) + "</b> back</div>" : "") + "</div>";
-    return '<div class="ael-rules">' + back + stop + (x.err ? '<div class="ael-fine ael-err">' + esc(x.err) + "</div>" : "") + '<div class="ael-fine">Runs with this page closed' + (backOn && picked ? " · first to run ends the other" : "") + "</div></div>";
+    const r = ruleOn(p);
+    return ruleRows(plan, !!(r && r.back), r && r.stop ? r.stop.percent : null, { ready: !plan.combo && plan.back && p.bidCents != null && p.bidCents >= plan.back.atCents, stop: r && r.stop, err: rst(st).err });
+  };
+  // ---- a rule asked for with a buy (the buy ticket, the combo slip): picked on the ticket, set by the service once the buy fills ----
+  const withBuy = (plan, sel) => {
+    if (!plan || !sel) return null;
+    const back = sel.back && plan.back ? plan.back : null;
+    const stop = sel.stop != null ? plan.stops.find((x) => x.percent === sel.stop && !x.met) || null : null;
+    return back || stop ? { combo: !!plan.combo, back: back, stop: stop } : null;
+  };
+  const withBuyAsk = (plan, sel) => { const w = withBuy(plan, sel); return w ? { stakeBack: !!w.back, stop: w.stop ? w.stop.percent : null } : null; };
+  const withBuyHtml = (plan, sel, attr) => {
+    if (!plan || !(plan.back || plan.stops.length)) return "";
+    const w = withBuy(plan, sel);
+    return '<div class="tk-rule"><button type="button" class="ael-rule' + (w ? " ael-set" : "") + '" ' + attr + ' aria-expanded="' + !!sel.open + '">' + BIRD + "<span>" + (w ? ruleBits(w, true) : "Set a rule") + "</span></button></div>" +
+      (sel.open ? ruleRows(plan, !!(w && w.back), w && w.stop ? w.stop.percent : null, { withBuy: true }) : "");
+  };
+  // what a finished buy says of the rule asked for with it: on, or not on and why (the buy stands either way)
+  const withBuyDone = (d) => (d.rule ? '<div class="ael-fine tk-ruled">' + BIRD + "<span>Rule on · " + ruleBits(d.rule) + "</span></div>" : d.ruleError ? '<div class="ael-fine ael-warn">Rule not set · ' + esc(d.ruleError) + "</div>" : "");
+  const withBuyBind = (root, sel, busy, paint) => {
+    const sw = root.querySelector(".ael-rules [data-rback]"); if (sw) sw.onclick = () => { if (busy()) return; sel.back = !sel.back; paint(); };
+    root.querySelectorAll(".ael-rules [data-rstop]").forEach((x) => { x.onclick = () => { if (busy()) return; const pct = Number(x.getAttribute("data-rstop")); sel.stop = sel.stop === pct ? null : pct; paint(); }; });
   };
   const ruleSave = async (p, next) => {
     const st = stateOf(posKey(p)), x = rst(st);
@@ -1186,7 +1228,8 @@ const JS = String.raw`
     st.busy = "rule"; x.err = null;
     // drawn at once, as asked; the service's answer replaces it
     const stopPlan = next.stop != null ? plan.stops.find((s) => s.percent === next.stop) : null;
-    p.rule = next.stakeBack || stopPlan ? { state: "watching", back: next.stakeBack && plan.back ? { atCents: plan.back.atCents, backCents: plan.back.backCents } : null, stop: stopPlan ? { percent: stopPlan.percent, atCents: stopPlan.atCents, aboutCents: stopPlan.aboutCents } : null } : undefined;
+    const backNext = next.stakeBack && plan.back ? plan.back : null;
+    p.rule = backNext || stopPlan ? { state: "watching", combo: !!plan.combo, back: backNext, stop: stopPlan || null } : undefined;
     paintRow(p);
     const r = await api("/api/shadow/member/rule", "POST", { ticker: p.ticker, stakeBack: !!next.stakeBack, stop: next.stop == null ? null : next.stop });
     st.busy = null; st.doneAt = Date.now();
@@ -1203,8 +1246,10 @@ const JS = String.raw`
     const fresh = news.filter((n) => seen.indexOf(n.id) < 0);
     if (!fresh.length) return;
     try { localStorage.setItem(NEWS_KEY, JSON.stringify(news.map((n) => n.id).concat(seen).slice(0, 40))); } catch (e) {}
-    const n = fresh[0];
-    toast(n.ran ? ruleTag(n.ran) + " ran · " + esc(nickOf(n.side)) + " · <b>" + usd(n.cashCents) + "</b> back" : "Rule ended · " + esc(nickOf(n.side)) + " · no fill", !n.ran);
+    const n = fresh[0], who = n.combo ? "your combo" : esc(nickOf(n.side));
+    toast(n.ran === "cover" ? "Stake back ran · bought <b>" + esc(nickOf(n.coverSide)) + "</b> · " + usd(n.spentCents || 0) + (n.partial ? " · part filled" : "")
+      : n.ran ? ruleTag(n.ran) + " ran · " + who + " · <b>" + usd(n.cashCents) + "</b> back"
+      : "Rule ended · " + who + " · " + (RULE_END[n.why] || "no fill"), !n.ran);
     if (fresh.some((f) => f.ran)) { void loadAccount(true); if (S.history) void loadHistory(); }
   };
 
@@ -1262,7 +1307,7 @@ const JS = String.raw`
       const code = st.quote && st.quote.code;
       const waiting = code === "combo_waiting" || code === "combo_idle" || !st.quote;
       line = lineHtml("offer", "Last leg", coverFact(p) || "Keep the ticket, add a floor", st.open);
-      if (st.open) panel = '<div class="ael-panel ael-on">' + coverHtml(p, st, true) + (waiting && comboAsked(st) ? '<div class="ael-fine" style="margin-top:10px">No cash out price from ' + esc(VN) + " yet; this row updates when there is one.</div>" : "") + legsHtml(p) + "</div>";
+      if (st.open) { panel = '<div class="ael-panel ael-on">' + coverHtml(p, st, true) + (waiting && comboAsked(st) ? '<div class="ael-fine" style="margin-top:10px">No cash out price from ' + esc(VN) + " yet; this row updates when there is one.</div>" : "") + ruleFoot(p, st) + legsHtml(p) + "</div>"; inPanel = !!(st.ruleOpen && p.rulePlan); }
     } else if (st.closedNow && !(st.quote && st.quote.ok)) {
       // the row closes on the leave; this line holds the receipt until the fresh offer takes its place
       const c = st.closedNow;
@@ -1276,7 +1321,7 @@ const JS = String.raw`
       // a combo with no price standing: the row stays a Lock in row. Tapping it asks the venue's firms; an open one says it is waiting on them
       const waiting = st.quote.code === "combo_waiting" || !!st.quoting;
       line = lineHtml("offer", "Lock in", waiting ? "Waiting on a price from " + esc(VN) + "…" : "Tap for " + esc(VN) + "'s price", st.open);
-      if (st.open) panel = '<div class="ael-panel ael-on"><div class="ael-wait">' + (waiting ? "Waiting on a price from " + esc(VN) + ". No firm has answered yet; this row updates when one does." : "Asking " + esc(VN) + " for a price…") + "</div>" + legsHtml(p) + "</div>";
+      if (st.open) { panel = '<div class="ael-panel ael-on"><div class="ael-wait">' + (waiting ? "Waiting on a price from " + esc(VN) + ". No firm has answered yet; this row updates when one does." : "Asking " + esc(VN) + " for a price…") + "</div>" + ruleFoot(p, st) + legsHtml(p) + "</div>"; inPanel = !!(st.ruleOpen && p.rulePlan); }
     } else if (!st.quote.ok) {
       const w = refusalWords(st.quote);
       line = lineHtml("off", w[0], esc(w[1]), false, w[0] === "In play" ? "live" : w[0] === "Too close" || w[0] === "Paused" ? "close" : "");
@@ -1296,8 +1341,8 @@ const JS = String.raw`
           (t.depthLimited ? '<div class="ael-fine ael-warn" style="margin-top:8px">' + esc(VN) + "'s " + takers + " take " + t.soldContracts + " of " + wantOf(st, p.contracts, t) + " · the rest rides</div>" : "") +
           '<div class="ael-offer-acts"><button type="button" class="ael-go ael-pillgo' + (busy ? " ael-busy" : "") + '" data-act="lock"' + (busy ? " disabled" : "") + ">" + (busy ? BUSYW : SHIELD + "Lock in") + "</button>" + rulePill(p, st) + '<span class="ael-links"><button type="button" class="ael-tg" data-tg="details" aria-expanded="' + st.details + '">Details' + TGC + "</button></span></div>" +
           (st.err ? '<div class="ael-fine ael-err">' + esc(st.err) + "</div>" : "") +
-          (p.combo ? coverHtml(p, st, false) + legsHtml(p) : "") +
           (st.ruleOpen ? rulesHtml(p, st) : "") +
+          (p.combo ? coverHtml(p, st, false) + legsHtml(p) : "") +
           (!S.inPlay && p.startsIso ? '<div class="ael-fine" style="margin-top:8px">Lock in until ' + cutoffClock(p) + "</div>" : "") +
           (st.details ? detailsHtml(p, st, false) : "") + "</div>";
         inPanel = !!(st.ruleOpen && p.rulePlan);
@@ -1681,7 +1726,7 @@ const JS = String.raw`
   // offers give for it; the tap sends back what was shown, and the service sends that order or answers with the new price.
   const BUYS = new Map();
   const buyCfg = () => (S.games && S.games.buy && S.games.buy.on ? S.games.buy : null);
-  const buyState = (ticker) => { let b = BUYS.get(ticker); if (!b) { b = { open: false, spend: 0, other: "", quote: null, quoteAt: 0, loading: false, err: null, errCode: null, busy: false, moved: false, done: null, details: false, seq: 0 }; BUYS.set(ticker, b); } return b; };
+  const buyState = (ticker) => { let b = BUYS.get(ticker); if (!b) { b = { open: false, spend: 0, other: "", quote: null, quoteAt: 0, loading: false, err: null, errCode: null, busy: false, moved: false, done: null, details: false, seq: 0, rule: { open: false, back: false, stop: null } }; BUYS.set(ticker, b); } return b; };
   const buyWords = (r) => (r && r.ok ? words(r.json, VN + " could not be reached.") : "The service could not be reached.");
   const dollars = (c) => (c % 100 === 0 ? "$" + (c / 100).toLocaleString("en-US") : usd(c));
   const buyQuote = async (s, quiet) => {
@@ -1732,11 +1777,12 @@ const JS = String.raw`
     const q = b.quote;
     if (b.busy || !q || !b.spend) return;
     b.busy = true; b.err = null; b.errCode = null; b.moved = false; b.seq++; syncGames();
-    const r = await api("/api/shadow/member/buy", "POST", { ticker: s.ticker, spendCents: b.spend, shown: { venueContracts: q.venueContracts, limitPriceCents: q.limitPriceCents } });
+    const rule = withBuyAsk(q.rulePlan, b.rule);
+    const r = await api("/api/shadow/member/buy", "POST", Object.assign({ ticker: s.ticker, spendCents: b.spend, shown: { venueContracts: q.venueContracts, limitPriceCents: q.limitPriceCents } }, rule ? { rule: rule } : {}));
     b.busy = false;
     if (r.ok && r.json && r.json.ok) {
       const d = r.json.buy || {};
-      b.done = Object.assign({ partial: !!r.json.partial, leftOpen: r.json.leftOpen || null }, d); b.quote = null; b.other = ""; b.spend = 0;
+      b.done = Object.assign({ partial: !!r.json.partial, leftOpen: r.json.leftOpen || null, rule: r.json.rule || null, ruleError: r.json.ruleError || null }, d); b.quote = null; b.other = ""; b.spend = 0; b.rule = { open: false, back: false, stop: null };
       // the row says Held at once; the list itself is read again a moment later
       const row = ((S.games && S.games.games) || []).find((x) => x.ticker === s.ticker);
       if (row) row.held = true;
@@ -1764,8 +1810,8 @@ const JS = String.raw`
       const d = b.done;
       return '<div class="ticket done"><div class="tk-h"><b>' + TICK + "Bought " + esc(d.boughtContracts) + " " + nick + " to win</b><span>" + cents(d.avgPriceCents) + " each · " + usd(d.costCents || 0) + (d.feeCents ? " · " + esc(VN) + " fee " + usd(d.feeCents) : "") + "</span></div>" +
         (d.partial ? '<div class="ael-fine">' + esc(VN) + " filled " + esc(d.boughtContracts) + " of " + esc(d.requestedContracts) + " at this price" + (d.leftOpen ? ". " + esc(d.leftOpen) : "; the rest was cancelled.") + "</div>" : "") +
-        '<div class="ael-fine">Pays <b>' + usd(d.payoutCents || 0) + "</b> if " + nick + " win.</div>" +
-        '<div class="ael-leave-acts"><button type="button" class="ael-go" data-tab="portfolio">Lock it in on Portfolio</button><button type="button" class="ael-go ael-quiet" data-bx="' + esc(s.ticker) + '">Done</button></div></div>';
+        '<div class="ael-fine">Pays <b>' + usd(d.payoutCents || 0) + "</b> if " + nick + " win.</div>" + withBuyDone(d) +
+        '<div class="ael-leave-acts"><button type="button" class="ael-go" data-tab="portfolio">' + (d.rule ? "See it on Portfolio" : "Lock it in on Portfolio") + '</button><button type="button" class="ael-go ael-quiet" data-bx="' + esc(s.ticker) + '">Done</button></div></div>';
     }
     if (!cfg) return "";
     const a = S.account && S.account.balance;
@@ -1792,7 +1838,7 @@ const JS = String.raw`
     const err = b.err ? '<div class="ael-fine ael-err">' + esc(b.err) + (b.errCode === "terms_not_accepted" ? ' <a href="#" data-tab="portfolio">Open Portfolio</a>' : "") + "</div>" : "";
     const go = '<button type="button" class="ael-go' + (b.busy ? " ael-busy" : "") + '" data-bgo="' + esc(s.ticker) + '"' + (b.busy || !q ? " disabled" : "") + ">" + (b.busy ? "Buying on " + esc(VN) + "…" : q ? "Buy " + esc(q.contracts) + " · " + usd(q.costCents) : "Buy") + "</button>";
     return '<div class="ticket"><div class="tk-h"><b>Buy ' + nick + " to win</b>" + (avail != null ? "<span>" + usd(avail) + " available</span>" : "") + "</div>" +
-      '<div class="tk-amts">' + picks + other + "</div>" + body + err +
+      '<div class="tk-amts">' + picks + other + "</div>" + body + err + (q ? withBuyHtml(q.rulePlan, b.rule, 'data-brule="' + esc(s.ticker) + '"') : "") +
       '<div class="ael-leave-acts">' + go + '<button type="button" class="ael-go ael-quiet" data-bx="' + esc(s.ticker) + '"' + (b.busy ? " disabled" : "") + ">Cancel</button></div>" + more + "</div>";
   };
   const bindTickets = (gel, g) => {
@@ -1802,18 +1848,20 @@ const JS = String.raw`
     gel.querySelectorAll("[data-bx]").forEach((el) => { el.onclick = () => { const b = BUYS.get(el.getAttribute("data-bx")); if (b && !b.busy) { b.open = false; b.done = null; b.err = null; b.errCode = null; b.moved = false; syncGames(); } }; });
     gel.querySelectorAll("[data-bgo]").forEach((el) => { el.onclick = () => { const s = side(el.getAttribute("data-bgo")); if (s) void buyNow(s); }; });
     gel.querySelectorAll("[data-btg]").forEach((el) => { el.onclick = () => { const b = BUYS.get(el.getAttribute("data-btg")); if (b) { b.details = !b.details; syncGames(); } }; });
+    gel.querySelectorAll("[data-brule]").forEach((el) => { el.onclick = () => { const b = BUYS.get(el.getAttribute("data-brule")); if (b && !b.busy) { b.rule.open = !b.rule.open; syncGames(); } }; });
     gel.querySelectorAll(".ticket").forEach((tk) => {
       const inp = tk.querySelector("[data-other]");
       const s = inp ? side(inp.getAttribute("data-other")) : null;
       if (!s) return;
       tk.querySelectorAll("[data-amt]").forEach((el) => { el.onclick = () => { const b = buyState(s.ticker); b.other = ""; clearTimeout(otherT); buySetSpend(s, Number(el.getAttribute("data-amt"))); }; });
       inp.oninput = () => buyOther(s, inp.value);
+      withBuyBind(tk, buyState(s.ticker).rule, () => buyState(s.ticker).busy, syncGames);
     });
   };
   // ---- building a combo (only when the service says combos are live: G.combo.on) ----
   // Combo mode turns each side's button into a pick. The slip at the foot holds the picks and the stake; the service asks the
   // venue's firms and the slip shows what they answer. The tap sends back the amount shown: that price or better, or nothing.
-  const CB = { on: false, picks: [], spend: 0, other: "", q: null, loading: false, err: null, errCode: null, busy: false, moved: false, lapsed: false, done: null, seq: 0, polling: false };
+  const CB = { on: false, picks: [], spend: 0, other: "", q: null, loading: false, err: null, errCode: null, busy: false, moved: false, lapsed: false, done: null, seq: 0, polling: false, rule: { open: false, back: false, stop: null } };
   const comboCfg = () => (buyCfg() && S.games.combo && S.games.combo.on ? S.games.combo : null);
   const comboMode = () => !!(comboCfg() && CB.on);
   const comboPicked = (ticker) => CB.picks.some((p) => p.ticker === ticker);
@@ -1859,7 +1907,7 @@ const JS = String.raw`
     if (on) comboChanged();
     else { clearTimeout(comboT); comboLetGo(); syncGames(); }
   };
-  const comboClear = () => { if (CB.busy) return; CB.picks = []; CB.other = ""; comboChanged(); };
+  const comboClear = () => { if (CB.busy) return; CB.picks = []; CB.other = ""; CB.rule = { open: false, back: false, stop: null }; comboChanged(); };
   const comboSpend = (centsOrNull) => { CB.spend = centsOrNull == null ? 0 : centsOrNull; comboChanged(); };
   const comboOther = (raw) => {
     const cfg = buyCfg(); if (!cfg) return;
@@ -1894,11 +1942,12 @@ const JS = String.raw`
     const q = CB.q;
     if (CB.busy || !q || !q.best) return;
     CB.busy = true; CB.err = null; CB.errCode = null; CB.moved = false; CB.seq++; syncGames();
-    const r = await api("/api/shadow/member/combo/buy", "POST", { rfqId: q.rfqId, amount: q.best.amount });
+    const rule = withBuyAsk(q.rulePlan, CB.rule);
+    const r = await api("/api/shadow/member/combo/buy", "POST", Object.assign({ rfqId: q.rfqId, amount: q.best.amount }, rule ? { rule: rule } : {}));
     CB.busy = false;
     if (r.ok && r.json && r.json.ok) {
       const d = r.json.buy || {};
-      CB.done = Object.assign({ partial: !!r.json.partial, leftOpen: r.json.leftOpen || null, legs: CB.picks.length }, d); CB.q = null; CB.picks = []; CB.other = "";
+      CB.done = Object.assign({ partial: !!r.json.partial, leftOpen: r.json.leftOpen || null, legs: CB.picks.length, rule: r.json.rule || null, ruleError: r.json.ruleError || null }, d); CB.q = null; CB.picks = []; CB.other = ""; CB.rule = { open: false, back: false, stop: null };
       syncGames();
       setTimeout(() => void loadPositions(true), 1200);
       setTimeout(() => { void loadAccount(true).then(() => creditBalance(-((d.costCents || 0) + (d.feeCents || 0)))); }, 1200);
@@ -1921,7 +1970,7 @@ const JS = String.raw`
       return '<div class="ticket done"><div class="tk-h"><b>' + TICK + "Bought a " + esc(d.legs) + "-leg combo</b><span>" + usd(d.costCents || 0) + (d.feeCents ? " · " + esc(VN) + " fee " + usd(d.feeCents) : "") + "</span></div>" +
         '<div class="ael-fine">' + esc((d.picks || []).map(nickOf).join(" + ")) + "</div>" +
         (d.partial ? '<div class="ael-fine">' + esc(VN) + " filled " + esc(d.boughtContracts) + " of " + esc(d.requestedContracts) + " at this price" + (d.leftOpen ? ". " + esc(d.leftOpen) : "; the rest was cancelled.") + "</div>" : "") +
-        '<div class="ael-fine">Pays <b>' + usd(d.payoutCents || 0) + "</b> if all " + esc(d.legs) + " win.</div>" +
+        '<div class="ael-fine">Pays <b>' + usd(d.payoutCents || 0) + "</b> if all " + esc(d.legs) + " win.</div>" + withBuyDone(d) +
         '<div class="ael-leave-acts"><button type="button" class="ael-go" data-tab="portfolio">See it on Portfolio</button><button type="button" class="ael-go ael-quiet" data-cx="1">Done</button></div></div>';
     }
     const n = CB.picks.length;
@@ -1948,7 +1997,7 @@ const JS = String.raw`
     const go = !q && !CB.loading && CB.spend > 0
       ? '<button type="button" class="ael-go" data-cask="1">Ask again</button>'
       : '<button type="button" class="ael-go' + (CB.busy ? " ael-busy" : "") + '" data-cgo="1"' + (CB.busy || !b ? " disabled" : "") + ">" + (CB.busy ? "Buying on " + esc(VN) + "…" : b ? "Buy combo · " + usd(b.maxCostCents) : "Buy combo") + "</button>";
-    return '<div class="ticket">' + head + '<div class="tk-amts">' + picks + other + "</div>" + body + err + '<div class="ael-leave-acts">' + go + clear + "</div></div>";
+    return '<div class="ticket">' + head + '<div class="tk-amts">' + picks + other + "</div>" + body + err + (b ? withBuyHtml(q.rulePlan, CB.rule, 'data-crule="1"') : "") + '<div class="ael-leave-acts">' + go + clear + "</div></div>";
   };
   const syncSlip = () => {
     const el = document.getElementById("gslip");
@@ -1962,6 +2011,8 @@ const JS = String.raw`
     el.querySelectorAll("[data-cx]").forEach((x) => { x.onclick = () => comboClear(); });
     el.querySelectorAll("[data-cgo]").forEach((x) => { x.onclick = () => void comboBuy(); });
     el.querySelectorAll("[data-cask]").forEach((x) => { x.onclick = () => void comboAsk(); });
+    el.querySelectorAll("[data-crule]").forEach((x) => { x.onclick = () => { if (CB.busy) return; CB.rule.open = !CB.rule.open; syncGames(); }; });
+    withBuyBind(el, CB.rule, () => CB.busy, syncGames);
     const inp = el.querySelector("[data-cother]");
     if (inp) {
       inp.oninput = () => comboOther(inp.value);
@@ -2057,7 +2108,7 @@ const JS = String.raw`
   const buyLineHtml = (b) => (b.picks && b.picks.length
     ? '<div class="pos-h">' + PARLAY_MARK + '<div class="pos-t"><div class="name">' + esc(b.picks.length + "-leg Combo") + '</div><div class="evt"><b>' + esc(b.picks.map(nickOf).join(" + ")) + "</b>" + (b.eventTimeIso ? " · last leg " + esc(fmtAt(b.eventTimeIso)) : "") + "</div></div></div>"
     : '<div class="pos-h">' + markHtml(b.side) + '<div class="pos-t"><div class="name">' + esc(b.side) + '<small>to win</small></div><div class="evt"><b>' + esc(opponentWords(b.side, b.event)) + "</b>" + (b.eventTimeIso ? " · " + esc(fmtAt(b.eventTimeIso)) : "") + "</div></div></div>") +
-    '<div class="ael-row"><div class="ael-box">' + lineHtml("off", "Bought", "<b>" + esc(b.contracts) + "</b> at " + cents(b.avgPriceCents) + " · <b>" + usd(b.costCents) + '</b> <span class="ael-dim">· ' + (b.coverFor ? "for a combo's last leg · " : "") + esc(fmtAt(b.at)) + "</span>", false) + "</div></div>";
+    '<div class="ael-row"><div class="ael-box">' + lineHtml("off", b.byRule ? "Stake back" : "Bought", "<b>" + esc(b.contracts) + "</b> at " + cents(b.avgPriceCents) + " · <b>" + usd(b.costCents) + '</b> <span class="ael-dim">· ' + (b.coverFor ? "for a combo's last leg · " : "") + esc(fmtAt(b.at)) + "</span>", false) + "</div></div>";
   const historyScaffold = () => { main.innerHTML = '<h1 class="pg">History</h1>' + '<div id="htally"></div><div id="hlist" class="rows"></div><div id="hempty"></div>'; };
   // what the locks have done, in money, against riding every ticket out: a loss paid the floor instead of $0, a win paid the cap instead
   // of the full payout, an early leave its round trip. The record's own settled figures, summed; nothing projected.

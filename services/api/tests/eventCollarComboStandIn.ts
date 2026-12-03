@@ -58,6 +58,8 @@ export interface ComboStandIn {
   quoteLifeMs: number;
   /** a cash out answer, dollars per contract; a buy answer, the amount as a multiple of the stake */
   cashOutPerContract: string;
+  /** a cash out answer for one ticket, in dollars for the quantity asked; null leaves it to cashOutPerContract. Unset, every ticket is priced the same. */
+  cashOutFor: ((marketId: string, quantity: number) => string | null) | null;
   buyMultiple: number;
   /** how the next accept ends: bind it, or one of the venue's refusals (a word, or "player_refused:why"); "silence" never answers */
   acceptAs: "bind" | "silence" | string;
@@ -71,6 +73,8 @@ export interface ComboStandIn {
   /** the tokens the handshakes carried (the test checks none of them leaks anywhere else) */
   tokens: string[];
   openCount(): number;
+  /** the newest request still open on a combo market (a cash out), by its id; null when there is none */
+  openOn(marketId: string): string | null;
   /** move the best on a request: a new amount, or null to empty it */
   quote(rfqId: string, amount: string | null, lifeMs?: number): void;
   /** end a request from the venue's side */
@@ -93,6 +97,7 @@ export function attachComboStandIn(server: Server, hooks: ComboStandInHooks): Co
     answerAfterMs: 15,
     quoteLifeMs: 30_000,
     cashOutPerContract: "0.30",
+    cashOutFor: null,
     buyMultiple: 2,
     acceptAs: "bind",
     refuseNext: null,
@@ -102,6 +107,7 @@ export function attachComboStandIn(server: Server, hooks: ComboStandInHooks): Co
     refusedHandshakes: 0,
     tokens: [],
     openCount: () => [...negs.values()].filter((n) => !n.over).length,
+    openOn: (marketId) => [...negs.values()].filter((n) => !n.over && n.marketId === marketId).at(-1)?.id ?? null,
     quote: (rfqId, amount, lifeMs) => {
       const n = negs.get(rfqId);
       if (!n || n.over) return;
@@ -134,7 +140,8 @@ export function attachComboStandIn(server: Server, hooks: ComboStandInHooks): Co
     if (!S.answers) return;
     setTimeout(() => {
       if (n.over) return;
-      const amount = n.side === "sell" ? money(Number(S.cashOutPerContract) * (n.quantity ?? 0)) : money((n.stake ?? 0) * S.buyMultiple);
+      const own = n.side === "sell" && S.cashOutFor && n.marketId ? S.cashOutFor(n.marketId, n.quantity ?? 0) : null;
+      const amount = own ?? (n.side === "sell" ? money(Number(S.cashOutPerContract) * (n.quantity ?? 0)) : money((n.stake ?? 0) * S.buyMultiple));
       n.best = { quoteId: randomUUID(), amount, expiresAtMs: Date.now() + S.quoteLifeMs };
       pushBest(n);
     }, S.answerAfterMs);

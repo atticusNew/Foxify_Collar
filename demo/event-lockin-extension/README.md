@@ -565,8 +565,29 @@ games listed, past locks):
   `member-rules.jsonl` (append-only, replayed on start, no token in it). What a member should
   know is on the page: a rule places an order with the page closed, and a stop can close for
   less than its price on a fast move. Stake back returns the cost before any STX fee. Nothing of
-  ours is on either side. Not offered on combos: a combo has no book to watch. Status: `lock.member.rules` on `/healthz`. To try one on a laptop
+  ours is on either side. Status: `lock.member.rules` on `/healthz`. To try one on a laptop
   against a stand-in venue: `npx tsx scripts/memberAppLocal.ts`.
+  **Rules on a combo** (the same switch, where STX's firms cash combos out). A combo has no book
+  to watch, so the two rules take another shape. *Stop loss* is one of three amounts of cash for
+  the whole ticket (two thirds, half and a third of what it cost): when the firms' cash out has
+  stayed at or under it for the hold, the ticket is cashed out whole, with a floor a twentieth
+  under the amount read. The firms are not asked on every read: the picks' own bids multiplied
+  say roughly what a ticket is worth, and a cash out request is kept open only when that is
+  within half again of the level, or cannot be told. They are also asked once when a stop is
+  set, so a level the ticket is already at is refused ("The ticket is already at that level.").
+  *Stake back* waits for the last pick: once one pick is left and the rest have won, the service
+  buys the other team in that game, in the member's own account and from their own balance,
+  the fewest contracts whose pay less their cost is what the ticket cost. The ticket is not
+  touched. It needs `MEMBER_APP_LAST_LEG` and the balance: short of the balance, or over
+  `MEMBER_APP_BUY_MAX_USD`, the rule ends and the row says why. Offers that do not fund it
+  are looked at again every 15 seconds. It is offered while two or more picks are open (on the
+  last pick the row offers the buy by hand), and a buy by hand there ends it. The buy is on
+  History as "Stake back".
+  **A rule with the buy.** The buy ticket and the combo slip carry "Set a rule", closed and with
+  nothing picked. `POST /api/shadow/member/buy` and `/combo/buy` take `rule: {stakeBack, stop}`;
+  the rule is set after the fill, on the position as STX then shows it, and the answer carries
+  `rule` or `ruleError`. The buy never depends on it. The quote and the slip carry `rulePlan`,
+  what can be set, worked from the cost shown.
   **The token and the socket.** STX said on Nov 21 2026 what closes a combo socket opened on a
   member's OAuth token: the access token expiring (one hour) and the token being refreshed (the
   old one stops at once). Being idle does not. When the socket closes, every request open on it

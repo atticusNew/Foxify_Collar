@@ -250,7 +250,7 @@ import { askLevels, bidLevels, buyBackRecordOf, centsPerDollarOf, executeLimitOr
 import { COMBO_LEGS_CEILING, COMBO_MIN_LEGS, COMBO_REQUEST_LIFE_MS, ComboDesk, ComboError, comboBuyTerms, comboMaxLegsOf, comboCashOutTerms, comboPriceString, comboTickMicroOf, isMoneyString, isRfqId, type ComboBest, type ComboLegAsk, type ComboPlaced, type ComboRequest } from "../src/eventCollar/crossVenue/memberCombo";
 import { MICRO_PER_CENT, MICRO_PER_DOLLAR, MILLI_PER_CONTRACT, decimalUnits, divInt, mulDiv } from "../src/eventCollar/crossVenue/exactDecimal";
 import { appendMemberBuy, buyRecordOf, buyStillGood, loadMemberBuys, memberBuyFromEnv, memberBuyTotals, memberBuyView, memberBuysOf, parseBuyShown, parseSpendCents, quoteBuy, usdWords, type BuyQuote, type MemberBuyRecord, type MemberBuySettings, type MemberComboPick } from "../src/eventCollar/crossVenue/memberBuy";
-import { MemberRuleStore, RULE_LIFE_MS, RULE_MAX_TRIES, memberRulesFromEnv, parseRuleAsk, rulePlanView, ruleStep, ruleTermsFor, ruleView, type MemberRule, type MemberRuleSettings, type RuleAction, type RuleEndWhy } from "../src/eventCollar/crossVenue/memberRules";
+import { MemberRuleStore, RULE_LIFE_MS, RULE_MAX_TRIES, comboFloorOf, comboRulePlanView, comboRuleTermsFor, comboStopNear, comboStopStep, comboWorthOf, coverOrderOf, memberRulesFromEnv, parseRuleAsk, rulePlanView, ruleStep, ruleTermsFor, ruleView, type MemberRule, type MemberRuleSettings, type RuleAction, type RuleAsk, type RuleEndWhy } from "../src/eventCollar/crossVenue/memberRules";
 import { coverBuysOf, coverCapVenueContracts, gameCanEndLevel, heldCovers, lastLegOf, memberLastLegFromEnv, opponentMarketOf, quoteCover, type CoverQuote } from "../src/eventCollar/crossVenue/memberCover";
 import type { MemberComboSale, MemberSaleComparison, MemberSaleRecord } from "../src/eventCollar/crossVenue/shadowLedger";
 import type { RawOutcomeMarket } from "../src/eventCollar/crossVenue/venueMarkets";
@@ -1766,7 +1766,7 @@ async function memberComboPriced(member: string, ticker: string, contracts: numb
   const lastLegIso = legs.map((l) => l.startsIso).filter((x): x is string => Boolean(x)).sort().at(-1) ?? (market.event_start ? new Date(market.event_start).toISOString() : null) ?? pos.startsIso;
   if (!lastLegIso || !Number.isFinite(Date.parse(lastLegIso))) return { ok: false, status: 200, body: { ok: false, code: "not_offered", message: "Lock in isn't offered on this ticket: no leg has a start time." } };
   const live = legs.some((l) => l.state === "live") || LIVE_EVENT_WORDS.test(statusWords);
-  if (live && !memberInPlay) return { ok: false, status: 200, body: { ok: false, code: "market_not_active", message: "A leg is in play; the lock is pre-game only." } };
+  if (live && !memberInPlay) return { ok: false, status: 200, body: { ok: false, code: "market_not_active", inPlay: true, message: "A leg is in play; the lock is pre-game only." } };
   if (market.trading === false || /suspend/.test(statusWords)) return { ok: false, status: 200, body: { ok: false, code: "market_suspended", message: `${VN} has paused this ticket for the moment; try again in a few seconds.` } };
   // the longest hold among the legs that are on, and the ticket's own when it states one
   const inPlayDelaySec = live ? Math.max(inPlayDelaySecOf(market), ...liveLegMarkets.map(inPlayDelaySecOf)) : 0;
@@ -2217,27 +2217,56 @@ function endMemberRulesOf(member: string, why: RuleEndWhy): void {
   for (const r of memberRuleStore().watching()) if (r.member === member) endMemberRule(r, why);
 }
 
-/** A rule was set on the position as it stood: one the member has since closed or resized at the venue ends it. */
+/** A rule was set on the position as it stood: one the member has since closed or resized at the venue ends it. A ticket that is gone once its first game has begun has settled its way. */
 function reconcileMemberRules(member: string, positions: MemberHolderPosition[]): void {
   if (!memberRulesOn()) return;
   for (const r of memberRuleStore().watching()) {
     if (r.member !== member) continue;
     const pos = positions.find((p) => p.marketId === r.marketId);
-    if (!pos || contractHundredths(pos.contracts) !== contractHundredths(r.contracts)) endMemberRule(r, "position_changed");
+    if (pos && contractHundredths(pos.contracts) === contractHundredths(r.contracts)) continue;
+    const begun = Boolean(r.combo) && !pos && r.combo!.firstStartIso !== null && Date.parse(r.combo!.firstStartIso) <= Date.now();
+    endMemberRule(r, begun ? "game_over" : "position_changed");
   }
+}
+
+/** the ends a rule comes to on its own that the row and a later page say (memberAppHtml.ts ruleStrip, ruleNews) */
+const RULE_ENDS_SAID: ReadonlySet<RuleEndWhy> = new Set(["not_filled", "position_changed", "balance", "over_cap"]);
+
+/**
+ * What a rule can be on a combination ticket right now. The stop needs the venue's cash out. Stake
+ * back at the last pick needs more than one pick still open (on the last one the row offers the
+ * buy by hand), none voided, and every open pick placed on a game with another club to buy:
+ * which pick will be the last is not known when the rule is set. `cashCents` is the firms' amount
+ * standing on the ticket now, when a request is open on it.
+ */
+function comboRuleCan(member: string, p: MemberHolderPosition): { stops: boolean; lastPick: boolean; cashCents: number | null } {
+  const legs = p.legs ?? [];
+  const open = legs.filter((l) => l.state === "pending" || l.state === "live");
+  const lastPick = memberLastLegOn() && open.length >= 2 && !legs.some((l) => l.state === "void") && open.every((l) => Boolean(l.marketId) && Boolean(l.opponent));
+  const stops = comboRfqLive();
+  const request = stops ? (comboDesk().openRequests(member, "sell", p.marketId).at(-1) ?? null) : null;
+  const best = request ? comboDesk().liveBest(request) : null;
+  return { stops, lastPick, cashCents: best ? divInt(best.amountMicro, MICRO_PER_CENT, "down") : null };
 }
 
 /** What the page draws on a position's row: what can be set on it, and the rule standing on it or the last one's end. */
 function memberRuleRowView(member: string, row: MemberHolderPosition, ticker: string | null, bestBidMicro: number | null, locked: boolean) {
-  if (!memberRulesOn() || !ticker || row.reason !== undefined && row.reason !== null || isComboTicker(ticker) || locked) return {};
+  if (!memberRulesOn() || !ticker || locked) return {};
+  const combo = isComboTicker(ticker);
+  if (combo ? !comboLockable(row) : row.reason !== undefined && row.reason !== null) return {};
   const venueContracts = venueContractsOf(row.contracts, row.maxPriceMicro);
   const last = memberRuleStore().latestOn(member, ticker);
-  // a rule that ended on its own (no fill, the position changed) stays on the row for a day so the member sees why it is gone
-  const shown = last && (last.state === "watching" || (last.state === "ended" && (last.why === "not_filled" || last.why === "position_changed") && Date.now() - Date.parse(last.endedAt ?? last.setAt) < RULE_NEWS_MS)) ? last : null;
-  return {
-    rulePlan: rulePlanView({ venueContracts, costCents: row.costCents, maxPriceMicro: row.maxPriceMicro }, bestBidMicro),
-    ...(shown ? { rule: ruleView(shown) } : {}),
-  };
+  // a rule that ended on its own (no fill, the position changed, the balance was short) stays on the row for a day so the member sees why it is gone
+  const shown = last && (last.state === "watching" || (last.state === "ended" && last.why !== undefined && RULE_ENDS_SAID.has(last.why) && Date.now() - Date.parse(last.endedAt ?? last.setAt) < RULE_NEWS_MS)) ? last : null;
+  const pos = { venueContracts, costCents: row.costCents, maxPriceMicro: row.maxPriceMicro };
+  let rulePlan: ReturnType<typeof rulePlanView> | ReturnType<typeof comboRulePlanView>;
+  if (combo) {
+    const can = comboRuleCan(member, row);
+    // a stake back already set stays on the row, to be seen and switched off, after the ticket is down to its last pick
+    rulePlan = comboRulePlanView(pos, { ...can, lastPick: can.lastPick || Boolean(shown?.state === "watching" && shown.combo?.lastPick) });
+    if (!rulePlan.back && rulePlan.stops.length === 0 && !shown) return {};
+  } else rulePlan = rulePlanView(pos, bestBidMicro);
+  return { rulePlan, ...(shown ? { rule: ruleView(shown) } : {}) };
 }
 
 /** The rules of this member that ran or ended on their own in the last day, newest first: what a page opened later says once. */
@@ -2246,83 +2275,141 @@ function memberRuleNews(member: string): Array<Record<string, unknown>> {
   const now = Date.now();
   return memberRuleStore()
     .all()
-    .filter((r) => r.member === member && r.endedAt && now - Date.parse(r.endedAt) < RULE_NEWS_MS && (r.state === "done" || r.why === "not_filled"))
+    .filter((r) => r.member === member && r.endedAt && now - Date.parse(r.endedAt) < RULE_NEWS_MS && (r.state === "done" || (r.why !== undefined && r.why !== "position_changed" && RULE_ENDS_SAID.has(r.why))))
     .sort((a, b) => Date.parse(b.endedAt!) - Date.parse(a.endedAt!))
     .slice(0, 10)
-    .map((r) => ({ id: r.id, ticker: r.ticker, side: r.sideName, at: r.endedAt, ...(r.ran ? { ran: r.ran.kind, cashCents: r.ran.cashCents, partial: r.ran.filledContracts < r.ran.requestedContracts } : { why: r.why }) }));
+    .map((r) => ({
+      id: r.id,
+      ticker: r.ticker,
+      side: r.sideName,
+      at: r.endedAt,
+      ...(r.combo ? { combo: true } : {}),
+      ...(r.ran
+        ? { ran: r.ran.kind, cashCents: r.ran.cashCents, partial: r.ran.filledContracts < r.ran.requestedContracts, ...(r.ran.kind === "cover" ? { coverSide: r.ran.side ?? null, spentCents: r.ran.spentCents ?? 0, paysCents: r.ran.paysCents ?? 0 } : {}) }
+        : { why: r.why }),
+    }));
 }
 
+type RuleSetResult = { ok: true; rule: ReturnType<typeof ruleView> | null } | { ok: false; status: number; code: string; message: string; body?: Record<string, unknown> };
+
+/** how long the positions are given to show a fill before a rule asked for with the buy is given up on, and how often they are read */
+const RULE_AFTER_BUY_TRIES = 6;
+const RULE_AFTER_BUY_WAIT_MS = 500;
+
 /**
- * SET, CHANGE OR CLEAR the rule on one position: POST {ticker, stakeBack, stop}. Both off clears
- * it. Refused on anything but a single position the page can lock, on one already locked, and on
- * a stop whose level the bid has already reached. Nothing is sent to the venue here: the rule is
- * a line on our record, and the order goes when its level is met.
+ * SET, CHANGE OR CLEAR the rule on one position. Both off clears it. Refused on a position the
+ * page cannot lock, on one already locked, and on a stop whose level has already been reached.
+ * Nothing is sent to the venue here: the rule is a line on our record, and the order goes when
+ * its level is met. A combination ticket takes the rule in its own shape (memberRules.ts): the
+ * stop in cash for the whole ticket, stake back at the last pick. `tries` is for a rule asked for
+ * with a buy: the venue's positions may take a moment to show the fill.
  */
-async function memberRuleSet(res: ServerResponse, holder: string | null, body: unknown, ownLedger: string, atIso: string): Promise<void> {
+async function memberRuleSetCore(holder: string | null, ticker: string, ask: RuleAsk, ownLedger: string, atIso: string, tries = 1): Promise<RuleSetResult> {
   const member = memberKeyOf(holder);
   const VN = VENUE_NAMES[MEMBER_VENUE];
-  const b = (body ?? {}) as Record<string, unknown>;
-  const ticker = typeof b.ticker === "string" ? b.ticker.trim() : "";
-  const ask = parseRuleAsk(body);
-  const refuse = (status: number, code: string, message: string) => sendJson(res, status, { ok: false, at: atIso, ticker, error: code, code, message });
-  if (!ticker || !ask) return refuse(400, "bad_request", "POST a JSON body {ticker, stakeBack: true or false, stop: 67, 50, 33 or null}");
+  const combo = isComboTicker(ticker);
+  const refuse = (status: number, code: string, message: string): RuleSetResult => ({ ok: false, status, code, message });
   if (!memberSessions!.state(member).connected) return refuse(409, "member_not_connected", `Connect your ${VN} account first.`);
-  if (isComboTicker(ticker)) return refuse(409, "rule_single_only", "A rule is set on a single pick. A combo is locked whole, by hand.");
   if (lockInFlight.has(inFlightKey(holder, ticker))) return refuse(409, "lock_in_flight", "This position is being locked right now.");
   const store = memberRuleStore();
   const standingRule = store.watchingOn(member, ticker);
   if (!ask.stakeBack && ask.stop === null) {
     if (standingRule) endMemberRule(standingRule, "cancelled");
-    sendJson(res, 200, { ok: true, at: atIso, ticker, ...(holder ? { holder } : {}), rule: null });
-    return;
+    return { ok: true, rule: null };
   }
   if (!lockable(loadShadowPositions(ownLedger), ticker)) return refuse(409, "already_on_record", "This position is already locked.");
-  let positions: MemberHolderPosition[];
-  try {
-    positions = await refreshMemberPositions(member, true);
-  } catch (err) {
-    const r = memberRefusal(err);
-    sendJson(res, r.status, { at: atIso, ticker, ...r.body });
-    return;
+  let positions: MemberHolderPosition[] = [];
+  let pos: MemberHolderPosition | undefined;
+  for (let i = 0; ; i += 1) {
+    try {
+      positions = await refreshMemberPositions(member, true);
+    } catch (err) {
+      const r = memberRefusal(err);
+      return { ok: false, status: r.status, code: String(r.body.code ?? "venue_refused"), message: String(r.body.message ?? `${VN} could not be read.`), body: r.body };
+    }
+    pos = combo ? comboPositionOf(positions, ticker) : positions.find((p) => p.ticker === ticker);
+    if (pos || i + 1 >= tries) break;
+    await new Promise((r) => setTimeout(r, RULE_AFTER_BUY_WAIT_MS));
   }
-  const pos = positions.find((p) => p.ticker === ticker);
-  if (!pos) return refuse(409, "not_held", `Your ${VN} account holds nothing on this market.`);
-  const row = (await listGameMarketsFn!()).find((m) => m.ticker === ticker);
-  const eventTimeIso = row?.startIso ?? pos.startsIso ?? null;
-  const startMs = eventTimeIso ? Date.parse(eventTimeIso) : NaN;
-  const market = pos.market ?? null;
-  if (!row || !row.league || !Number.isFinite(startMs)) return refuse(200, "not_offered", "A rule isn't offered on this market.");
-  if (market && OVER_WORDS.test(`${market.status ?? ""} ${market.event_status ?? ""}`.toLowerCase())) return refuse(200, "market_not_active", `This game is over; ${VN} is settling it.`);
-  if (!memberInPlay && startMs <= Date.now()) return refuse(200, "market_not_active", "This game has started.");
+  if (!pos) return refuse(409, "not_held", combo ? `Your ${VN} account holds no such combo.` : `Your ${VN} account holds nothing on this market.`);
   const venueContracts = venueContractsOf(pos.contracts, pos.maxPriceMicro);
-  const bids = market ? bidLevels(market) : [];
-  const terms = ruleTermsFor({ venueContracts, costCents: pos.costCents, maxPriceMicro: pos.maxPriceMicro }, ask, bids[0]?.priceMicro ?? null);
-  if (!terms.ok) {
-    const said = terms.code === "stop_met" ? "The price is already at that level." : terms.code === "stop_unavailable" ? "That stop isn't available on this position." : "Stake back isn't available on this position.";
-    return refuse(200, terms.code, said);
+  const size = { venueContracts, costCents: pos.costCents, maxPriceMicro: pos.maxPriceMicro };
+  const full = !standingRule && store.watching().filter((r) => r.member === member).length >= memberRuleSettings.maxPerMember;
+  const limit = () => refuse(200, "rule_limit", `You can have ${memberRuleSettings.maxPerMember} rules set at once.`);
+  let rule: MemberRule;
+  if (combo) {
+    if (!comboLockable(pos)) return refuse(200, "not_offered", "A rule isn't offered on this ticket.");
+    const legs = pos.legs ?? [];
+    const starts = legs.map((l) => l.startsIso).filter((x): x is string => Boolean(x) && Number.isFinite(Date.parse(x as string))).sort();
+    const lastIso = starts.at(-1) ?? pos.startsIso ?? null;
+    if (!lastIso || !Number.isFinite(Date.parse(lastIso))) return refuse(200, "not_offered", "A rule isn't offered on this ticket.");
+    let can = comboRuleCan(member, pos);
+    // a stop is set against the firms' own amount. With none standing they are asked once, so a level the ticket is
+    // already at is refused here and is not run the moment it is set (a ticket just bought cashes out for less than it cost)
+    if (ask.stop !== null && can.stops && can.cashCents === null) {
+      const priced = await memberPriced(member, ticker, pos.contracts, pos.entryCents, false, { ask: true, waitMs: COMBO_RULE_WAIT_MS });
+      const whole = priced.ok ? priced.priced.tiers.tight : null;
+      if (whole) can = { ...can, cashCents: whole.cashNowCents };
+    }
+    const terms = comboRuleTermsFor(size, ask, can);
+    if (!terms.ok) return refuse(200, terms.code, terms.code === "stop_met" ? "The ticket is already at that level." : terms.code === "stop_unavailable" ? "That stop isn't available on this ticket." : "Stake back isn't available on this ticket.");
+    if (full) return limit();
+    rule = {
+      id: `rule-${randomUUID().slice(0, 12)}`,
+      member,
+      holder,
+      ticker,
+      marketId: pos.marketId,
+      sideName: pos.side || `${legs.length}-leg combo`,
+      eventTitle: comboTitleOf(pos, legs) || "Combo",
+      eventTimeIso: lastIso,
+      contracts: pos.contracts,
+      venueContracts,
+      costCents: pos.costCents,
+      entryCents: pos.entryCents,
+      maxPriceMicro: pos.maxPriceMicro,
+      back: null,
+      stop: null,
+      combo: { stop: terms.stop, lastPick: terms.lastPick, legs: legs.length, firstStartIso: starts[0] ?? pos.startsIso ?? null },
+      state: "watching",
+      setAt: atIso,
+      untilMs: Date.parse(lastIso) + RULE_LIFE_MS,
+      tries: 0,
+    };
+  } else {
+    const row = (await listGameMarketsFn!()).find((m) => m.ticker === ticker);
+    const eventTimeIso = row?.startIso ?? pos.startsIso ?? null;
+    const startMs = eventTimeIso ? Date.parse(eventTimeIso) : NaN;
+    const market = pos.market ?? null;
+    if (!row || !row.league || !Number.isFinite(startMs)) return refuse(200, "not_offered", "A rule isn't offered on this market.");
+    if (market && OVER_WORDS.test(`${market.status ?? ""} ${market.event_status ?? ""}`.toLowerCase())) return refuse(200, "market_not_active", `This game is over; ${VN} is settling it.`);
+    if (!memberInPlay && startMs <= Date.now()) return refuse(200, "market_not_active", "This game has started.");
+    const bids = market ? bidLevels(market) : [];
+    const terms = ruleTermsFor(size, ask, bids[0]?.priceMicro ?? null);
+    if (!terms.ok) return refuse(200, terms.code, terms.code === "stop_met" ? "The price is already at that level." : terms.code === "stop_unavailable" ? "That stop isn't available on this position." : "Stake back isn't available on this position.");
+    if (full) return limit();
+    rule = {
+      id: `rule-${randomUUID().slice(0, 12)}`,
+      member,
+      holder,
+      ticker,
+      marketId: pos.marketId,
+      sideName: row.sideName,
+      eventTitle: pos.event || row.title,
+      eventTimeIso: eventTimeIso!,
+      contracts: pos.contracts,
+      venueContracts,
+      costCents: pos.costCents,
+      entryCents: pos.entryCents,
+      maxPriceMicro: pos.maxPriceMicro,
+      back: terms.back,
+      stop: terms.stop,
+      state: "watching",
+      setAt: atIso,
+      untilMs: startMs + RULE_LIFE_MS,
+      tries: 0,
+    };
   }
-  if (!standingRule && store.watching().filter((r) => r.member === member).length >= memberRuleSettings.maxPerMember) return refuse(200, "rule_limit", `You can have ${memberRuleSettings.maxPerMember} rules set at once.`);
-  const rule: MemberRule = {
-    id: `rule-${randomUUID().slice(0, 12)}`,
-    member,
-    holder,
-    ticker,
-    marketId: pos.marketId,
-    sideName: row.sideName,
-    eventTitle: pos.event || row.title,
-    eventTimeIso: eventTimeIso!,
-    contracts: pos.contracts,
-    venueContracts,
-    costCents: pos.costCents,
-    entryCents: pos.entryCents,
-    maxPriceMicro: pos.maxPriceMicro,
-    back: terms.back,
-    stop: terms.stop,
-    state: "watching",
-    setAt: atIso,
-    untilMs: startMs + RULE_LIFE_MS,
-    tries: 0,
-  };
   try {
     if (standingRule) store.end(standingRule.id, atIso, "replaced");
     store.set(rule);
@@ -2330,15 +2417,70 @@ async function memberRuleSet(res: ServerResponse, holder: string | null, body: u
     void alerter({ kind: "ledger_write_failed", message: `could not append rule ${rule.id} to ${memberRulesPath}: ${String(err instanceof Error ? err.message : err)}` });
     return refuse(500, "record_unwritable", "The rule could not be written; nothing changed. Try again.");
   }
-  sendJson(res, 200, { ok: true, at: atIso, ticker, ...(holder ? { holder } : {}), rule: ruleView(rule) });
+  return { ok: true, rule: ruleView(rule) };
 }
+
+/** POST {ticker, stakeBack, stop}: the rule on one position, set from its row. */
+async function memberRuleSet(res: ServerResponse, holder: string | null, body: unknown, ownLedger: string, atIso: string): Promise<void> {
+  const b = (body ?? {}) as Record<string, unknown>;
+  const ticker = typeof b.ticker === "string" ? b.ticker.trim() : "";
+  const ask = parseRuleAsk(body);
+  if (!ticker || !ask) {
+    sendJson(res, 400, { ok: false, at: atIso, ticker, error: "bad_request", code: "bad_request", message: "POST a JSON body {ticker, stakeBack: true or false, stop: 67, 50, 33 or null}" });
+    return;
+  }
+  const out = await memberRuleSetCore(holder, ticker, ask, ownLedger, atIso);
+  if (out.ok) sendJson(res, 200, { ok: true, at: atIso, ticker, ...(holder ? { holder } : {}), rule: out.rule });
+  else sendJson(res, out.status, out.body ? { at: atIso, ticker, ...out.body } : { ok: false, at: atIso, ticker, error: out.code, code: out.code, message: out.message });
+}
+
+/** The rule a buy carried, when it asks for one: `rule: {stakeBack, stop}` with at least one of them on. Null otherwise. */
+function ruleAskWithBuy(body: Record<string, unknown>): RuleAsk | null {
+  if (body.rule === undefined || body.rule === null) return null;
+  const ask = parseRuleAsk(body.rule);
+  return ask && (ask.stakeBack || ask.stop !== null) ? ask : null;
+}
+
+/**
+ * A RULE ASKED FOR WITH A BUY: set once the buy has filled, on the position as the venue then
+ * shows it, so its levels are from what was paid. The buy never waits on it or depends on it:
+ * whatever happens here the order stands, and the answer says whether the rule is on.
+ */
+async function memberRuleAfterBuy(holder: string | null, ticker: string, ask: RuleAsk, ownLedger: string): Promise<{ rule: ReturnType<typeof ruleView> } | { ruleError: string }> {
+  if (!memberRulesOn()) return { ruleError: "Rules are not on here." };
+  try {
+    const out = await memberRuleSetCore(holder, ticker, ask, ownLedger, new Date().toISOString(), RULE_AFTER_BUY_TRIES);
+    if (out.ok && out.rule) return { rule: out.rule };
+    // the venue has the fill and has not listed it yet: nothing is wrong with the buy, and the row takes the rule once it shows
+    if (!out.ok && out.code === "not_held") return { ruleError: `${VENUE_NAMES[MEMBER_VENUE]} isn't showing it yet. Set the rule on Portfolio.` };
+    return { ruleError: out.ok ? "The rule could not be set." : out.message };
+  } catch (err) {
+    console.warn(`[member rules] a rule asked for with the buy of ${ticker} could not be set: ${String(err instanceof Error ? err.message : err)}`);
+    return { ruleError: "The rule could not be set." };
+  }
+}
+
+/** A rule's look at its position was refused: the refusals that mean the position or the game is gone end it; anything else (a pause, no price, a read that failed) is the next read's to try. */
+function ruleRefused(rule: MemberRule, body: Record<string, unknown>): void {
+  const code = String(body.code ?? "");
+  if (code === "not_held" || code === "size" || code === "wrong_side") endMemberRule(rule, "position_changed");
+  // a ticket with a pick in play where locks are pre-game only is not over: its next gap between games is priced again
+  else if (code === "combo_missed" || code === "combo_settling" || code === "not_offered" || (code === "market_not_active" && body.inPlay !== true)) endMemberRule(rule, "game_over");
+  else if (code === "member_not_connected") endMemberRule(rule, "disconnected");
+}
+
+/** how long a rule's read of a ticket waits on the firms' first answer; the request stays open and the next read has it */
+const COMBO_RULE_WAIT_MS = 1500;
+/** a stake back at the last pick the offers do not fund is looked at again after this */
+const COVER_RULE_RETRY_MS = 15_000;
 
 /**
  * A rule's level is met: place its order, exactly as a tap would. The position and the book are
  * read again first (memberPriced, fresh) and the rule is stepped again on that book, so the order
  * that goes is the one the book calls for now. A fill of any size writes the member's lock on the
  * record and ends the rule; no fill counts a try, and the third ends it. Never two orders on one
- * position at once: the same guard a tap takes is taken here.
+ * position at once: the same guard a tap takes is taken here. A combination ticket's stop is the
+ * venue's own cash out, accepted with a floor a little under the amount just read.
  */
 async function memberRuleFire(rule: MemberRule): Promise<void> {
   const store = memberRuleStore();
@@ -2351,25 +2493,33 @@ async function memberRuleFire(rule: MemberRule): Promise<void> {
     if (!lockable(loadShadowPositions(ownLedger), rule.ticker)) return endMemberRule(rule, "locked");
     const standing = termsStanding(TERMS, TERMS.required && holder !== null ? loadTermsAcceptances(TERMS_PATH) : [], holder);
     if (standing.asked && !standing.accepted) return endMemberRule(rule, "terms");
-    const priced = await memberPriced(rule.member, rule.ticker, rule.contracts, rule.entryCents, true);
-    if (!priced.ok) {
-      const code = String(priced.body.code ?? "");
-      if (code === "not_held" || code === "size" || code === "wrong_side") endMemberRule(rule, "position_changed");
-      else if (code === "market_not_active" || code === "not_offered") endMemberRule(rule, "game_over");
-      else if (code === "member_not_connected") endMemberRule(rule, "disconnected");
-      // anything else (a pause, no bids, a read that failed) is the next read's to try
-      return;
-    }
+    const priced = await memberPriced(rule.member, rule.ticker, rule.contracts, rule.entryCents, true, rule.combo ? { ask: true, waitMs: comboWaits.tapMs } : undefined);
+    if (!priced.ok) return ruleRefused(rule, priced.body);
     const P = priced.priced;
-    if (P.combo || P.venueContracts !== rule.venueContracts || contractHundredths(P.pos.contracts) !== contractHundredths(rule.contracts)) return endMemberRule(rule, "position_changed");
+    if (Boolean(P.combo) !== Boolean(rule.combo) || P.venueContracts !== rule.venueContracts || contractHundredths(P.pos.contracts) !== contractHundredths(rule.contracts)) return endMemberRule(rule, "position_changed");
     const nowMs = Date.now();
-    const step = ruleStep(rule, { bids: bidLevels(P.market), asks: askLevels(P.market) }, nowMs, store.under.get(rule.id) ?? null, memberRuleSettings.holdMs);
-    const action: RuleAction | null = step.action;
+    let action: RuleAction | null = null;
+    let underSinceMs: number | null = null;
+    const whole = P.combo ? P.tiers.tight : null;
+    if (rule.combo) {
+      if (!rule.combo.stop || !whole) return;
+      const step = comboStopStep(rule.combo.stop, whole.cashNowCents, nowMs, store.under.get(rule.id) ?? null, memberRuleSettings.holdMs);
+      underSinceMs = step.underSinceMs;
+      // the order asks for everything the venue's request is for, and takes no less than the floor
+      if (step.fire) action = { kind: "stop", contracts: whole.soldContracts, limitPriceCents: whole.limitPriceCents, expectCents: comboFloorOf(whole.cashNowCents), bidCents: P.bestBidCents ?? 0 };
+    } else {
+      const step = ruleStep(rule, { bids: bidLevels(P.market), asks: askLevels(P.market) }, nowMs, store.under.get(rule.id) ?? null, memberRuleSettings.holdMs);
+      underSinceMs = step.underSinceMs;
+      action = step.action;
+    }
     if (!action) {
-      if (step.underSinceMs === null) store.under.delete(rule.id);
+      if (underSinceMs === null) store.under.delete(rule.id);
       return;
     }
-    const clientOrderId = clientOrderIdFor("rule", rule.ticker);
+    let clientOrderId = clientOrderIdFor("rule", rule.ticker);
+    let limitPriceCents = action.limitPriceCents;
+    let requested = action.contracts;
+    let comboSale: MemberComboSale | undefined;
     const tryLine = { kind: action.kind, contracts: action.contracts, limitPriceCents: action.limitPriceCents };
     const noFill = (note: string) => {
       const after = store.tried(rule.id, new Date().toISOString(), { ...tryLine, note });
@@ -2377,17 +2527,30 @@ async function memberRuleFire(rule: MemberRule): Promise<void> {
     };
     let outcome: OrderOutcome;
     try {
-      outcome = await executeLimitOrder(
-        memberSessions!.client(rule.member),
-        { action: "sell", market_id: P.pos.marketId, order_type: "limit", price: priceString(action.limitPriceCents), quantity: String(action.contracts), client_order_id: clientOrderId },
-        memberOrderOptsFor(P.live, P.inPlayDelaySec),
-      );
+      if (P.combo && whole) {
+        const r = await comboLockOrder(rule.member, rule.ticker, P, whole, { rfqId: P.combo.request.rfqId, amount: priceString(action.expectCents) });
+        if (!r.ok) {
+          memberPositionsCache.delete(rule.member);
+          const code = String(r.body.code ?? "error");
+          // a price that moved or lapsed under the accept is the next read's to take; anything else the venue refused is a try
+          if (code !== "price_moved" && code !== "quote_lapsed" && code !== "combo_waiting") noFill(`venue refused: ${code}`);
+          return;
+        }
+        ({ outcome, limitPriceCents, requested, clientOrderId, combo: comboSale } = r);
+      } else {
+        outcome = await executeLimitOrder(
+          memberSessions!.client(rule.member),
+          { action: "sell", market_id: P.pos.marketId, order_type: "limit", price: priceString(action.limitPriceCents), quantity: String(action.contracts), client_order_id: clientOrderId },
+          memberOrderOptsFor(P.live, P.inPlayDelaySec),
+        );
+      }
     } catch (err) {
       memberPositionsCache.delete(rule.member);
       noFill(`venue refused: ${String(memberRefusal(err).body.code ?? "error")}`);
       return;
     }
     memberPositionsCache.delete(rule.member);
+    memberBalanceCache.delete(rule.member);
     const stillOpen = memberOrderLeftOpen(`rule ${rule.ticker}`, rule.member, outcome);
     if (outcome.filled <= 0) {
       noFill(outcome.note ?? outcome.status ?? "no fill");
@@ -2395,21 +2558,27 @@ async function memberRuleFire(rule: MemberRule): Promise<void> {
       if (stillOpen.leftOpen) endMemberRule(rule, "not_filled");
       return;
     }
-    const sale = saleRecordOf(outcome, { marketId: P.pos.marketId, positionContracts: P.venueContracts, maxPriceMicro: P.maxPriceMicro, limitPriceCents: action.limitPriceCents, clientOrderId, requested: action.contracts });
+    const sale = saleRecordOf(outcome, { marketId: P.pos.marketId, positionContracts: P.venueContracts, maxPriceMicro: P.maxPriceMicro, limitPriceCents, clientOrderId, requested });
     const at = new Date().toISOString();
-    const atCents = action.kind === "back" ? (rule.back?.atCents ?? action.bidCents) : (rule.stop?.atCents ?? action.bidCents);
+    const comboStop = rule.combo?.stop ?? null;
+    const atCents = comboStop
+      ? centsPerDollarOf(mulDiv(comboStop.atCashCents, MICRO_PER_CENT, Math.max(1, Math.floor(rule.venueContracts)), "down"), rule.maxPriceMicro, "down")
+      : action.kind === "back"
+        ? (rule.back?.atCents ?? action.bidCents)
+        : (rule.stop?.atCents ?? action.bidCents);
     const record = memberSaleOpenRecord(P, sale, {
       at,
       ticker: rule.ticker,
       filled: outcome.filled,
+      ...(comboSale ? { tier: "tight" as const, combo: comboSale } : {}),
       compared: { at, ok: false, reason: "rule", sent: false },
       result: null,
       holder,
-      memberRule: { id: rule.id, kind: action.kind === "back" ? "stake_back" : "stop_loss", setAt: rule.setAt, atCents },
+      memberRule: { id: rule.id, kind: action.kind === "back" ? "stake_back" : "stop_loss", setAt: rule.setAt, atCents, ...(comboStop ? { atCashCents: comboStop.atCashCents } : {}) },
     });
     const written = appendOrAlert(record, ownLedger);
     try {
-      store.ran(rule.id, { kind: action.kind, at, requestedContracts: action.contracts, filledContracts: outcome.filled, cashCents: sale.cashNowCents, orderId: sale.orderId ?? null });
+      store.ran(rule.id, { kind: action.kind, at, requestedContracts: requested, filledContracts: outcome.filled, cashCents: sale.cashNowCents, orderId: sale.orderId ?? null });
     } catch (err) {
       void alerter({ kind: "ledger_write_failed", message: `rule ${rule.id} ran (order ${sale.orderId ?? "unknown"}) and could not be appended to ${memberRulesPath}: ${String(err instanceof Error ? err.message : err)}` });
     }
@@ -2419,12 +2588,136 @@ async function memberRuleFire(rule: MemberRule): Promise<void> {
   }
 }
 
+/**
+ * A ticket's stop, one look: the firms' cash out for the whole ticket (the request already open on
+ * it, or a new one) against the level. The amount has to stay at or under the level for the hold
+ * before the order goes; no answer from the firms is not a price, and starts the hold again.
+ */
+async function memberComboStopLook(rule: MemberRule, nowMs: number): Promise<void> {
+  const store = memberRuleStore();
+  const stop = rule.combo?.stop;
+  if (!stop) return;
+  // a tap on the ticket is at the venue right now: its order is not raced
+  if (lockInFlight.has(inFlightKey(rule.holder, rule.ticker))) return;
+  const priced = await memberPriced(rule.member, rule.ticker, rule.contracts, rule.entryCents, false, { ask: true, waitMs: COMBO_RULE_WAIT_MS });
+  const whole = priced.ok ? priced.priced.tiers.tight : null;
+  if (!priced.ok || !whole) {
+    store.under.delete(rule.id);
+    if (!priced.ok) ruleRefused(rule, priced.body);
+    return;
+  }
+  const step = comboStopStep(stop, whole.cashNowCents, nowMs, store.under.get(rule.id) ?? null, memberRuleSettings.holdMs);
+  if (step.underSinceMs === null) store.under.delete(rule.id);
+  else store.under.set(rule.id, step.underSinceMs);
+  if (step.fire) await memberRuleFire(rule);
+}
+
+/**
+ * STAKE BACK AT THE LAST PICK, the order: the ticket is down to one pick and the rest have won, so
+ * the other club in that last game is bought in the member's own account, sized to return what
+ * the ticket cost if the last pick misses (memberRules.coverOrderOf). The same reads and the same
+ * limit buy as the cover by hand (memberCoverMarket, executeLimitOrder), and the same line, with
+ * the rule on it. It needs the balance: short of it, or over the most one buy here may be, the
+ * rule ends and says so. Offers that do not fund it are looked at again; they are not a try.
+ */
+async function memberRuleCoverFire(rule: MemberRule): Promise<void> {
+  const store = memberRuleStore();
+  const holder = rule.holder;
+  const VN = VENUE_NAMES[MEMBER_VENUE];
+  // the guard the cover by hand takes, and the ticket's own: neither a tap on the cover nor a lock of the ticket is raced
+  const flights = [inFlightKey(holder, `cover:${rule.ticker}`), inFlightKey(holder, rule.ticker)];
+  if (flights.some((f) => lockInFlight.has(f))) return;
+  for (const f of flights) lockInFlight.add(f);
+  const later = () => store.notBefore.set(rule.id, Date.now() + COVER_RULE_RETRY_MS);
+  try {
+    const standing = termsStanding(TERMS, TERMS.required && holder !== null ? loadTermsAcceptances(TERMS_PATH) : [], holder);
+    if (standing.asked && !standing.accepted) return endMemberRule(rule, "terms");
+    const cm = await memberCoverMarket(rule.member, rule.ticker, true);
+    if (!cm.ok) {
+      const code = String(cm.body.code ?? "");
+      if (code === "not_held") endMemberRule(rule, "position_changed");
+      else if (code === "combo_missed" || code === "market_not_active") endMemberRule(rule, "game_over");
+      else if (code === "member_not_connected") endMemberRule(rule, "disconnected");
+      else later();
+      return;
+    }
+    const M = cm.cover;
+    if (contractHundredths(M.pos.contracts) !== contractHundredths(rule.contracts)) return endMemberRule(rule, "position_changed");
+    // the member already holds the other club for everything the ticket pays: it was done by hand
+    if (M.cap <= 0) return endMemberRule(rule, "locked");
+    const order = coverOrderOf(askLevels(M.market), rule.costCents, M.maxPriceMicro, M.cap);
+    if (!order) return void later();
+    if (order.maxCostCents > memberBuy.maxOrderCents) return endMemberRule(rule, "over_cap");
+    if (M.availableCents !== null && order.maxCostCents > M.availableCents) return endMemberRule(rule, "balance");
+    const clientOrderId = clientOrderIdFor("rule", rule.ticker);
+    const noFill = (note: string) => {
+      const after = store.tried(rule.id, new Date().toISOString(), { kind: "cover", contracts: order.contracts, limitPriceCents: order.limitPriceCents, note });
+      if (after && after.tries >= RULE_MAX_TRIES) endMemberRule(after, "not_filled");
+      else later();
+    };
+    let outcome: OrderOutcome;
+    try {
+      outcome = await executeLimitOrder(
+        memberSessions!.client(rule.member),
+        { action: "buy", market_id: M.market.market_id, order_type: "limit", price: priceString(order.limitPriceCents), quantity: String(order.contracts), client_order_id: clientOrderId },
+        memberOrderOptsFor(M.live, M.inPlayDelaySec),
+      );
+    } catch (err) {
+      const code = String(memberRefusal(err).body.code ?? "error");
+      // the venue's own word that the balance does not cover it ends the rule the same way
+      if (code === "insufficient_balance") return endMemberRule(rule, "balance");
+      noFill(`venue refused: ${code}`);
+      return;
+    }
+    memberPositionsCache.delete(rule.member);
+    memberBalanceCache.delete(rule.member);
+    const stillOpen = memberOrderLeftOpen(`rule ${rule.ticker} (stake back at the last pick)`, rule.member, outcome);
+    if (outcome.filled <= 0) {
+      noFill(outcome.note ?? outcome.status ?? "no fill");
+      if (stillOpen.leftOpen) endMemberRule(rule, "not_filled");
+      return;
+    }
+    const at = new Date().toISOString();
+    const record = buyRecordOf(outcome, {
+      at,
+      holder: rule.member,
+      venue: MEMBER_VENUE,
+      ticker: M.market.market_id,
+      league: M.game.league,
+      side: M.game.side,
+      event: M.game.event,
+      eventTimeIso: M.game.eventTimeIso,
+      marketId: M.market.market_id,
+      maxPriceMicro: M.maxPriceMicro,
+      spendCents: order.maxCostCents,
+      limitPriceCents: order.limitPriceCents,
+      clientOrderId,
+      requested: order.contracts,
+      cover: { comboMarketId: M.pos.marketId, combo: M.combo, leg: M.game.legSide, rule: { id: rule.id, setAt: rule.setAt } },
+    });
+    try {
+      appendMemberBuy(MEMBER_BUYS_PATH, record);
+    } catch (err) {
+      void alerter({ kind: "ledger_write_failed", message: `could not append the stake back at the last pick of ${rule.ticker} for ${rule.member} to ${MEMBER_BUYS_PATH}: ${String(err instanceof Error ? err.message : err)}; the member's order on ${VN} stands (order ${record.orderId ?? "unknown"})` });
+    }
+    try {
+      store.ran(rule.id, { kind: "cover", at, requestedContracts: order.contracts, filledContracts: outcome.filled, cashCents: 0, orderId: record.orderId ?? null, side: M.game.side, spentCents: record.costCents, paysCents: record.payoutCents });
+    } catch (err) {
+      void alerter({ kind: "ledger_write_failed", message: `rule ${rule.id} ran (order ${record.orderId ?? "unknown"}) and could not be appended to ${memberRulesPath}: ${String(err instanceof Error ? err.message : err)}` });
+    }
+  } finally {
+    for (const f of flights) lockInFlight.delete(f);
+  }
+}
+
 let memberRulesTicking = false;
 /**
  * ONE READ of every watched market, member by member (one venue call each, as the member), and
  * the order of any rule whose level is met. Reads only while something is watched. A read that
  * fails is the next read's to make; a game the venue says is over, or a watch past its life, ends
- * the rule. Runs on a timer in the service (MEMBER_APP_RULES_TICK_MS); never two at once.
+ * the rule. A ticket's picks are read with the singles, in the same call; the venue's firms are
+ * asked for the ticket's cash out only when those picks' prices put it near its stop, or cannot
+ * say. Runs on a timer in the service (MEMBER_APP_RULES_TICK_MS); never two at once.
  */
 export async function memberRulesTick(nowMs: number = Date.now()): Promise<void> {
   if (!memberRulesOn() || memberRulesTicking) return;
@@ -2433,6 +2726,7 @@ export async function memberRulesTick(nowMs: number = Date.now()): Promise<void>
   try {
     const store = memberRuleStore();
     const fires: Array<Promise<void>> = [];
+    const fire = (r: MemberRule, p: Promise<void>) => fires.push(p.catch((err) => console.warn(`[member rules] ${r.id} on ${r.ticker}: ${String(err instanceof Error ? err.message : err)}`)));
     const byMember = new Map<string, MemberRule[]>();
     for (const r of store.watching()) byMember.set(r.member, [...(byMember.get(r.member) ?? []), r]);
     for (const [member, rules] of byMember) {
@@ -2446,13 +2740,61 @@ export async function memberRulesTick(nowMs: number = Date.now()): Promise<void>
         return false;
       });
       if (live.length === 0) continue;
-      let markets: RawOutcomeMarket[];
-      try {
-        markets = await memberSessions!.client(member).markets([...new Set(live.map((r) => r.marketId))]);
-      } catch {
-        continue;
+      // a ticket's picks and where each stands come with the member's positions (read again when the last read is stale)
+      let positions: MemberHolderPosition[] | null = null;
+      if (live.some((r) => r.combo)) {
+        try {
+          positions = await refreshMemberPositions(member, false);
+        } catch {
+          positions = null;
+        }
+      }
+      const ticketOf = (r: MemberRule) => positions?.find((p) => p.marketId === r.marketId) ?? null;
+      const ids = new Set<string>();
+      for (const r of live) {
+        if (r.state !== "watching") continue;
+        if (!r.combo) ids.add(r.marketId);
+        else if (r.combo.stop) for (const l of ticketOf(r)?.legs ?? []) if (l.marketId && (l.state === "pending" || l.state === "live")) ids.add(l.marketId);
+      }
+      let markets: RawOutcomeMarket[] = [];
+      if (ids.size > 0) {
+        try {
+          markets = await memberSessions!.client(member).markets([...ids]);
+        } catch {
+          continue;
+        }
       }
       for (const r of live) {
+        // the read of the positions may have ended it (the position changed)
+        if (r.state !== "watching") continue;
+        if (r.combo) {
+          const pos = ticketOf(r);
+          if (!pos) continue;
+          const legs = pos.legs ?? [];
+          if (!comboTicketLive(pos)) {
+            endMemberRule(r, "game_over");
+            continue;
+          }
+          // stake back first: once it has run the stake is covered, and the stop goes with it
+          if (r.combo.lastPick && coverableLeg(pos)) {
+            if ((store.notBefore.get(r.id) ?? 0) <= Date.now()) fire(r, memberRuleCoverFire(r));
+            continue;
+          }
+          if (!r.combo.stop || !comboRfqLive()) continue;
+          const worth = comboWorthOf(
+            pos.payoutCents,
+            legs.map((l) => {
+              const m = l.marketId ? markets.find((x) => x.market_id === l.marketId) : undefined;
+              return { state: l.state, bidMicro: m ? (bidLevels(m)[0]?.priceMicro ?? null) : null, maxPriceMicro: m ? maxPriceMicroOf(m) : null };
+            }),
+          );
+          if (!comboStopNear(r.combo.stop, worth)) {
+            store.under.delete(r.id);
+            continue;
+          }
+          fire(r, memberComboStopLook(r, nowMs));
+          continue;
+        }
         const m = markets.find((x) => x.market_id === r.marketId);
         if (!m) continue;
         const words = `${m.status ?? ""} ${m.event_status ?? ""}`.toLowerCase();
@@ -2469,7 +2811,7 @@ export async function memberRulesTick(nowMs: number = Date.now()): Promise<void>
         if (step.underSinceMs === null) store.under.delete(r.id);
         else store.under.set(r.id, step.underSinceMs);
         // the orders go out side by side: one member's wait at the venue never holds up another's
-        if (step.action) fires.push(memberRuleFire(r).catch((err) => console.warn(`[member rules] ${r.id} on ${r.ticker}: ${String(err instanceof Error ? err.message : err)}`)));
+        if (step.action) fire(r, memberRuleFire(r));
       }
     }
     await Promise.all(fires);
@@ -2719,6 +3061,8 @@ const memberBuyViewOf = (P: MemberBuyPriced) => ({
   ...P.quote,
   availableCents: P.availableCents,
   lockFloorCents: P.lockFloorCents,
+  // the rule that can be asked for with the buy, from the cost shown: the levels are set again from what the fills cost (memberRuleAfterBuy)
+  ...(memberRulesOn() ? { rulePlan: rulePlanView({ venueContracts: P.quote.venueContracts, costCents: P.quote.costCents, maxPriceMicro: P.maxPriceMicro }, bidLevels(P.market)[0]?.priceMicro ?? null) } : {}),
 });
 
 /**
@@ -2728,7 +3072,7 @@ const memberBuyViewOf = (P: MemberBuyPriced) => ({
  * a smaller buy; no fill writes nothing). The member's order stands whether or not our line could
  * be written: the line is our count of what this page originated, not the member's position.
  */
-async function memberBuyNow(res: ServerResponse, holder: string | null, ticker: string, spendCents: number, shown: { venueContracts: number; limitPriceCents: number }, atIso: string): Promise<void> {
+async function memberBuyNow(res: ServerResponse, holder: string | null, ticker: string, spendCents: number, shown: { venueContracts: number; limitPriceCents: number }, atIso: string, ruleAsk: RuleAsk | null = null, ownLedger: string = lockLedgerPathFor(holder)): Promise<void> {
   const VN = VENUE_NAMES[MEMBER_VENUE];
   const member = memberKeyOf(holder);
   const bp = await memberBuyPriced(member, ticker, spendCents, true);
@@ -2775,6 +3119,8 @@ async function memberBuyNow(res: ServerResponse, holder: string | null, ticker: 
     recorded = false;
     void alerter({ kind: "ledger_write_failed", message: `could not append the member buy on ${ticker} for ${member} to ${MEMBER_BUYS_PATH}: ${String(err instanceof Error ? err.message : err)}; the member's order stands (order ${record.orderId ?? "unknown"})` });
   }
+  // the rule asked for with the buy, set on what was bought; the buy stands whether or not it could be
+  const ruled = ruleAsk ? await memberRuleAfterBuy(holder, ticker, ruleAsk, ownLedger) : {};
   sendJson(res, 200, {
     ok: true,
     at,
@@ -2783,6 +3129,7 @@ async function memberBuyNow(res: ServerResponse, holder: string | null, ticker: 
     recorded,
     partial: record.boughtContracts < record.requestedContracts,
     ...stillOpen,
+    ...ruled,
     buy: {
       venue: MEMBER_VENUE,
       venueName: VN,
@@ -2814,14 +3161,16 @@ async function memberBuyNow(res: ServerResponse, holder: string | null, ticker: 
 // covers written on it. Nothing of ours is on either side.
 // ---------------------------------------------------------------------------
 
-interface MemberCoverPriced {
+/** The last pick of a ticket and the market that covers it, read fresh: everything a cover is priced from, before any amount is named. */
+interface MemberCoverMarket {
   member: string;
   ticker: string;
   pos: MemberHolderPosition;
   /** the other club's market, read fresh: its offers are what the buy is priced from */
   market: RawOutcomeMarket;
   maxPriceMicro: number;
-  quote: CoverQuote;
+  /** the most contracts of the other club a cover may buy: one for each dollar the ticket pays, less what is already held (0 or less: nothing left to cover) */
+  cap: number;
   game: { league: string; side: string; legSide: string; event: string; eventTimeIso: string };
   /** the ticket by its picks */
   combo: string;
@@ -2833,19 +3182,24 @@ interface MemberCoverPriced {
   inPlayDelaySec: number;
 }
 
+interface MemberCoverPriced extends MemberCoverMarket {
+  quote: CoverQuote;
+}
+
+type MemberCoverMarketResult = { ok: true; cover: MemberCoverMarket } | { ok: false; status: number; body: Record<string, unknown> };
 type MemberCoverPricedResult = { ok: true; priced: MemberCoverPriced } | { ok: false; status: number; body: Record<string, unknown> };
 
 /**
- * Price a cover of a ticket's last pick: refuse unless the ticket is held, live, with one pick
- * left and the rest in; read the ticket and the pick's market fresh (the pick's game has to be the
- * ticket's own last game, not over, and before its start unless locks are taken in play); find
- * the other club's market on the same event and read it fresh; then what the amount named buys of
- * its offers, never more contracts than the ticket pays dollars, and whether the balance covers
- * the most the order can cost. Nothing is sent here.
+ * The market a ticket's last pick is covered on: refuse unless the ticket is held, live, with one
+ * pick left and the rest in; read the ticket and the pick's market fresh (the pick's game has to
+ * be the ticket's own last game, not over, and before its start unless locks are taken in play);
+ * find the other club's market on the same event and read it fresh, with the balance. The cover
+ * by hand prices an amount on it (memberCoverPriced); a stake back set on the ticket sizes its own
+ * order on it (memberRuleCoverFire). Nothing is sent here.
  */
-async function memberCoverPriced(member: string, ticker: string, spendCents: number, fresh: boolean): Promise<MemberCoverPricedResult> {
+async function memberCoverMarket(member: string, ticker: string, fresh: boolean): Promise<MemberCoverMarketResult> {
   const VN = VENUE_NAMES[MEMBER_VENUE];
-  const no = (status: number, code: string, message: string, more: Record<string, unknown> = {}): MemberCoverPricedResult => ({ ok: false, status, body: { ok: false, error: code, code, message, ...more } });
+  const no = (status: number, code: string, message: string, more: Record<string, unknown> = {}): MemberCoverMarketResult => ({ ok: false, status, body: { ok: false, error: code, code, message, ...more } });
   if (!memberSessions) return no(404, "member_app_off", "The member app is not configured on this service.");
   if (!memberLastLegOn()) return no(404, "last_leg_off", "Keeping a combo open on its last pick is not switched on here.");
   if (!memberSessions.state(member).connected) return no(409, "member_not_connected", `Connect your ${VN} account first.`);
@@ -2913,24 +3267,16 @@ async function memberCoverPriced(member: string, ticker: string, spendCents: num
   const cap = coverCapVenueContracts(pos.payoutCents, maxPriceMicro, heldVenueMilli);
   const club = winnerClubOf(market);
   const coverSide = club?.name ?? leg.opponent ?? "the other side";
-  if (cap <= 0) return no(200, "cover_full", `You already hold ${coverSide} for everything this ticket pays.`);
-  const q = quoteCover(askLevels(market), spendCents, maxPriceMicro, cap);
-  if (!q.ok) {
-    if (q.why === "too_small") return no(200, "too_small", `The least that buys one contract of ${coverSide} right now is ${usdWords(q.leastCents)}.`, { leastCents: q.leastCents });
-    return no(200, "no_offers", `${VN} shows no offers on ${coverSide} right now; there is nothing to buy at.`);
-  }
-  if (availableCents !== null && q.quote.maxCostCents > availableCents)
-    return no(200, "insufficient_balance", `Your ${VN} balance has ${usdWords(availableCents)} available; this order can cost up to ${usdWords(q.quote.maxCostCents)}.`, { availableCents, maxCostCents: q.quote.maxCostCents });
   const league = leagueOfCompetition(legMarket.competition, memberSessions.cfg.competitionCodes);
   return {
     ok: true,
-    priced: {
+    cover: {
       member,
       ticker,
       pos,
       market,
       maxPriceMicro,
-      quote: q.quote,
+      cap,
       game: { league: league ?? "other", side: coverSide, legSide: leg.side, event: (market.event_title ?? "").trim() || leg.event, eventTimeIso: new Date(legStartMs).toISOString() },
       combo: comboTitleOf(pos, legs) || `${legs.length}-leg combo`,
       availableCents,
@@ -2940,6 +3286,28 @@ async function memberCoverPriced(member: string, ticker: string, spendCents: num
       inPlayDelaySec: live ? Math.max(inPlayDelaySecOf(market), inPlayDelaySecOf(legMarket)) : 0,
     },
   };
+}
+
+/**
+ * Price a cover of a ticket's last pick for an amount the member names: the market it is bought on
+ * (memberCoverMarket), then what the amount buys of its offers, never more contracts than the
+ * ticket pays dollars, and whether the balance covers the most the order can cost. Nothing is sent here.
+ */
+async function memberCoverPriced(member: string, ticker: string, spendCents: number, fresh: boolean): Promise<MemberCoverPricedResult> {
+  const VN = VENUE_NAMES[MEMBER_VENUE];
+  const no = (status: number, code: string, message: string, more: Record<string, unknown> = {}): MemberCoverPricedResult => ({ ok: false, status, body: { ok: false, error: code, code, message, ...more } });
+  const cm = await memberCoverMarket(member, ticker, fresh);
+  if (!cm.ok) return cm;
+  const M = cm.cover;
+  if (M.cap <= 0) return no(200, "cover_full", `You already hold ${M.game.side} for everything this ticket pays.`);
+  const q = quoteCover(askLevels(M.market), spendCents, M.maxPriceMicro, M.cap);
+  if (!q.ok) {
+    if (q.why === "too_small") return no(200, "too_small", `The least that buys one contract of ${M.game.side} right now is ${usdWords(q.leastCents)}.`, { leastCents: q.leastCents });
+    return no(200, "no_offers", `${VN} shows no offers on ${M.game.side} right now; there is nothing to buy at.`);
+  }
+  if (M.availableCents !== null && q.quote.maxCostCents > M.availableCents)
+    return no(200, "insufficient_balance", `Your ${VN} balance has ${usdWords(M.availableCents)} available; this order can cost up to ${usdWords(q.quote.maxCostCents)}.`, { availableCents: M.availableCents, maxCostCents: q.quote.maxCostCents });
+  return { ok: true, priced: { ...M, quote: q.quote } };
 }
 
 /** The cover as the page shows it before the tap: what the amount buys of the other club, what the member gets either way, the most it can cost. */
@@ -3003,6 +3371,11 @@ async function memberCoverNow(res: ServerResponse, holder: string | null, ticker
   if (outcome.filled <= 0) {
     sendJson(res, 200, { ok: false, at: atIso, ticker, code: "not_filled", message: withLeftOpen(`${VN}'s offers moved before the order reached them; nothing was bought.`, stillOpen), ...stillOpen, order: { id: outcome.orderId, status: outcome.status, note: outcome.note } });
     return;
+  }
+  // the last pick is covered by hand: a rule set on the ticket has nothing left to do, and its stop would close a ticket the cover was bought for
+  if (memberRulesOn()) {
+    const standingRule = memberRuleStore().watchingOn(member, ticker);
+    if (standingRule) endMemberRule(standingRule, "locked");
   }
   const at = new Date().toISOString();
   const record = buyRecordOf(outcome, {
@@ -3095,6 +3468,8 @@ function comboBuildView(r: ComboRequest, picks: MemberComboPick[], availableCent
       best && terms
         ? { amount: best.amount, price: comboPriceString(terms.priceMicro), contracts: terms.contracts, maxCostCents: terms.maxCostCents, payoutCents: terms.payoutCents, expiresAtIso: new Date(best.expiresAtMs).toISOString() }
         : null,
+    // the rule that can be asked for with the buy, from the most it can cost: the levels are set again from what the fills cost (memberRuleAfterBuy)
+    ...(best && terms && memberRulesOn() ? { rulePlan: comboRulePlanView({ venueContracts: terms.contracts, costCents: terms.maxCostCents, maxPriceMicro: MICRO_PER_DOLLAR }, { stops: true, lastPick: memberLastLegOn(), cashCents: null }) } : {}),
   };
 }
 
@@ -3165,7 +3540,7 @@ function comboBuildOpen(member: string, rfqId: string): { request: ComboRequest;
  * best answer and places the member's order, which is followed to its fills. A fill writes the
  * line; no fill writes nothing. The member's order stands whether or not our line could be written.
  */
-async function comboBuildBuy(res: ServerResponse, holder: string | null, rfqId: string, amount: string, atIso: string): Promise<void> {
+async function comboBuildBuy(res: ServerResponse, holder: string | null, rfqId: string, amount: string, atIso: string, ruleAsk: RuleAsk | null = null, ownLedger: string = lockLedgerPathFor(holder)): Promise<void> {
   const VN = VENUE_NAMES[MEMBER_VENUE];
   const member = memberKeyOf(holder);
   const desk = comboDesk();
@@ -3241,6 +3616,8 @@ async function comboBuildBuy(res: ServerResponse, holder: string | null, rfqId: 
     recorded = false;
     void alerter({ kind: "ledger_write_failed", message: `could not append the member combo buy ${ticker} for ${member} to ${MEMBER_BUYS_PATH}: ${String(err instanceof Error ? err.message : err)}; the member's order stands (order ${record.orderId ?? "unknown"})` });
   }
+  // the rule asked for with the buy, set on the ticket as bought; the buy stands whether or not it could be
+  const ruled = ruleAsk ? await memberRuleAfterBuy(holder, ticker, ruleAsk, ownLedger) : {};
   sendJson(res, 200, {
     ok: true,
     at,
@@ -3248,6 +3625,7 @@ async function comboBuildBuy(res: ServerResponse, holder: string | null, rfqId: 
     ...(holder ? { holder } : {}),
     recorded,
     combo: true,
+    ...ruled,
     partial: record.boughtContracts < record.requestedContracts,
     ...stillOpen,
     buy: {
@@ -3961,7 +4339,7 @@ function lockSummaryOf(L: ShadowPosition) {
     ...(L.holderVenue ? { holderVenue: L.holderVenue } : {}),
     ...(L.memberSale ? { memberSale: memberSaleViewOf(L.memberSale), floorTotalCents: L.memberSale.floorTotalCents, capTotalCents: L.memberSale.capTotalCents, compared: comparedViewOf(L.memberSale.compared) } : {}),
     // a rule the member had set placed the order (memberRules.ts): which rule, and the level it was set at
-    ...(L.memberRule ? { memberRule: { kind: L.memberRule.kind, atCents: L.memberRule.atCents } } : {}),
+    ...(L.memberRule ? { memberRule: { kind: L.memberRule.kind, atCents: L.memberRule.atCents, ...(L.memberRule.atCashCents !== undefined ? { atCashCents: L.memberRule.atCashCents } : {}) } } : {}),
     ...(L.result ? { result: L.result, protectedCents: L.protectedCents, nakedCents: L.nakedCents, settledAt: L.settledAt } : {}),
     ...closedViewOf(L),
     ...(L.closeMemberBuyBack ? { memberBuyBack: L.closeMemberBuyBack } : {}),
@@ -4369,7 +4747,7 @@ async function handleLockRoutes(req: IncomingMessage, res: ServerResponse, url: 
       }
       lockInFlight.add(flight);
       try {
-        await comboBuildBuy(res, holder, body.rfqId, body.amount, atIso);
+        await comboBuildBuy(res, holder, body.rfqId, body.amount, atIso, ruleAskWithBuy(body), ownLedger);
       } finally {
         lockInFlight.delete(flight);
       }
@@ -4424,7 +4802,7 @@ async function handleLockRoutes(req: IncomingMessage, res: ServerResponse, url: 
       }
       lockInFlight.add(flight);
       try {
-        await memberBuyNow(res, holder, ticker, spend.spendCents, shown, atIso);
+        await memberBuyNow(res, holder, ticker, spend.spendCents, shown, atIso, ruleAskWithBuy(body), ownLedger);
       } finally {
         lockInFlight.delete(flight);
       }
