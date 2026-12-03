@@ -1062,7 +1062,15 @@ services:
       #                                         price is met, with the page closed; nothing rests at the
       #                                         venue. ON by default on the venue's demo (paper money),
       #                                         OFF by default with real money: set =1 to switch it on
-      #                                         there, =0 to switch it off on the demo. Not on combos.
+      #                                         there, =0 to switch it off on the demo. ON A COMBO (where
+      #                                         the venue's firms cash combos out) the stop is cash for
+      #                                         the whole ticket and runs as the venue's cash out; stake
+      #                                         back waits for the last pick and buys the other team in
+      #                                         that game from the member's balance (needs
+      #                                         MEMBER_APP_LAST_LEG; one order, never over
+      #                                         MEMBER_APP_BUY_MAX_USD). A rule can also be asked
+      #                                         for with a buy (the buy ticket, the combo slip): it is
+      #                                         set once the buy fills.
       #                                         Status: /healthz, lock.member.rules.
       #   MEMBER_APP_RULES_TICK_MS=3000          optional; how often the watched books are read (1000 least).
       #   MEMBER_APP_RULES_HOLD_S=30             optional; how long the bid must stay at or under a stop's
