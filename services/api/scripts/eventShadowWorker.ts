@@ -1235,14 +1235,20 @@ async function refreshMemberPositions(member: string, fresh = false): Promise<Me
   const hit = memberPositionsCache.get(member);
   if (hit && !fresh && Date.now() - hit.at <= POSITIONS_TTL_MS) return hit.positions;
   const markets = await listGameMarketsFn();
-  // a combination's legs are placed on the venue's own listings (every competition it has a code for), read only when one is held
+  // a combination's legs are placed on the venue's own listings: every league this service lists games for, under the venue's
+  // code for it (the configured map only names the codes that differ from ours), read only when a ticket has a pick to place
   const listings = async (): Promise<RawOutcomeMarket[]> => {
+    const codes = memberSessions!.cfg.competitionCodes;
+    const wanted = new Set<string>([...Object.values(codes), ...markets.map((r) => r.league).filter((l): l is string => Boolean(l)).map((l) => outcomeCompetitionCode(l, codes))].map((c) => c.toUpperCase()));
     const out: RawOutcomeMarket[] = [];
-    for (const code of new Set(Object.values(memberSessions!.cfg.competitionCodes))) {
+    for (const code of wanted) {
+      // a competition the venue would not list a moment ago is not asked for again on every read
+      if ((memberCatalogMiss.get(code) ?? 0) > Date.now()) continue;
       try {
         out.push(...(await memberCompetitionMarkets(member, code)));
       } catch {
         // a competition that would not list leaves its legs as words
+        memberCatalogMiss.set(code, Date.now() + MEMBER_CATALOG_TTL_MS);
       }
     }
     return out;
@@ -1305,6 +1311,8 @@ async function memberAccount(member: string, fresh: boolean): Promise<{ profile:
 /** the venue's competition listing, shared by every member (it is the public catalogue), kept 45 s */
 const memberCatalogCache = new Map<string, { at: number; markets: RawOutcomeMarket[] }>();
 const MEMBER_CATALOG_TTL_MS = 45_000;
+/** competitions the venue would not list when a ticket's picks were being placed, and until when each is left alone */
+const memberCatalogMiss = new Map<string, number>();
 /** what the listing endpoint's books look like, per competition, for the operator: does the list carry depth at all, and one market's top of book as the wire gave it */
 const memberCatalogSample = new Map<string, Record<string, unknown>>();
 async function memberCompetitionMarkets(member: string, competition: string): Promise<RawOutcomeMarket[]> {
@@ -3445,7 +3453,7 @@ async function memberCoverNow(res: ServerResponse, holder: string | null, ticker
 // ---------------------------------------------------------------------------
 
 /** the picks behind each open request this service asked for, so a later read or tap names them without asking the venue again */
-const comboBuilds = new Map<string, { member: string; picks: MemberComboPick[]; atMs: number; holds: Array<{ startMs: number; delaySec: number }> }>();
+const comboBuilds = new Map<string, { member: string; picks: MemberComboPick[]; legIds: string[]; atMs: number; holds: Array<{ startMs: number; delaySec: number }> }>();
 const tidyComboBuilds = (): void => {
   const cut = Date.now() - COMBO_REQUEST_LIFE_MS - 60_000;
   for (const [id, b] of comboBuilds) if (b.atMs < cut) comboBuilds.delete(id);
@@ -3520,18 +3528,18 @@ async function comboBuildAsk(member: string, tickers: string[], stakeCents: numb
     return { ok: false, ...comboRefusal(err, "buy") };
   }
   tidyComboBuilds();
-  comboBuilds.set(request.rfqId, { member, picks, atMs: Date.now(), holds });
+  comboBuilds.set(request.rfqId, { member, picks, legIds: legs.map((l) => l.marketId), atMs: Date.now(), holds });
   await desk.waitBest(member, request.rfqId, comboWaits.buyMs);
   return { ok: true, body: { combo: comboBuildView(request, picks, availableCents) } };
 }
 
 /** A request this member opened here, still open at the venue; null when it lapsed, was taken or was never theirs. */
-function comboBuildOpen(member: string, rfqId: string): { request: ComboRequest; picks: MemberComboPick[]; holds: Array<{ startMs: number; delaySec: number }> } | null {
+function comboBuildOpen(member: string, rfqId: string): { request: ComboRequest; picks: MemberComboPick[]; legIds: string[]; holds: Array<{ startMs: number; delaySec: number }> } | null {
   const b = comboBuilds.get(rfqId);
   if (!b || b.member !== member) return null;
   const request = comboDesk().get(member, rfqId);
   if (!request || request.side !== "buy" || !comboDesk().open(request)) return null;
-  return { request, picks: b.picks, holds: b.holds };
+  return { request, picks: b.picks, legIds: b.legIds, holds: b.holds };
 }
 
 /**
@@ -3547,7 +3555,7 @@ async function comboBuildBuy(res: ServerResponse, holder: string | null, rfqId: 
   const lapsed = () => sendJson(res, 200, { ok: false, at: atIso, code: "quote_lapsed", combo: true, message: `${VN}'s price lapsed; nothing was bought. Ask again.` });
   const open = comboBuildOpen(member, rfqId);
   if (!open) return lapsed();
-  const { request, picks, holds } = open;
+  const { request, picks, legIds, holds } = open;
   const stakeCents = request.stakeCents ?? 0;
   const view = () => comboBuildView(request, picks, null);
   const best = desk.liveBest(request);
@@ -3571,6 +3579,9 @@ async function comboBuildBuy(res: ServerResponse, holder: string | null, rfqId: 
     return;
   }
   comboBuilds.delete(rfqId);
+  // the games under the picks are known for certain here and nowhere else: the venue lists the new ticket by its picks' words
+  // alone. Written down before anything reads the ticket, so its row, a rule and the last pick all stand on the games bought.
+  comboLegMemory().setBuilt(placed.marketId, legIds);
   const client = memberSessions!.client(member);
   // the Games list closes before a game starts, so a pick is not in play at the tap; if one ever is, the order rests for the venue's hold on it
   const outcome = await followComboOrder(client, placed, false, Math.max(0, ...holds.filter((h) => h.startMs <= Date.now()).map((h) => h.delaySec)));

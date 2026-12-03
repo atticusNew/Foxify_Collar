@@ -893,6 +893,8 @@ export interface MemberParlayLeg {
  */
 export class ComboLegMemory {
   private cache: Map<string, Record<string, string>> | null = null;
+  /** the markets a combination was built on here, in the order picked: known for certain, so never matched by name */
+  private built: Map<string, string[]> = new Map();
   constructor(private readonly path: string | null = null) {}
 
   private load(): Map<string, Record<string, string>> {
@@ -900,14 +902,31 @@ export class ComboLegMemory {
     const out = new Map<string, Record<string, string>>();
     if (this.path && existsSync(this.path)) {
       try {
-        const file = JSON.parse(readFileSync(this.path, "utf8")) as { v?: number; combos?: Record<string, Record<string, string>> };
+        const file = JSON.parse(readFileSync(this.path, "utf8")) as { v?: number; combos?: Record<string, Record<string, string>>; built?: Record<string, string[]> };
         for (const [combo, picks] of Object.entries(file.combos ?? {})) if (picks && typeof picks === "object") out.set(combo, { ...picks });
+        for (const [combo, ids] of Object.entries(file.built ?? {})) if (Array.isArray(ids) && ids.every((id) => typeof id === "string" && id !== "")) this.built.set(combo, [...ids]);
       } catch {
         // an unreadable file is an empty memory; the next write replaces it
       }
     }
     this.cache = out;
     return out;
+  }
+
+  private save(): void {
+    const all = this.load();
+    // a long memory of settled tickets is no use; keep the latest few hundred combinations
+    while (all.size > 400) all.delete(all.keys().next().value as string);
+    while (this.built.size > 400) this.built.delete(this.built.keys().next().value as string);
+    if (!this.path) return;
+    try {
+      mkdirSync(dirname(this.path), { recursive: true });
+      const tmp = `${this.path}.${process.pid}.tmp`;
+      writeFileSync(tmp, JSON.stringify({ v: 1, combos: Object.fromEntries(all), built: Object.fromEntries(this.built) }), { encoding: "utf8", mode: 0o600 });
+      renameSync(tmp, this.path);
+    } catch {
+      // the memory stands in the process; the file is a convenience across restarts
+    }
   }
 
   get(combo: string): Record<string, string> {
@@ -920,17 +939,24 @@ export class ComboLegMemory {
     if (picks[pick] === marketId) return;
     picks[pick] = marketId;
     all.set(combo, picks);
-    // a long memory of settled tickets is no use; keep the latest few hundred combinations
-    while (all.size > 400) all.delete(all.keys().next().value as string);
-    if (!this.path) return;
-    try {
-      mkdirSync(dirname(this.path), { recursive: true });
-      const tmp = `${this.path}.${process.pid}.tmp`;
-      writeFileSync(tmp, JSON.stringify({ v: 1, combos: Object.fromEntries(all) }), { encoding: "utf8", mode: 0o600 });
-      renameSync(tmp, this.path);
-    } catch {
-      // the memory stands in the process; the file is a convenience across restarts
-    }
+    this.save();
+  }
+
+  /** The markets a combination was built on here, in the order picked; empty when it was not built here. */
+  builtOn(combo: string): string[] {
+    this.load();
+    return [...(this.built.get(combo) ?? [])];
+  }
+
+  /** A combination bought here: the market under each pick, as the buy named them. */
+  setBuilt(combo: string, marketIds: string[]): void {
+    this.load();
+    const ids = marketIds.filter((id) => typeof id === "string" && id !== "");
+    if (ids.length < 2 || ids.length !== marketIds.length) return;
+    const had = this.built.get(combo);
+    if (had && had.length === ids.length && had.every((id, i) => id === ids[i])) return;
+    this.built.set(combo, ids);
+    this.save();
   }
 }
 
@@ -1000,17 +1026,36 @@ export function comboPickWords(m: RawOutcomeMarket): string[] {
   return n >= 2 ? Array.from({ length: n }, (_, i) => `Leg ${i + 1}`) : [];
 }
 
-/** A pick's word against a market's club: the venue's short name ("Broncos"), the club's last word, or the whole name. */
-export function pickNamesClub(pick: string, m: RawOutcomeMarket): boolean {
+/** a name as it is compared: lower case, accents and punctuation dropped, one space between words */
+const nameKey = (s: string | null | undefined): string =>
+  (s ?? "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+
+/**
+ * How well a pick's word names a market's club. 2: one of the venue's own names for it (the whole
+ * name, the short name, the abbreviation). 1: the end of its name, whole words ("Red Wings" of
+ * "Detroit Red Wings", "Leafs" of "Toronto Maple Leafs"): a nickname is one word or several, and
+ * the venue's short name is not always on the listing. 0: neither.
+ */
+export function pickClubRank(pick: string, m: RawOutcomeMarket): 0 | 1 | 2 {
   const club = winnerClubOf(m);
-  if (!club) return false;
-  const want = pick.trim().toLowerCase();
-  if (!want) return false;
-  const ours = (m.participants ?? []).find((p) => (p.name ?? "").trim() === club.name);
-  const short = (ours?.short_name ?? "").trim().toLowerCase();
-  const full = club.name.toLowerCase();
-  return want === full || (short !== "" && want === short) || want === full.split(/\s+/).pop();
+  if (!club) return 0;
+  const want = nameKey(pick);
+  if (!want) return 0;
+  const ours = (m.participants ?? []).find((p) => (p.name ?? p.short_name ?? "").trim() === club.name);
+  const full = nameKey(club.name);
+  const short = nameKey(ours?.short_name);
+  const abbr = nameKey(ours?.abbreviation);
+  if (want === full || (short !== "" && want === short) || (abbr !== "" && want === abbr)) return 2;
+  return full.endsWith(` ${want}`) || (short !== "" && short.endsWith(` ${want}`)) ? 1 : 0;
 }
+
+/** A pick's word against a market's club: the venue's short name ("Broncos"), the whole name, or the nickname at its end, one word or more ("Red Wings"). */
+export const pickNamesClub = (pick: string, m: RawOutcomeMarket): boolean => pickClubRank(pick, m) > 0;
 
 /**
  * The venue's market a pick stands on, out of the venue's listings: the club's first game at or
@@ -1023,14 +1068,23 @@ export function legMarketFor(pick: string, combo: RawOutcomeMarket, listings: Ra
   const boughtMs = trades.length ? Math.min(...trades) : nowMs - DAY_MS;
   const lastMs = combo.event_start ? Date.parse(combo.event_start) : NaN;
   const ceiling = Number.isFinite(lastMs) ? lastMs + DAY_MS : Number.POSITIVE_INFINITY;
-  const games = listings
-    .filter((m) => pickNamesClub(pick, m))
-    .map((m) => ({ m, start: m.event_start ? Date.parse(m.event_start) : NaN }))
-    .filter((x) => Number.isFinite(x.start) && x.start <= ceiling)
-    .sort((a, b) => a.start - b.start);
+  const named = listings
+    .map((m) => ({ m, rank: pickClubRank(pick, m), start: m.event_start ? Date.parse(m.event_start) : NaN }))
+    .filter((x) => x.rank > 0 && Number.isFinite(x.start) && x.start <= ceiling);
+  // a club the venue names outright is taken before one whose name only ends in the word
+  const top = Math.max(0, ...named.map((x) => x.rank));
+  const games = named.filter((x) => x.rank === top).sort((a, b) => a.start - b.start);
   // a game that tipped before the buy is one the venue would not have sold a leg on; allow a few hours for a listing's rounding
   const after = games.find((x) => x.start >= boughtMs - 3 * 3_600_000);
   return (after ?? games[games.length - 1])?.m ?? null;
+}
+
+/** A pick as the page lists it, on the venue market it was placed on; by its word alone, with no game under it, when it was not placed. */
+function legOnMarket(mk: RawOutcomeMarket | null, pick: string, nowMs: number): MemberParlayLeg {
+  const club = mk ? winnerClubOf(mk) : null;
+  const event = (mk?.event_title ?? "").trim() || (club ? [club.side === "away" ? club.name : club.opponent, club.side === "home" ? club.name : club.opponent].filter(Boolean).join(" at ") : "");
+  const state = legState({}, mk, nowMs);
+  return { marketId: mk?.market_id ?? null, side: club?.name ?? pick, ...(club?.opponent ? { opponent: club.opponent } : {}), event, startsIso: mk?.event_start ? new Date(mk.event_start).toISOString() : null, state, priceCents: state === "won" || state === "lost" || state === "void" ? null : legPriceCents(mk) };
 }
 
 /**
@@ -1039,13 +1093,28 @@ export function legMarketFor(pick: string, combo: RawOutcomeMarket, listings: Ra
  * combinations arrive as words only, each matched to the club's game in the listings when the
  * caller supplies them, else listed by the word with no game under it. A placement is remembered
  * (`memory`) and read again by id on later passes, so a leg whose game has been played, and so
- * has left the open listing, still shows its result.
+ * has left the open listing, still shows its result. A combination bought here is not matched at
+ * all: the markets it was built on were written down at the buy (`memory.builtOn`).
  */
 export async function comboLegs(client: MemberClient, m: RawOutcomeMarket & { legs?: unknown }, known: Map<string, RawOutcomeMarket>, listings?: () => Promise<RawOutcomeMarket[]>, memory?: ComboLegMemory): Promise<MemberParlayLeg[]> {
   const nowMs = Date.now();
   const raw = Array.isArray(m.legs) ? (m.legs as RawComboLeg[]).filter((l) => l && typeof l === "object") : [];
   if (!raw.length) {
     const picks = comboPickWords(m);
+    const built = memory ? memory.builtOn(m.market_id) : [];
+    if (built.length >= 2) {
+      const unread = built.filter((id) => !known.has(id));
+      if (unread.length) {
+        try {
+          for (const fetched of await client.markets([...new Set(unread)])) known.set(fetched.market_id, fetched);
+        } catch {
+          // the picks list by their words this pass
+        }
+      }
+      if (built.every((id) => known.has(id))) {
+        return built.map((id, i) => legOnMarket(known.get(id) ?? null, picks[i] ?? "Pick", nowMs));
+      }
+    }
     if (!picks.length) return [];
     const placed = memory ? memory.get(m.market_id) : {};
     const rereads = [...new Set(picks.map((p) => placed[p]).filter((id): id is string => typeof id === "string" && !known.has(id)))];
@@ -1070,10 +1139,7 @@ export async function comboLegs(client: MemberClient, m: RawOutcomeMarket & { le
         mk = legMarketFor(pick, m, listed, nowMs);
         if (mk && memory) memory.set(m.market_id, pick, mk.market_id);
       }
-      const club = mk ? winnerClubOf(mk) : null;
-      const event = (mk?.event_title ?? "").trim() || (club ? [club.side === "away" ? club.name : club.opponent, club.side === "home" ? club.name : club.opponent].filter(Boolean).join(" at ") : "");
-      const state = legState({}, mk, nowMs);
-      return { marketId: mk?.market_id ?? null, side: club?.name ?? pick, ...(club?.opponent ? { opponent: club.opponent } : {}), event, startsIso: mk?.event_start ? new Date(mk.event_start).toISOString() : null, state, priceCents: state === "won" || state === "lost" || state === "void" ? null : legPriceCents(mk) };
+      return legOnMarket(mk, pick, nowMs);
     });
   }
   const ids = raw.map((l) => l.market?.market_id ?? l.market_id ?? null).filter((id): id is string => typeof id === "string" && !known.has(id) && !raw.some((l) => l.market?.market_id === id));
