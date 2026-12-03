@@ -520,9 +520,19 @@ test("shadow worker rules on a combo: a stop is the venue's cash out for the who
     assert.deepEqual([bought.body.buy.boughtContracts, bought.body.rule.state, bought.body.rule.back, bought.body.rule.stop, bought.body.ruleError], [42, "watching", { atCents: 60, backCents: 1974 }, { percent: 50, atCents: 23, aboutCents: 987 }, undefined]);
     assert.equal(new MemberRuleStore(rulesPath).watchingOn(alias, SAC)?.costCents, 1974);
     // the buy never depends on the rule: the Suns are bid at 10c, so a stop at two thirds is already reached. The buy stands, and the answer says the rule is not on
+    const slow = await get(`/api/shadow/member/buy/quote?ticker=${encodeURIComponent(OKC)}&spend=1000`);
+    assert.equal(slow.body.ok, true, JSON.stringify(slow.body));
     bought = await post("/api/shadow/member/buy", { ticker: PHX, spendCents: 1000, shown: { venueContracts: 21, limitPriceCents: 47 }, rule: { stakeBack: false, stop: 67 } });
     assert.deepEqual([bought.body.ok, bought.body.buy.boughtContracts, bought.body.rule, bought.body.ruleError], [true, 21, undefined, "The price is already at that level."]);
     assert.equal(new MemberRuleStore(rulesPath).watchingOn(alias, PHX), null);
+    // a fill the venue is slow to list: the buy stands, no rule is set on a position that cannot be read, and the answer says where to set it
+    venue.slowToShow.add("m-okc");
+    bought = await post("/api/shadow/member/buy", { ticker: OKC, spendCents: 1000, shown: { venueContracts: slow.body.buy.venueContracts, limitPriceCents: slow.body.buy.limitPriceCents }, rule: { stakeBack: true, stop: null } });
+    assert.deepEqual([bought.body.ok, bought.body.buy.boughtContracts > 0, bought.body.rule, bought.body.ruleError], [true, true, undefined, "STX isn't showing it yet. Set the rule on Portfolio."]);
+    assert.equal(new MemberRuleStore(rulesPath).watchingOn(alias, OKC), null);
+    venue.slowToShow.clear();
+    venue.positions = venue.positions.filter((p) => p.market_id !== "m-okc");
+    await get("/api/shadow/positions?fresh=1");
     // a rule with nothing on, or one that does not parse, is no rule: the buy is a buy
     assert.equal(venue.positions.some((p) => p.market_id === "m-phx"), true);
 

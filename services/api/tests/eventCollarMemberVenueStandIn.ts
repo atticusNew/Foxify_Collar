@@ -28,6 +28,8 @@ export interface VenueStandIn {
   /** what the browser would bring back from the venue's authorize page */
   issueCode(authorizeUrl: string): { code: string; state: string };
   positions: RawMemberPosition[];
+  /** markets whose position the venue does not list yet (a fill it is slow to show); the holding itself is unchanged */
+  slowToShow: Set<string>;
   markets: Record<string, RawOutcomeMarket>;
   /** dollars, as the venue says it */
   balance: string;
@@ -96,6 +98,7 @@ export async function venueStandIn(port = 0, opts: { combos?: boolean } = {}): P
       return { code: issue(url.searchParams.get("code_challenge") ?? ""), state: url.searchParams.get("state") ?? "" };
     },
     positions: [],
+    slowToShow: new Set<string>(),
     markets: {},
     balance: "250.00",
     feePerContract: "0.00",
@@ -153,7 +156,7 @@ export async function venueStandIn(port = 0, opts: { combos?: boolean } = {}): P
       if (!access.has((req.headers.authorization ?? "").replace(/^Bearer /, ""))) return json(res, 401, { error: "Missing or invalid OAuth access token" });
       if (url.pathname === "/api/v1/me") return json(res, 200, { me: { user_id: "u1", account_id: "a1", handle: "courtside" } });
       if (url.pathname === "/api/v1/account/balance") return json(res, 200, { balance: { account_balance: V.balance, available_balance: V.balance } });
-      if (url.pathname === "/api/v1/positions") return json(res, 200, { positions: V.positions });
+      if (url.pathname === "/api/v1/positions") return json(res, 200, { positions: V.positions.filter((p) => !V.slowToShow.has(p.market_id)) });
       if (url.pathname === "/api/v1/portfolio/settlements") return json(res, 200, { settlements: [] });
       if (url.pathname === "/api/v1/markets") {
         const competitions = url.searchParams.get("competitions");

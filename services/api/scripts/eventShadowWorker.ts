@@ -2293,7 +2293,7 @@ function memberRuleNews(member: string): Array<Record<string, unknown>> {
 type RuleSetResult = { ok: true; rule: ReturnType<typeof ruleView> | null } | { ok: false; status: number; code: string; message: string; body?: Record<string, unknown> };
 
 /** how long the positions are given to show a fill before a rule asked for with the buy is given up on, and how often they are read */
-const RULE_AFTER_BUY_TRIES = 4;
+const RULE_AFTER_BUY_TRIES = 6;
 const RULE_AFTER_BUY_WAIT_MS = 500;
 
 /**
@@ -2451,6 +2451,8 @@ async function memberRuleAfterBuy(holder: string | null, ticker: string, ask: Ru
   try {
     const out = await memberRuleSetCore(holder, ticker, ask, ownLedger, new Date().toISOString(), RULE_AFTER_BUY_TRIES);
     if (out.ok && out.rule) return { rule: out.rule };
+    // the venue has the fill and has not listed it yet: nothing is wrong with the buy, and the row takes the rule once it shows
+    if (!out.ok && out.code === "not_held") return { ruleError: `${VENUE_NAMES[MEMBER_VENUE]} isn't showing it yet. Set the rule on Portfolio.` };
     return { ruleError: out.ok ? "The rule could not be set." : out.message };
   } catch (err) {
     console.warn(`[member rules] a rule asked for with the buy of ${ticker} could not be set: ${String(err instanceof Error ? err.message : err)}`);
