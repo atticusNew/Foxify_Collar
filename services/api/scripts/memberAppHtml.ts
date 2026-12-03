@@ -1164,12 +1164,12 @@ const JS = String.raw`
   // what a closed row says of its rule: the prices it waits for, or, for a day, that it ended on its own
   // a rule in a few words: a single pick's prices; on a combo, the last pick and the cash for the whole ticket
   const ruleBits = (r, brief) => { const bits = []; if (r.back) bits.push(r.combo ? (brief ? "Stake back" : "Stake back at the last pick") : "Stake back " + cents(r.back.atCents)); if (r.stop) bits.push("Stop " + (r.combo ? usd(r.stop.cashCents) : cents(r.stop.atCents))); return bits.join(" · "); };
-  const RULE_END = { not_filled: "no fill", balance: "balance short", over_cap: "over the buy limit" };
+  const RULE_END = { not_filled: "no fill", balance: "balance short", over_cap: "over the buy limit", stop_met: "already at the stop" };
   // what a closed row says of its rule: what it waits for, or, for a day, that it ended on its own
   const ruleStrip = (p) => {
     const r = p.rule;
     if (!r) return "";
-    if (r.state === "watching") return '<button type="button" class="ael-rstrip" data-rstrip="1" aria-label="Edit the rule">' + BIRD + "<span>" + ruleBits(r) + "</span></button>";
+    if (r.state === "watching") return '<button type="button" class="ael-rstrip" data-rstrip="1" aria-label="Edit the rule">' + BIRD + "<span>" + ruleBits(r) + (r.stopOff ? " · Stop ended" : "") + "</span></button>";
     if (r.state === "ended") return '<div class="ael-rstrip ael-rend">' + BIRD + "<span>Rule ended · " + (RULE_END[r.why] || "position changed") + "</span></div>";
     return "";
   };
@@ -1177,15 +1177,20 @@ const JS = String.raw`
   // the pill and its section inside a combo's panel that has no Lock in button to sit beside
   const ruleFoot = (p, st) => (p.rulePlan ? '<div class="ael-offer-acts">' + rulePill(p, st) + "</div>" + (st.ruleOpen ? rulesHtml(p, st) : "") : "");
   // the two rows, drawn the same wherever a rule is: on a position (saved on the tap), on a buy ticket and on the combo slip
-  // (sent with the buy). A single pick's stop is a price; a combo's is cash for the whole ticket.
+  // (sent with the buy). A single pick's stop is a price; a combo's is cash for the whole ticket. On a position the stop's row
+  // says where it stands now (o.now: a combo's cash out, a single pick's bid), so a level is read against it.
   const ruleRows = (plan, backOn, stopPct, o) => {
     const combo = !!plan.combo, none = '<span class="ael-rn">Not on this ' + (combo ? "ticket" : "pick") + "</span>";
     const back = '<div class="ael-rl' + (backOn ? " ael-ron" : "") + '"><div class="ael-rt"><b>Stake back</b>' + (plan.back ? '<button type="button" class="ael-sw" role="switch" aria-checked="' + backOn + '" aria-label="Stake back" data-rback="1"><i></i></button>' : none) + "</div>" +
       (plan.back ? '<div class="ael-rd">' + (combo ? "At the last pick · <b>" + usd(plan.back.backCents) + "</b> back if it misses" : (o.ready ? "Ready now" : "At " + cents(plan.back.atCents)) + " · <b>" + usd(plan.back.backCents) + "</b> back, the rest rides") + "</div>" : "") + "</div>";
     const picked = stopPct != null ? (plan.stops.find((s) => s.percent === stopPct) || o.stop || null) : null;
-    const chips = plan.stops.map((s) => '<button type="button" data-rstop="' + s.percent + '" aria-pressed="' + (stopPct === s.percent) + '"' + (s.met && stopPct !== s.percent ? " disabled" : "") + ">" + (combo ? usd(s.cashCents) : cents(s.atCents)) + "</button>").join("");
+    const now = o.now != null && plan.stops.length ? "<b>" + (combo ? usd(o.now) : cents(o.now)) + "</b>" : "";
+    // a level the ticket's cash out is already at cannot be picked: it would be refused
+    const met = (s) => !!s.met || (combo && o.now != null && o.now <= s.cashCents);
+    const chips = plan.stops.map((s) => '<button type="button" data-rstop="' + s.percent + '" aria-pressed="' + (stopPct === s.percent) + '"' + (met(s) && stopPct !== s.percent ? " disabled" : "") + ">" + (combo ? usd(s.cashCents) : cents(s.atCents)) + "</button>").join("");
+    const stopLine = picked ? (combo ? "Whole ticket out at <b>" + usd(picked.cashCents) + "</b>" + (now ? " · now " + now : " or under") : "At " + cents(picked.atCents) + " · about <b>" + usd(picked.aboutCents) + "</b> back" + (now ? " · now " + now : "")) : now ? (o.stopOff ? "Ended · already at the stop · now " : "Now ") + now : o.stopOff ? "Ended · already at the stop" : "";
     const stop = '<div class="ael-rl' + (picked ? " ael-ron" : "") + '"><div class="ael-rt"><b>Stop loss</b>' + (chips ? '<span class="ael-chips" role="group" aria-label="Stop loss ' + (combo ? "amount" : "price") + '">' + chips + "</span>" : none) + "</div>" +
-      (picked ? '<div class="ael-rd">' + (combo ? "Whole ticket out at <b>" + usd(picked.cashCents) + "</b> or under" : "At " + cents(picked.atCents) + " · about <b>" + usd(picked.aboutCents) + "</b> back") + "</div>" : "") + "</div>";
+      (stopLine ? '<div class="ael-rd">' + stopLine + "</div>" : "") + "</div>";
     return '<div class="ael-rules">' + back + stop + (o.err ? '<div class="ael-fine ael-err">' + esc(o.err) + "</div>" : "") +
       (combo && backOn ? '<div class="ael-fine">Stake back buys the other team from your ' + esc(VN) + " balance</div>" : "") +
       '<div class="ael-fine">' + (o.withBuy ? "Set when the buy fills · runs" : "Runs") + " with this page closed" + (backOn && picked && !o.withBuy ? " · first to run ends the other" : "") + "</div></div>";
@@ -1195,7 +1200,11 @@ const JS = String.raw`
     const plan = p.rulePlan;
     if (!plan) return "";
     const r = ruleOn(p);
-    return ruleRows(plan, !!(r && r.back), r && r.stop ? r.stop.percent : null, { ready: !plan.combo && plan.back && p.bidCents != null && p.bidCents >= plan.back.atCents, stop: r && r.stop, err: rst(st).err });
+    // where the position stands now: a combo's cash out for the whole ticket (the price on this row when one stands, else the
+    // one the service last read), a single pick's best bid
+    const t = plan.combo && st.quote && st.quote.ok ? tierOf(st) : null;
+    const now = plan.combo ? (t && isWhole(p, t) && t.cashNowCents != null ? t.cashNowCents : plan.nowCents != null ? plan.nowCents : null) : p.bidCents != null ? p.bidCents : null;
+    return ruleRows(plan, !!(r && r.back), r && r.stop ? r.stop.percent : null, { ready: !plan.combo && plan.back && p.bidCents != null && p.bidCents >= plan.back.atCents, stop: r && r.stop, err: rst(st).err, now: now, stopOff: !!(r && r.stopOff) });
   };
   // ---- a rule asked for with a buy (the buy ticket, the combo slip): picked on the ticket, set by the service once the buy fills ----
   const withBuy = (plan, sel) => {
@@ -1249,7 +1258,7 @@ const JS = String.raw`
     const n = fresh[0], who = n.combo ? "your combo" : esc(nickOf(n.side));
     toast(n.ran === "cover" ? "Stake back ran · bought <b>" + esc(nickOf(n.coverSide)) + "</b> · " + usd(n.spentCents || 0) + (n.partial ? " · part filled" : "")
       : n.ran ? ruleTag(n.ran) + " ran · " + who + " · <b>" + usd(n.cashCents) + "</b> back"
-      : "Rule ended · " + who + " · " + (RULE_END[n.why] || "no fill"), !n.ran);
+      : (n.stopOnly ? "Stop ended · " : "Rule ended · ") + who + " · " + (RULE_END[n.why] || "no fill"), !n.ran);
     if (fresh.some((f) => f.ran)) { void loadAccount(true); if (S.history) void loadHistory(); }
   };
 

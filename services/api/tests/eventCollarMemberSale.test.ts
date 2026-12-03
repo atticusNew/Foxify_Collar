@@ -31,6 +31,8 @@ import {
   isComboMarket,
   leagueOfCompetition,
   legMarketFor,
+  pickClubRank,
+  pickNamesClub,
   matchMemberMarket,
   memberAppConfigFromEnv,
   memberHolderPositions,
@@ -496,6 +498,62 @@ test("member positions: longs on full-game winner markets map to our market by l
   const second = await comboLegs(idClient, combo, new Map(), async () => [byId.get("hou-2")!], new ComboLegMemory(memPath));
   assert.deepEqual(idReads, [["den-1", "atl-1", "hou-2"]], "a fresh memory re-reads every placed leg by id");
   assert.deepEqual(second.map((l) => [l.marketId, l.state, l.priceCents]), [["den-1", "won", null], ["atl-1", "lost", null], ["hou-2", "pending", null], [null, "pending", null]]);
+
+  // A NICKNAME OF TWO WORDS, and a listing with no short name on it: the pick is the end of the club's name, whole words
+  const nhl = (id: string, home: string, away: string, start: string, more: { short_name?: string; abbreviation?: string } = {}): RawOutcomeMarket => ({
+    ...market(id, home, away, start, [], []), rules: "home_winner", competition: "NHL", event_status: "scheduled", participants: [{ name: home, role: "home", ...more }, { name: away, role: "away" }],
+  });
+  const det = nhl("det-1", "Detroit Red Wings", "Ottawa Senators", "2026-11-06T00:00:00Z");
+  const tor = nhl("tor-1", "Toronto Maple Leafs", "Boston Bruins", "2026-11-06T00:00:00Z");
+  assert.deepEqual(
+    [pickClubRank("Red Wings", det), pickClubRank("Wings", det), pickClubRank("red  wings", det), pickClubRank("Maple Leafs", tor), pickClubRank("Leafs", tor), pickClubRank("Detroit Red Wings", det)],
+    [1, 1, 1, 1, 1, 2],
+  );
+  // never part of a word, never the city, never the other club in the game
+  assert.deepEqual([pickClubRank("ings", det), pickClubRank("Red", det), pickClubRank("Detroit", det), pickClubRank("Senators", det), pickClubRank("", det), pickClubRank("Red Wings", tor)], [0, 0, 0, 0, 0, 0]);
+  // the venue's own short name or abbreviation is the club outright; accents and full stops do not matter
+  assert.deepEqual([pickClubRank("Red Wings", nhl("d", "Detroit Red Wings", "Ottawa Senators", "2026-11-06T00:00:00Z", { short_name: "Red Wings" })), pickClubRank("DET", nhl("d", "Detroit Red Wings", "Ottawa Senators", "2026-11-06T00:00:00Z", { abbreviation: "DET" }))], [2, 2]);
+  assert.deepEqual([pickClubRank("Canadiens", nhl("m", "Montréal Canadiens", "Boston Bruins", "2026-11-06T00:00:00Z")), pickClubRank("St Louis Blues", nhl("s", "St. Louis Blues", "Boston Bruins", "2026-11-06T00:00:00Z"))], [1, 2]);
+  assert.deepEqual([pickNamesClub("Red Wings", det), pickNamesClub("Bruins", tor)], [true, false]);
+  const ice: RawOutcomeMarket = { ...combo, market_id: "ice-1", question: "Red Wings, Maple Leafs", description: "A combination settling into its ceiling only if every leg lands: Red Wings Won, Maple Leafs Won.", specifier: "WON|WON", event_title: "2-Leg Combo", event_start: "2026-11-06T00:00:00.000000Z" };
+  assert.deepEqual((await comboLegs(client, ice, new Map(), async () => [det, tor])).map((l) => [l.marketId, l.side, l.opponent]), [["det-1", "Detroit Red Wings", "Ottawa Senators"], ["tor-1", "Toronto Maple Leafs", "Boston Bruins"]]);
+  // a club the venue names outright is taken before one whose name only ends in the word, even when that one plays sooner
+  const wild = { ...ice, question: "Wild, Maple Leafs" };
+  const iowa = nhl("iowa-1", "Iowa Wild", "Texas Stars", "2026-11-05T02:00:00Z");
+  const minn = nhl("min-1", "Minnesota Wild", "Dallas Stars", "2026-11-06T00:00:00Z", { short_name: "Wild" });
+  assert.equal(legMarketFor("Wild", wild, [iowa, minn], at)?.market_id, "min-1");
+  assert.equal(legMarketFor("Wild", wild, [iowa], at)?.market_id, "iowa-1", "the only club of that name");
+
+  // A COMBINATION BOUGHT HERE is not matched at all: the markets under its picks were written down at the buy
+  const builtPath = join(memDir, "member-combo-built.json");
+  const builtMem = new ComboLegMemory(builtPath);
+  assert.deepEqual(builtMem.builtOn("ice-1"), []);
+  builtMem.setBuilt("ice-1", ["tor-1"]);
+  builtMem.setBuilt("ice-1", ["det-1", ""]);
+  assert.deepEqual(builtMem.builtOn("ice-1"), [], "fewer than two markets, or an empty id, is not a ticket");
+  // the same words, another game of each club listed sooner: by name the legs would stand on the wrong games
+  const detSoon = nhl("det-0", "Detroit Red Wings", "Chicago Blackhawks", "2026-11-05T02:00:00Z");
+  builtMem.setBuilt("ice-1", ["det-1", "tor-1"]);
+  const iceById = new Map([det, tor, detSoon].map((l) => [l.market_id, l]));
+  const iceReads: string[][] = [];
+  const iceClient = { markets: async (ids: string[]) => { iceReads.push(ids); return ids.map((id) => iceById.get(id)).filter((x): x is RawOutcomeMarket => Boolean(x)); } } as unknown as MemberClient;
+  let listed = 0;
+  const builtLegs = await comboLegs(iceClient, ice, new Map(), async () => { listed += 1; return [detSoon, det, tor]; }, builtMem);
+  assert.deepEqual(builtLegs.map((l) => [l.marketId, l.side, l.opponent, l.state]), [["det-1", "Detroit Red Wings", "Ottawa Senators", "pending"], ["tor-1", "Toronto Maple Leafs", "Boston Bruins", "pending"]]);
+  assert.deepEqual([iceReads, listed], [[["det-1", "tor-1"]], 0], "read by id; the listings are not asked");
+  assert.deepEqual((await comboLegs(client, ice, new Map(), async () => [detSoon, det, tor])).map((l) => l.marketId), ["det-0", "tor-1"], "by name alone, the sooner game");
+  // a ticket whose words cannot be read at all still lists its games
+  assert.deepEqual((await comboLegs(iceClient, { ...ice, question: null, description: null, specifier: null }, new Map(), undefined, builtMem)).map((l) => l.marketId), ["det-1", "tor-1"]);
+  // on file beside the placements, and read back by a new process; the placements file of before reads as it did
+  assert.deepEqual(JSON.parse(readFileSync(builtPath, "utf8")), { v: 1, combos: {}, built: { "ice-1": ["det-1", "tor-1"] } });
+  assert.deepEqual(new ComboLegMemory(builtPath).builtOn("ice-1"), ["det-1", "tor-1"]);
+  assert.deepEqual([new ComboLegMemory(memPath).builtOn(combo.market_id), new ComboLegMemory(memPath).get(combo.market_id).Broncos], [[], "den-1"]);
+  // a game is played: the leg reads its result by id, as a placed one does
+  iceById.set("det-1", { ...det, status: "settled", event_status: "completed", result: "won" });
+  assert.deepEqual((await comboLegs(iceClient, ice, new Map(), undefined, new ComboLegMemory(builtPath))).map((l) => [l.marketId, l.state]), [["det-1", "won"], ["tor-1", "pending"]]);
+  // the venue cannot be read for them this once: the picks list by their words, and the next read has the games again
+  const down = { markets: async () => { throw new Error("venue down"); } } as unknown as MemberClient;
+  assert.deepEqual((await comboLegs(down, ice, new Map(), undefined, new ComboLegMemory(builtPath))).map((l) => [l.marketId, l.side]), [[null, "Red Wings"], [null, "Maple Leafs"]]);
 });
 
 test("member sale on the ledger: settlement pays the sale's own totals, the writer owes and takes nothing, cashDue is empty, a buy-back close carries its facts", () => {

@@ -1064,7 +1064,10 @@ services:
       #                                         OFF by default with real money: set =1 to switch it on
       #                                         there, =0 to switch it off on the demo. ON A COMBO (where
       #                                         the venue's firms cash combos out) the stop is cash for
-      #                                         the whole ticket and runs as the venue's cash out; stake
+      #                                         the whole ticket and runs as the venue's cash out, and
+      #                                         only once it has read that cash out above its level (a
+      #                                         first read at or under it ends the stop; the ticket and
+      #                                         any stake back on the rule are kept); stake
       #                                         back waits for the last pick and buys the other team in
       #                                         that game from the member's balance (needs
       #                                         MEMBER_APP_LAST_LEG; one order, never over
@@ -1103,7 +1106,8 @@ services:
       #                                         (https://demo....), so it is on for the venue's demo with
       #                                         nothing to set and off on its production host. 1 or 0
       #                                         decides either way. /healthz says which (lock.member.demo).
-      #   The competition map is REFERENCE_BOOK_OUTCOME_COMPETITIONS (shared with the reference read).
+      #   The competition map is REFERENCE_BOOK_OUTCOME_COMPETITIONS (shared with the reference read). A combo's
+      #   picks are placed on games from every competition the service's markets are in, and any named there.
       # Operator (admin token): GET /api/shadow/member/raw?holder=<alias> is one member's venue account as the
       #   wire gives it (positions unfiltered, the markets for their ids and which were missing, probes of
       #   paths the docs do not settle, the listing books), for fitting the reader to the real venue.

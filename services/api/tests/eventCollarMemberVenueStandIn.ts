@@ -41,6 +41,13 @@ export interface VenueStandIn {
   combo: ComboStandIn | null;
   /** whether the order a combo bind places fills */
   comboFill: "full" | "none";
+  /**
+   * how a combination built through the socket is listed afterwards. True is the real venue's shape: no leg list, the picks
+   * as words only (standInWordCombo). False lists the legs by market id, which no venue has been seen to do.
+   */
+  comboWords: boolean;
+  /** the markets each combination built through the socket stands on, by its market id: the stand-in's own book-keeping, never on the wire */
+  built: Record<string, string[]>;
 }
 
 /** The other club's market in the same game as `of`: the same event and start, the two clubs in each other's place. */
@@ -51,6 +58,41 @@ export function standInOther(of: RawOutcomeMarket, id: string, bids: Array<[stri
 /** A combination ticket as the venue lists it: its picks by market id, each with its result once it is in ("won", "lost"). */
 export function standInCombo(id: string, start: string, legs: Array<{ market_id: string; result?: string }>, over: Partial<RawOutcomeMarket> = {}): RawOutcomeMarket {
   return { ...standInMarket(id, "", "", start, [], []), rules: "combo", competition: "Combo", sport: "Combo", event_title: `${legs.length}-Leg Combo`, symbol: `${id} combo`, participants: [], legs, ...over } as RawOutcomeMarket;
+}
+
+/** the venue's short name for a club: its nickname, one word or two ("Trail Blazers", "Red Wings") */
+const TWO_WORD_NICKNAMES = /\b(Trail Blazers|Red Wings|Maple Leafs|Blue Jackets|Golden Knights|Red Sox|White Sox|Blue Jays)$/;
+export const standInNickname = (club: string): string => TWO_WORD_NICKNAMES.exec(club.trim())?.[1] ?? club.trim().split(/\s+/).pop() ?? club;
+
+/**
+ * A combination ticket as the real venue lists it (the demo account's wire, eventCollarMemberSale.test.ts): no leg list at
+ * all. The picks are words in the question and the description, the specifier counts them, and the first trade is the buy.
+ */
+export function standInWordCombo(id: string, start: string, clubs: string[], boughtIso: string = new Date().toISOString()): RawOutcomeMarket {
+  const nicks = clubs.map(standInNickname);
+  return {
+    market_id: id,
+    rules: "combo_rule",
+    event_type: "combo",
+    competition: "Combo",
+    sport: "Combo",
+    grouping_name: "Combo",
+    group_title: "Combo",
+    status: "open",
+    trading: true,
+    result: "pending",
+    max_price: "1.00",
+    event_title: `${clubs.length}-Leg Combo`,
+    event_start: start,
+    symbol: `STXCOMBO-${id.toUpperCase()}`,
+    question: nicks.join(", "),
+    description: `A combination settling into its ceiling only if every leg lands: ${nicks.map((n) => `${n} Won`).join(", ")}.`,
+    specifier: clubs.map(() => "WON").join("|"),
+    bids: [],
+    offers: [],
+    participants: [],
+    recent_trades: [{ timestamp: boughtIso, quantity: "1.00", price: "0.1000" }],
+  } as RawOutcomeMarket;
 }
 
 /** A game winner market as the venue lists it: `winner` to win, bids and offers as [price, quantity] in dollars and contracts. */
@@ -105,6 +147,8 @@ export async function venueStandIn(port = 0, opts: { combos?: boolean } = {}): P
     marketReads: 0,
     combo: null,
     comboFill: "full",
+    comboWords: false,
+    built: {},
   };
   const json = (res: ServerResponse, status: number, body: unknown) => {
     res.writeHead(status, { "content-type": "application/json" });
@@ -240,7 +284,13 @@ export async function venueStandIn(port = 0, opts: { combos?: boolean } = {}): P
         if (!marketId) {
           marketId = `m-built-${seq}`;
           const start = o.legs.map((l) => String(V.markets[l.market_id]?.event_start ?? "")).sort().at(-1) ?? new Date().toISOString();
-          V.markets[marketId] = standInCombo(marketId, start, o.legs.map((l) => ({ market_id: l.market_id })));
+          V.built[marketId] = o.legs.map((l) => l.market_id);
+          const clubOf = (id: string): string => {
+            const m = V.markets[id];
+            const role = m?.rules === "away_winner" ? "away" : "home";
+            return String(m?.participants?.find((x) => x.role === role)?.name ?? id);
+          };
+          V.markets[marketId] = V.comboWords ? standInWordCombo(marketId, start, o.legs.map((l) => clubOf(l.market_id))) : standInCombo(marketId, start, o.legs.map((l) => ({ market_id: l.market_id })));
         }
         const filled = V.comboFill === "none" ? 0 : o.quantity;
         const fills = filled > 0 ? [{ price: o.price, filled: String(filled) }] : [];
