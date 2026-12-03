@@ -13,11 +13,20 @@
  *   curl "http://127.0.0.1:8931/fill?mode=none"                      orders fill: full, partial or none
  *   curl "http://127.0.0.1:8931/cash?id=m-c1&amount=4.80"            the firm's cash out for a whole ticket, in dollars (no amount: follow the books)
  *   curl "http://127.0.0.1:8931/leg?id=m-c1&leg=m-bos&result=won"    a ticket's pick: won, lost or open
+ *   curl "http://127.0.0.1:8931/firm?answers=0"                      the firm goes quiet (1: it answers again; &after=<ms>: how soon)
  *   curl "http://127.0.0.1:8931/state"                               positions, balance, the orders received
  *
  * The tickets: m-c1 is Celtics + Heat + Kings (100 contracts, $10.00), m-c2 is Celtics + Heat with
- * the Celtics already in (50 contracts, $15.00), so its row is on its last pick. A combo built on
- * the Games tab is m-built-1, m-built-2 and so on (/state lists them).
+ * the Celtics already in (50 contracts, $15.00), so its row is on its last pick. m-w1 is Red Wings
+ * + Maple Leafs (917 contracts, $91.70), listed the way the real venue lists every combo: no leg
+ * list, the picks as words only, hockey being a league the competition map here does not name. A
+ * combo built on the Games tab is listed that way too, as m-built-1, m-built-2 and so on (/state
+ * lists them). A pick of one of those reads its result from its game's own market, so /leg on one
+ * settles that game for every ticket on it.
+ *
+ * A stop on a ticket is checked against the firm only while the picks' own prices put the ticket
+ * near its level (memberRules.ts). To see one run, move a pick's book down with the cash out
+ * (/book and /cash together): a /cash alone, with the picks' prices left high, is not looked at.
  *
  * MEMBER_LOCAL_PORT moves the page's port (the control port is one above it, the venue two);
  * MEMBER_LOCAL_HOLD_S is how long a stop must stay met before its order goes (5 here, 30 in service).
@@ -29,7 +38,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MemberSessions, memberAppConfigFromEnv } from "../src/eventCollar/crossVenue/memberApp";
 import type { GameMarketRow, OneQuoteResult } from "./eventProtectXDemoService";
-import { standInCombo, standInMarket, standInOther, venueStandIn } from "../tests/eventCollarMemberVenueStandIn";
+import { standInCombo, standInMarket, standInOther, standInWordCombo, venueStandIn } from "../tests/eventCollarMemberVenueStandIn";
 
 const PORT = Number(process.env.MEMBER_LOCAL_PORT) || 8930;
 const HOLD_S = process.env.MEMBER_LOCAL_HOLD_S !== undefined && Number.isFinite(Number(process.env.MEMBER_LOCAL_HOLD_S)) ? Number(process.env.MEMBER_LOCAL_HOLD_S) : 5;
@@ -50,29 +59,44 @@ async function run(): Promise<void> {
 
   const hours = (h: number) => new Date(Date.now() + h * 3_600_000).toISOString();
   const day = (iso: string) => iso.slice(2, 10).replace(/-/g, "");
-  const games: Array<{ id: string; away: string; code: string; club: string; other: string; start: string; bid: string; ask: string; held: [string, string] | null; live?: boolean }> = [
+  const games: Array<{ id: string; away: string; code: string; club: string; other: string; start: string; bid: string; ask: string; held: [string, string] | null; live?: boolean; league?: "nhl" }> = [
     { id: "m-bos", away: "m-lal", code: "BOS", club: "Boston Celtics", other: "Los Angeles Lakers", start: hours(3), bid: "0.52", ask: "0.54", held: ["100.00", "-0.50"] },
     { id: "m-mia", away: "m-nyk", code: "MIA", club: "Miami Heat", other: "New York Knicks", start: hours(4), bid: "0.56", ask: "0.58", held: ["40.00", "-0.55"] },
     { id: "m-den", away: "m-uta", code: "DEN", club: "Denver Nuggets", other: "Utah Jazz", start: hours(-1), bid: "0.41", ask: "0.43", held: ["60.00", "-0.35"], live: true },
     { id: "m-sac", away: "m-gsw", code: "SAC", club: "Sacramento Kings", other: "Golden State Warriors", start: hours(26), bid: "0.45", ask: "0.47", held: null },
+    // hockey: clubs whose nicknames are two words, in a league the competition map below does not name
+    { id: "m-det", away: "m-ott", code: "DET", club: "Detroit Red Wings", other: "Ottawa Senators", start: hours(20), bid: "0.47", ask: "0.49", held: null, league: "nhl" },
+    { id: "m-tor", away: "m-bru", code: "TOR", club: "Toronto Maple Leafs", other: "Boston Bruins", start: hours(21), bid: "0.55", ask: "0.57", held: null, league: "nhl" },
+    { id: "m-njd", away: "m-nyr", code: "NJ", club: "New Jersey Devils", other: "New York Rangers", start: hours(22), bid: "0.50", ask: "0.52", held: null, league: "nhl" },
   ];
   const rows: GameMarketRow[] = [];
   for (const g of games) {
-    venue.markets[g.id] = standInMarket(g.id, g.club, g.other, g.start, [[g.bid, "400"], [(Number(g.bid) - 0.01).toFixed(2), "600"]], [[g.ask, "400"]], g.live ? { event_status: "in_progress" } : {});
+    venue.markets[g.id] = standInMarket(g.id, g.club, g.other, g.start, [[g.bid, "400"], [(Number(g.bid) - 0.01).toFixed(2), "600"]], [[g.ask, "400"]], { ...(g.live ? { event_status: "in_progress" } : {}), ...(g.league ? { competition: "NHL", sport: "hockey" } : {}) });
     // the other club in the same game, a cent either side of what is left of the dollar: what a last pick is covered with
     venue.markets[g.away] = standInOther(venue.markets[g.id], g.away, [[(1 - Number(g.ask)).toFixed(2), "400"]], [[(1.01 - Number(g.bid)).toFixed(2), "400"]]);
     if (g.held) venue.positions.push({ market_id: g.id, position: g.held[0], average_open_premium: g.held[1] });
-    rows.push({ ticker: `KXNBAGAME-${day(g.start)}X${g.code}-${g.code}`, league: "nba", sideName: g.club, title: "Winner?", dateIso: g.start.slice(0, 10), closeTimeIso: g.start, markCents: Math.round(Number(g.bid) * 100), startIso: g.start, protectable: true, protectableUntilIso: g.start });
+    rows.push({ ticker: `${g.league ? "KXNHLGAME" : "KXNBAGAME"}-${day(g.start)}X${g.code}-${g.code}`, league: g.league ?? "nba", sideName: g.club, title: "Winner?", dateIso: g.start.slice(0, 10), closeTimeIso: g.start, markCents: Math.round(Number(g.bid) * 100), startIso: g.start, protectable: true, protectableUntilIso: g.start });
   }
   venue.balance = "500.00";
   venue.markets["m-c1"] = standInCombo("m-c1", hours(26), [{ market_id: "m-bos" }, { market_id: "m-mia" }, { market_id: "m-sac" }]);
   venue.markets["m-c2"] = standInCombo("m-c2", hours(4), [{ market_id: "m-bos", result: "won" }, { market_id: "m-mia" }]);
-  // a ticket's picks as the stand-in holds them: the two above, and any built on the Games tab (m-built-1, ...)
+  // a combo as the real venue lists one, built there and not here: the picks as words, no leg list (the stand-in keeps the games)
+  venue.comboWords = true;
+  venue.markets["m-w1"] = standInWordCombo("m-w1", hours(21), ["Detroit Red Wings", "Toronto Maple Leafs"], hours(-2));
+  venue.built["m-w1"] = ["m-det", "m-tor"];
+  // a ticket's picks as the stand-in holds them: a leg list where the ticket carries one (the two above), else the games it was
+  // built on, each pick's result read off its game's own market, as the venue's words-only tickets are read
+  const wordResult = (id: string): string | undefined => {
+    const r = String(venue.markets[id]?.result ?? "");
+    return r === "won" || r === "lost" ? r : undefined;
+  };
   const picksOf = (id: string): Array<{ market_id: string; result?: string }> | null => {
     const m = venue.markets[id] as { rules?: unknown; legs?: Array<{ market_id: string; result?: string }> } | undefined;
-    return m && String(m.rules) === "combo" && Array.isArray(m.legs) ? m.legs : null;
+    if (m && String(m.rules) === "combo" && Array.isArray(m.legs)) return m.legs;
+    const built = m && /combo/.test(String(m.rules)) ? venue.built[id] : undefined;
+    return built ? built.map((market_id) => ({ market_id, ...(wordResult(market_id) ? { result: wordResult(market_id) } : {}) })) : null;
   };
-  venue.positions.push({ market_id: "m-c1", position: "100.00", average_open_premium: "-0.10" }, { market_id: "m-c2", position: "50.00", average_open_premium: "-0.30" });
+  venue.positions.push({ market_id: "m-c1", position: "100.00", average_open_premium: "-0.10" }, { market_id: "m-c2", position: "50.00", average_open_premium: "-0.30" }, { market_id: "m-w1", position: "917.00", average_open_premium: "-0.10" });
   // the scripted firm cashes a ticket out at 88c on the dollar of its picks' best bids multiplied (a pick that is in counts
   // in full, one that missed ends it), so moving a book moves the ticket; /cash names an amount for one ticket instead
   const firm = venue.combo!;
@@ -90,6 +114,7 @@ async function run(): Promise<void> {
   // a request open on a ticket follows the books, as a firm's price does
   const said = new Map<string, string>();
   setInterval(() => {
+    if (!firm.answers) return;
     for (const p of venue.positions) {
       const open = firm.openOn(p.market_id);
       const amount = open ? cashFor(p.market_id, Number(p.position)) : null;
@@ -156,13 +181,25 @@ async function run(): Promise<void> {
       const id = url.searchParams.get("id") ?? "";
       const leg = picksOf(id)?.find((l) => l.market_id === url.searchParams.get("leg"));
       const result = url.searchParams.get("result");
-      if (!leg || (result !== "won" && result !== "lost" && result !== "open")) return send(400, { ok: false, message: "id names a ticket (m-c1, m-c2, or one built here: m-built-1); leg one of its picks (m-bos, m-mia, m-sac); result is won, lost or open" });
-      if (result === "open") delete leg.result;
+      if (!leg || (result !== "won" && result !== "lost" && result !== "open")) return send(400, { ok: false, message: "id names a ticket (m-c1, m-c2, m-w1, or one built here: m-built-1); leg one of its picks (m-bos, m-mia, m-sac, m-det, m-tor); result is won, lost or open" });
+      const wordsOnly = !Array.isArray((venue.markets[id] as { legs?: unknown }).legs);
+      if (wordsOnly) {
+        // the ticket has no leg list: its pick is read off the game's own market, so the game itself is settled or opened again
+        const g = venue.markets[leg.market_id];
+        venue.markets[leg.market_id] = result === "open" ? { ...g, status: "open", event_status: "scheduled", result: null, trading: true } : { ...g, status: "settled", event_status: "completed", result, trading: false };
+      } else if (result === "open") delete leg.result;
       else leg.result = result;
       return send(200, { ok: true, id, legs: picksOf(id) });
     }
+    if (url.pathname === "/firm") {
+      const answers = url.searchParams.get("answers");
+      const after = Number(url.searchParams.get("after"));
+      if (answers === "0" || answers === "1") firm.answers = answers === "1";
+      if (url.searchParams.get("after") !== null && after >= 0) firm.answerAfterMs = Math.round(after);
+      return send(200, { ok: true, answers: firm.answers, answerAfterMs: firm.answerAfterMs });
+    }
     if (url.pathname === "/state") return send(200, { ok: true, balance: venue.balance, positions: venue.positions, orders: venue.orders, fillMode: venue.fillMode, tickets: venue.positions.filter((p) => picksOf(p.market_id)).map((p) => ({ id: p.market_id, picks: picksOf(p.market_id), cashOut: cashFor(p.market_id, Number(p.position)) })) });
-    return send(404, { ok: false, message: "/book, /fill, /cash, /leg or /state" });
+    return send(404, { ok: false, message: "/book, /fill, /cash, /leg, /firm or /state" });
   }).listen(PORT + 1, "127.0.0.1");
 
   console.log(`[member app, local] page http://127.0.0.1:${PORT}/app · control http://127.0.0.1:${PORT + 1} · stand-in venue ${venue.base} · stop hold ${HOLD_S}s · files in ${dir}`);

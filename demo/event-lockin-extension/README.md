@@ -386,10 +386,16 @@ games listed, past locks):
   coming"; a **9.47× payout** chip), a market or a league the service does not cover. STX's own
   combination market carries no leg list: the picks are words (`question: "Broncos, Hawks,
   Texans, Falcons"`, the description naming each with "Won", the specifier counting them) and its
-  own start is the last leg's. The service reads the words and places each on the club's game in
-  STX's listings (the first game after the ticket was bought, no later than a day past the
-  ticket's own date), so a leg has its game, tip-off and STX's price on it; a pick with no
-  listed game stays a word with a dash beside it. Placements are remembered beside the token store
+  own start is the last leg's. A combo bought on the slip is placed from the buy: the games picked
+  are written down under the new ticket's id as the buy fills, and read by id from then on. Any
+  other combo is placed from its words: each on the club's game in STX's listings (the first game
+  after the ticket was bought, no later than a day past the ticket's own date). A pick names a
+  club by its full name, its short name or its abbreviation, or by the words its name ends with
+  ("Red Wings" for the Detroit Red Wings; case, accents and full stops aside), an exact name
+  before an ending. The listings read are every competition the service's own markets are in,
+  and any named in `REFERENCE_BOOK_OUTCOME_COMPETITIONS`. A placed leg has its game, tip-off and
+  STX's price on it; a pick with no listed game stays a word with a dash beside it, and stake
+  back is not offered on that ticket. Placements are remembered beside the token store
   (`member-combo-legs.json`), and a placed leg is read again by id on every pass, so once its game
   has been played and has left the open listing the leg still turns to **Hit** or **Missed**
   (the venue's result word, or the settlement price). The ticket's line is a status, never a
@@ -573,8 +579,22 @@ games listed, past locks):
   stayed at or under it for the hold, the ticket is cashed out whole, with a floor a twentieth
   under the amount read. The firms are not asked on every read: the picks' own bids multiplied
   say roughly what a ticket is worth, and a cash out request is kept open only when that is
-  within half again of the level, or cannot be told. They are also asked once when a stop is
-  set, so a level the ticket is already at is refused ("The ticket is already at that level.").
+  within half again of the level, or cannot be told. Firms can pay under the picks' prices
+  multiplied, so that estimate is scaled by what they last paid against it (never up), and a
+  stop with no amount read since the service started asks once. A cash out that falls while
+  the picks' own prices stay where they were is not seen until the picks move: whether a
+  request may be kept open on every ticket with a stop is a question for STX. They are also
+  asked once when a stop is set, so a level the ticket is already at is refused ("The ticket
+  is already at that level.").
+  A stop runs only on a fall it saw: it must read the cash out above its level once before it
+  can run. Set with that amount in hand it can run from the start. Set with none (the firms did
+  not answer in time, as with a rule asked for with a buy), it asks until one comes: above the
+  level, the stop is on from there (`rule_armed` in the rules file, so a restart does not ask
+  again); at or under it, the stop ends and the ticket is kept. A rule that was only the stop
+  ends ("Rule ended · already at the stop"); one that is also stake back keeps the stake back
+  (`rule_stop_off`; the row says "Stake back at the last pick · Stop ended"). The stop row
+  shows where the ticket stands beside the three amounts ("Now $144.61"), the same figure as
+  the row's cash out, and an amount the ticket is already at cannot be picked.
   *Stake back* waits for the last pick: once one pick is left and the rest have won, the service
   buys the other team in that game, in the member's own account and from their own balance,
   the fewest contracts whose pay less their cost is what the ticket cost. The ticket is not
