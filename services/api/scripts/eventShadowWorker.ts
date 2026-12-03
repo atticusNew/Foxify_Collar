@@ -250,7 +250,7 @@ import { askLevels, bidLevels, buyBackRecordOf, centsPerDollarOf, executeLimitOr
 import { COMBO_LEGS_CEILING, COMBO_MIN_LEGS, COMBO_REQUEST_LIFE_MS, ComboDesk, ComboError, comboBuyTerms, comboMaxLegsOf, comboCashOutTerms, comboPriceString, comboTickMicroOf, isMoneyString, isRfqId, type ComboBest, type ComboLegAsk, type ComboPlaced, type ComboRequest } from "../src/eventCollar/crossVenue/memberCombo";
 import { MICRO_PER_CENT, MICRO_PER_DOLLAR, MILLI_PER_CONTRACT, decimalUnits, divInt, mulDiv } from "../src/eventCollar/crossVenue/exactDecimal";
 import { appendMemberBuy, buyRecordOf, buyStillGood, loadMemberBuys, memberBuyFromEnv, memberBuyTotals, memberBuyView, memberBuysOf, parseBuyShown, parseSpendCents, quoteBuy, usdWords, type BuyQuote, type MemberBuyRecord, type MemberBuySettings, type MemberComboPick } from "../src/eventCollar/crossVenue/memberBuy";
-import { MemberRuleStore, RULE_LIFE_MS, RULE_MAX_TRIES, comboFloorOf, comboRulePlanView, comboRuleTermsFor, comboStopNear, comboStopStep, comboWorthOf, coverOrderOf, memberRulesFromEnv, parseRuleAsk, rulePlanView, ruleStep, ruleTermsFor, ruleView, type MemberRule, type MemberRuleSettings, type RuleAction, type RuleAsk, type RuleEndWhy } from "../src/eventCollar/crossVenue/memberRules";
+import { MemberRuleStore, RULE_LIFE_MS, RULE_MAX_TRIES, comboFloorOf, comboRulePlanView, comboRuleTermsFor, comboStopFirstRead, comboStopNear, comboStopStep, comboWorthOf, coverOrderOf, memberRulesFromEnv, parseRuleAsk, rulePlanView, ruleStep, ruleTermsFor, ruleView, type MemberRule, type MemberRuleSettings, type RuleAction, type RuleAsk, type RuleEndWhy } from "../src/eventCollar/crossVenue/memberRules";
 import { coverBuysOf, coverCapVenueContracts, gameCanEndLevel, heldCovers, lastLegOf, memberLastLegFromEnv, opponentMarketOf, quoteCover, type CoverQuote } from "../src/eventCollar/crossVenue/memberCover";
 import type { MemberComboSale, MemberSaleComparison, MemberSaleRecord } from "../src/eventCollar/crossVenue/shadowLedger";
 import type { RawOutcomeMarket } from "../src/eventCollar/crossVenue/venueMarkets";
@@ -1194,10 +1194,11 @@ const noteComboRfqPath = (state: "unknown" | "available" | "unavailable", why: s
 };
 /**
  * How long a combo read waits on the venue's firms: a quote for the page (it asks again every few
- * seconds while the row is open), the tap, and the first answer on a new combo. The venue pushes
- * nothing in a request's first half second.
+ * seconds while the row is open), the tap, the first answer on a new combo, and a rule's read of
+ * a ticket (the request stays open, so the next read has an answer that came late). The venue
+ * pushes nothing in a request's first half second.
  */
-let comboWaits = { quoteMs: 2500, tapMs: 4000, buyMs: 1500 };
+let comboWaits = { quoteMs: 2500, tapMs: 4000, buyMs: 1500, ruleMs: 1500 };
 /** the member venue's combo negotiation: one socket per member, opened on first use (memberCombo.ts) */
 let comboDeskInst: ComboDesk | null = null;
 const comboDesk = (): ComboDesk => {
@@ -1780,6 +1781,8 @@ async function memberComboPriced(member: string, ticker: string, contracts: numb
   const inPlayDelaySec = live ? Math.max(inPlayDelaySecOf(market), ...liveLegMarkets.map(inPlayDelaySecOf)) : 0;
   const maxPriceMicro = maxPriceMicroOf(market);
   const tickMicro = comboTickMicroOf(market as { tick_size?: unknown });
+  if (comboTicks.size > 2000) comboTicks.clear();
+  comboTicks.set(pos.marketId, tickMicro);
   // a combo is priced on everything held: the venue's request has no size of its own
   const venueContracts = venueContractsOf(pos.contracts, maxPriceMicro);
   const held = Math.floor(venueContracts);
@@ -2238,7 +2241,10 @@ function reconcileMemberRules(member: string, positions: MemberHolderPosition[])
 }
 
 /** the ends a rule comes to on its own that the row and a later page say (memberAppHtml.ts ruleStrip, ruleNews) */
-const RULE_ENDS_SAID: ReadonlySet<RuleEndWhy> = new Set(["not_filled", "position_changed", "balance", "over_cap"]);
+const RULE_ENDS_SAID: ReadonlySet<RuleEndWhy> = new Set(["not_filled", "position_changed", "balance", "over_cap", "stop_met"]);
+
+/** each ticket's price step, as its last cash out read it (the venue's default until then) */
+const comboTicks = new Map<string, number>();
 
 /**
  * What a rule can be on a combination ticket right now. The stop needs the venue's cash out. Stake
@@ -2254,7 +2260,9 @@ function comboRuleCan(member: string, p: MemberHolderPosition): { stops: boolean
   const stops = comboRfqLive();
   const request = stops ? (comboDesk().openRequests(member, "sell", p.marketId).at(-1) ?? null) : null;
   const best = request ? comboDesk().liveBest(request) : null;
-  return { stops, lastPick, cashCents: best ? divInt(best.amountMicro, MICRO_PER_CENT, "down") : null };
+  // the amount as the row's cash out states it (memberComboPriced): what the order at the venue's tick brings in
+  const terms = request && best ? comboCashOutTerms(best.amountMicro, request.contracts ?? 0, p.maxPriceMicro, comboTicks.get(p.marketId)) : null;
+  return { stops, lastPick, cashCents: terms ? terms.cashCents : null };
 }
 
 /** What the page draws on a position's row: what can be set on it, and the rule standing on it or the last one's end. */
@@ -2283,18 +2291,25 @@ function memberRuleNews(member: string): Array<Record<string, unknown>> {
   const now = Date.now();
   return memberRuleStore()
     .all()
-    .filter((r) => r.member === member && r.endedAt && now - Date.parse(r.endedAt) < RULE_NEWS_MS && (r.state === "done" || (r.why !== undefined && r.why !== "position_changed" && RULE_ENDS_SAID.has(r.why))))
-    .sort((a, b) => Date.parse(b.endedAt!) - Date.parse(a.endedAt!))
+    .filter((r) => r.member === member)
+    .flatMap((r) => [
+      ...(r.endedAt && now - Date.parse(r.endedAt) < RULE_NEWS_MS && (r.state === "done" || (r.why !== undefined && r.why !== "position_changed" && RULE_ENDS_SAID.has(r.why))) ? [{ r, at: r.endedAt, stopOnly: false }] : []),
+      // a stop that came off while the stake back stays is said the same way, as the stop's own end
+      ...(r.stopOff && now - Date.parse(r.stopOff.at) < RULE_NEWS_MS ? [{ r, at: r.stopOff.at, stopOnly: true }] : []),
+    ])
+    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
     .slice(0, 10)
-    .map((r) => ({
-      id: r.id,
+    .map(({ r, at, stopOnly }) => ({
+      id: stopOnly ? `${r.id}:stop` : r.id,
       ticker: r.ticker,
       side: r.sideName,
-      at: r.endedAt,
+      at,
       ...(r.combo ? { combo: true } : {}),
-      ...(r.ran
-        ? { ran: r.ran.kind, cashCents: r.ran.cashCents, partial: r.ran.filledContracts < r.ran.requestedContracts, ...(r.ran.kind === "cover" ? { coverSide: r.ran.side ?? null, spentCents: r.ran.spentCents ?? 0, paysCents: r.ran.paysCents ?? 0 } : {}) }
-        : { why: r.why }),
+      ...(stopOnly
+        ? { why: "stop_met", stopOnly: true }
+        : r.ran
+          ? { ran: r.ran.kind, cashCents: r.ran.cashCents, partial: r.ran.filledContracts < r.ran.requestedContracts, ...(r.ran.kind === "cover" ? { coverSide: r.ran.side ?? null, spentCents: r.ran.spentCents ?? 0, paysCents: r.ran.paysCents ?? 0 } : {}) }
+          : { why: r.why }),
     }));
 }
 
@@ -2355,7 +2370,7 @@ async function memberRuleSetCore(holder: string | null, ticker: string, ask: Rul
     // a stop is set against the firms' own amount. With none standing they are asked once, so a level the ticket is
     // already at is refused here and is not run the moment it is set (a ticket just bought cashes out for less than it cost)
     if (ask.stop !== null && can.stops && can.cashCents === null) {
-      const priced = await memberPriced(member, ticker, pos.contracts, pos.entryCents, false, { ask: true, waitMs: COMBO_RULE_WAIT_MS });
+      const priced = await memberPriced(member, ticker, pos.contracts, pos.entryCents, false, { ask: true, waitMs: comboWaits.ruleMs });
       const whole = priced.ok ? priced.priced.tiers.tight : null;
       if (whole) can = { ...can, cashCents: whole.cashNowCents };
     }
@@ -2378,7 +2393,9 @@ async function memberRuleSetCore(holder: string | null, ticker: string, ask: Rul
       maxPriceMicro: pos.maxPriceMicro,
       back: null,
       stop: null,
-      combo: { stop: terms.stop, lastPick: terms.lastPick, legs: legs.length, firstStartIso: starts[0] ?? pos.startsIso ?? null },
+      // a stop set with the firms' amount standing over its level (anything else was refused above) is armed from the start;
+      // with no amount to read it waits for one, and runs only once it has seen the ticket over the level (memberComboStopLook)
+      combo: { stop: terms.stop, lastPick: terms.lastPick, legs: legs.length, firstStartIso: starts[0] ?? pos.startsIso ?? null, ...(terms.stop ? { armed: can.cashCents !== null } : {}) },
       state: "watching",
       setAt: atIso,
       untilMs: Date.parse(lastIso) + RULE_LIFE_MS,
@@ -2477,8 +2494,6 @@ function ruleRefused(rule: MemberRule, body: Record<string, unknown>): void {
   else if (code === "member_not_connected") endMemberRule(rule, "disconnected");
 }
 
-/** how long a rule's read of a ticket waits on the firms' first answer; the request stays open and the next read has it */
-const COMBO_RULE_WAIT_MS = 1500;
 /** a stake back at the last pick the offers do not fund is looked at again after this */
 const COVER_RULE_RETRY_MS = 15_000;
 
@@ -2510,7 +2525,7 @@ async function memberRuleFire(rule: MemberRule): Promise<void> {
     let underSinceMs: number | null = null;
     const whole = P.combo ? P.tiers.tight : null;
     if (rule.combo) {
-      if (!rule.combo.stop || !whole) return;
+      if (!rule.combo.stop || !rule.combo.armed || !whole) return;
       const step = comboStopStep(rule.combo.stop, whole.cashNowCents, nowMs, store.under.get(rule.id) ?? null, memberRuleSettings.holdMs);
       underSinceMs = step.underSinceMs;
       // the order asks for everything the venue's request is for, and takes no less than the floor
@@ -2600,6 +2615,8 @@ async function memberRuleFire(rule: MemberRule): Promise<void> {
  * A ticket's stop, one look: the firms' cash out for the whole ticket (the request already open on
  * it, or a new one) against the level. The amount has to stay at or under the level for the hold
  * before the order goes; no answer from the firms is not a price, and starts the hold again.
+ * A stop not yet armed (set with no amount to read) takes its first amount here: over the level
+ * arms it, on the record; at the level or under it ends the rule unrun, and the ticket stays.
  */
 async function memberComboStopLook(rule: MemberRule, nowMs: number): Promise<void> {
   const store = memberRuleStore();
@@ -2607,12 +2624,26 @@ async function memberComboStopLook(rule: MemberRule, nowMs: number): Promise<voi
   if (!stop) return;
   // a tap on the ticket is at the venue right now: its order is not raced
   if (lockInFlight.has(inFlightKey(rule.holder, rule.ticker))) return;
-  const priced = await memberPriced(rule.member, rule.ticker, rule.contracts, rule.entryCents, false, { ask: true, waitMs: COMBO_RULE_WAIT_MS });
+  const priced = await memberPriced(rule.member, rule.ticker, rule.contracts, rule.entryCents, false, { ask: true, waitMs: comboWaits.ruleMs });
   const whole = priced.ok ? priced.priced.tiers.tight : null;
   if (!priced.ok || !whole) {
     store.under.delete(rule.id);
     if (!priced.ok) ruleRefused(rule, priced.body);
     return;
+  }
+  if (!rule.combo?.armed) {
+    const first = comboStopFirstRead(stop, whole.cashNowCents);
+    // already at the level: the stop never runs. Stake back, when the rule is that too, stays on its own
+    if (first === "already_met" && !rule.combo?.lastPick) return endMemberRule(rule, "stop_met");
+    try {
+      if (first === "already_met") store.stopOff(rule.id, new Date(nowMs).toISOString(), whole.cashNowCents);
+      else store.armed(rule.id, new Date(nowMs).toISOString(), whole.cashNowCents);
+    } catch (err) {
+      // not on the record, so neither armed nor off: the next look reads the amount again
+      void alerter({ kind: "ledger_write_failed", message: `could not append the first read of rule ${rule.id}'s stop to ${memberRulesPath}: ${String(err instanceof Error ? err.message : err)}` });
+      return;
+    }
+    if (first === "already_met") return;
   }
   const step = comboStopStep(stop, whole.cashNowCents, nowMs, store.under.get(rule.id) ?? null, memberRuleSettings.holdMs);
   if (step.underSinceMs === null) store.under.delete(rule.id);
@@ -2796,7 +2827,8 @@ export async function memberRulesTick(nowMs: number = Date.now()): Promise<void>
               return { state: l.state, bidMicro: m ? (bidLevels(m)[0]?.priceMicro ?? null) : null, maxPriceMicro: m ? maxPriceMicroOf(m) : null };
             }),
           );
-          if (!comboStopNear(r.combo.stop, worth)) {
+          // a stop still to be armed needs the firms' amount whatever the picks say; an armed one only when the ticket is near its level
+          if (r.combo.armed && !comboStopNear(r.combo.stop, worth)) {
             store.under.delete(r.id);
             continue;
           }

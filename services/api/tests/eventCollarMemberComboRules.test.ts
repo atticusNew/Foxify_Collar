@@ -20,6 +20,7 @@ import {
   comboFloorOf,
   comboRulePlanView,
   comboRuleTermsFor,
+  comboStopFirstRead,
   comboStopNear,
   comboStopPlansOf,
   comboStopStep,
@@ -32,7 +33,7 @@ import {
 } from "../src/eventCollar/crossVenue/memberRules";
 import type { VenueLevel } from "../src/eventCollar/crossVenue/memberSale";
 import type { GameMarketRow, OneQuoteResult } from "../scripts/eventProtectXDemoService";
-import { standInCombo, standInMarket, standInOther, venueStandIn } from "./eventCollarMemberVenueStandIn";
+import { standInCombo, standInMarket, standInNickname, standInOther, standInWordCombo, venueStandIn } from "./eventCollarMemberVenueStandIn";
 import { memberAppHtml } from "../scripts/memberAppHtml";
 
 const DOLLAR = 1_000_000;
@@ -130,8 +131,62 @@ test("what a member may ask for on a ticket: the stop where the venue cashes com
       { percent: 50, cashCents: 500, met: true },
       { percent: 33, cashCents: 330 },
     ],
+    // and where the ticket stands now, beside them
+    nowCents: 500,
   });
   assert.deepEqual(comboRulePlanView(TICKET, { stops: false, lastPick: false, cashCents: null }), { combo: true, back: null, stops: [] });
+  assert.equal("nowCents" in comboRulePlanView(TICKET, can), false, "no amount standing: none is shown");
+  assert.equal("nowCents" in comboRulePlanView(TICKET, { stops: false, lastPick: true, cashCents: 500 }), false, "no stop here: nothing to read it against");
+});
+
+test("a ticket's stop runs only on a fall it saw: the firms' amount over the level arms it, on the record; a first amount already at the level ends it unrun", () => {
+  const stop = { percent: 50 as const, atCashCents: 500 };
+  assert.deepEqual([comboStopFirstRead(stop, 501), comboStopFirstRead(stop, 500), comboStopFirstRead(stop, 1)], ["armed", "already_met", "already_met"]);
+  const rule: MemberRule = {
+    id: "ra1", member: "m-a", holder: "m-a", ticker: "STXCOMBO-M-A1", marketId: "m-a1", sideName: "2-leg combo", eventTitle: "A + B", eventTimeIso: "2026-12-04T03:00:00.000Z",
+    contracts: 100, venueContracts: 100, costCents: 1000, entryCents: 10, maxPriceMicro: DOLLAR, back: null, stop: null,
+    combo: { stop, lastPick: false, legs: 2, firstStartIso: "2026-12-04T00:00:00.000Z", armed: false },
+    state: "watching", setAt: "2026-12-03T18:00:00.000Z", untilMs: Date.parse("2026-12-05T09:00:00.000Z"), tries: 0,
+  };
+  // the arming replays, and leaves the line the rule was set with as it was written
+  const [armed] = replayRuleEvents([{ type: "rule_set", at: rule.setAt, rule }, { type: "rule_armed", at: "t1", id: "ra1", cashCents: 900 }]);
+  assert.deepEqual([armed.combo?.armed, armed.state, rule.combo?.armed], [true, "watching", false]);
+  // a rule written before arming was kept has no word either way: it is not armed until it sees an amount over its level
+  const { armed: _unsaid, ...older } = rule.combo!;
+  assert.equal(replayRuleEvents([{ type: "rule_set", at: rule.setAt, rule: { ...rule, combo: older } }])[0].combo?.armed, undefined);
+  // an arming after the rule ended, or of a rule with no stop, changes nothing
+  assert.equal(replayRuleEvents([{ type: "rule_set", at: rule.setAt, rule }, { type: "rule_ended", at: "t1", id: "ra1", why: "stop_met" }, { type: "rule_armed", at: "t2", id: "ra1", cashCents: 900 }])[0].combo?.armed, false);
+  const dir = mkdtempSync(join(tmpdir(), "rule-armed-"));
+  const path = join(dir, "rules.jsonl");
+  const store = new MemberRuleStore(path);
+  store.set(rule);
+  assert.equal(store.get("ra1")?.combo?.armed, false);
+  assert.equal(store.armed("ra1", "t1", 900)?.combo?.armed, true);
+  store.armed("ra1", "t2", 950);
+  const written = readFileSync(path, "utf8").trim().split("\n").map((l) => JSON.parse(l) as { type: string; cashCents?: number });
+  assert.deepEqual(written.map((l) => [l.type, l.cashCents]), [["rule_set", undefined], ["rule_armed", 900]], "written once");
+  assert.equal(new MemberRuleStore(path).get("ra1")?.combo?.armed, true, "kept across a restart");
+  store.set({ ...rule, id: "ra2", combo: { stop: null, lastPick: true, legs: 2, firstStartIso: null } });
+  assert.equal(store.armed("ra2", "t3", 900), null);
+  assert.equal(store.end("ra1", "t4", "stop_met")?.why, "stop_met");
+  assert.equal(store.armed("ra1", "t5", 900), null);
+
+  // A STOP WITH STAKE BACK: the stop comes off alone on a first amount already at its level; the stake back stands on
+  const both: MemberRule = { ...rule, id: "rb1", combo: { stop, lastPick: true, legs: 2, firstStartIso: null, armed: false } };
+  store.set(both);
+  store.under.set("rb1", 1);
+  const off = store.stopOff("rb1", "t6", 400);
+  assert.deepEqual([off?.state, off?.combo, off?.stopOff, store.under.has("rb1")], ["watching", { stop: null, lastPick: true, legs: 2, firstStartIso: null }, { at: "t6", cashCents: 400 }, false]);
+  assert.deepEqual([ruleView(off!).back, ruleView(off!).stop, ruleView(off!).stopOff, "stopOff" in ruleView(store.get("ra2")!)], [{ lastPick: true, backCents: 1000 }, null, true, false]);
+  assert.equal(store.stopOff("rb1", "t7", 300), null, "once: there is no stop left on it");
+  assert.equal(JSON.parse(readFileSync(path, "utf8").trim().split("\n").at(-1) as string).type, "rule_stop_off");
+  const again = new MemberRuleStore(path).get("rb1");
+  assert.deepEqual([again?.state, again?.combo?.stop, again?.combo?.lastPick, again?.stopOff], ["watching", null, true, { at: "t6", cashCents: 400 }], "kept across a restart");
+  // not off a rule that is only a stop (that one ends), nor off a stop that is armed (that one runs)
+  store.set({ ...rule, id: "rb2" });
+  store.set({ ...both, id: "rb3", combo: { ...both.combo!, armed: true } });
+  assert.deepEqual([store.stopOff("rb2", "t8", 400), store.stopOff("rb3", "t8", 400), store.get("rb3")?.combo?.stop], [null, null, stop]);
+  assert.equal(replayRuleEvents([{ type: "rule_set", at: rule.setAt, rule }, { type: "rule_stop_off", at: "t1", id: "ra1", cashCents: 400 }])[0].combo?.stop, stop);
 });
 
 test("the identity on a ticket: with the stop or with stake back at the last pick, the member, the other side and the venue sum to what the ticket pays less what it cost, and ours is nothing", () => {
@@ -225,13 +280,22 @@ test("the member page: a combo's rule is drawn in cash and at the last pick, a r
   has("Set once, on a pick you hold or with the buy; a rule runs on its own, with this page closed.");
   // the section: cash for the whole ticket, the last pick, and the one line that says whose money the buy is
   has(`"At the last pick · <b>" + usd(plan.back.backCents) + "</b> back if it misses"`);
-  has(`"Whole ticket out at <b>" + usd(picked.cashCents) + "</b> or under"`);
+  // the stop's row says where the position stands now beside its levels: a combo's cash out, a single pick's bid
+  has(`"Whole ticket out at <b>" + usd(picked.cashCents) + "</b>" + (now ? " · now " + now : " or under")`);
+  has(`"At " + cents(picked.atCents) + " · about <b>" + usd(picked.aboutCents) + "</b> back" + (now ? " · now " + now : "")`);
+  has(`: now ? (o.stopOff ? "Ended · already at the stop · now " : "Now ") + now : o.stopOff ? "Ended · already at the stop" : "";`);
+  // a stop that came off while the stake back stands: on the closed row, in the open one, and said once on a page opened later
+  has(`ruleBits(r) + (r.stopOff ? " · Stop ended" : "")`);
+  has(`stopOff: !!(r && r.stopOff)`);
+  has(`(n.stopOnly ? "Stop ended · " : "Rule ended · ") + who`);
+  has(`const met = (s) => !!s.met || (combo && o.now != null && o.now <= s.cashCents);`);
+  has(`t && isWhole(p, t) && t.cashNowCents != null ? t.cashNowCents : plan.nowCents != null ? plan.nowCents : null`);
   has(`'<div class="ael-fine">Stake back buys the other team from your ' + esc(VN) + " balance</div>"`);
   has(`(combo ? usd(s.cashCents) : cents(s.atCents))`);
   // a combo with no price standing, and one on its last pick, still reach the rule
   has("ruleFoot(p, st) + legsHtml(p)", 2);
   // a closed row, a rule that ended on its own, and what ran while nobody looked
-  has(`const RULE_END = { not_filled: "no fill", balance: "balance short", over_cap: "over the buy limit" };`);
+  has(`const RULE_END = { not_filled: "no fill", balance: "balance short", over_cap: "over the buy limit", stop_met: "already at the stop" };`);
   has(`n.ran === "cover" ? "Stake back ran · bought <b>" + esc(nickOf(n.coverSide)) + "</b> · " + usd(n.spentCents || 0) + (n.partial ? " · part filled" : "")`);
   has(`lineHtml("off", b.byRule ? "Stake back" : "Bought"`);
   has(`(mr.atCashCents != null ? usd(mr.atCashCents) + " for the ticket" : cents(mr.atCents))`);
@@ -243,7 +307,7 @@ test("the member page: a combo's rule is drawn in cash and at the last pick, a r
   has(`(o.withBuy ? "Set when the buy fills · runs" : "Runs") + " with this page closed"`);
 });
 
-test("shadow worker rules on a combo: a stop is the venue's cash out for the whole ticket, asked for only near its level and run after the hold with a floor; stake back buys the other club at the last pick from the balance; a rule asked for with a buy is set from the fill", async () => {
+test("shadow worker rules on a combo: a stop is the venue's cash out for the whole ticket, armed by an amount over its level, asked for only near its level and run after the hold with a floor; stake back buys the other club at the last pick from the balance; a ticket listed by its picks' words stands on its games; a rule asked for with a buy is set from the fill", async () => {
   const dir = mkdtempSync(join(tmpdir(), "shadow-combo-rules-"));
   process.env.NODE_ENV = "test";
   process.env.EVENT_SHADOW_LEDGER_PATH = join(dir, "ledger.jsonl");
@@ -278,20 +342,40 @@ test("shadow worker rules on a combo: a stop is the venue's cash out for the who
   venue.markets["m-c2"] = standInCombo("m-c2", START, [{ market_id: "m-bos", result: "won" }, { market_id: "m-den" }]);
   venue.markets["m-c3"] = standInCombo("m-c3", START, [{ market_id: "m-bos" }, { market_id: "m-den" }]);
   venue.markets["m-c4"] = standInCombo("m-c4", START, [{ market_id: "m-bos" }, { market_id: "m-mia" }]);
+  // c5 and c6: two picks open, 40 for $10, for a stop set while the firms say nothing
+  venue.markets["m-c5"] = standInCombo("m-c5", START, [{ market_id: "m-mia" }, { market_id: "m-den" }]);
+  venue.markets["m-c6"] = standInCombo("m-c6", START, [{ market_id: "m-bos" }, { market_id: "m-den" }]);
+  // w1: a ticket built on the venue itself, as the venue lists one: no leg list, the picks as words ("Red Wings, Maple Leafs"),
+  // each a nickname of two words, in a league the configured competition map does not name, and no short name on the listing
+  const ice = (id: string, home: string, away: string) => {
+    venue.markets[id] = standInMarket(id, home, away, START, [["0.50", "200"]], [["0.52", "200"]], { competition: "NHL", sport: "hockey" });
+  };
+  ice("m-det", "Detroit Red Wings", "Ottawa Senators");
+  ice("m-tor", "Toronto Maple Leafs", "Boston Bruins");
+  // the Senators play again the night after, at home: a market on the Senators, not on the Red Wings
+  venue.markets["m-ott"] = standInMarket("m-ott", "Ottawa Senators", "Detroit Red Wings", new Date(Date.parse(START) + 24 * 3_600_000).toISOString(), [["0.50", "200"]], [["0.52", "200"]], { competition: "NHL", sport: "hockey" });
+  // a club in another league whose name ends in the same word as a pick bought later, playing sooner: by name it would be taken for it
+  venue.markets["m-thu"] = standInMarket("m-thu", "Tulsa Thunder", "Reno Aces", new Date(Date.now() + 3_600_000).toISOString(), [["0.50", "200"]], [["0.52", "200"]], { competition: "NHL", sport: "hockey" });
+  venue.markets["m-w1"] = standInWordCombo("m-w1", START, ["Detroit Red Wings", "Toronto Maple Leafs"], new Date(Date.now() - 3_600_000).toISOString());
+  assert.deepEqual([venue.markets["m-w1"].question, (venue.markets["m-w1"] as { legs?: unknown }).legs, standInNickname("Portland Trail Blazers")], ["Red Wings, Maple Leafs", undefined, "Trail Blazers"]);
   venue.positions = [
     { market_id: "m-c1", position: "100.00", average_open_premium: "-0.10" },
     { market_id: "m-c2", position: "50.00", average_open_premium: "-0.30" },
     { market_id: "m-c3", position: "40.00", average_open_premium: "-0.25" },
     { market_id: "m-c4", position: "40.00", average_open_premium: "-0.25" },
+    { market_id: "m-c5", position: "40.00", average_open_premium: "-0.25" },
+    { market_id: "m-c6", position: "40.00", average_open_premium: "-0.25" },
+    { market_id: "m-w1", position: "40.00", average_open_premium: "-0.25" },
   ];
-  const [C1, C2, C3, C4] = ["m-c1", "m-c2", "m-c3", "m-c4"].map(comboTickerOf);
+  const [C1, C2, C3, C4, C5, C6, W1] = ["m-c1", "m-c2", "m-c3", "m-c4", "m-c5", "m-c6", "m-w1"].map(comboTickerOf);
   const { config } = memberAppConfigFromEnv(
     { MEMBER_APP_HOST: venue.base, MEMBER_APP_CLIENT_ID: "cid", MEMBER_APP_CLIENT_SECRET: "sec", MEMBER_APP_TOKEN_KEY: KEY_HEX, MEMBER_APP_TOKENS_PATH: join(dir, "member-tokens.json"), REFERENCE_BOOK_OUTCOME_COMPETITIONS: "nba=NBA" },
     { redirectUri: "http://127.0.0.1/cb", storePath: join(dir, "unused.json") },
   );
   assert.ok(config);
-  const row = (ticker: string, sideName: string): GameMarketRow => ({ ticker, league: "nba", sideName, title: "Winner?", dateIso: START.slice(0, 10), closeTimeIso: START, markCents: 50, startIso: START, protectable: true, protectableUntilIso: START });
-  const rows = [row(SAC, "Sacramento Kings"), row(PHX, "Phoenix Suns"), row(POR, "Portland Trail Blazers"), row(OKC, "Oklahoma City Thunder")];
+  const row = (ticker: string, sideName: string, league = "nba"): GameMarketRow => ({ ticker, league, sideName, title: "Winner?", dateIso: START.slice(0, 10), closeTimeIso: START, markCents: 50, startIso: START, protectable: true, protectableUntilIso: START });
+  // hockey is a league this service lists games for; the competition map below names basketball only
+  const rows = [row(SAC, "Sacramento Kings"), row(PHX, "Phoenix Suns"), row(POR, "Portland Trail Blazers"), row(OKC, "Oklahoma City Thunder"), row(`KXNHLGAME-${DAY}XDET-DET`, "Detroit Red Wings", "nhl")];
   const engine = { listGameMarkets: async (): Promise<GameMarketRow[]> => rows, quoteOne: async (): Promise<OneQuoteResult> => ({ ok: false, code: "unavailable", detail: "not compared here" }) as unknown as OneQuoteResult };
   const rulesPath = join(dir, "member-rules.jsonl");
   worker.wireLockEngine({
@@ -301,7 +385,7 @@ test("shadow worker rules on a combo: a stop is the venue's cash out for the who
     memberOrder: { waitMs: 60, pollMs: 5 },
     memberInPlay: true,
     memberComboRfq: true,
-    memberComboWaits: { quoteMs: 200, tapMs: 300, buyMs: 200 },
+    memberComboWaits: { quoteMs: 200, tapMs: 300, buyMs: 200, ruleMs: 150 },
     memberBuy: { on: true, maxOrderCents: 10_000, notes: [] },
     memberLastLeg: true,
     memberRules: { on: true, holdMs: 40, path: rulesPath },
@@ -355,6 +439,10 @@ test("shadow worker rules on a combo: a stop is the venue's cash out for the who
         { percent: 33, cashCents: 330 },
       ],
     });
+    // A TICKET LISTED BY ITS PICKS' WORDS STANDS ON ITS GAMES: each word is placed on the club whose name ends in it, in the
+    // venue's listing for every league this service lists, so the row has the game under each pick and stake back can be set
+    assert.deepEqual((rowOf(pos, W1).legs as Any[]).map((l) => [l.marketId, l.side, l.opponent, l.state]), [["m-det", "Detroit Red Wings", "Ottawa Senators", "pending"], ["m-tor", "Toronto Maple Leafs", "Boston Bruins", "pending"]]);
+    assert.deepEqual(rowOf(pos, W1).rulePlan.back, { lastPick: true, backCents: 1000 });
     // c2 is on its last pick already: the row offers the buy by hand there, and the rule is the stop alone
     assert.deepEqual([rowOf(pos, C2).rulePlan.back, rowOf(pos, C2).rulePlan.stops.map((s: Any) => s.cashCents), Boolean(rowOf(pos, C2).lastLeg)], [null, [1005, 750, 495], true]);
     let set = await post("/api/shadow/member/rule", { ticker: C2, stakeBack: true, stop: null });
@@ -371,7 +459,10 @@ test("shadow worker rules on a combo: a stop is the venue's cash out for the who
     assert.deepEqual([venue.orders.length, frames("cash_out")], [0, [{ market_id: "m-c1" }]]);
     assert.deepEqual(rowOf((await get("/api/shadow/positions")).body, C1).rule.stop, { percent: 50, cashCents: 500 });
     const c1Rule = ruleLines().at(-1)?.rule as Any;
-    assert.deepEqual([c1Rule.back, c1Rule.stop, c1Rule.combo, c1Rule.costCents, c1Rule.venueContracts], [null, null, { stop: { percent: 50, atCashCents: 500 }, lastPick: true, legs: 3, firstStartIso: START }, 1000, 100]);
+    // the firms' $30.00 was read over the level at the set: the stop is armed from the start
+    assert.deepEqual([c1Rule.back, c1Rule.stop, c1Rule.combo, c1Rule.costCents, c1Rule.venueContracts], [null, null, { stop: { percent: 50, atCashCents: 500 }, lastPick: true, legs: 3, firstStartIso: START, armed: true }, 1000, 100]);
+    // and the row says where the ticket stands now beside the levels
+    assert.equal(rowOf((await get("/api/shadow/positions")).body, C1).rulePlan.nowCents, 3000);
 
     // WATCHED THROUGH THE PICKS: $100 x 0.52 x 0.56 x 0.64 is about $18.60, well over half again of $5.00: the firms are not asked
     let reads = venue.marketReads;
@@ -510,6 +601,80 @@ test("shadow worker rules on a combo: a stop is the venue's cash out for the who
     venue.balance = had;
     await get("/api/shadow/member/account?fresh=1");
 
+    // A STOP SET WITH NO AMOUNT TO READ IS NOT ARMED. The firms say nothing while c5's stop is set, so it is set unseen.
+    firm.answers = false;
+    set = await post("/api/shadow/member/rule", { ticker: C5, stakeBack: false, stop: 50 });
+    assert.deepEqual([set.body.rule.state, set.body.rule.stop, ruleLines().at(-1)?.rule.combo.armed], ["watching", { percent: 50, cashCents: 500 }, false]);
+    const c5Rfq = firm.openOn("m-c5") as string;
+    assert.match(c5Rfq, /^[0-9a-f-]{36}$/);
+    // its picks put it near $14, far from the level; until it is armed the firms' amount is read all the same. Their first
+    // amount is $4.00, already under the $5.00: the stop never saw the ticket above its level, so it ends, and nothing is cashed out
+    let accepts = frames("accept").length;
+    firm.quote(c5Rfq, "4.00");
+    await sleep(20);
+    await beat();
+    await sleep(60);
+    await beat();
+    assert.equal(frames("accept").length, accepts, "past the hold, and still nothing accepted");
+    assert.deepEqual(ruleLines().slice(-1).map((l) => [l.type, l.why]), [["rule_ended", "stop_met"]]);
+    assert.equal(venue.positions.find((p) => p.market_id === "m-c5")?.position, "40.00", "the ticket stays");
+    pos = (await get("/api/shadow/positions?fresh=1")).body;
+    assert.deepEqual([rowOf(pos, C5).rule.state, rowOf(pos, C5).rule.why, pos.rules.news[0].ticker, pos.rules.news[0].why], ["ended", "stop_met", C5, "stop_met"], "the row and a page opened later say why it is gone");
+    assert.deepEqual([rowOf(pos, C5).rulePlan.nowCents, rowOf(pos, C5).rulePlan.stops.map((s: Any) => Boolean(s.met))], [400, [true, true, false]]);
+    // the amount beside the levels is the row's own cash out, to the cent: $4.0119 for 40 is placed at $0.1002 each, $4.00 (not $4.01)
+    firm.quote(c5Rfq, "4.0119");
+    await sleep(20);
+    const c5Quote = (await get(`/api/shadow/quote?ticker=${encodeURIComponent(C5)}&contracts=40&entryCents=25&venue=stx`)).body;
+    assert.deepEqual([c5Quote.quote.tiers.tight.cashNowCents, rowOf((await get("/api/shadow/positions")).body, C5).rulePlan.nowCents], [400, 400]);
+    firm.quote(c5Rfq, "4.00");
+
+    // WITH STAKE BACK ON THE SAME RULE, ONLY THE STOP COMES OFF. The Red Wings + Maple Leafs ticket takes both, unseen; the firms'
+    // first amount for it is $4.00 against a stop at $5.00: nothing is cashed out, the stop is gone, and stake back still stands
+    set = await post("/api/shadow/member/rule", { ticker: W1, stakeBack: true, stop: 50 });
+    assert.deepEqual([set.body.rule.back, set.body.rule.stop, ruleLines().at(-1)?.rule.combo.armed], [{ lastPick: true, backCents: 1000 }, { percent: 50, cashCents: 500 }, false]);
+    const w1Rfq = firm.openOn("m-w1") as string;
+    firm.quote(w1Rfq, "4.00");
+    await sleep(20);
+    await beat();
+    await sleep(60);
+    await beat();
+    assert.equal(frames("accept").length, accepts, "nothing accepted");
+    assert.deepEqual(ruleLines().slice(-1).map((l) => [l.type, l.cashCents]), [["rule_stop_off", 400]], "once, and not an end");
+    pos = (await get("/api/shadow/positions?fresh=1")).body;
+    const w1Rule = rowOf(pos, W1).rule;
+    assert.deepEqual([w1Rule.state, w1Rule.back, w1Rule.stop, w1Rule.stopOff], ["watching", { lastPick: true, backCents: 1000 }, null, true]);
+    assert.deepEqual([pos.rules.news[0].id, pos.rules.news[0].ticker, pos.rules.news[0].why, pos.rules.news[0].stopOnly], [`${w1Rule.id}:stop`, W1, "stop_met", true]);
+    assert.equal(venue.positions.find((p) => p.market_id === "m-w1")?.position, "40.00");
+    // switched off by the member, as any rule: the rest of this run is about the others
+    set = await post("/api/shadow/member/rule", { ticker: W1, stakeBack: false, stop: null });
+    assert.deepEqual([set.body.ok, set.body.rule], [true, null], JSON.stringify(set.body));
+
+    // ARMED BY THE FIRST AMOUNT OVER THE LEVEL, on the record; from there a fall runs it. c6's stop is set unseen the same way.
+    set = await post("/api/shadow/member/rule", { ticker: C6, stakeBack: false, stop: 50 });
+    assert.equal(ruleLines().at(-1)?.rule.combo.armed, false);
+    const c6Rfq = firm.openOn("m-c6") as string;
+    firm.quote(c6Rfq, "9.00");
+    await sleep(20);
+    await beat();
+    assert.deepEqual(ruleLines().slice(-1).map((l) => [l.type, l.cashCents]), [["rule_armed", 900]]);
+    assert.equal(new MemberRuleStore(rulesPath).watchingOn(alias, C6)?.combo?.armed, true, "a restart does not ask it to prove itself again");
+    await beat();
+    assert.equal(ruleLines().at(-1)?.type, "rule_armed", "armed once");
+    // the Celtics fall and the firms' amount with them, to $4.00: held, then the whole ticket is cashed out, a twentieth under as the floor
+    book("m-bos", [["0.15", "200"]], [["0.17", "200"]]);
+    firm.quote(c6Rfq, "4.00");
+    await sleep(20);
+    await beat();
+    assert.equal(frames("accept").length, accepts, "held: not yet");
+    await sleep(60);
+    await beat();
+    assert.deepEqual(frames("accept").slice(accepts).map((p) => [p.rfq_id, p.amount]), [[c6Rfq, "3.80"]]);
+    assert.deepEqual(ruleLines().slice(-1).map((l) => [l.type, l.ran.kind, l.ran.cashCents]), [["rule_ran", "stop", 400]]);
+    assert.equal(venue.positions.some((p) => p.market_id === "m-c6"), false);
+    book("m-bos", [["0.52", "200"]], [["0.54", "200"]]);
+    firm.answers = true;
+    accepts = frames("accept").length;
+
     // A RULE ASKED FOR WITH A BUY: the ticket shows what can be set; the buy fills; the rule is set from what was paid
     const q = await get(`/api/shadow/member/buy/quote?ticker=${encodeURIComponent(SAC)}&spend=2000`);
     assert.equal(q.body.ok, true, JSON.stringify(q.body));
@@ -536,7 +701,9 @@ test("shadow worker rules on a combo: a stop is the venue's cash out for the who
     // a rule with nothing on, or one that does not parse, is no rule: the buy is a buy
     assert.equal(venue.positions.some((p) => p.market_id === "m-phx"), true);
 
-    // AND WITH A COMBO BUILT HERE: the slip shows the plan from the most it can cost; the rule is set on the ticket as bought
+    // AND WITH A COMBO BUILT HERE: the slip shows the plan from the most it can cost; the rule is set on the ticket as bought.
+    // The venue lists the new ticket as it lists every combo, by its picks' words alone ("Trail Blazers, Thunder").
+    venue.comboWords = true;
     const built = await post("/api/shadow/member/combo/quote", { legs: [POR, OKC], stakeCents: 500 });
     assert.equal(built.body.ok, true, JSON.stringify(built.body));
     assert.deepEqual([built.body.combo.rulePlan.combo, built.body.combo.rulePlan.back, built.body.combo.rulePlan.stops.map((s: Any) => [s.percent, s.cashCents])], [true, { lastPick: true, backCents: built.body.combo.best.maxCostCents }, [67, 50, 33].map((p) => [p, Math.floor((built.body.combo.best.maxCostCents * p) / 100)])]);
@@ -545,11 +712,20 @@ test("shadow worker rules on a combo: a stop is the venue's cash out for the who
     const cost = comboBought.body.buy.costCents as number;
     assert.deepEqual([comboBought.body.rule.state, comboBought.body.rule.combo, comboBought.body.rule.back, comboBought.body.rule.stop], ["watching", true, { lastPick: true, backCents: cost }, { percent: 50, cashCents: Math.floor(cost / 2) }]);
     assert.equal(new MemberRuleStore(rulesPath).watchingOn(alias, comboBought.body.ticker)?.combo?.legs, 2);
+    // THE GAMES UNDER ITS PICKS ARE THE ONES BOUGHT, written down at the buy and not matched by name: the row on Portfolio has
+    // each pick's game and the other club in it, so the stake back the slip offered is the one the row shows
+    const builtId = venue.positions.at(-1)?.market_id as string;
+    assert.deepEqual([comboTickerOf(builtId), venue.markets[builtId].question, (venue.markets[builtId] as { legs?: unknown }).legs], [comboBought.body.ticker, "Trail Blazers, Thunder", undefined]);
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, "member-combo-legs.json"), "utf8")).built[builtId], ["m-por", "m-okc"]);
+    pos = (await get("/api/shadow/positions?fresh=1")).body;
+    const builtRow = rowOf(pos, comboBought.body.ticker);
+    assert.deepEqual((builtRow.legs as Any[]).map((l) => [l.marketId, l.side, l.opponent]), [["m-por", "Portland Trail Blazers", "Houston Rockets"], ["m-okc", "Oklahoma City Thunder", "Memphis Grizzlies"]], "the Thunder bought, not the other club of that name that plays sooner");
+    assert.deepEqual([builtRow.rulePlan.back, builtRow.rule.back, builtRow.rule.stop], [{ lastPick: true, backCents: cost }, { lastPick: true, backCents: cost }, { percent: 50, cashCents: Math.floor(cost / 2) }]);
 
     // THE RECORD carries no token, and replays to what ran
     const raw = readFileSync(rulesPath, "utf8");
     assert.ok(!/stxapp_|Bearer|refresh/i.test(raw), "never a token");
-    assert.deepEqual(new MemberRuleStore(rulesPath).all().filter((r) => r.state === "done").map((r) => [r.ticker, r.ran?.kind]), [[C1, "stop"], [C3, "cover"]]);
+    assert.deepEqual(new MemberRuleStore(rulesPath).all().filter((r) => r.state === "done").map((r) => [r.ticker, r.ran?.kind]), [[C1, "stop"], [C3, "cover"], [C6, "stop"]]);
   } finally {
     worker.server.close();
     venue.close();

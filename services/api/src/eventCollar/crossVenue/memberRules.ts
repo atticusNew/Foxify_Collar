@@ -74,6 +74,16 @@
  * They are also asked once when a stop is set with no amount standing: a ticket cashes out for
  * less than it cost from the moment it is bought, so a level it is already at is refused at the
  * set (as on a single pick) and is never run the second it is asked for.
+ * A STOP RUNS ONLY ON A FALL IT SAW. It is armed by the firms' amount standing OVER its level:
+ * at the set when they have answered by then, else at the first amount read afterwards, and until
+ * it is armed the firms are asked on every read whatever the picks' prices say. If that first
+ * amount is already at the level or under it, the stop ends there and says so, and the ticket is
+ * not cashed out: a stop is an instruction to get out on the way down, and one set on a ticket
+ * already down there was set on a price the member never saw. A rule that was only the stop ends
+ * (`stop_met`); one that is also stake back keeps the stake back and drops the stop
+ * (`rule_stop_off`), since the member asked for two things and one of them still stands. The
+ * arming is on the record (`rule_armed`), so a restart does not ask a stop that has fallen to
+ * prove itself again.
  *
  * THE IDENTITY ON A COMBO, at each end. The ticket cost S and pays P if every pick wins.
  *   stop ran, the whole ticket cashed out to a firm for C, venue fee f:
@@ -256,9 +266,12 @@ export function comboWorthOf(payoutCents: number, legs: ComboLegRead[]): number 
 /** Whether the firms are asked: the estimate is within half again of the level, or there is none. */
 export const comboStopNear = (stop: ComboStopPlan, worthCents: number | null): boolean => worthCents === null || worthCents * 100 <= stop.atCashCents * COMBO_STOP_NEAR_PERCENT;
 
+/** A stop's first read of the firms' amount: over the level arms it; at the level or under it the stop was never above, and ends unrun. */
+export const comboStopFirstRead = (stop: ComboStopPlan, cashCents: number): "armed" | "already_met" => (cashCents > stop.atCashCents ? "armed" : "already_met");
+
 /**
  * One read of the firms' cash out against a ticket's stop: whether it runs now, and since when it
- * has been met without a break. Pure, like `ruleStep`.
+ * has been met without a break. Pure, like `ruleStep`. Only an armed stop is stepped.
  */
 export function comboStopStep(stop: ComboStopPlan, cashCents: number, nowMs: number, underSinceMs: number | null, holdMs: number): { fire: boolean; underSinceMs: number | null } {
   if (cashCents > stop.atCashCents) return { fire: false, underSinceMs: null };
@@ -308,7 +321,7 @@ export function coverOrderOf(asks: VenueLevel[], stakeCents: number, maxPriceMic
 export type RuleKind = "back" | "stop" | "cover";
 export type RuleState = "watching" | "done" | "ended";
 /** why a rule ended without running */
-export type RuleEndWhy = "cancelled" | "replaced" | "locked" | "position_changed" | "game_over" | "not_filled" | "disconnected" | "terms" | "expired" | "balance" | "over_cap";
+export type RuleEndWhy = "cancelled" | "replaced" | "locked" | "position_changed" | "game_over" | "not_filled" | "disconnected" | "terms" | "expired" | "balance" | "over_cap" | "stop_met";
 
 export interface RuleRan {
   kind: RuleKind;
@@ -343,8 +356,13 @@ export interface MemberRule {
   maxPriceMicro: number;
   back: Pick<BackPlan, "mostContracts" | "atPriceCents" | "atCents"> | null;
   stop: StopPlan | null;
-  /** a combination ticket's rule: its stop in cash for the whole ticket, stake back at the last pick, and when its first game starts. `back` and `stop` are null on one. */
-  combo?: { stop: ComboStopPlan | null; lastPick: boolean; legs: number; firstStartIso: string | null };
+  /**
+   * a combination ticket's rule: its stop in cash for the whole ticket, stake back at the last pick, and when its first game
+   * starts. `back` and `stop` are null on one. `armed` is the stop having seen the firms' amount over its level; it runs only then.
+   */
+  combo?: { stop: ComboStopPlan | null; lastPick: boolean; legs: number; firstStartIso: string | null; armed?: boolean };
+  /** a ticket's stop that came off on its first read (the ticket was already at its level, `cashCents`) while the stake back stays */
+  stopOff?: { at: string; cashCents: number };
   state: RuleState;
   setAt: string;
   /** the watch ends here whatever happens */
@@ -473,6 +491,8 @@ export function comboRuleTermsFor(pos: RulePosition, ask: RuleAsk, can: { stops:
 
 export type MemberRuleEvent =
   | { type: "rule_set"; at: string; rule: MemberRule }
+  | { type: "rule_armed"; at: string; id: string; cashCents: number }
+  | { type: "rule_stop_off"; at: string; id: string; cashCents: number }
   | { type: "rule_try"; at: string; id: string; kind: RuleKind; contracts: number; limitPriceCents: number; note: string }
   | { type: "rule_ran"; at: string; id: string; ran: RuleRan }
   | { type: "rule_ended"; at: string; id: string; why: RuleEndWhy };
@@ -488,7 +508,11 @@ export function replayRuleEvents(events: MemberRuleEvent[]): MemberRule[] {
     const r = rules.get(e.id);
     if (!r || r.state !== "watching") continue;
     if (e.type === "rule_try") r.tries += 1;
-    else if (e.type === "rule_ran") {
+    else if (e.type === "rule_armed") {
+      if (r.combo) r.combo = { ...r.combo, armed: true };
+    } else if (e.type === "rule_stop_off") {
+      if (r.combo?.stop && r.combo.lastPick) dropComboStop(r, e.at, e.cashCents);
+    } else if (e.type === "rule_ran") {
       r.state = "done";
       r.ran = e.ran;
       r.endedAt = e.at;
@@ -499,6 +523,12 @@ export function replayRuleEvents(events: MemberRuleEvent[]): MemberRule[] {
     }
   }
   return [...rules.values()];
+}
+
+function dropComboStop(r: MemberRule, at: string, cashCents: number): void {
+  const { armed: _armed, ...rest } = r.combo!;
+  r.combo = { ...rest, stop: null };
+  r.stopOff = { at, cashCents };
 }
 
 function readRuleEvents(path: string): MemberRuleEvent[] {
@@ -562,6 +592,24 @@ export class MemberRuleStore {
     this.write({ type: "rule_set", at: rule.setAt, rule });
     this.byId.set(rule.id, { ...rule, state: "watching", tries: 0 });
   }
+  /** a ticket's stop saw the firms' amount over its level: from here it can run */
+  armed(id: string, at: string, cashCents: number): MemberRule | null {
+    const r = this.byId.get(id);
+    if (!r || r.state !== "watching" || !r.combo?.stop) return null;
+    if (r.combo.armed) return r;
+    this.write({ type: "rule_armed", at, id, cashCents });
+    r.combo = { ...r.combo, armed: true };
+    return r;
+  }
+  /** a ticket's stop read the firms' amount for the first time already at its level: the stop comes off, the stake back stays */
+  stopOff(id: string, at: string, cashCents: number): MemberRule | null {
+    const r = this.byId.get(id);
+    if (!r || r.state !== "watching" || !r.combo?.stop || !r.combo.lastPick || r.combo.armed) return null;
+    this.write({ type: "rule_stop_off", at, id, cashCents });
+    dropComboStop(r, at, cashCents);
+    this.under.delete(id);
+    return r;
+  }
   tried(id: string, at: string, t: { kind: RuleKind; contracts: number; limitPriceCents: number; note: string }): MemberRule | null {
     const r = this.byId.get(id);
     if (!r || r.state !== "watching") return null;
@@ -606,12 +654,16 @@ export function rulePlanView(pos: RulePosition, bestBidMicro: number | null) {
   };
 }
 
-/** What can be set on a combination ticket, as the page draws it: the stop's levels in cash for the whole ticket, stake back at the last pick. */
+/**
+ * What can be set on a combination ticket, as the page draws it: the stop's levels in cash for the whole ticket, stake back at
+ * the last pick, and the firms' cash out standing now (`nowCents`) when there is one, so a level is read against where the ticket is.
+ */
 export function comboRulePlanView(pos: RulePosition, can: { stops: boolean; lastPick: boolean; cashCents: number | null }) {
   return {
     combo: true,
     back: can.lastPick ? { lastPick: true, backCents: pos.costCents } : null,
     stops: (can.stops ? comboStopPlansOf(pos) : []).map((s) => ({ percent: s.percent, cashCents: s.atCashCents, ...(can.cashCents !== null && can.cashCents <= s.atCashCents ? { met: true } : {}) })),
+    ...(can.stops && can.cashCents !== null ? { nowCents: can.cashCents } : {}),
   };
 }
 
@@ -630,5 +682,6 @@ export function ruleView(r: MemberRule) {
       : {}),
     ...(r.why ? { why: r.why } : {}),
     ...(r.endedAt ? { endedAt: r.endedAt } : {}),
+    ...(r.stopOff ? { stopOff: true } : {}),
   };
 }
