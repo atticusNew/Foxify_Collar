@@ -1,0 +1,205 @@
+/**
+ * A small stand-in for the member venue's REST API, for tests and for running the hosted page on
+ * a laptop (scripts/memberAppLocal.ts): the OAuth code grant (an authorize page that approves at
+ * once, the token endpoint with PKCE), the profile, the balance, positions, markets with their
+ * books, orders that fill against the book as it stands, the fills. Nothing here is the venue's
+ * own behaviour beyond the shapes the member app reads; a test sets the book and the fill mode.
+ */
+
+import { createHash } from "node:crypto";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import type { RawMemberPosition } from "../src/eventCollar/crossVenue/memberApp";
+import type { RawOutcomeMarket } from "../src/eventCollar/crossVenue/venueMarkets";
+
+export interface VenueStandIn {
+  base: string;
+  close(): void;
+  /** how much of an order fills: all the book takes, half of it, nothing */
+  fillMode: "full" | "partial" | "none";
+  /** the venue refuses every cancel and leaves the order open */
+  cancelRefused: boolean;
+  /** every order received, as sent */
+  orders: Array<Record<string, unknown>>;
+  /** what the browser would bring back from the venue's authorize page */
+  issueCode(authorizeUrl: string): { code: string; state: string };
+  positions: RawMemberPosition[];
+  markets: Record<string, RawOutcomeMarket>;
+  /** dollars, as the venue says it */
+  balance: string;
+  /** the venue's fee on a fill, dollars a contract ("0.00" unless set) */
+  feePerContract: string;
+  /** reads of the markets endpoint by id (the rules' watch is one of these a beat per member) */
+  marketReads: number;
+}
+
+/** A game winner market as the venue lists it: `winner` to win, bids and offers as [price, quantity] in dollars and contracts. */
+export function standInMarket(id: string, winner: string, other: string, start: string, bids: Array<[string, string]>, offers: Array<[string, string]>, over: Partial<RawOutcomeMarket> = {}): RawOutcomeMarket {
+  return {
+    market_id: id,
+    event_id: `ev-${id}`,
+    rules: "home_winner",
+    status: "open",
+    trading: true,
+    event_start: start,
+    event_title: `${other} at ${winner}`,
+    competition: "NBA",
+    sport: "basketball",
+    max_price: "1.00",
+    bids: bids.map(([price, quantity]) => ({ price, quantity })),
+    offers: offers.map(([price, quantity]) => ({ price, quantity })),
+    participants: [
+      { name: winner, role: "home" },
+      { name: other, role: "away" },
+    ],
+    ...over,
+  };
+}
+
+export async function venueStandIn(port = 0): Promise<VenueStandIn> {
+  const codes = new Map<string, string>();
+  const access = new Set<string>();
+  const refresh = new Set<string>();
+  const orders = new Map<string, Record<string, unknown> & { fills: Array<{ price: string; filled: string }> }>();
+  let seq = 0;
+  const issue = (challenge: string): string => {
+    const code = `code-${++seq}`;
+    codes.set(code, challenge);
+    return code;
+  };
+  const V: VenueStandIn = {
+    base: "",
+    close: () => undefined,
+    fillMode: "full",
+    cancelRefused: false,
+    orders: [],
+    issueCode: (u) => {
+      const url = new URL(u);
+      return { code: issue(url.searchParams.get("code_challenge") ?? ""), state: url.searchParams.get("state") ?? "" };
+    },
+    positions: [],
+    markets: {},
+    balance: "250.00",
+    feePerContract: "0.00",
+    marketReads: 0,
+  };
+  const json = (res: ServerResponse, status: number, body: unknown) => {
+    res.writeHead(status, { "content-type": "application/json" });
+    res.end(JSON.stringify(body));
+  };
+  const readBody = (req: IncomingMessage) =>
+    new Promise<string>((resolve) => {
+      let s = "";
+      req.on("data", (c) => (s += c));
+      req.on("end", () => resolve(s));
+    });
+  const grant = (res: ServerResponse) => {
+    const at = `stxapp_at_${++seq}_${"x".repeat(20)}`;
+    const rt = `stxapp_rt_${seq}_${"y".repeat(20)}`;
+    access.add(at);
+    refresh.add(rt);
+    json(res, 200, { access_token: at, refresh_token: rt, token_type: "Bearer", expires_in: 3600, scope: "profile.read balance.read portfolio.read orders.read orders.write" });
+  };
+  const server = createServer((req, res) => {
+    void (async () => {
+      const url = new URL(req.url ?? "/", "http://stand-in");
+      if (url.pathname === "/oauth/authorize") {
+        // the venue's consent page, approving at once: back to the app with a code bound to the challenge
+        const back = new URL(url.searchParams.get("redirect_uri") ?? "http://127.0.0.1/");
+        back.searchParams.set("code", issue(url.searchParams.get("code_challenge") ?? ""));
+        back.searchParams.set("state", url.searchParams.get("state") ?? "");
+        res.writeHead(302, { location: back.toString() });
+        res.end();
+        return;
+      }
+      if (url.pathname === "/oauth/token" && req.method === "POST") {
+        const form = new URLSearchParams(await readBody(req));
+        if (form.get("grant_type") === "refresh_token") {
+          if (!refresh.delete(form.get("refresh_token") ?? "")) return json(res, 400, { error: "invalid_grant" });
+          return grant(res);
+        }
+        const challenge = codes.get(form.get("code") ?? "");
+        const made = createHash("sha256").update(form.get("code_verifier") ?? "", "ascii").digest("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+        if (form.get("grant_type") !== "authorization_code" || challenge === undefined || challenge !== made) return json(res, 400, { error: "invalid_grant" });
+        codes.delete(form.get("code") ?? "");
+        return grant(res);
+      }
+      if (url.pathname === "/oauth/revoke") {
+        const form = new URLSearchParams(await readBody(req));
+        access.delete(form.get("token") ?? "");
+        refresh.delete(form.get("token") ?? "");
+        return json(res, 200, {});
+      }
+      if (!access.has((req.headers.authorization ?? "").replace(/^Bearer /, ""))) return json(res, 401, { error: "Missing or invalid OAuth access token" });
+      if (url.pathname === "/api/v1/me") return json(res, 200, { me: { user_id: "u1", account_id: "a1", handle: "courtside" } });
+      if (url.pathname === "/api/v1/account/balance") return json(res, 200, { balance: { account_balance: V.balance, available_balance: V.balance } });
+      if (url.pathname === "/api/v1/positions") return json(res, 200, { positions: V.positions });
+      if (url.pathname === "/api/v1/portfolio/settlements") return json(res, 200, { settlements: [] });
+      if (url.pathname === "/api/v1/markets") {
+        const competitions = url.searchParams.get("competitions");
+        if (competitions) return json(res, 200, { cursor: null, markets: Object.values(V.markets).filter((m) => m.competition === competitions) });
+        V.marketReads += 1;
+        const ids = (url.searchParams.get("market_ids") ?? "").split(",");
+        return json(res, 200, { markets: ids.map((id) => V.markets[id]).filter(Boolean) });
+      }
+      if (url.pathname === "/api/v1/orders" && req.method === "POST") {
+        const body = JSON.parse(await readBody(req)) as Record<string, unknown>;
+        V.orders.push(body);
+        const id = `ord-${++seq}`;
+        const want = Number(body.quantity);
+        const sell = body.action === "sell";
+        const m = V.markets[String(body.market_id)];
+        const fills: Array<{ price: string; filled: string }> = [];
+        let left = V.fillMode === "none" ? 0 : V.fillMode === "partial" ? Math.floor(want / 2) : want;
+        for (const l of (sell ? m?.bids : m?.offers) ?? []) {
+          if (left <= 0) break;
+          if (sell ? Number(l.price) < Number(body.price) : Number(l.price) > Number(body.price)) continue;
+          const q = Math.min(left, Number(l.quantity));
+          fills.push({ price: String(l.price), filled: String(q) });
+          left -= q;
+        }
+        const filled = fills.reduce((s, f) => s + Number(f.filled), 0);
+        const moved = fills.reduce((s, f) => s + Number(f.filled) * Number(f.price), 0);
+        const o = { id, status: filled >= want ? "filled" : "open", action: String(body.action), market_id: String(body.market_id), order_type: "limit", price: String(body.price), quantity: String(want), filled: String(filled), avg_price: filled > 0 ? (moved / filled).toFixed(4) : null, client_order_id: String(body.client_order_id ?? ""), fills };
+        orders.set(id, o);
+        if (filled > 0) {
+          const pos = V.positions.find((p) => p.market_id === body.market_id);
+          const fee = filled * Number(V.feePerContract);
+          if (sell) {
+            if (pos) pos.position = (Number(pos.position) - filled).toFixed(2);
+            V.positions = V.positions.filter((p) => Number(p.position) > 0);
+            V.balance = (Number(V.balance) + moved - fee).toFixed(2);
+          } else {
+            if (pos) pos.position = (Number(pos.position) + filled).toFixed(2);
+            else V.positions.push({ market_id: String(body.market_id), position: filled.toFixed(2), average_open_premium: (-(moved / filled)).toFixed(4) });
+            V.balance = (Number(V.balance) - moved - fee).toFixed(2);
+          }
+        }
+        const { fills: _f, ...pub } = o;
+        return json(res, 201, { order: pub });
+      }
+      const one = /^\/api\/v1\/orders\/([^/]+)$/.exec(url.pathname);
+      if (one) {
+        const o = orders.get(decodeURIComponent(one[1]));
+        if (!o) return json(res, 404, { error: "not found" });
+        if (req.method === "DELETE") {
+          if (V.cancelRefused) return json(res, 409, { error: "cancel refused" });
+          if (o.status === "open") o.status = Number(o.filled) > 0 ? "partially_cancelled" : "cancelled";
+        }
+        const { fills: _f, ...pub } = o;
+        return json(res, 200, req.method === "DELETE" ? { order_id: o.id, status: o.status } : { order: pub });
+      }
+      if (url.pathname === "/api/v1/fills") {
+        const ids = (url.searchParams.get("order_ids") ?? "").split(",");
+        return json(res, 200, {
+          fills: ids.flatMap((id) => (orders.get(id)?.fills ?? []).map((f, i) => ({ trade_id: `${id}-t${i}`, order_id: id, action: orders.get(id)?.action, price: f.price, filled: f.filled, trade_fee: (Number(f.filled) * Number(V.feePerContract)).toFixed(2), time: new Date().toISOString() }))),
+        });
+      }
+      return json(res, 404, { error: "not found" });
+    })().catch((err: unknown) => json(res, 500, { error: String(err) }));
+  });
+  await new Promise<void>((r) => server.listen(port, "127.0.0.1", () => r()));
+  V.base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  V.close = () => server.close();
+  return V;
+}

@@ -545,6 +545,28 @@ games listed, past locks):
   game can end level (anything but NBA, NHL, MLB winner markets), the page says neither pays.
   The row is offered whether or not STX's firms price combos. Nothing of ours is on either side
   and nothing new is needed from STX. Status: `lock.member.lastLeg` on `/healthz`.
+  **Rules on a single pick: stake back and a stop loss** (`MEMBER_APP_RULES`; on by default on
+  STX's demo, off with real money until set to 1). Beside Lock in, an open row carries "Set a
+  rule". *Stake back* is a switch: at the first price where four fifths of the position or less
+  returns what it cost, that part is locked and the rest rides. *Stop loss* is one of three
+  prices (two thirds, half and a third of what a contract cost): when STX's best bid has stayed
+  at or under it for `MEMBER_APP_RULES_HOLD_S` (30 seconds), the whole position is closed. A
+  stop is not taken on a book with no offer within 10 cents of the bid or a bid outside 5 to 95
+  cents, so one thin print does not close a position. `POST /api/shadow/member/rule {ticker,
+  stakeBack, stop}` sets, changes or clears it (both off clears); nothing is sent to STX at that
+  point. The service reads each watched market every `MEMBER_APP_RULES_TICK_MS` (3 seconds), one
+  call per member, and when a price is met it places the order a tap would place: one limit
+  order in the member's own account, cancelled after the usual wait if it has not filled. A fill
+  of any size is the member's lock on the record, with `memberRule` naming the rule, and ends
+  the rule; three orders with no fill end it; so do a lock by hand, a position that changed at
+  STX, the game ending, a disconnect, and terms not accepted. The first rule to run ends the
+  other. The row shows the rule while it stands ("Stake back 63c, Stop 25c"), names the lock for
+  the rule once it runs, and says once what ran while the page was closed. Rules are written to
+  `member-rules.jsonl` (append-only, replayed on start, no token in it). What a member should
+  know is on the page: a rule places an order with the page closed, and a stop can close for
+  less than its price on a fast move. Stake back returns the cost before any STX fee. Nothing of
+  ours is on either side. Not offered on combos: a combo has no book to watch. Status: `lock.member.rules` on `/healthz`. To try one on a laptop
+  against a stand-in venue: `npx tsx scripts/memberAppLocal.ts`.
   **The token and the socket.** STX said on Nov 21 2026 what closes a combo socket opened on a
   member's OAuth token: the access token expiring (one hour) and the token being refreshed (the
   old one stops at once). Being idle does not. When the socket closes, every request open on it

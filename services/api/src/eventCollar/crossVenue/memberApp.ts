@@ -1160,4 +1160,4 @@ export async function memberHolderPositions(client: MemberClient, protectable: P
 }
 
 /** an id of ours on the venue's order, so a placement whose answer was lost can be found and never sent twice */
-export const clientOrderIdFor = (kind: "lock" | "leave" | "hold" | "buy" | "cover", ticker: string): string => `atticus-${kind}-${ticker.toLowerCase().slice(-24)}-${randomUUID().slice(0, 8)}`;
+export const clientOrderIdFor = (kind: "lock" | "leave" | "hold" | "buy" | "cover" | "rule", ticker: string): string => `atticus-${kind}-${ticker.toLowerCase().slice(-24)}-${randomUUID().slice(0, 8)}`;

@@ -1052,6 +1052,23 @@ services:
       #                                         the other team in the last game, as the member's own
       #                                         order, for an amount they name. Refused when the balance
       #                                         is short. Status: /healthz, lock.member.lastLeg.
+      #   MEMBER_APP_RULES=1                     optional; a member's rules on a single pick (memberRules.ts):
+      #                                         STAKE BACK (at the first price where four fifths of the
+      #                                         position or less returns what it cost, that part is
+      #                                         locked and the rest rides) and a STOP LOSS (the whole
+      #                                         position is closed when the best bid has stayed at or
+      #                                         under the price picked). The service watches the venue's
+      #                                         book and places the member's own limit order when the
+      #                                         price is met, with the page closed; nothing rests at the
+      #                                         venue. ON by default on the venue's demo (paper money),
+      #                                         OFF by default with real money: set =1 to switch it on
+      #                                         there, =0 to switch it off on the demo. Not on combos.
+      #                                         Status: /healthz, lock.member.rules.
+      #   MEMBER_APP_RULES_TICK_MS=3000          optional; how often the watched books are read (1000 least).
+      #   MEMBER_APP_RULES_HOLD_S=30             optional; how long the bid must stay at or under a stop's
+      #                                         price before its order goes (a restart starts the count again).
+      #   MEMBER_APP_RULES_PATH=...              optional; the rules file (member-rules.jsonl beside the
+      #                                         lock ledgers unless set; append-only, replayed on start).
       #   MEMBER_APP_COMPARE_WAIT_MS=4000        optional; the bound on the background comparison priced
       #                                         on the hedge routes beside the member's sale (0 turns it
       #                                         off); priced, nothing sent, written as memberSale.compared
