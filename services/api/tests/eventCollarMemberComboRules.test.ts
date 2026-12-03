@@ -232,7 +232,7 @@ test("the member page: a combo's rule is drawn in cash and at the last pick, a r
   has("ruleFoot(p, st) + legsHtml(p)", 2);
   // a closed row, a rule that ended on its own, and what ran while nobody looked
   has(`const RULE_END = { not_filled: "no fill", balance: "balance short", over_cap: "over the buy limit" };`);
-  has(`n.ran === "cover" ? "Stake back ran · bought <b>" + esc(nickOf(n.coverSide)) + "</b> · " + usd(n.spentCents || 0)`);
+  has(`n.ran === "cover" ? "Stake back ran · bought <b>" + esc(nickOf(n.coverSide)) + "</b> · " + usd(n.spentCents || 0) + (n.partial ? " · part filled" : "")`);
   has(`lineHtml("off", b.byRule ? "Stake back" : "Bought"`);
   has(`(mr.atCashCents != null ? usd(mr.atCashCents) + " for the ticket" : cents(mr.atCents))`);
   // with a buy: closed until asked for, nothing picked for the member, sent only when something is picked; the answer says on, or not on and why

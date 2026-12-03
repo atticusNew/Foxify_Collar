@@ -1247,7 +1247,7 @@ const JS = String.raw`
     if (!fresh.length) return;
     try { localStorage.setItem(NEWS_KEY, JSON.stringify(news.map((n) => n.id).concat(seen).slice(0, 40))); } catch (e) {}
     const n = fresh[0], who = n.combo ? "your combo" : esc(nickOf(n.side));
-    toast(n.ran === "cover" ? "Stake back ran · bought <b>" + esc(nickOf(n.coverSide)) + "</b> · " + usd(n.spentCents || 0)
+    toast(n.ran === "cover" ? "Stake back ran · bought <b>" + esc(nickOf(n.coverSide)) + "</b> · " + usd(n.spentCents || 0) + (n.partial ? " · part filled" : "")
       : n.ran ? ruleTag(n.ran) + " ran · " + who + " · <b>" + usd(n.cashCents) + "</b> back"
       : "Rule ended · " + who + " · " + (RULE_END[n.why] || "no fill"), !n.ran);
     if (fresh.some((f) => f.ran)) { void loadAccount(true); if (S.history) void loadHistory(); }
