@@ -2343,7 +2343,15 @@ async function memberRuleSetCore(holder: string | null, ticker: string, ask: Rul
     const starts = legs.map((l) => l.startsIso).filter((x): x is string => Boolean(x) && Number.isFinite(Date.parse(x as string))).sort();
     const lastIso = starts.at(-1) ?? pos.startsIso ?? null;
     if (!lastIso || !Number.isFinite(Date.parse(lastIso))) return refuse(200, "not_offered", "A rule isn't offered on this ticket.");
-    const terms = comboRuleTermsFor(size, ask, comboRuleCan(member, pos));
+    let can = comboRuleCan(member, pos);
+    // a stop is set against the firms' own amount. With none standing they are asked once, so a level the ticket is
+    // already at is refused here and is not run the moment it is set (a ticket just bought cashes out for less than it cost)
+    if (ask.stop !== null && can.stops && can.cashCents === null) {
+      const priced = await memberPriced(member, ticker, pos.contracts, pos.entryCents, false, { ask: true, waitMs: COMBO_RULE_WAIT_MS });
+      const whole = priced.ok ? priced.priced.tiers.tight : null;
+      if (whole) can = { ...can, cashCents: whole.cashNowCents };
+    }
+    const terms = comboRuleTermsFor(size, ask, can);
     if (!terms.ok) return refuse(200, terms.code, terms.code === "stop_met" ? "The ticket is already at that level." : terms.code === "stop_unavailable" ? "That stop isn't available on this ticket." : "Stake back isn't available on this ticket.");
     if (full) return limit();
     rule = {

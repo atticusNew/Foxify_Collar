@@ -332,11 +332,12 @@ test("shadow worker rules on a combo: a stop is the venue's cash out for the who
     assert.deepEqual([set.status, set.body.code], [409, "not_held"]);
     assert.deepEqual(ruleLines(), []);
 
-    // SET on c1: stake back at the last pick and a stop at half. Nothing goes to the venue, and no firm is asked.
+    // SET on c1: stake back at the last pick and a stop at half. No order goes to the venue. No price stands on the ticket, so the
+    // firms are asked once: a level the ticket is already at would be refused here. Their $30.00 is far over $5.00.
     set = await post("/api/shadow/member/rule", { ticker: C1, stakeBack: true, stop: 50 });
     assert.equal(set.status, 200, JSON.stringify(set.body));
     assert.deepEqual([set.body.rule.state, set.body.rule.combo, set.body.rule.back, set.body.rule.stop], ["watching", true, { lastPick: true, backCents: 1000 }, { percent: 50, cashCents: 500 }]);
-    assert.deepEqual([venue.orders.length, frames("cash_out").length], [0, 0]);
+    assert.deepEqual([venue.orders.length, frames("cash_out")], [0, [{ market_id: "m-c1" }]]);
     assert.deepEqual(rowOf((await get("/api/shadow/positions")).body, C1).rule.stop, { percent: 50, cashCents: 500 });
     const c1Rule = ruleLines().at(-1)?.rule as Any;
     assert.deepEqual([c1Rule.back, c1Rule.stop, c1Rule.combo, c1Rule.costCents, c1Rule.venueContracts], [null, null, { stop: { percent: 50, atCashCents: 500 }, lastPick: true, legs: 3, firstStartIso: START }, 1000, 100]);
@@ -345,8 +346,8 @@ test("shadow worker rules on a combo: a stop is the venue's cash out for the who
     let reads = venue.marketReads;
     await beat();
     assert.ok(venue.marketReads > reads, "the picks' markets are read");
-    assert.equal(frames("cash_out").length, 0, "far from the level: no request is opened");
-    // the Celtics fall to 15c: about $5.37, inside half again of the level. Now the firms are asked, once; their $30.00 is over the level
+    assert.deepEqual([frames("cash_out").length, firm.openCount()], [1, 1], "far from the level: nothing more is asked of the venue");
+    // the Celtics fall to 15c: about $5.37, inside half again of the level. Now the firms' amount is read, on the request already open; their $30.00 is over the level
     book("m-bos", [["0.15", "200"]], [["0.17", "200"]]);
     await beat();
     assert.deepEqual(frames("cash_out"), [{ market_id: "m-c1" }]);
@@ -394,7 +395,7 @@ test("shadow worker rules on a combo: a stop is the venue's cash out for the who
     set = await post("/api/shadow/member/rule", { ticker: C2, stakeBack: false, stop: 67 });
     assert.deepEqual(set.body.rule.stop, { percent: 67, cashCents: 1005 });
     await beat();
-    assert.equal(frames("cash_out").length, 1, "$50 x 0.64 is $32: far from $10.05");
+    assert.deepEqual(frames("cash_out").map((f) => f.market_id), ["m-c1", "m-c2"], "asked once when the stop was set (their $15.00 is over $10.05); $50 x 0.64 is $32, far from the level, so not again");
     book("m-den", [["0.25", "200"]], [["0.27", "200"]]);
     await beat();
     assert.deepEqual(frames("cash_out").at(-1), { market_id: "m-c2" });
@@ -441,6 +442,14 @@ test("shadow worker rules on a combo: a stop is the venue's cash out for the who
     orders = venue.orders.length;
     await beat();
     assert.equal(venue.orders.length, orders);
+
+    // A STOP THE TICKET IS ALREADY AT IS REFUSED WHEN SET, whole: the firms give $1.60 for c4, under two thirds of the $10.00 it cost
+    firm.cashOutPerContract = "0.04";
+    set = await post("/api/shadow/member/rule", { ticker: C4, stakeBack: true, stop: 67 });
+    assert.deepEqual([set.body.ok, set.body.code, set.body.message], [false, "stop_met", "The ticket is already at that level."]);
+    assert.equal(new MemberRuleStore(rulesPath).watchingOn(alias, C4), null);
+    assert.deepEqual(rowOf((await get("/api/shadow/positions?fresh=1")).body, C4).rulePlan.stops.map((s: Any) => [s.cashCents, s.met]), [[670, true], [500, true], [330, true]], "and the row marks the levels already reached");
+    firm.cashOutPerContract = "0.30";
 
     // THE OTHER CLUB COSTS TOO MUCH (the Knicks at 90c against a ticket paying $40): nothing is bought, the rule waits
     set = await post("/api/shadow/member/rule", { ticker: C4, stakeBack: true, stop: null });

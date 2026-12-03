@@ -71,6 +71,9 @@
  * cannot be told (a pick with no market under it, or no bid), is a cash out request kept open,
  * and then the firms' amount alone decides. The accept carries a floor a twentieth under the
  * amount read (`comboFloorOf`): a stop takes what is there, not a price that fell away under it.
+ * They are also asked once when a stop is set with no amount standing: a ticket cashes out for
+ * less than it cost from the moment it is bought, so a level it is already at is refused at the
+ * set (as on a single pick) and is never run the second it is asked for.
  *
  * THE IDENTITY ON A COMBO, at each end. The ticket cost S and pays P if every pick wins.
  *   stop ran, the whole ticket cashed out to a firm for C, venue fee f:
