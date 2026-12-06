@@ -1169,7 +1169,7 @@ const JS = String.raw`
   const ruleStrip = (p) => {
     const r = p.rule;
     if (!r) return "";
-    if (r.state === "watching") return '<button type="button" class="ael-rstrip" data-rstrip="1" aria-label="Edit the rule">' + BIRD + "<span>" + ruleBits(r) + (r.stopOff ? " · Stop ended" : "") + "</span></button>";
+    if (r.state === "watching") return '<button type="button" class="ael-rstrip" data-rstrip="1" aria-label="Edit the rule">' + BIRD + "<span>" + ruleBits(r) + (r.stopOff ? " · Stop ended" : "") + (r.stopWaiting ? " · no " + esc(VN) + " price" : "") + "</span></button>";
     if (r.state === "ended") return '<div class="ael-rstrip ael-rend">' + BIRD + "<span>Rule ended · " + (RULE_END[r.why] || "position changed") + "</span></div>";
     return "";
   };
@@ -1192,6 +1192,8 @@ const JS = String.raw`
     const stop = '<div class="ael-rl' + (picked ? " ael-ron" : "") + '"><div class="ael-rt"><b>Stop loss</b>' + (chips ? '<span class="ael-chips" role="group" aria-label="Stop loss ' + (combo ? "amount" : "price") + '">' + chips + "</span>" : none) + "</div>" +
       (stopLine ? '<div class="ael-rd">' + stopLine + "</div>" : "") + "</div>";
     return '<div class="ael-rules">' + back + stop + (o.err ? '<div class="ael-fine ael-err">' + esc(o.err) + "</div>" : "") +
+      (o.waiting ? '<div class="ael-fine ael-warn">' + esc(VN) + " is not pricing this ticket right now, so the stop cannot run. It asks again on its own.</div>" : "") +
+      (picked ? '<div class="ael-fine">A stop is final. ' + (combo ? "A combo's price swings, so it can run on a ticket that would have won." : "If the pick comes back after it runs, it wins without you.") + "</div>" : "") +
       (combo && backOn ? '<div class="ael-fine">Stake back buys the other team from your ' + esc(VN) + " balance</div>" : "") +
       '<div class="ael-fine">' + (o.withBuy ? "Set when the buy fills · runs" : "Runs") + " with this page closed" + (backOn && picked && !o.withBuy ? " · first to run ends the other" : "") + "</div></div>";
   };
@@ -1204,7 +1206,7 @@ const JS = String.raw`
     // one the service last read), a single pick's best bid
     const t = plan.combo && st.quote && st.quote.ok ? tierOf(st) : null;
     const now = plan.combo ? (t && isWhole(p, t) && t.cashNowCents != null ? t.cashNowCents : plan.nowCents != null ? plan.nowCents : null) : p.bidCents != null ? p.bidCents : null;
-    return ruleRows(plan, !!(r && r.back), r && r.stop ? r.stop.percent : null, { ready: !plan.combo && plan.back && p.bidCents != null && p.bidCents >= plan.back.atCents, stop: r && r.stop, err: rst(st).err, now: now, stopOff: !!(r && r.stopOff) });
+    return ruleRows(plan, !!(r && r.back), r && r.stop ? r.stop.percent : null, { ready: !plan.combo && plan.back && p.bidCents != null && p.bidCents >= plan.back.atCents, stop: r && r.stop, err: rst(st).err, now: now, stopOff: !!(r && r.stopOff), waiting: !!(r && r.stopWaiting) });
   };
   // ---- a rule asked for with a buy (the buy ticket, the combo slip): picked on the ticket, set by the service once the buy fills ----
   const withBuy = (plan, sel) => {

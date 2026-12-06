@@ -41,6 +41,8 @@ export interface VenueStandIn {
   feePerContract: string;
   /** reads of the markets endpoint by id (the rules' watch is one of these a beat per member) */
   marketReads: number;
+  /** combination tickets the venue will not take a cash out request on ("leg_not_quotable"), by market id */
+  comboShut: Set<string>;
   /** the combo negotiation socket, when the stand-in was started with `combos`; null otherwise */
   combo: ComboStandIn | null;
   /** whether the order a combo bind places fills */
@@ -150,6 +152,7 @@ export async function venueStandIn(port = 0, opts: { combos?: boolean } = {}): P
     balance: "250.00",
     feePerContract: "0.00",
     marketReads: 0,
+    comboShut: new Set<string>(),
     combo: null,
     comboFill: "full",
     comboWords: false,
@@ -294,7 +297,7 @@ export async function venueStandIn(port = 0, opts: { combos?: boolean } = {}): P
         return isCombo(V.markets[id]) && pos ? Number(pos.position) : null;
       },
       legOpen: (id) => V.markets[id]?.status === "open" && V.markets[id]?.trading !== false,
-      legShut: () => false,
+      legShut: (id) => V.comboShut.has(id),
       balanceCents: () => Math.round(Number(V.balance) * 100),
       // a bind is the venue's own placement in the member's account: it posts like any order
       bind: (o) => {

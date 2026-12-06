@@ -250,7 +250,7 @@ import { askLevels, bidLevels, buyBackRecordOf, centsPerDollarOf, executeLimitOr
 import { COMBO_LEGS_CEILING, COMBO_MIN_LEGS, COMBO_REQUEST_LIFE_MS, ComboDesk, ComboError, comboBuyTerms, comboMaxLegsOf, comboCashOutTerms, comboPriceString, comboTickMicroOf, isMoneyString, isRfqId, type ComboBest, type ComboLegAsk, type ComboPlaced, type ComboRequest } from "../src/eventCollar/crossVenue/memberCombo";
 import { MICRO_PER_CENT, MICRO_PER_DOLLAR, MILLI_PER_CONTRACT, decimalUnits, divInt, mulDiv } from "../src/eventCollar/crossVenue/exactDecimal";
 import { appendMemberBuy, buyRecordOf, buyStillGood, loadMemberBuys, memberBuyFromEnv, memberBuyTotals, memberBuyView, memberBuysOf, parseBuyShown, parseSpendCents, quoteBuy, usdWords, type BuyQuote, type MemberBuyRecord, type MemberBuySettings, type MemberComboPick } from "../src/eventCollar/crossVenue/memberBuy";
-import { MemberRuleStore, RULE_LIFE_MS, RULE_MAX_TRIES, comboFloorOf, comboRulePlanView, comboRuleTermsFor, comboStopFirstRead, comboStopNear, comboStopStep, comboWorthOf, comboWorthScaled, coverOrderOf, memberRulesFromEnv, parseRuleAsk, rulePlanView, ruleStep, ruleTermsFor, ruleView, type MemberRule, type MemberRuleSettings, type RuleAction, type RuleAsk, type RuleEndWhy } from "../src/eventCollar/crossVenue/memberRules";
+import { COMBO_STOP_RETRY_MS, COMBO_STOP_WAITING_AFTER, MemberRuleStore, RULE_LIFE_MS, comboFloorOf, comboStopRetryMs, ruleMaxTries, comboRulePlanView, comboRuleTermsFor, comboStopFirstRead, comboStopNear, comboStopStep, comboWorthOf, comboWorthScaled, coverOrderOf, memberRulesFromEnv, parseRuleAsk, rulePlanView, ruleStep, ruleTermsFor, ruleView, type MemberRule, type MemberRuleSettings, type RuleAction, type RuleAsk, type RuleEndWhy } from "../src/eventCollar/crossVenue/memberRules";
 import { coverBuysOf, coverCapVenueContracts, gameCanEndLevel, heldCovers, lastLegOf, memberLastLegFromEnv, opponentMarketOf, quoteCover, type CoverQuote } from "../src/eventCollar/crossVenue/memberCover";
 import type { MemberComboSale, MemberSaleComparison, MemberSaleRecord } from "../src/eventCollar/crossVenue/shadowLedger";
 import type { RawOutcomeMarket } from "../src/eventCollar/crossVenue/venueMarkets";
@@ -2249,11 +2249,19 @@ function endMemberRulesOf(member: string, why: RuleEndWhy): void {
   for (const r of memberRuleStore().watching()) if (r.member === member) endMemberRule(r, why);
 }
 
+/**
+ * The rules with a look or an order out right now. The watch reads on while one rests at the venue
+ * (during a game the venue holds an order for its in-play delay), so a rule is never looked at
+ * twice at once, and its own fill, seen in the positions before the order comes back, is not taken
+ * for the member changing the position.
+ */
+const ruleBusy = new Set<string>();
+
 /** A rule was set on the position as it stood: one the member has since closed or resized at the venue ends it. A ticket that is gone once its first game has begun has settled its way. */
 function reconcileMemberRules(member: string, positions: MemberHolderPosition[]): void {
   if (!memberRulesOn()) return;
   for (const r of memberRuleStore().watching()) {
-    if (r.member !== member) continue;
+    if (r.member !== member || ruleBusy.has(r.id)) continue;
     const pos = positions.find((p) => p.marketId === r.marketId);
     if (pos && contractHundredths(pos.contracts) === contractHundredths(r.contracts)) continue;
     const begun = Boolean(r.combo) && !pos && r.combo!.firstStartIso !== null && Date.parse(r.combo!.firstStartIso) <= Date.now();
@@ -2303,7 +2311,9 @@ function memberRuleRowView(member: string, row: MemberHolderPosition, ticker: st
     rulePlan = comboRulePlanView(pos, { ...can, lastPick: can.lastPick || Boolean(shown?.state === "watching" && shown.combo?.lastPick) });
     if (!rulePlan.back && rulePlan.stops.length === 0 && !shown) return {};
   } else rulePlan = rulePlanView(pos, bestBidMicro);
-  return { rulePlan, ...(shown ? { rule: ruleView(shown) } : {}) };
+  // a ticket's stop the venue has not priced for a few asks in a row cannot run: the row says so
+  const waiting = Boolean(shown?.state === "watching" && shown.combo?.stop && (memberRuleStore().unpriced.get(shown.id)?.misses ?? 0) >= COMBO_STOP_WAITING_AFTER);
+  return { rulePlan, ...(shown ? { rule: { ...ruleView(shown), ...(waiting ? { stopWaiting: true } : {}) } } : {}) };
 }
 
 /** The rules of this member that ran or ended on their own in the last day, newest first: what a page opened later says once. */
@@ -2522,7 +2532,8 @@ const COVER_RULE_RETRY_MS = 15_000;
  * A rule's level is met: place its order, exactly as a tap would. The position and the book are
  * read again first (memberPriced, fresh) and the rule is stepped again on that book, so the order
  * that goes is the one the book calls for now. A fill of any size writes the member's lock on the
- * record and ends the rule; no fill counts a try, and the third ends it. Never two orders on one
+ * record and ends the rule; no fill counts a try, and the third ends it (the sixth while the game
+ * is on, where the venue holds each order for its in-play delay first). Never two orders on one
  * position at once: the same guard a tap takes is taken here. A combination ticket's stop is the
  * venue's own cash out, accepted with a floor a little under the amount just read.
  */
@@ -2567,7 +2578,7 @@ async function memberRuleFire(rule: MemberRule): Promise<void> {
     const tryLine = { kind: action.kind, contracts: action.contracts, limitPriceCents: action.limitPriceCents };
     const noFill = (note: string) => {
       const after = store.tried(rule.id, new Date().toISOString(), { ...tryLine, note });
-      if (after && after.tries >= RULE_MAX_TRIES) endMemberRule(after, "not_filled");
+      if (after && after.tries >= ruleMaxTries(P.live)) endMemberRule(after, "not_filled");
     };
     let outcome: OrderOutcome;
     try {
@@ -2632,12 +2643,19 @@ async function memberRuleFire(rule: MemberRule): Promise<void> {
   }
 }
 
+/** the refusals of a ticket's price that cost the venue nothing to give again: a pause, firms yet to answer, a pick in play where locks are pre-game only */
+const COMBO_STOP_ASK_AGAIN = new Set(["combo_waiting", "market_suspended", "market_not_active"]);
+/** the first wait after the venue would not price a ticket for its stop (memberRules.comboStopRetryMs); a test wires a shorter one */
+let comboStopFirstRetryMs: number = COMBO_STOP_RETRY_MS.first;
+
 /**
  * A ticket's stop, one look: the firms' cash out for the whole ticket (the request already open on
  * it, or a new one) against the level. The amount has to stay at or under the level for the hold
  * before the order goes; no answer from the firms is not a price, and starts the hold again.
  * A stop not yet armed (set with no amount to read) takes its first amount here: over the level
  * arms it, on the record; at the level or under it ends the rule unrun, and the ticket stays.
+ * A request the venue would not take (it is not pricing the ticket, its desk is busy, the read
+ * failed) is asked again after a wait that doubles to a minute, not on every read.
  */
 async function memberComboStopLook(rule: MemberRule, nowMs: number, worthCents: number | null): Promise<void> {
   const store = memberRuleStore();
@@ -2649,9 +2667,16 @@ async function memberComboStopLook(rule: MemberRule, nowMs: number, worthCents: 
   const whole = priced.ok ? priced.priced.tiers.tight : null;
   if (!priced.ok || !whole) {
     store.under.delete(rule.id);
-    if (!priced.ok) ruleRefused(rule, priced.body);
+    if (!priced.ok) {
+      ruleRefused(rule, priced.body);
+      if (rule.state === "watching" && !COMBO_STOP_ASK_AGAIN.has(String(priced.body.code ?? ""))) {
+        const misses = (store.unpriced.get(rule.id)?.misses ?? 0) + 1;
+        store.unpriced.set(rule.id, { misses, notBeforeMs: Date.now() + comboStopRetryMs(misses, comboStopFirstRetryMs) });
+      }
+    }
     return;
   }
+  store.unpriced.delete(rule.id);
   if (worthCents !== null && worthCents > 0) store.seen.set(rule.id, { cashCents: whole.cashNowCents, worthCents });
   if (!rule.combo?.armed) {
     const first = comboStopFirstRead(stop, whole.cashNowCents);
@@ -2713,7 +2738,7 @@ async function memberRuleCoverFire(rule: MemberRule): Promise<void> {
     const clientOrderId = clientOrderIdFor("rule", rule.ticker);
     const noFill = (note: string) => {
       const after = store.tried(rule.id, new Date().toISOString(), { kind: "cover", contracts: order.contracts, limitPriceCents: order.limitPriceCents, note });
-      if (after && after.tries >= RULE_MAX_TRIES) endMemberRule(after, "not_filled");
+      if (after && after.tries >= ruleMaxTries(M.live)) endMemberRule(after, "not_filled");
       else later();
     };
     let outcome: OrderOutcome;
@@ -2778,16 +2803,26 @@ let memberRulesTicking = false;
  * fails is the next read's to make; a game the venue says is over, or a watch past its life, ends
  * the rule. A ticket's picks are read with the singles, in the same call; the venue's firms are
  * asked for the ticket's cash out only when those picks' prices put it near its stop, or cannot
- * say. Runs on a timer in the service (MEMBER_APP_RULES_TICK_MS); never two at once.
+ * say. Runs on a timer in the service (MEMBER_APP_RULES_TICK_MS); never two reads at once. The
+ * orders are not part of the read: one resting at the venue (during a game, for its in-play delay)
+ * does not hold up the next read of every other rule. A rule with a look or an order still out is
+ * left alone until it comes back (ruleBusy). The call itself resolves once its own orders have.
  */
 export async function memberRulesTick(nowMs: number = Date.now()): Promise<void> {
   if (!memberRulesOn() || memberRulesTicking) return;
   if (!memberRuleStoreInst && !existsSync(memberRulesPath)) return;
   memberRulesTicking = true;
+  const fires: Array<Promise<void>> = [];
   try {
     const store = memberRuleStore();
-    const fires: Array<Promise<void>> = [];
-    const fire = (r: MemberRule, p: Promise<void>) => fires.push(p.catch((err) => console.warn(`[member rules] ${r.id} on ${r.ticker}: ${String(err instanceof Error ? err.message : err)}`)));
+    const fire = (r: MemberRule, go: () => Promise<void>) => {
+      ruleBusy.add(r.id);
+      fires.push(
+        go()
+          .catch((err) => console.warn(`[member rules] ${r.id} on ${r.ticker}: ${String(err instanceof Error ? err.message : err)}`))
+          .finally(() => ruleBusy.delete(r.id)),
+      );
+    };
     const byMember = new Map<string, MemberRule[]>();
     for (const r of store.watching()) byMember.set(r.member, [...(byMember.get(r.member) ?? []), r]);
     for (const [member, rules] of byMember) {
@@ -2796,6 +2831,8 @@ export async function memberRulesTick(nowMs: number = Date.now()): Promise<void>
         continue;
       }
       const live = rules.filter((r) => {
+        // its look or its order from an earlier read is still out
+        if (ruleBusy.has(r.id)) return false;
         if (nowMs <= r.untilMs) return true;
         endMemberRule(r, "expired");
         return false;
@@ -2838,10 +2875,12 @@ export async function memberRulesTick(nowMs: number = Date.now()): Promise<void>
           }
           // stake back first: once it has run the stake is covered, and the stop goes with it
           if (r.combo.lastPick && coverableLeg(pos)) {
-            if ((store.notBefore.get(r.id) ?? 0) <= Date.now()) fire(r, memberRuleCoverFire(r));
+            if ((store.notBefore.get(r.id) ?? 0) <= Date.now()) fire(r, () => memberRuleCoverFire(r));
             continue;
           }
           if (!r.combo.stop || !comboRfqLive()) continue;
+          // the venue would not price the ticket a moment ago: not asked again before its wait is up
+          if ((store.unpriced.get(r.id)?.notBeforeMs ?? 0) > Date.now()) continue;
           const worth = comboWorthOf(
             pos.payoutCents,
             legs.map((l) => {
@@ -2856,7 +2895,7 @@ export async function memberRulesTick(nowMs: number = Date.now()): Promise<void>
             store.under.delete(r.id);
             continue;
           }
-          fire(r, memberComboStopLook(r, nowMs, worth));
+          fire(r, () => memberComboStopLook(r, nowMs, worth));
           continue;
         }
         const m = markets.find((x) => x.market_id === r.marketId);
@@ -2875,13 +2914,13 @@ export async function memberRulesTick(nowMs: number = Date.now()): Promise<void>
         if (step.underSinceMs === null) store.under.delete(r.id);
         else store.under.set(r.id, step.underSinceMs);
         // the orders go out side by side: one member's wait at the venue never holds up another's
-        if (step.action) fire(r, memberRuleFire(r));
+        if (step.action) fire(r, () => memberRuleFire(r));
       }
     }
-    await Promise.all(fires);
   } finally {
     memberRulesTicking = false;
   }
+  await Promise.all(fires);
 }
 
 /** The buy-back priced from the member's venue's offers: the contracts sold at the lock, bought again at the walked price. */
@@ -8380,7 +8419,7 @@ export function wireLockEngine(fns: {
   /** whether a combo's last pick may be covered with the ticket left open, in place of MEMBER_APP_LAST_LEG */
   memberLastLeg?: boolean;
   /** a member's rules (stake back, stop loss), in place of MEMBER_APP_RULES and its tuning; `path` names the rules file and reads it again */
-  memberRules?: Partial<Pick<MemberRuleSettings, "on" | "holdMs" | "tickMs" | "maxPerMember">> & { path?: string };
+  memberRules?: Partial<Pick<MemberRuleSettings, "on" | "holdMs" | "tickMs" | "maxPerMember">> & { path?: string; stopRetryMs?: number };
   /** the long/short-dialect venue's client behind the operator's key check, in place of the env's; null is "not read" */
   polyUs?: PolyUsClient | null;
   /** that venue's live stream behind the same check, with `polyUs` */
@@ -8423,8 +8462,9 @@ export function wireLockEngine(fns: {
   if (fns.memberComboMaxLegs !== undefined) memberComboMaxLegs = comboMaxLegsOf(String(fns.memberComboMaxLegs));
   if (fns.memberLastLeg !== undefined) memberLastLeg = fns.memberLastLeg;
   if (fns.memberRules) {
-    const { path, ...settings } = fns.memberRules;
+    const { path, stopRetryMs, ...settings } = fns.memberRules;
     memberRuleSettings = { ...memberRuleSettings, ...settings };
+    if (stopRetryMs !== undefined) comboStopFirstRetryMs = stopRetryMs;
     if (path !== undefined) {
       memberRulesPath = path;
       memberRuleStoreInst = null;

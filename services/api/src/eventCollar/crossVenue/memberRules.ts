@@ -52,6 +52,18 @@
  * position's size, the game ending, a disconnect or three orders that filled nothing end it, and
  * the page says which. A fill of any size ends it too: the record is one lock per market.
  *
+ * WHILE THE GAME IS ON (the member app in play, MEMBER_APP_IN_PLAY). A rule set before the game
+ * keeps watching through it, and one can be set during it, on a position held or with a buy. The
+ * levels, the hold and the order are the same. What differs is the venue: it holds an order placed
+ * during a game for the market's in-play delay before it can match, so the order rests that long
+ * past the usual wait (the worker's memberOrderOptsFor), and a price that moved under it in those
+ * seconds fills nothing through no fault of the level. So during a game a rule ends after six
+ * orders that filled nothing, not three (`ruleMaxTries`); each is still one line on the record.
+ * The watch does not wait on an order the venue is holding: the next read of every other rule
+ * goes on while it rests, and the rule whose order is out is left alone until it comes back (the
+ * worker's memberRulesTick). None of this moves who keeps a payoff: the same order, to the same
+ * bidders, for the same cash, so every line of the identity below stands as written.
+ *
  * THE RECORD is an append-only file of events beside the lock ledgers (set, try, ran, ended);
  * the rules standing now are its replay. It carries the member's alias, the market and the
  * levels, never a token.
@@ -73,6 +85,10 @@
  * pay under the picks' prices multiplied, so it is scaled by what they last paid against it
  * (`comboWorthScaled`), and a stop with no amount read since the service started asks once. The accept carries a floor a twentieth under the
  * amount read (`comboFloorOf`): a stop takes what is there, not a price that fell away under it.
+ * When the venue will not take the request at all (it is not pricing the ticket, its desk is busy)
+ * the stop asks again after a wait that doubles to a minute (`comboStopRetryMs`), and after
+ * three such asks in a row the row says the stop is waiting on a price: a stop that cannot be
+ * priced cannot run, and the member is told so.
  * They are also asked once when a stop is set with no amount standing: a ticket cashes out for
  * less than it cost from the moment it is bought, so a level it is already at is refused at the
  * set (as on a single pick) and is never run the second it is asked for.
@@ -123,6 +139,10 @@ export const RULE_STOP_SLACK_CENTS = 2;
 export const RULE_STOP_MAX_SPREAD_CENTS = 10;
 /** orders a rule may send that fill nothing before it ends */
 export const RULE_MAX_TRIES = 3;
+/** the same while the game is on: the venue holds each order for its in-play delay before it can match, so a miss is likelier and says less */
+export const RULE_MAX_TRIES_LIVE = 6;
+/** How many orders that fill nothing end a rule: three, six while the game is on. */
+export const ruleMaxTries = (live: boolean): number => (live ? RULE_MAX_TRIES_LIVE : RULE_MAX_TRIES);
 /** a rule stops watching this long after the scheduled start (standing.INSTRUCTION_LIFE_MS) */
 export const RULE_LIFE_MS = 30 * 3_600_000;
 
@@ -295,6 +315,23 @@ export function comboStopStep(stop: ComboStopPlan, cashCents: number, nowMs: num
   const since = underSinceMs ?? nowMs;
   return { fire: nowMs - since >= holdMs, underSinceMs: since };
 }
+
+/** how long a ticket's stop waits before it asks the venue again after the venue would not price the ticket: doubled each time, to a minute */
+export const COMBO_STOP_RETRY_MS = { first: 5_000, most: 60_000 } as const;
+/** after this many asks in a row the venue would not take, the row says the stop is waiting on a price */
+export const COMBO_STOP_WAITING_AFTER = 3;
+/**
+ * The wait before a ticket's stop asks again, after `misses` asks in a row that the venue would
+ * not take (it is not pricing the ticket, its desk is busy, the read failed): 5 s, 10, 20,
+ * 40, then a minute each time. A pause at a score clears in seconds and is asked about again at
+ * once; a ticket the venue has stopped pricing is not asked about on every read for the rest of
+ * its life, and a stop is never more than a minute from seeing the venue price the ticket again.
+ * Both ends are our own setting, not a measurement: the venue publishes no limit on requests.
+ */
+export const comboStopRetryMs = (misses: number, firstMs: number = COMBO_STOP_RETRY_MS.first): number => {
+  const n = Math.max(1, Math.floor(misses));
+  return n > 16 ? COMBO_STOP_RETRY_MS.most : Math.min(COMBO_STOP_RETRY_MS.most, firstMs * 2 ** (n - 1));
+};
 
 /** The least the stop's accept takes for the ticket, cents: a twentieth under the amount it read, never under a cent. */
 export const comboFloorOf = (cashCents: number): number => Math.max(1, divInt(cashCents * COMBO_STOP_FLOOR_PERCENT, 100, "down"));
@@ -576,6 +613,8 @@ export class MemberRuleStore {
   readonly notBefore = new Map<string, number>();
   /** each ticket stop's last read of the firms' amount, beside the estimate then; not kept across a restart, so a restart reads once again */
   readonly seen = new Map<string, ComboStopSeen>();
+  /** a ticket's stop the venue would not price: how many asks in a row it would not take, and when the next may go (comboStopRetryMs); not kept across a restart */
+  readonly unpriced = new Map<string, { misses: number; notBeforeMs: number }>();
 
   constructor(private readonly path: string | null) {
     if (path) for (const r of replayRuleEvents(readRuleEvents(path))) this.byId.set(r.id, r);
@@ -628,6 +667,7 @@ export class MemberRuleStore {
     dropComboStop(r, at, cashCents);
     this.under.delete(id);
     this.seen.delete(id);
+    this.unpriced.delete(id);
     return r;
   }
   tried(id: string, at: string, t: { kind: RuleKind; contracts: number; limitPriceCents: number; note: string }): MemberRule | null {
@@ -647,6 +687,7 @@ export class MemberRuleStore {
     this.under.delete(id);
     this.notBefore.delete(id);
     this.seen.delete(id);
+    this.unpriced.delete(id);
     return r;
   }
   end(id: string, at: string, why: RuleEndWhy): MemberRule | null {
@@ -659,6 +700,7 @@ export class MemberRuleStore {
     this.under.delete(id);
     this.notBefore.delete(id);
     this.seen.delete(id);
+    this.unpriced.delete(id);
     return r;
   }
 }
