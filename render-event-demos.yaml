@@ -1016,10 +1016,17 @@ services:
       #                                         dashboard (it is a secret), never here.
       #   MEMBER_APP_ORDER_WAIT_MS=3000          optional; how long a member's limit order rests before
       #                                         the rest is cancelled and the record written from the fills
-      #   MEMBER_APP_IN_PLAY=0                   optional; on by default. On: a member may lock while the
-      #                                         game is on and the pre-game cutoff does not apply; the
-      #                                         order rests the market's in_play_delay_sec longer so it
-      #                                         outlives the venue's hold. 0 makes the page pre-game only.
+      #   MEMBER_APP_IN_PLAY=0                   optional; on by default. On: the page works while the
+      #                                         game is on and the pre-game cutoff does not apply: a
+      #                                         member may lock, leave early, buy a side, build a combo
+      #                                         with a pick that is on, and set a rule (each where its
+      #                                         own switch is on). The Games tab lists a game from when
+      #                                         it is listed until the venue says it is over or
+      #                                         EVENT_X_IN_PLAY_HOURS after the start, tags one that is
+      #                                         on as Live and puts it first. An order rests the market's
+      #                                         in_play_delay_sec longer so it outlives the venue's hold,
+      #                                         and the page says how long that hold is. 0 makes the page
+      #                                         pre-game only (Games list, buy, lock).
       #   MEMBER_APP_COMBO_RFQ=auto              optional; auto is the default (unset is auto). Combos
       #                                         go through the venue's combo negotiation (a socket
       #                                         opened as the member, memberCombo.ts): a member locks
@@ -1074,6 +1081,15 @@ services:
       #                                         MEMBER_APP_BUY_MAX_USD). A rule can also be asked
       #                                         for with a buy (the buy ticket, the combo slip): it is
       #                                         set once the buy fills.
+      #                                         DURING A GAME the levels, the hold and the order are the
+      #                                         same. A rule ends after six orders that fill nothing
+      #                                         (three before the game): the venue holds each in-play
+      #                                         order first, so a miss is likelier. The watch does not
+      #                                         wait on an order the venue is holding. A combo's stop
+      #                                         the venue will not price asks again after 5 s, doubling
+      #                                         to a minute, and after three such asks the row says the
+      #                                         stop is waiting on a price. The six and the waits are
+      #                                         our own settings, not measured on the venue's books.
       #                                         Status: /healthz, lock.member.rules.
       #   MEMBER_APP_RULES_TICK_MS=3000          optional; how often the watched books are read (1000 least).
       #   MEMBER_APP_RULES_HOLD_S=30             optional; how long the bid must stay at or under a stop's
@@ -1089,7 +1105,8 @@ services:
       #                                         buy in their own venue account, never for more than the
       #                                         amount named; if the book is worse than the page showed,
       #                                         nothing is sent and the new figures are shown. Only what the
-      #                                         Games tab lists, before the game, a side not already held.
+      #                                         Games tab lists (during the game too, with
+      #                                         MEMBER_APP_IN_PLAY on), a side not already held.
       #                                         Each filled buy is one line in member-buys.jsonl beside the
       #                                         lock ledgers (not on the public record). Before real money:
       #                                         counsel's answer on a buy placed from our page

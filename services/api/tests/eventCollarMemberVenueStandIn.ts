@@ -4,9 +4,11 @@
  * once, the token endpoint with PKCE), the profile, the balance, positions, markets with their
  * books, orders that fill against the book as it stands, the fills. With `combos` it also runs
  * the venue's combo negotiation socket (eventCollarComboStandIn.ts): one scripted firm that
- * answers a cash out or a new combination, and binds as an order in the same account. Nothing here
- * is the venue's own behaviour beyond the shapes the member app reads; a test sets the book and
- * the fill mode.
+ * answers a cash out or a new combination, and binds as an order in the same account. With
+ * `inPlayHold` an order on a game that has started is held first, as the venue's risk controls
+ * describe: it comes back `delayed`, and is matched when the market's `in_play_delay_sec` is up,
+ * against the book as it stands then. Nothing here is the venue's own behaviour beyond the shapes
+ * the member app reads; a test sets the book and the fill mode.
  */
 
 import { createHash } from "node:crypto";
@@ -23,6 +25,8 @@ export interface VenueStandIn {
   fillMode: "full" | "partial" | "none";
   /** the venue refuses every cancel and leaves the order open */
   cancelRefused: boolean;
+  /** an order on a game that has started is held `delayed` for the market's in_play_delay_sec, then matched against the book as it stands */
+  inPlayHold: boolean;
   /** every order received, as sent */
   orders: Array<Record<string, unknown>>;
   /** what the browser would bring back from the venue's authorize page */
@@ -37,6 +41,8 @@ export interface VenueStandIn {
   feePerContract: string;
   /** reads of the markets endpoint by id (the rules' watch is one of these a beat per member) */
   marketReads: number;
+  /** combination tickets the venue will not take a cash out request on ("leg_not_quotable"), by market id */
+  comboShut: Set<string>;
   /** the combo negotiation socket, when the stand-in was started with `combos`; null otherwise */
   combo: ComboStandIn | null;
   /** whether the order a combo bind places fills */
@@ -134,6 +140,7 @@ export async function venueStandIn(port = 0, opts: { combos?: boolean } = {}): P
     close: () => undefined,
     fillMode: "full",
     cancelRefused: false,
+    inPlayHold: false,
     orders: [],
     issueCode: (u) => {
       const url = new URL(u);
@@ -145,6 +152,7 @@ export async function venueStandIn(port = 0, opts: { combos?: boolean } = {}): P
     balance: "250.00",
     feePerContract: "0.00",
     marketReads: 0,
+    comboShut: new Set<string>(),
     combo: null,
     comboFill: "full",
     comboWords: false,
@@ -215,33 +223,47 @@ export async function venueStandIn(port = 0, opts: { combos?: boolean } = {}): P
         const id = `ord-${++seq}`;
         const want = Number(body.quantity);
         const sell = body.action === "sell";
-        const m = V.markets[String(body.market_id)];
-        const fills: Array<{ price: string; filled: string }> = [];
-        let left = V.fillMode === "none" ? 0 : V.fillMode === "partial" ? Math.floor(want / 2) : want;
-        for (const l of (sell ? m?.bids : m?.offers) ?? []) {
-          if (left <= 0) break;
-          if (sell ? Number(l.price) < Number(body.price) : Number(l.price) > Number(body.price)) continue;
-          const q = Math.min(left, Number(l.quantity));
-          fills.push({ price: String(l.price), filled: String(q) });
-          left -= q;
-        }
-        const filled = fills.reduce((s, f) => s + Number(f.filled), 0);
-        const moved = fills.reduce((s, f) => s + Number(f.filled) * Number(f.price), 0);
-        const o = { id, status: filled >= want ? "filled" : "open", action: String(body.action), market_id: String(body.market_id), order_type: "limit", price: String(body.price), quantity: String(want), filled: String(filled), avg_price: filled > 0 ? (moved / filled).toFixed(4) : null, client_order_id: String(body.client_order_id ?? ""), fills };
+        const o = { id, status: "open", action: String(body.action), market_id: String(body.market_id), order_type: "limit", price: String(body.price), quantity: String(want), filled: "0", avg_price: null as string | null, client_order_id: String(body.client_order_id ?? ""), fills: [] as Array<{ price: string; filled: string }> };
         orders.set(id, o);
-        if (filled > 0) {
-          const pos = V.positions.find((p) => p.market_id === body.market_id);
-          const fee = filled * Number(V.feePerContract);
-          if (sell) {
-            if (pos) pos.position = (Number(pos.position) - filled).toFixed(2);
-            V.positions = V.positions.filter((p) => Number(p.position) > 0);
-            V.balance = (Number(V.balance) + moved - fee).toFixed(2);
-          } else {
-            if (pos) pos.position = (Number(pos.position) + filled).toFixed(2);
-            else V.positions.push({ market_id: String(body.market_id), position: filled.toFixed(2), average_open_premium: (-(moved / filled)).toFixed(4) });
-            V.balance = (Number(V.balance) - moved - fee).toFixed(2);
+        // matched against the book as it stands when this runs: at once, or when the in-play hold is up
+        const match = () => {
+          const m = V.markets[String(body.market_id)];
+          const fills = o.fills;
+          let left = V.fillMode === "none" ? 0 : V.fillMode === "partial" ? Math.floor(want / 2) : want;
+          for (const l of (sell ? m?.bids : m?.offers) ?? []) {
+            if (left <= 0) break;
+            if (sell ? Number(l.price) < Number(body.price) : Number(l.price) > Number(body.price)) continue;
+            const q = Math.min(left, Number(l.quantity));
+            fills.push({ price: String(l.price), filled: String(q) });
+            left -= q;
           }
-        }
+          const filled = fills.reduce((s, f) => s + Number(f.filled), 0);
+          const moved = fills.reduce((s, f) => s + Number(f.filled) * Number(f.price), 0);
+          o.status = filled >= want ? "filled" : "open";
+          o.filled = String(filled);
+          o.avg_price = filled > 0 ? (moved / filled).toFixed(4) : null;
+          if (filled > 0) {
+            const pos = V.positions.find((p) => p.market_id === body.market_id);
+            const fee = filled * Number(V.feePerContract);
+            if (sell) {
+              if (pos) pos.position = (Number(pos.position) - filled).toFixed(2);
+              V.positions = V.positions.filter((p) => Number(p.position) > 0);
+              V.balance = (Number(V.balance) + moved - fee).toFixed(2);
+            } else {
+              if (pos) pos.position = (Number(pos.position) + filled).toFixed(2);
+              else V.positions.push({ market_id: String(body.market_id), position: filled.toFixed(2), average_open_premium: (-(moved / filled)).toFixed(4) });
+              V.balance = (Number(V.balance) - moved - fee).toFixed(2);
+            }
+          }
+        };
+        const game = V.markets[String(body.market_id)];
+        const holdMs = V.inPlayHold && game && Date.parse(String(game.event_start ?? "")) <= Date.now() ? Math.round((Number(game.in_play_delay_sec) || 0) * 1000) : 0;
+        if (holdMs > 0) {
+          o.status = "delayed";
+          setTimeout(() => {
+            if (o.status === "delayed") match();
+          }, holdMs).unref();
+        } else match();
         const { fills: _f, ...pub } = o;
         return json(res, 201, { order: pub });
       }
@@ -251,7 +273,7 @@ export async function venueStandIn(port = 0, opts: { combos?: boolean } = {}): P
         if (!o) return json(res, 404, { error: "not found" });
         if (req.method === "DELETE") {
           if (V.cancelRefused) return json(res, 409, { error: "cancel refused" });
-          if (o.status === "open") o.status = Number(o.filled) > 0 ? "partially_cancelled" : "cancelled";
+          if (o.status === "open" || o.status === "delayed") o.status = Number(o.filled) > 0 ? "partially_cancelled" : "cancelled";
         }
         const { fills: _f, ...pub } = o;
         return json(res, 200, req.method === "DELETE" ? { order_id: o.id, status: o.status } : { order: pub });
@@ -275,7 +297,7 @@ export async function venueStandIn(port = 0, opts: { combos?: boolean } = {}): P
         return isCombo(V.markets[id]) && pos ? Number(pos.position) : null;
       },
       legOpen: (id) => V.markets[id]?.status === "open" && V.markets[id]?.trading !== false,
-      legShut: () => false,
+      legShut: (id) => V.comboShut.has(id),
       balanceCents: () => Math.round(Number(V.balance) * 100),
       // a bind is the venue's own placement in the member's account: it posts like any order
       bind: (o) => {

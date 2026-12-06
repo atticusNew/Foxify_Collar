@@ -63,6 +63,8 @@ export interface MemberAppPageOptions {
   lastLeg?: boolean;
   /** rules can be set on a position (MEMBER_APP_RULES; memberRules.ts): How it works says what they do and that they place an order with the page closed */
   rules?: boolean;
+  /** the page works while a game is on (MEMBER_APP_IN_PLAY): How it works says so, and what the venue's hold on an order placed then means */
+  inPlay?: boolean;
 }
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch] as string);
@@ -125,11 +127,14 @@ ${CSS}
     <div class="full" id="how-full" hidden>
       <h3>Leaving</h3>
       <p>On a single game, Leave early buys it back before it settles. A combo lock stays to settlement.</p>
+      ${o.inPlay ? `<h3>During the game</h3>
+      <p>Everything here works while a game is on: ${o.buy ? "buying a side, building a combo, " : ""}locking in and leaving early.${o.rules ? " A rule you set keeps watching." : ""} Prices move fast then, and ${VN} can hold an order placed during a game for a few seconds before it fills. The price you tap is the worst you can get: if it moves away in those seconds, less fills or nothing does, and the page says so. A combo is priced by ${VN}'s firms, who may not answer while one of its games is on.</p>` : ""}
       ${o.rules ? `<h3>Stake back and stop loss</h3>
-      <p>Set once, on a pick you hold or with the buy; a rule runs on its own, with this page closed. <b>Stake back</b> takes out what you paid at the first price that covers it; the rest rides. <b>Stop loss</b> closes the whole position at the price you pick, or for less on a fast move. The first to run ends the other.</p>
-      <p>On a combo, stop loss cashes out the whole ticket once ${VN}'s price for it is at the amount you pick or under. Stake back waits for the last pick, then buys the other team in that game from your ${VN} balance, so a miss there still brings back what the ticket cost.</p>` : ""}
+      <p>Set once, on a pick you hold or with the buy; a rule runs on its own, with this page closed${o.inPlay ? ", before the game and during it" : ""}. <b>Stake back</b> takes out what you paid at the first price that covers it; the rest rides. <b>Stop loss</b> closes the whole position at the price you pick, or for less on a fast move. The first to run ends the other. A stop is final: a pick that comes back after it runs wins without you.</p>
+      <p>On a combo, stop loss cashes out the whole ticket once ${VN}'s price for it is at the amount you pick or under. Stake back waits for the last pick, then buys the other team in that game from your ${VN} balance, so a miss there still brings back what the ticket cost.</p>
+      <p>A combo's price swings more than a single game's, so a stop on one can run on a ticket that would have gone on to win. A stop needs ${VN}'s firms to be pricing the ticket; while they are not, it waits, and the row says so.</p>` : ""}
       <h3>Combos</h3>
-      <p>A combo is locked whole: ${VN}'s firms name a cash out price for the ticket, you see it, and the lock takes it, never for less than shown. You can ask for as long as the ticket is live, a leg that has already won included; a ticket with a missed leg is over.${o.buy ? ` Where ${VN} runs combos you can build one on the Games tab: switch to Combo, pick 2 to ${Number.isInteger(o.comboMaxLegs) ? o.comboMaxLegs : 5} games and name a stake. ${VN}'s firms price it, and it pays only if every pick wins.` : ""}${o.lastLeg ? ` With one pick left and every other pick in, you can also keep the ticket open: buy the other team in the last game, here, for an amount you name. If your last pick loses, those contracts pay you; if it wins, the ticket pays as before. A game that ends level pays neither.` : ""}</p>
+      <p>A combo is locked whole: ${VN}'s firms name a cash out price for the ticket, you see it, and the lock takes it, never for less than shown. You can ask while the ticket is live; ${VN} decides when it prices one, and may stop once a leg has been decided. A ticket with a missed leg is over.${o.buy ? ` Where ${VN} runs combos you can build one on the Games tab: switch to Combo, pick 2 to ${Number.isInteger(o.comboMaxLegs) ? o.comboMaxLegs : 5} games and name a stake. ${VN}'s firms price it, and it pays only if every pick wins.` : ""}${o.lastLeg ? ` With one pick left and every other pick in, you can also keep the ticket open: buy the other team in the last game, here, for an amount you name. If your last pick loses, those contracts pay you; if it wins, the ticket pays as before. A game that ends level pays neither.` : ""}</p>
       <h3>Connecting</h3>
       <p>You sign in on ${VN}'s own page and allow five permissions once: read your profile, balance, portfolio and orders, and place orders. You can revoke them on ${VN} at any time. This page never holds your money, your login or your keys.</p>
       <h3>Your orders</h3>
@@ -825,7 +830,7 @@ const JS = String.raw`
 (() => {
   const CFG = window.AEL_CFG || {};
   const VN = CFG.venueName || "STX";
-  const POLL_POS_MS = 15000, REQUOTE_MS = 60000, REQUOTE_LIVE_MS = 5000, POLL_ACCT_MS = 30000;
+  const POLL_POS_MS = 15000, REQUOTE_MS = 60000, REQUOTE_LIVE_MS = 5000, POLL_ACCT_MS = 30000, POLL_GAMES_LIVE_MS = 30000;
   const TIER_ORDER = ["wide", "balanced", "tight"];
   const TIER_WORDS = { wide: "Max upside", balanced: "Balanced", tight: "Max floor" };
   const SHIELD = '<span class="ael-ic"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2.5 4.5 5.6v6.2c0 4.6 3.1 8.6 7.5 9.7 4.4-1.1 7.5-5.1 7.5-9.7V5.6L12 2.5z"/><path d="m8.8 12.2 2.1 2.1 4.3-4.6" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>';
@@ -1169,7 +1174,7 @@ const JS = String.raw`
   const ruleStrip = (p) => {
     const r = p.rule;
     if (!r) return "";
-    if (r.state === "watching") return '<button type="button" class="ael-rstrip" data-rstrip="1" aria-label="Edit the rule">' + BIRD + "<span>" + ruleBits(r) + (r.stopOff ? " · Stop ended" : "") + "</span></button>";
+    if (r.state === "watching") return '<button type="button" class="ael-rstrip" data-rstrip="1" aria-label="Edit the rule">' + BIRD + "<span>" + ruleBits(r) + (r.stopOff ? " · Stop ended" : "") + (r.stopWaiting ? " · no " + esc(VN) + " price" : "") + "</span></button>";
     if (r.state === "ended") return '<div class="ael-rstrip ael-rend">' + BIRD + "<span>Rule ended · " + (RULE_END[r.why] || "position changed") + "</span></div>";
     return "";
   };
@@ -1192,6 +1197,8 @@ const JS = String.raw`
     const stop = '<div class="ael-rl' + (picked ? " ael-ron" : "") + '"><div class="ael-rt"><b>Stop loss</b>' + (chips ? '<span class="ael-chips" role="group" aria-label="Stop loss ' + (combo ? "amount" : "price") + '">' + chips + "</span>" : none) + "</div>" +
       (stopLine ? '<div class="ael-rd">' + stopLine + "</div>" : "") + "</div>";
     return '<div class="ael-rules">' + back + stop + (o.err ? '<div class="ael-fine ael-err">' + esc(o.err) + "</div>" : "") +
+      (o.waiting ? '<div class="ael-fine ael-warn">' + esc(VN) + " is not pricing this ticket right now, so the stop cannot run. It asks again on its own.</div>" : "") +
+      (picked ? '<div class="ael-fine">A stop is final. ' + (combo ? "A combo's price swings, so it can run on a ticket that would have won." : "If the pick comes back after it runs, it wins without you.") + "</div>" : "") +
       (combo && backOn ? '<div class="ael-fine">Stake back buys the other team from your ' + esc(VN) + " balance</div>" : "") +
       '<div class="ael-fine">' + (o.withBuy ? "Set when the buy fills · runs" : "Runs") + " with this page closed" + (backOn && picked && !o.withBuy ? " · first to run ends the other" : "") + "</div></div>";
   };
@@ -1204,7 +1211,7 @@ const JS = String.raw`
     // one the service last read), a single pick's best bid
     const t = plan.combo && st.quote && st.quote.ok ? tierOf(st) : null;
     const now = plan.combo ? (t && isWhole(p, t) && t.cashNowCents != null ? t.cashNowCents : plan.nowCents != null ? plan.nowCents : null) : p.bidCents != null ? p.bidCents : null;
-    return ruleRows(plan, !!(r && r.back), r && r.stop ? r.stop.percent : null, { ready: !plan.combo && plan.back && p.bidCents != null && p.bidCents >= plan.back.atCents, stop: r && r.stop, err: rst(st).err, now: now, stopOff: !!(r && r.stopOff) });
+    return ruleRows(plan, !!(r && r.back), r && r.stop ? r.stop.percent : null, { ready: !plan.combo && plan.back && p.bidCents != null && p.bidCents >= plan.back.atCents, stop: r && r.stop, err: rst(st).err, now: now, stopOff: !!(r && r.stopOff), waiting: !!(r && r.stopWaiting) });
   };
   // ---- a rule asked for with a buy (the buy ticket, the combo slip): picked on the ticket, set by the service once the buy fills ----
   const withBuy = (plan, sel) => {
@@ -1721,6 +1728,8 @@ const JS = String.raw`
 
   // ---- the games ----
   const gameKey = (g) => g.event + "|" + g.startIso;
+  // the heading the games that are on sit under: it sorts ahead of every date
+  const LIVE_DAY = "0-live";
   const gamesScaffold = () => {
     // with the buy ticket on (CFG.buy) a row is the club and its price: no chips, so no line above them and nothing to explain
     // without it: one line, and what the two chips mean behind the ? beside the heading
@@ -1796,6 +1805,10 @@ const JS = String.raw`
       const row = ((S.games && S.games.games) || []).find((x) => x.ticker === s.ticker);
       if (row) row.held = true;
       syncGames();
+      // the ticket has folded to its receipt and the game may have moved up its day (held games come first): the receipt stays in view
+      const gel = Array.from(document.querySelectorAll("#glist .game")).find((el) => el.getAttribute("data-k") === gameKey(s));
+      const receipt = gel && gel.querySelector(".ticket.done");
+      if (receipt && receipt.scrollIntoView) { const box = receipt.getBoundingClientRect(); if (box.top < 160 || box.bottom > window.innerHeight) receipt.scrollIntoView({ block: "center" }); }
       toast("Bought <b>" + esc(d.boughtContracts) + "</b> " + esc(nickOf(d.side || s.side)) + " · <b>" + usd(d.costCents || 0) + "</b> from your " + esc(VN) + " balance");
       setTimeout(() => void loadPositions(true), 1200);
       setTimeout(() => { void loadAccount(true).then(() => creditBalance(-((d.costCents || 0) + (d.feeCents || 0)))); }, 1200);
@@ -1833,7 +1846,9 @@ const JS = String.raw`
       body = (b.moved ? '<div class="ael-fine ael-warn">' + esc(VN) + "'s offers moved; nothing was sent. This is the price now.</div>" : "") +
         '<div class="ael-lr"><span class="ael-l">You get</span><b>' + esc(q.contracts) + ' contracts <span class="ael-dim">about ' + cents(q.avgCentsPerDollar) + " each</span></b></div>" +
         '<div class="ael-lr ael-last ael-hero"><span class="ael-l">Pays if ' + nick + " win</span><b>" + usd(q.payoutCents) + "</b></div>" +
-        (q.depthLimited ? '<div class="ael-fine">' + esc(VN) + "'s offers cover " + esc(q.contracts) + " contracts right now; this is all of them.</div>" : "");
+        (q.depthLimited ? '<div class="ael-fine">' + esc(VN) + "'s offers cover " + esc(q.contracts) + " contracts right now; this is all of them.</div>" : "") +
+        // the game is on: the price moves, the order shown is still the most it can cost, and the venue may hold it first
+        (q.live ? '<div class="ael-fine ael-live">Live price · never more than shown' + (Number(q.inPlayDelaySec) > 0 ? " · " + esc(VN) + " hold " + Number(q.inPlayDelaySec) + "s" : "") + "</div>" : "");
       // what the order is, to the cent, and what a lock would then keep: one tap away, never in the way of the button
       more = '<div class="tk-more"><button type="button" class="ael-tg" data-btg="' + esc(s.ticker) + '" aria-expanded="' + !!b.details + '">Details' + TGC + "</button></div>" +
         (b.details ? '<div class="ael-details"><div class="ael-drows">' +
@@ -1845,7 +1860,7 @@ const JS = String.raw`
     } else if (b.loading) body = '<div class="tk-wait">Pricing from ' + esc(VN) + "'s offers…</div>";
     else if (!b.spend && !b.err) body = '<div class="tk-wait">Pick an amount.</div>';
     const err = b.err ? '<div class="ael-fine ael-err">' + esc(b.err) + (b.errCode === "terms_not_accepted" ? ' <a href="#" data-tab="portfolio">Open Portfolio</a>' : "") + "</div>" : "";
-    const go = '<button type="button" class="ael-go' + (b.busy ? " ael-busy" : "") + '" data-bgo="' + esc(s.ticker) + '"' + (b.busy || !q ? " disabled" : "") + ">" + (b.busy ? "Buying on " + esc(VN) + "…" : q ? "Buy " + esc(q.contracts) + " · " + usd(q.costCents) : "Buy") + "</button>";
+    const go = '<button type="button" class="ael-go' + (b.busy ? " ael-busy" : "") + '" data-bgo="' + esc(s.ticker) + '"' + (b.busy || !q ? " disabled" : "") + ">" + (b.busy ? (q && q.live && Number(q.inPlayDelaySec) > 0 ? "In " + esc(VN) + "'s " + Number(q.inPlayDelaySec) + "s in-play hold…" : "Buying on " + esc(VN) + "…") : q ? "Buy " + esc(q.contracts) + " · " + usd(q.costCents) : "Buy") + "</button>";
     return '<div class="ticket"><div class="tk-h"><b>Buy ' + nick + " to win</b>" + (avail != null ? "<span>" + usd(avail) + " available</span>" : "") + "</div>" +
       '<div class="tk-amts">' + picks + other + "</div>" + body + err + (q ? withBuyHtml(q.rulePlan, b.rule, 'data-brule="' + esc(s.ticker) + '"') : "") +
       '<div class="ael-leave-acts">' + go + '<button type="button" class="ael-go ael-quiet" data-bx="' + esc(s.ticker) + '"' + (b.busy ? " disabled" : "") + ">Cancel</button></div>" + more + "</div>";
@@ -1996,7 +2011,8 @@ const JS = String.raw`
     let body = "";
     if (b) body = (CB.moved ? '<div class="ael-fine ael-warn">' + esc(VN) + "'s price moved; nothing was sent. This is the price now.</div>" : "") +
       '<div class="ael-lr ael-last ael-hero"><span class="ael-l">Pays if all ' + n + " win</span><b>" + usd(b.payoutCents) + "</b></div>" +
-      '<div class="ael-fine">Costs up to <b>' + usd(b.maxCostCents) + "</b> from your " + esc(VN) + " balance; " + esc(VN) + "'s own fee, if any, is on top. This price or better, or nothing is bought.</div>";
+      '<div class="ael-fine">Costs up to <b>' + usd(b.maxCostCents) + "</b> from your " + esc(VN) + " balance; " + esc(VN) + "'s own fee, if any, is on top. This price or better, or nothing is bought.</div>" +
+      (q.live ? '<div class="ael-fine ael-live">A pick is live · the price moves' + (Number(q.inPlayDelaySec) > 0 ? " · " + esc(VN) + " hold " + Number(q.inPlayDelaySec) + "s" : "") + "</div>" : "");
     else if (CB.loading) body = '<div class="tk-wait">Asking ' + esc(VN) + "'s firms for a price…</div>";
     else if (q) body = '<div class="tk-wait">No price from ' + esc(VN) + "'s firms yet. Still asking…</div>";
     else if (!CB.spend && !CB.err) body = '<div class="tk-wait">Pick an amount.</div>';
@@ -2005,7 +2021,7 @@ const JS = String.raw`
     // with no request open and a stake named, the one button asks the firms again
     const go = !q && !CB.loading && CB.spend > 0
       ? '<button type="button" class="ael-go" data-cask="1">Ask again</button>'
-      : '<button type="button" class="ael-go' + (CB.busy ? " ael-busy" : "") + '" data-cgo="1"' + (CB.busy || !b ? " disabled" : "") + ">" + (CB.busy ? "Buying on " + esc(VN) + "…" : b ? "Buy combo · " + usd(b.maxCostCents) : "Buy combo") + "</button>";
+      : '<button type="button" class="ael-go' + (CB.busy ? " ael-busy" : "") + '" data-cgo="1"' + (CB.busy || !b ? " disabled" : "") + ">" + (CB.busy ? (q && q.live && Number(q.inPlayDelaySec) > 0 ? "In " + esc(VN) + "'s " + Number(q.inPlayDelaySec) + "s in-play hold…" : "Buying on " + esc(VN) + "…") : b ? "Buy combo · " + usd(b.maxCostCents) : "Buy combo") + "</button>";
     return '<div class="ticket">' + head + '<div class="tk-amts">' + picks + other + "</div>" + body + err + (b ? withBuyHtml(q.rulePlan, CB.rule, 'data-crule="1"') : "") + '<div class="ael-leave-acts">' + go + clear + "</div></div>";
   };
   const syncSlip = () => {
@@ -2057,26 +2073,27 @@ const JS = String.raw`
     const gctl = document.getElementById("gctl");
     if (gctl) { gctl.classList.toggle("none", !comboCfg() && !bar.length); document.documentElement.style.setProperty("--gctl", gctl.offsetHeight + "px"); }
     const filtered = all.filter((g) => S.gLeague === "all" || g.league === S.gLeague);
-    // by game, then by day; held games first within a day
+    // by game, then by day; the games that are on come first, under their own heading, whatever day they started; held games first within a day
     const byGame = new Map();
     for (const g of filtered) { const k = gameKey(g); if (!byGame.has(k)) byGame.set(k, []); byGame.get(k).push(g); }
-    const games = Array.from(byGame.values()).map((sides) => ({ key: gameKey(sides[0]), sides, held: sides.some((s) => s.held), day: dayKey(sides[0].startIso), startIso: sides[0].startIso }));
+    const games = Array.from(byGame.values()).map((sides) => { const live = sides.some((s) => s.live); return { key: gameKey(sides[0]), sides, held: sides.some((s) => s.held), live: live, day: live ? LIVE_DAY : dayKey(sides[0].startIso), startIso: sides[0].startIso }; });
     games.sort((a, b) => a.day.localeCompare(b.day) || (b.held - a.held) || Date.parse(a.startIso) - Date.parse(b.startIso) || a.key.localeCompare(b.key));
     const days = Array.from(new Set(games.map((g) => g.day)));
-    const shownDays = S.gAll || days.length <= 2 ? days : days.slice(0, 2);
+    const dated = days.filter((d) => d !== LIVE_DAY);
+    const shownDays = S.gAll || dated.length <= 2 ? days : days.filter((d) => d === LIVE_DAY).concat(dated.slice(0, 2));
     const hidden = games.filter((g) => !shownDays.includes(g.day)).length;
     const dayItems = shownDays.map((d) => ({ day: d, games: games.filter((g) => g.day === d) }));
     if (!games.length) { setHtml(glist, '<div class="empty">' + (all.length ? "Nothing here under this filter." : "Nothing to lock in on " + esc(VN) + " right now. Games appear here once both " + esc(VN) + " and this service list them.") + "</div>"); setHtml(document.getElementById("gmore"), ""); return; }
     if (glist.firstChild && glist.firstChild.className !== "day") glist.innerHTML = "";
     syncList(glist, dayItems, (d) => d.day, "day", (el, d) => {
       if (!el.firstChild) el.innerHTML = '<div class="day-h"></div><div class="dgames"></div>';
-      const [w, sub] = dayLabel(d.day);
+      const [w, sub] = d.day === LIVE_DAY ? ["Live now", ""] : dayLabel(d.day);
       setHtml(el.querySelector(".day-h"), esc(w) + (sub ? "<small>" + esc(sub) + "</small>" : ""));
       syncList(el.querySelector(".dgames"), d.games, (g) => g.key, "game", (gel, g) => {
         gel.classList.toggle("held", g.held);
         const first = g.sides[0];
         const until = S.inPlay ? null : first.startIso ? Math.min(Date.parse(first.startIso) - (S.cutoff || 45) * 60000, first.untilIso ? Date.parse(first.untilIso) : Infinity) : null;
-        const html = '<div class="game-h">' + (leagues.length > 1 ? '<span class="chip lg">' + esc(leagueWord(first.league)) + "</span>" : "") + "<b>" + esc(first.event) + '</b><span class="gt">' + CLOCK + esc(fmtAt(first.startIso)) + "</span>" + (until ? '<span class="until">Lock in until ' + esc(fmtClock(until)) + "</span>" : "") + '</div><div class="sides">' +
+        const html = '<div class="game-h">' + (leagues.length > 1 ? '<span class="chip lg">' + esc(leagueWord(first.league)) + "</span>" : "") + "<b>" + esc(first.event) + '</b><span class="gt">' + (g.live ? '<span class="live-tag"><i></i>Live</span>' : CLOCK + esc(fmtAt(first.startIso))) + "</span>" + (until ? '<span class="until">Lock in until ' + esc(fmtClock(until)) + "</span>" : "") + '</div><div class="sides">' +
           g.sides.map((s) => {
             const v = s.venue || {};
             // with the ticket on the row is the club and the price to buy at; the bid and the floor are in the ticket's Details
@@ -2347,6 +2364,8 @@ const JS = String.raw`
     setInterval(() => { if (S.screen !== "portfolio" || !S.cover) return; S.positions.forEach((p) => { if (!coverOn(p)) return; const st = stateOf(posKey(p)), c = st.cv; if (st.open && c && !c.busy && c.spend && c.quote && Date.now() - c.quoteAt > 7000) void coverQuote(p, true); }); }, 4000);
     setInterval(() => { if (S.screen !== "games" || !buyCfg()) return; BUYS.forEach((b, ticker) => { if (b.open && !b.busy && !b.done && b.spend && Date.now() - b.quoteAt > 7000) { const s = ((S.games && S.games.games) || []).find((x) => x.ticker === ticker); if (s && !s.held) void buyQuote(s, true); } }); }, 4000);
     setInterval(() => void comboPoll(), 2500);
+    // the list itself is read again while a game on it is on or about to start: a tile's price and its Live tag are then no older than the read
+    setInterval(() => { if (S.screen !== "games" || document.hidden || !S.inPlay || !S.games) return; const soon = Date.now() + 10 * 60000; if ((S.games.games || []).some((g) => g.live || Date.parse(g.startIso) <= soon)) void loadGames(); }, POLL_GAMES_LIVE_MS);
     // the relative stamps, without repainting anything else
     setInterval(() => { stampBalance(); const b = document.getElementById("pos-at"); if (b && S.posAt) b.textContent = "Positions updated " + ago(S.posAt); const g = document.getElementById("g-at"); if (g && S.games && S.games.readAt) g.textContent = VN + " updated " + ago(Date.parse(S.games.readAt)); }, 10000);
     // back from the venue (a buy, a look at the balance) or from the home screen: read again at once

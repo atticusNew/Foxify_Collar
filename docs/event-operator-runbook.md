@@ -234,7 +234,7 @@ Both show under `strays` on `/healthz` and under `sales` on `/api/shadow/lock/pe
 
 **The day's contract limit** (`EVENT_HEDGE_LIVE_MAX_CONTRACTS_PER_DAY`) counts an order from the moment it leaves, so two orders sent in the same second are both counted.
 
-**During a game [after #400].** The lock window opens seven days before the start and closes four hours after it. A hedged lock cannot be left early once the game has started. To go back to closing 45 minutes before the start, set `EVENT_X_IN_PLAY=0` on `atticus-event-shadow`. In-play real orders have been tested against a scripted venue only, so treat the first one as a test: smallest size, one game on the allowlist, and check the trail straight after.
+**During a game [after #400].** The lock window opens seven days before the start and closes four hours after it. A hedged lock cannot be left early once the game has started. To go back to closing 45 minutes before the start, set `EVENT_X_IN_PLAY=0` on `atticus-event-shadow`. The STX member page has its own switch, `MEMBER_APP_IN_PLAY` (on unless set to 0): with it on, the Games tab lists a game through that same window, a side can be bought and a combo built while a game is on, and a member's rules keep watching; set it to 0 and the page is before the game only. STX holds an order placed during a game for the market's in-play delay before it can match, so a buy or a rule's order comes back that much later, and a rule gets six orders that fill nothing before it ends (three before the game). In-play real orders have been tested against a scripted venue only, so treat the first one as a test: smallest size, one game on the allowlist, and check the trail straight after.
 
 ## 6. How a holder is paid today [today]
 

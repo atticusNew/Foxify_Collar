@@ -19,8 +19,20 @@
  *                            says why.
  *
  * WHAT A MEMBER CAN BUY. Only what the page can lock: a game-winner market the service lists for
- * Lock in that the venue lists too, still outside the pre-game cutoff, on a side they do not
- * already hold. Nothing else on the venue is offered here.
+ * Lock in that the venue lists too, on a side they do not already hold. Nothing else on the venue
+ * is offered here. Where the page works during a game (MEMBER_APP_IN_PLAY, on unless set to 0)
+ * that is from when the game is listed until the venue says it is over, or the hours a lock stays
+ * open after the start have passed (EVENT_X_IN_PLAY_HOURS, 4); with it off, before the game only
+ * and outside the pre-game cutoff.
+ *
+ * DURING A GAME the order is the same one limit buy. The venue keeps an in-play market open and
+ * holds each order placed on it for the market's in-play delay before it can match (its risk
+ * controls; `in_play_delay_sec` on the market, a ceiling and not a promise). The ticket says the
+ * game is live and how long that hold is; the order rests that much longer so it outlives the
+ * hold; and if the offers move away inside it, less fills or nothing does, what is left is
+ * cancelled, and the member is told. The limit is the price shown, so a buy during a game cannot
+ * cost more than shown either. Nothing about who pays or who keeps what changes: it is the
+ * member's own buy in their own account, and nothing of ours is in it.
  *
  * THE ORDER IS NEVER WORSE THAN SHOWN. The member names a spend. The quote is the most whole
  * contracts the offers give such that contracts x limit price is within that spend, so the order
