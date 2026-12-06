@@ -1338,13 +1338,29 @@ async function memberCompetitionMarkets(member: string, competition: string): Pr
 }
 
 /**
- * Our protectable markets still outside the cutoff (a game a lock can no longer be placed on is
- * not one to buy for protection), each placed on the venue's own listing where the venue lists it
- * too. What the Games tab shows and the only markets the buy ticket will buy.
+ * A game the Games tab lists, so one a member can buy here (a game a lock can no longer be placed
+ * on is not one to buy for protection). Pre-game only (MEMBER_APP_IN_PLAY=0): still outside the
+ * cutoff. In play: the lock has no cutoff, so the list has none either. A game stays through its
+ * last 45 minutes and while it is on, for the in-play window after the start
+ * (EVENT_X_IN_PLAY_HOURS, default 4), whether or not the hedged lock path is in play too. A game
+ * whose odds are out of range (all but decided) is not listed either way.
+ */
+function memberListable(m: Awaited<ReturnType<typeof listGameMarkets>>[number], nowMs: number): boolean {
+  const startMs = m.startIso ? Date.parse(m.startIso) : NaN;
+  if (!Number.isFinite(startMs)) return false;
+  if (!memberInPlay) return m.protectable && startMs - protectCutoffMinutes * 60_000 > nowMs;
+  if (m.protectable) return true;
+  return (m.notProtectable === "too_close" || m.notProtectable === "in_progress") && nowMs - startMs <= inPlayMaxMsFromEnv(process.env);
+}
+
+/**
+ * Our markets a member can buy or build a combo from (memberListable), each placed on the venue's
+ * own listing where the venue lists it too. What the Games tab shows and the only markets the buy
+ * ticket will buy.
  */
 async function memberListedMarkets(member: string) {
   const nowMs = Date.now();
-  const rows = (await listGameMarketsFn!()).filter((m) => m.protectable && m.startIso && Date.parse(m.startIso) - protectCutoffMinutes * 60_000 > nowMs);
+  const rows = (await listGameMarketsFn!()).filter((m) => memberListable(m, nowMs));
   const codes = memberSessions!.cfg.competitionCodes;
   const leagues = [...new Set(rows.map((r) => r.league))];
   const byTicker = new Map<string, { market: RawOutcomeMarket; league: string }>();
@@ -1372,15 +1388,19 @@ async function memberListedMarkets(member: string) {
  * buy, or, with the buy ticket on, buys it for them at their tap: memberBuyPriced), the best bid
  * there now, the best offer, and what a Max floor lock
  * would keep of it per contract. Grouped by game on the page. Only leagues the venue has a
- * competition code for are read.
+ * competition code for are read. A game that is on says so, with the venue's hold on an order
+ * placed during it; one the venue says is over is left out.
  */
 async function memberGames(member: string, held: Set<string>): Promise<{ games: Array<Record<string, unknown>>; leagues: string[]; readAt: string }> {
   const { rows, leagues, byTicker } = await memberListedMarkets(member);
+  const nowMs = Date.now();
   const games = rows
     .map((r) => {
       const hit = byTicker.get(r.ticker);
       if (!hit) return null;
       const m = hit.market;
+      if (OVER_WORDS.test(`${m.status ?? ""} ${m.event_status ?? ""}`.toLowerCase())) return null;
+      const live = memberInPlay && marketLive(m, Date.parse(r.startIso as string), nowMs);
       const maxPriceMicro = maxPriceMicroOf(m);
       const bids = bidLevels(m);
       // per $1 of payout; a fraction of a cent is dropped, so the bid shown is never above the bid there. The last trade is a mark: to the nearest.
@@ -1404,6 +1424,7 @@ async function memberGames(member: string, held: Set<string>): Promise<{ games: 
         untilIso: r.protectableUntilIso,
         markCents: r.markCents,
         held: held.has(r.ticker),
+        ...(live ? { live: true, inPlayDelaySec: inPlayDelaySecOf(m) } : {}),
         venue: {
           marketId: m.market_id,
           eventId,
@@ -3019,6 +3040,9 @@ interface MemberBuyPriced {
   availableCents: number | null;
   /** what a Max floor lock on the bought contracts would bring in at the venue's bids as they stand, cents; null with no bids */
   lockFloorCents: number | null;
+  /** the game is on (only with MEMBER_APP_IN_PLAY); the venue's hold on an order placed during it, seconds */
+  live: boolean;
+  inPlayDelaySec: number;
 }
 
 type MemberBuyPricedResult = { ok: true; priced: MemberBuyPriced } | { ok: false; status: number; body: Record<string, unknown> };
@@ -3026,9 +3050,10 @@ type MemberBuyPricedResult = { ok: true; priced: MemberBuyPriced } | { ok: false
 /**
  * Price a member's buy of one side (memberBuy.ts): refuse before the book is read when the ticket
  * is off, the account is not connected, the side is not one the Games tab lists (ours and the
- * venue's, outside the pre-game cutoff) or is already held; then the venue's market read fresh,
- * refused when the game is on, over or paused; then what the amount named buys of the offers, and
- * whether the balance covers the most the order can cost. Nothing is sent here.
+ * venue's; outside the pre-game cutoff where buying is pre-game only) or is already held; then
+ * the venue's market read fresh, refused when the game is over or paused, or is on where buying
+ * is pre-game only; then what the amount named buys of the offers, and whether the balance covers
+ * the most the order can cost. Nothing is sent here.
  */
 async function memberBuyPriced(member: string, ticker: string, spendCents: number, fresh: boolean): Promise<MemberBuyPricedResult> {
   const VN = VENUE_NAMES[MEMBER_VENUE];
@@ -3064,7 +3089,8 @@ async function memberBuyPriced(member: string, ticker: string, spendCents: numbe
   const startMs = Date.parse(row.startIso);
   const statusWords = `${market.status ?? ""} ${market.event_status ?? ""}`.toLowerCase();
   if (!Number.isFinite(startMs) || OVER_WORDS.test(statusWords)) return no(200, "market_not_active", `This game is over; ${VN} is settling it.`);
-  if (marketLive(market, startMs, Date.now())) return no(200, "market_not_active", "This game has started; buying here is before the game only.");
+  const live = marketLive(market, startMs, Date.now());
+  if (live && !memberInPlay) return no(200, "market_not_active", "This game has started; buying here is before the game only.");
   if (market.trading === false || /suspend/.test(statusWords)) return no(200, "market_suspended", `${VN} has paused this market for the moment; try again in a few seconds.`);
   const maxPriceMicro = maxPriceMicroOf(market);
   const q = quoteBuy(askLevels(market), spendCents, maxPriceMicro);
@@ -3087,6 +3113,8 @@ async function memberBuyPriced(member: string, ticker: string, spendCents: numbe
       game: { league: row.league, side: club?.name ?? row.sideName, opponent: club?.opponent ?? null, event: (market.event_title ?? "").trim() || row.title, eventTimeIso: row.startIso },
       availableCents,
       lockFloorCents: tight && !tight.depthLimited ? tight.cashNowCents : null,
+      live,
+      inPlayDelaySec: live ? inPlayDelaySecOf(market) : 0,
     },
   };
 }
@@ -3104,6 +3132,7 @@ const memberBuyViewOf = (P: MemberBuyPriced) => ({
   ...P.quote,
   availableCents: P.availableCents,
   lockFloorCents: P.lockFloorCents,
+  ...(P.live ? { live: true, inPlayDelaySec: P.inPlayDelaySec } : {}),
   // the rule that can be asked for with the buy, from the cost shown: the levels are set again from what the fills cost (memberRuleAfterBuy)
   ...(memberRulesOn() ? { rulePlan: rulePlanView({ venueContracts: P.quote.venueContracts, costCents: P.quote.costCents, maxPriceMicro: P.maxPriceMicro }, bidLevels(P.market)[0]?.priceMicro ?? null) } : {}),
 });
@@ -3111,9 +3140,10 @@ const memberBuyViewOf = (P: MemberBuyPriced) => ({
 /**
  * A MEMBER'S BUY: price again at the tap; if the book no longer gives what the member was shown,
  * send nothing and answer with the new price; otherwise send the order shown, one limit buy, wait
- * briefly, cancel the rest, read the fills. The line is written from the fills (a partial fill is
- * a smaller buy; no fill writes nothing). The member's order stands whether or not our line could
- * be written: the line is our count of what this page originated, not the member's position.
+ * briefly (through the venue's hold when the game is on), cancel the rest, read the fills. The
+ * line is written from the fills (a partial fill is a smaller buy; no fill writes nothing). The
+ * member's order stands whether or not our line could be written: the line is our count of what
+ * this page originated, not the member's position.
  */
 async function memberBuyNow(res: ServerResponse, holder: string | null, ticker: string, spendCents: number, shown: { venueContracts: number; limitPriceCents: number }, atIso: string, ruleAsk: RuleAsk | null = null, ownLedger: string = lockLedgerPathFor(holder)): Promise<void> {
   const VN = VENUE_NAMES[MEMBER_VENUE];
@@ -3139,7 +3169,7 @@ async function memberBuyNow(res: ServerResponse, holder: string | null, ticker: 
     outcome = await executeLimitOrder(
       memberSessions!.client(member),
       { action: "buy", market_id: P.market.market_id, order_type: "limit", price: priceString(shown.limitPriceCents), quantity: String(shown.venueContracts), client_order_id: clientOrderId },
-      memberOrderOpts,
+      memberOrderOptsFor(P.live, P.inPlayDelaySec),
     );
   } catch (err) {
     const r = memberRefusal(err);
@@ -3150,7 +3180,16 @@ async function memberBuyNow(res: ServerResponse, holder: string | null, ticker: 
   memberBalanceCache.delete(member);
   const stillOpen = memberOrderLeftOpen(`buy ${ticker}`, member, outcome);
   if (outcome.filled <= 0) {
-    sendJson(res, 200, { ok: false, at: atIso, ticker, code: "not_filled", message: withLeftOpen(`${VN}'s offers moved before the order reached them; nothing was bought.`, stillOpen), ...stillOpen, order: { id: outcome.orderId, status: outcome.status, note: outcome.note } });
+    const held = P.live && P.inPlayDelaySec > 0;
+    sendJson(res, 200, {
+      ok: false,
+      at: atIso,
+      ticker,
+      code: "not_filled",
+      message: withLeftOpen(held ? `${VN} held the order for its ${P.inPlayDelaySec}s in-play delay and the offers moved away before it could match; nothing was bought.` : `${VN}'s offers moved before the order reached them; nothing was bought.`, stillOpen),
+      ...stillOpen,
+      order: { id: outcome.orderId, status: outcome.status, note: outcome.note },
+    });
     return;
   }
   const at = new Date().toISOString();
@@ -3488,7 +3527,7 @@ async function memberCoverNow(res: ServerResponse, holder: string | null, ticker
 // ---------------------------------------------------------------------------
 
 /** the picks behind each open request this service asked for, so a later read or tap names them without asking the venue again */
-const comboBuilds = new Map<string, { member: string; picks: MemberComboPick[]; legIds: string[]; atMs: number; holds: Array<{ startMs: number; delaySec: number }> }>();
+const comboBuilds = new Map<string, { member: string; picks: MemberComboPick[]; legIds: string[]; atMs: number; holds: ComboBuildHold[] }>();
 const tidyComboBuilds = (): void => {
   const cut = Date.now() - COMBO_REQUEST_LIFE_MS - 60_000;
   for (const [id, b] of comboBuilds) if (b.atMs < cut) comboBuilds.delete(id);
@@ -3497,16 +3536,26 @@ const tidyComboBuilds = (): void => {
 /** Whether a member can build a combination here: the buy ticket on and the venue's combo topic live. */
 const comboBuildOn = (): boolean => memberBuy.on && comboRfqLive();
 
-/** A request as the page shows it: the picks, the stake, and, once a firm has answered, what the stake buys at that answer. */
-function comboBuildView(r: ComboRequest, picks: MemberComboPick[], availableCents: number | null) {
+/** each pick's start and the venue's in-play hold on its market, as the request was asked */
+type ComboBuildHold = { startMs: number; delaySec: number };
+/** The venue's hold on the order of a combination with a pick whose game is on: the longest among those picks, seconds. Null with no pick in play. */
+const comboBuildHoldSec = (holds: ComboBuildHold[], nowMs: number = Date.now()): number | null => {
+  const on = holds.filter((h) => h.startMs <= nowMs);
+  return on.length > 0 ? Math.max(0, ...on.map((h) => h.delaySec)) : null;
+};
+
+/** A request as the page shows it: the picks, the stake, whether a pick's game is on, and, once a firm has answered, what the stake buys at that answer. */
+function comboBuildView(r: ComboRequest, picks: MemberComboPick[], availableCents: number | null, holds: ComboBuildHold[] = []) {
   const best = comboDesk().liveBest(r);
   const terms = best && r.stakeCents ? comboBuyTerms(r.stakeCents, best.amountMicro) : null;
+  const holdSec = comboBuildHoldSec(holds);
   return {
     rfqId: r.rfqId,
     stakeCents: r.stakeCents,
     picks,
     untilIso: new Date(r.expiresAtMs).toISOString(),
     availableCents,
+    ...(holdSec !== null ? { live: true, inPlayDelaySec: holdSec } : {}),
     best:
       best && terms
         ? { amount: best.amount, price: comboPriceString(terms.priceMicro), contracts: terms.contracts, maxCostCents: terms.maxCostCents, payoutCents: terms.payoutCents, expiresAtIso: new Date(best.expiresAtMs).toISOString() }
@@ -3533,8 +3582,8 @@ async function comboBuildAsk(member: string, tickers: string[], stakeCents: numb
   }
   const picks: MemberComboPick[] = [];
   const legs: ComboLegAsk[] = [];
-  // each pick's start and the venue's in-play hold on it, should a game have started by the tap
-  const holds: Array<{ startMs: number; delaySec: number }> = [];
+  // each pick's start and the venue's in-play hold on it: a pick whose game is on, or starts before the tap, holds the order that long
+  const holds: ComboBuildHold[] = [];
   const games = new Set<string>();
   for (const ticker of tickers) {
     const row = listed.rows.find((x) => x.ticker === ticker);
@@ -3565,11 +3614,11 @@ async function comboBuildAsk(member: string, tickers: string[], stakeCents: numb
   tidyComboBuilds();
   comboBuilds.set(request.rfqId, { member, picks, legIds: legs.map((l) => l.marketId), atMs: Date.now(), holds });
   await desk.waitBest(member, request.rfqId, comboWaits.buyMs);
-  return { ok: true, body: { combo: comboBuildView(request, picks, availableCents) } };
+  return { ok: true, body: { combo: comboBuildView(request, picks, availableCents, holds) } };
 }
 
 /** A request this member opened here, still open at the venue; null when it lapsed, was taken or was never theirs. */
-function comboBuildOpen(member: string, rfqId: string): { request: ComboRequest; picks: MemberComboPick[]; legIds: string[]; holds: Array<{ startMs: number; delaySec: number }> } | null {
+function comboBuildOpen(member: string, rfqId: string): { request: ComboRequest; picks: MemberComboPick[]; legIds: string[]; holds: ComboBuildHold[] } | null {
   const b = comboBuilds.get(rfqId);
   if (!b || b.member !== member) return null;
   const request = comboDesk().get(member, rfqId);
@@ -3592,7 +3641,7 @@ async function comboBuildBuy(res: ServerResponse, holder: string | null, rfqId: 
   if (!open) return lapsed();
   const { request, picks, legIds, holds } = open;
   const stakeCents = request.stakeCents ?? 0;
-  const view = () => comboBuildView(request, picks, null);
+  const view = () => comboBuildView(request, picks, null, holds);
   const best = desk.liveBest(request);
   if (!best) {
     sendJson(res, 200, { ok: false, at: atIso, code: "combo_waiting", combo: true, message: `The firms on ${VN} have no price standing right now; nothing was bought. A new one shows here when they answer.`, build: view() });
@@ -3618,13 +3667,30 @@ async function comboBuildBuy(res: ServerResponse, holder: string | null, rfqId: 
   // alone. Written down before anything reads the ticket, so its row, a rule and the last pick all stand on the games bought.
   comboLegMemory().setBuilt(placed.marketId, legIds);
   const client = memberSessions!.client(member);
-  // the Games list closes before a game starts, so a pick is not in play at the tap; if one ever is, the order rests for the venue's hold on it
-  const outcome = await followComboOrder(client, placed, false, Math.max(0, ...holds.filter((h) => h.startMs <= Date.now()).map((h) => h.delaySec)));
+  // a pick whose game is on (the Games list carries games in play where MEMBER_APP_IN_PLAY is on): the order rests for the venue's hold on it
+  const holdSec = comboBuildHoldSec(holds);
+  const outcome = await followComboOrder(client, placed, false, holdSec ?? 0);
   memberPositionsCache.delete(member);
   memberBalanceCache.delete(member);
   const stillOpen = memberOrderLeftOpen(what, member, outcome);
   if (outcome.filled <= 0) {
-    sendJson(res, 200, { ok: false, at: atIso, code: "not_filled", combo: true, message: withLeftOpen(stillOpen.leftOpen ? `${VN} placed the order but nothing filled; nothing was bought.` : `${VN} placed the order but nothing filled, and what was left of it was cancelled; nothing was bought.`, stillOpen), ...stillOpen, order: { id: outcome.orderId, status: outcome.status, note: outcome.note } });
+    const held = holdSec !== null && holdSec > 0;
+    sendJson(res, 200, {
+      ok: false,
+      at: atIso,
+      code: "not_filled",
+      combo: true,
+      message: withLeftOpen(
+        stillOpen.leftOpen
+          ? `${VN} placed the order but nothing filled; nothing was bought.`
+          : held
+            ? `${VN} held the order for its ${holdSec}s in-play delay and nothing filled; what was left of it was cancelled and nothing was bought.`
+            : `${VN} placed the order but nothing filled, and what was left of it was cancelled; nothing was bought.`,
+        stillOpen,
+      ),
+      ...stillOpen,
+      order: { id: outcome.orderId, status: outcome.status, note: outcome.note },
+    });
     return;
   }
   // what one contract of the new combo pays, from the venue's own description of it; $1 when it cannot be read
@@ -4739,7 +4805,7 @@ async function handleLockRoutes(req: IncomingMessage, res: ServerResponse, url: 
           return;
         }
         if (!comboDesk().liveBest(open.request)) await comboDesk().waitBest(member, open.request.rfqId, comboWaits.buyMs);
-        sendJson(res, 200, { ok: true, at: atIso, ...(holder ? { holder } : {}), combo: comboBuildView(open.request, open.picks, null) });
+        sendJson(res, 200, { ok: true, at: atIso, ...(holder ? { holder } : {}), combo: comboBuildView(open.request, open.picks, null, open.holds) });
         return;
       }
       if (req.method !== "POST") {
@@ -8332,11 +8398,16 @@ export function wireLockEngine(fns: {
   if (fns.memberSessions !== undefined) {
     memberSessions = fns.memberSessions;
     memberPositionsCache.clear();
+    memberCatalogCache.clear();
     // the combo sockets were opened on the old sessions' tokens
     closeComboDesk();
   }
   if (fns.memberOrder) memberOrderOpts = fns.memberOrder;
-  if (fns.memberInPlay !== undefined) memberInPlay = fns.memberInPlay;
+  if (fns.memberInPlay !== undefined) {
+    memberInPlay = fns.memberInPlay;
+    // which games the list carries changed with it
+    memberCatalogCache.clear();
+  }
   if (fns.memberBuy) memberBuy = fns.memberBuy;
   if (fns.memberDemo !== undefined) memberDemo = fns.memberDemo;
   if (fns.inPlay !== undefined) lockInPlay = fns.inPlay;

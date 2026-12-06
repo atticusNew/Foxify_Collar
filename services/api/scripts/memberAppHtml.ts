@@ -825,7 +825,7 @@ const JS = String.raw`
 (() => {
   const CFG = window.AEL_CFG || {};
   const VN = CFG.venueName || "STX";
-  const POLL_POS_MS = 15000, REQUOTE_MS = 60000, REQUOTE_LIVE_MS = 5000, POLL_ACCT_MS = 30000;
+  const POLL_POS_MS = 15000, REQUOTE_MS = 60000, REQUOTE_LIVE_MS = 5000, POLL_ACCT_MS = 30000, POLL_GAMES_LIVE_MS = 30000;
   const TIER_ORDER = ["wide", "balanced", "tight"];
   const TIER_WORDS = { wide: "Max upside", balanced: "Balanced", tight: "Max floor" };
   const SHIELD = '<span class="ael-ic"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2.5 4.5 5.6v6.2c0 4.6 3.1 8.6 7.5 9.7 4.4-1.1 7.5-5.1 7.5-9.7V5.6L12 2.5z"/><path d="m8.8 12.2 2.1 2.1 4.3-4.6" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>';
@@ -1721,6 +1721,8 @@ const JS = String.raw`
 
   // ---- the games ----
   const gameKey = (g) => g.event + "|" + g.startIso;
+  // the heading the games that are on sit under: it sorts ahead of every date
+  const LIVE_DAY = "0-live";
   const gamesScaffold = () => {
     // with the buy ticket on (CFG.buy) a row is the club and its price: no chips, so no line above them and nothing to explain
     // without it: one line, and what the two chips mean behind the ? beside the heading
@@ -1833,7 +1835,9 @@ const JS = String.raw`
       body = (b.moved ? '<div class="ael-fine ael-warn">' + esc(VN) + "'s offers moved; nothing was sent. This is the price now.</div>" : "") +
         '<div class="ael-lr"><span class="ael-l">You get</span><b>' + esc(q.contracts) + ' contracts <span class="ael-dim">about ' + cents(q.avgCentsPerDollar) + " each</span></b></div>" +
         '<div class="ael-lr ael-last ael-hero"><span class="ael-l">Pays if ' + nick + " win</span><b>" + usd(q.payoutCents) + "</b></div>" +
-        (q.depthLimited ? '<div class="ael-fine">' + esc(VN) + "'s offers cover " + esc(q.contracts) + " contracts right now; this is all of them.</div>" : "");
+        (q.depthLimited ? '<div class="ael-fine">' + esc(VN) + "'s offers cover " + esc(q.contracts) + " contracts right now; this is all of them.</div>" : "") +
+        // the game is on: the price moves, the order shown is still the most it can cost, and the venue may hold it first
+        (q.live ? '<div class="ael-fine ael-live">Live price · never more than shown' + (Number(q.inPlayDelaySec) > 0 ? " · " + esc(VN) + " holds the order " + Number(q.inPlayDelaySec) + "s first" : "") + "</div>" : "");
       // what the order is, to the cent, and what a lock would then keep: one tap away, never in the way of the button
       more = '<div class="tk-more"><button type="button" class="ael-tg" data-btg="' + esc(s.ticker) + '" aria-expanded="' + !!b.details + '">Details' + TGC + "</button></div>" +
         (b.details ? '<div class="ael-details"><div class="ael-drows">' +
@@ -1845,7 +1849,7 @@ const JS = String.raw`
     } else if (b.loading) body = '<div class="tk-wait">Pricing from ' + esc(VN) + "'s offers…</div>";
     else if (!b.spend && !b.err) body = '<div class="tk-wait">Pick an amount.</div>';
     const err = b.err ? '<div class="ael-fine ael-err">' + esc(b.err) + (b.errCode === "terms_not_accepted" ? ' <a href="#" data-tab="portfolio">Open Portfolio</a>' : "") + "</div>" : "";
-    const go = '<button type="button" class="ael-go' + (b.busy ? " ael-busy" : "") + '" data-bgo="' + esc(s.ticker) + '"' + (b.busy || !q ? " disabled" : "") + ">" + (b.busy ? "Buying on " + esc(VN) + "…" : q ? "Buy " + esc(q.contracts) + " · " + usd(q.costCents) : "Buy") + "</button>";
+    const go = '<button type="button" class="ael-go' + (b.busy ? " ael-busy" : "") + '" data-bgo="' + esc(s.ticker) + '"' + (b.busy || !q ? " disabled" : "") + ">" + (b.busy ? (q && q.live && Number(q.inPlayDelaySec) > 0 ? "In " + esc(VN) + "'s " + Number(q.inPlayDelaySec) + "s in-play hold…" : "Buying on " + esc(VN) + "…") : q ? "Buy " + esc(q.contracts) + " · " + usd(q.costCents) : "Buy") + "</button>";
     return '<div class="ticket"><div class="tk-h"><b>Buy ' + nick + " to win</b>" + (avail != null ? "<span>" + usd(avail) + " available</span>" : "") + "</div>" +
       '<div class="tk-amts">' + picks + other + "</div>" + body + err + (q ? withBuyHtml(q.rulePlan, b.rule, 'data-brule="' + esc(s.ticker) + '"') : "") +
       '<div class="ael-leave-acts">' + go + '<button type="button" class="ael-go ael-quiet" data-bx="' + esc(s.ticker) + '"' + (b.busy ? " disabled" : "") + ">Cancel</button></div>" + more + "</div>";
@@ -1996,7 +2000,8 @@ const JS = String.raw`
     let body = "";
     if (b) body = (CB.moved ? '<div class="ael-fine ael-warn">' + esc(VN) + "'s price moved; nothing was sent. This is the price now.</div>" : "") +
       '<div class="ael-lr ael-last ael-hero"><span class="ael-l">Pays if all ' + n + " win</span><b>" + usd(b.payoutCents) + "</b></div>" +
-      '<div class="ael-fine">Costs up to <b>' + usd(b.maxCostCents) + "</b> from your " + esc(VN) + " balance; " + esc(VN) + "'s own fee, if any, is on top. This price or better, or nothing is bought.</div>";
+      '<div class="ael-fine">Costs up to <b>' + usd(b.maxCostCents) + "</b> from your " + esc(VN) + " balance; " + esc(VN) + "'s own fee, if any, is on top. This price or better, or nothing is bought.</div>" +
+      (q.live ? '<div class="ael-fine ael-live">A pick is live, so the price moves' + (Number(q.inPlayDelaySec) > 0 ? " · " + esc(VN) + " holds the order " + Number(q.inPlayDelaySec) + "s first" : "") + "</div>" : "");
     else if (CB.loading) body = '<div class="tk-wait">Asking ' + esc(VN) + "'s firms for a price…</div>";
     else if (q) body = '<div class="tk-wait">No price from ' + esc(VN) + "'s firms yet. Still asking…</div>";
     else if (!CB.spend && !CB.err) body = '<div class="tk-wait">Pick an amount.</div>';
@@ -2005,7 +2010,7 @@ const JS = String.raw`
     // with no request open and a stake named, the one button asks the firms again
     const go = !q && !CB.loading && CB.spend > 0
       ? '<button type="button" class="ael-go" data-cask="1">Ask again</button>'
-      : '<button type="button" class="ael-go' + (CB.busy ? " ael-busy" : "") + '" data-cgo="1"' + (CB.busy || !b ? " disabled" : "") + ">" + (CB.busy ? "Buying on " + esc(VN) + "…" : b ? "Buy combo · " + usd(b.maxCostCents) : "Buy combo") + "</button>";
+      : '<button type="button" class="ael-go' + (CB.busy ? " ael-busy" : "") + '" data-cgo="1"' + (CB.busy || !b ? " disabled" : "") + ">" + (CB.busy ? (q && q.live && Number(q.inPlayDelaySec) > 0 ? "In " + esc(VN) + "'s " + Number(q.inPlayDelaySec) + "s in-play hold…" : "Buying on " + esc(VN) + "…") : b ? "Buy combo · " + usd(b.maxCostCents) : "Buy combo") + "</button>";
     return '<div class="ticket">' + head + '<div class="tk-amts">' + picks + other + "</div>" + body + err + (b ? withBuyHtml(q.rulePlan, CB.rule, 'data-crule="1"') : "") + '<div class="ael-leave-acts">' + go + clear + "</div></div>";
   };
   const syncSlip = () => {
@@ -2057,26 +2062,27 @@ const JS = String.raw`
     const gctl = document.getElementById("gctl");
     if (gctl) { gctl.classList.toggle("none", !comboCfg() && !bar.length); document.documentElement.style.setProperty("--gctl", gctl.offsetHeight + "px"); }
     const filtered = all.filter((g) => S.gLeague === "all" || g.league === S.gLeague);
-    // by game, then by day; held games first within a day
+    // by game, then by day; the games that are on come first, under their own heading, whatever day they started; held games first within a day
     const byGame = new Map();
     for (const g of filtered) { const k = gameKey(g); if (!byGame.has(k)) byGame.set(k, []); byGame.get(k).push(g); }
-    const games = Array.from(byGame.values()).map((sides) => ({ key: gameKey(sides[0]), sides, held: sides.some((s) => s.held), day: dayKey(sides[0].startIso), startIso: sides[0].startIso }));
+    const games = Array.from(byGame.values()).map((sides) => { const live = sides.some((s) => s.live); return { key: gameKey(sides[0]), sides, held: sides.some((s) => s.held), live: live, day: live ? LIVE_DAY : dayKey(sides[0].startIso), startIso: sides[0].startIso }; });
     games.sort((a, b) => a.day.localeCompare(b.day) || (b.held - a.held) || Date.parse(a.startIso) - Date.parse(b.startIso) || a.key.localeCompare(b.key));
     const days = Array.from(new Set(games.map((g) => g.day)));
-    const shownDays = S.gAll || days.length <= 2 ? days : days.slice(0, 2);
+    const dated = days.filter((d) => d !== LIVE_DAY);
+    const shownDays = S.gAll || dated.length <= 2 ? days : days.filter((d) => d === LIVE_DAY).concat(dated.slice(0, 2));
     const hidden = games.filter((g) => !shownDays.includes(g.day)).length;
     const dayItems = shownDays.map((d) => ({ day: d, games: games.filter((g) => g.day === d) }));
     if (!games.length) { setHtml(glist, '<div class="empty">' + (all.length ? "Nothing here under this filter." : "Nothing to lock in on " + esc(VN) + " right now. Games appear here once both " + esc(VN) + " and this service list them.") + "</div>"); setHtml(document.getElementById("gmore"), ""); return; }
     if (glist.firstChild && glist.firstChild.className !== "day") glist.innerHTML = "";
     syncList(glist, dayItems, (d) => d.day, "day", (el, d) => {
       if (!el.firstChild) el.innerHTML = '<div class="day-h"></div><div class="dgames"></div>';
-      const [w, sub] = dayLabel(d.day);
+      const [w, sub] = d.day === LIVE_DAY ? ["Live now", ""] : dayLabel(d.day);
       setHtml(el.querySelector(".day-h"), esc(w) + (sub ? "<small>" + esc(sub) + "</small>" : ""));
       syncList(el.querySelector(".dgames"), d.games, (g) => g.key, "game", (gel, g) => {
         gel.classList.toggle("held", g.held);
         const first = g.sides[0];
         const until = S.inPlay ? null : first.startIso ? Math.min(Date.parse(first.startIso) - (S.cutoff || 45) * 60000, first.untilIso ? Date.parse(first.untilIso) : Infinity) : null;
-        const html = '<div class="game-h">' + (leagues.length > 1 ? '<span class="chip lg">' + esc(leagueWord(first.league)) + "</span>" : "") + "<b>" + esc(first.event) + '</b><span class="gt">' + CLOCK + esc(fmtAt(first.startIso)) + "</span>" + (until ? '<span class="until">Lock in until ' + esc(fmtClock(until)) + "</span>" : "") + '</div><div class="sides">' +
+        const html = '<div class="game-h">' + (leagues.length > 1 ? '<span class="chip lg">' + esc(leagueWord(first.league)) + "</span>" : "") + "<b>" + esc(first.event) + '</b><span class="gt">' + (g.live ? '<span class="live-tag"><i></i>Live</span>' : CLOCK + esc(fmtAt(first.startIso))) + "</span>" + (until ? '<span class="until">Lock in until ' + esc(fmtClock(until)) + "</span>" : "") + '</div><div class="sides">' +
           g.sides.map((s) => {
             const v = s.venue || {};
             // with the ticket on the row is the club and the price to buy at; the bid and the floor are in the ticket's Details
@@ -2347,6 +2353,8 @@ const JS = String.raw`
     setInterval(() => { if (S.screen !== "portfolio" || !S.cover) return; S.positions.forEach((p) => { if (!coverOn(p)) return; const st = stateOf(posKey(p)), c = st.cv; if (st.open && c && !c.busy && c.spend && c.quote && Date.now() - c.quoteAt > 7000) void coverQuote(p, true); }); }, 4000);
     setInterval(() => { if (S.screen !== "games" || !buyCfg()) return; BUYS.forEach((b, ticker) => { if (b.open && !b.busy && !b.done && b.spend && Date.now() - b.quoteAt > 7000) { const s = ((S.games && S.games.games) || []).find((x) => x.ticker === ticker); if (s && !s.held) void buyQuote(s, true); } }); }, 4000);
     setInterval(() => void comboPoll(), 2500);
+    // the list itself is read again while a game on it is on or about to start: a tile's price and its Live tag are then no older than the read
+    setInterval(() => { if (S.screen !== "games" || document.hidden || !S.inPlay || !S.games) return; const soon = Date.now() + 10 * 60000; if ((S.games.games || []).some((g) => g.live || Date.parse(g.startIso) <= soon)) void loadGames(); }, POLL_GAMES_LIVE_MS);
     // the relative stamps, without repainting anything else
     setInterval(() => { stampBalance(); const b = document.getElementById("pos-at"); if (b && S.posAt) b.textContent = "Positions updated " + ago(S.posAt); const g = document.getElementById("g-at"); if (g && S.games && S.games.readAt) g.textContent = VN + " updated " + ago(Date.parse(S.games.readAt)); }, 10000);
     // back from the venue (a buy, a look at the balance) or from the home screen: read again at once
