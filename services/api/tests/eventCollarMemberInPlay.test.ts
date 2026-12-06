@@ -71,8 +71,10 @@ test("the member page in play: a game that is on is tagged Live and listed first
   has(`days.filter((d) => d === LIVE_DAY).concat(dated.slice(0, 2))`);
   has(`if ((S.games.games || []).some((g) => g.live || Date.parse(g.startIso) <= soon)) void loadGames(); }, POLL_GAMES_LIVE_MS);`);
   // the buy ticket and the slip: the price is a ceiling, the venue's hold is said, and the button says where the order is
-  has(`(q.live ? '<div class="ael-fine ael-live">Live price · never more than shown' + (Number(q.inPlayDelaySec) > 0 ? " · " + esc(VN) + " holds the order " + Number(q.inPlayDelaySec) + "s first" : "") + "</div>" : "")`);
-  has(`(q.live ? '<div class="ael-fine ael-live">A pick is live, so the price moves' + (Number(q.inPlayDelaySec) > 0 ? " · " + esc(VN) + " holds the order " + Number(q.inPlayDelaySec) + "s first" : "") + "</div>" : "")`);
+  has(`(q.live ? '<div class="ael-fine ael-live">Live price · never more than shown' + (Number(q.inPlayDelaySec) > 0 ? " · " + esc(VN) + " hold " + Number(q.inPlayDelaySec) + "s" : "") + "</div>" : "")`);
+  has(`(q.live ? '<div class="ael-fine ael-live">A pick is live · the price moves' + (Number(q.inPlayDelaySec) > 0 ? " · " + esc(VN) + " hold " + Number(q.inPlayDelaySec) + "s" : "") + "</div>" : "")`);
+  // after a buy the ticket folds to its receipt and the game can move up its day: the receipt is kept in view
+  has(`if (receipt && receipt.scrollIntoView) { const box = receipt.getBoundingClientRect(); if (box.top < 160 || box.bottom > window.innerHeight) receipt.scrollIntoView({ block: "center" }); }`);
   has(`(q && q.live && Number(q.inPlayDelaySec) > 0 ? "In " + esc(VN) + "'s " + Number(q.inPlayDelaySec) + "s in-play hold…" : "Buying on " + esc(VN) + "…")`, 2);
 });
 

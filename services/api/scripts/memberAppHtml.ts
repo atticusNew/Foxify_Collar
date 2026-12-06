@@ -1805,6 +1805,10 @@ const JS = String.raw`
       const row = ((S.games && S.games.games) || []).find((x) => x.ticker === s.ticker);
       if (row) row.held = true;
       syncGames();
+      // the ticket has folded to its receipt and the game may have moved up its day (held games come first): the receipt stays in view
+      const gel = Array.from(document.querySelectorAll("#glist .game")).find((el) => el.getAttribute("data-k") === gameKey(s));
+      const receipt = gel && gel.querySelector(".ticket.done");
+      if (receipt && receipt.scrollIntoView) { const box = receipt.getBoundingClientRect(); if (box.top < 160 || box.bottom > window.innerHeight) receipt.scrollIntoView({ block: "center" }); }
       toast("Bought <b>" + esc(d.boughtContracts) + "</b> " + esc(nickOf(d.side || s.side)) + " · <b>" + usd(d.costCents || 0) + "</b> from your " + esc(VN) + " balance");
       setTimeout(() => void loadPositions(true), 1200);
       setTimeout(() => { void loadAccount(true).then(() => creditBalance(-((d.costCents || 0) + (d.feeCents || 0)))); }, 1200);
@@ -1844,7 +1848,7 @@ const JS = String.raw`
         '<div class="ael-lr ael-last ael-hero"><span class="ael-l">Pays if ' + nick + " win</span><b>" + usd(q.payoutCents) + "</b></div>" +
         (q.depthLimited ? '<div class="ael-fine">' + esc(VN) + "'s offers cover " + esc(q.contracts) + " contracts right now; this is all of them.</div>" : "") +
         // the game is on: the price moves, the order shown is still the most it can cost, and the venue may hold it first
-        (q.live ? '<div class="ael-fine ael-live">Live price · never more than shown' + (Number(q.inPlayDelaySec) > 0 ? " · " + esc(VN) + " holds the order " + Number(q.inPlayDelaySec) + "s first" : "") + "</div>" : "");
+        (q.live ? '<div class="ael-fine ael-live">Live price · never more than shown' + (Number(q.inPlayDelaySec) > 0 ? " · " + esc(VN) + " hold " + Number(q.inPlayDelaySec) + "s" : "") + "</div>" : "");
       // what the order is, to the cent, and what a lock would then keep: one tap away, never in the way of the button
       more = '<div class="tk-more"><button type="button" class="ael-tg" data-btg="' + esc(s.ticker) + '" aria-expanded="' + !!b.details + '">Details' + TGC + "</button></div>" +
         (b.details ? '<div class="ael-details"><div class="ael-drows">' +
@@ -2008,7 +2012,7 @@ const JS = String.raw`
     if (b) body = (CB.moved ? '<div class="ael-fine ael-warn">' + esc(VN) + "'s price moved; nothing was sent. This is the price now.</div>" : "") +
       '<div class="ael-lr ael-last ael-hero"><span class="ael-l">Pays if all ' + n + " win</span><b>" + usd(b.payoutCents) + "</b></div>" +
       '<div class="ael-fine">Costs up to <b>' + usd(b.maxCostCents) + "</b> from your " + esc(VN) + " balance; " + esc(VN) + "'s own fee, if any, is on top. This price or better, or nothing is bought.</div>" +
-      (q.live ? '<div class="ael-fine ael-live">A pick is live, so the price moves' + (Number(q.inPlayDelaySec) > 0 ? " · " + esc(VN) + " holds the order " + Number(q.inPlayDelaySec) + "s first" : "") + "</div>" : "");
+      (q.live ? '<div class="ael-fine ael-live">A pick is live · the price moves' + (Number(q.inPlayDelaySec) > 0 ? " · " + esc(VN) + " hold " + Number(q.inPlayDelaySec) + "s" : "") + "</div>" : "");
     else if (CB.loading) body = '<div class="tk-wait">Asking ' + esc(VN) + "'s firms for a price…</div>";
     else if (q) body = '<div class="tk-wait">No price from ' + esc(VN) + "'s firms yet. Still asking…</div>";
     else if (!CB.spend && !CB.err) body = '<div class="tk-wait">Pick an amount.</div>';
