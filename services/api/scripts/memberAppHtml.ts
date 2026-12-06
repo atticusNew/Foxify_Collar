@@ -63,6 +63,8 @@ export interface MemberAppPageOptions {
   lastLeg?: boolean;
   /** rules can be set on a position (MEMBER_APP_RULES; memberRules.ts): How it works says what they do and that they place an order with the page closed */
   rules?: boolean;
+  /** the page works while a game is on (MEMBER_APP_IN_PLAY): How it works says so, and what the venue's hold on an order placed then means */
+  inPlay?: boolean;
 }
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch] as string);
@@ -125,11 +127,14 @@ ${CSS}
     <div class="full" id="how-full" hidden>
       <h3>Leaving</h3>
       <p>On a single game, Leave early buys it back before it settles. A combo lock stays to settlement.</p>
+      ${o.inPlay ? `<h3>During the game</h3>
+      <p>Everything here works while a game is on: ${o.buy ? "buying a side, building a combo, " : ""}locking in and leaving early.${o.rules ? " A rule you set keeps watching." : ""} Prices move fast then, and ${VN} can hold an order placed during a game for a few seconds before it fills. The price you tap is the worst you can get: if it moves away in those seconds, less fills or nothing does, and the page says so. A combo is priced by ${VN}'s firms, who may not answer while one of its games is on.</p>` : ""}
       ${o.rules ? `<h3>Stake back and stop loss</h3>
-      <p>Set once, on a pick you hold or with the buy; a rule runs on its own, with this page closed. <b>Stake back</b> takes out what you paid at the first price that covers it; the rest rides. <b>Stop loss</b> closes the whole position at the price you pick, or for less on a fast move. The first to run ends the other.</p>
-      <p>On a combo, stop loss cashes out the whole ticket once ${VN}'s price for it is at the amount you pick or under. Stake back waits for the last pick, then buys the other team in that game from your ${VN} balance, so a miss there still brings back what the ticket cost.</p>` : ""}
+      <p>Set once, on a pick you hold or with the buy; a rule runs on its own, with this page closed${o.inPlay ? ", before the game and during it" : ""}. <b>Stake back</b> takes out what you paid at the first price that covers it; the rest rides. <b>Stop loss</b> closes the whole position at the price you pick, or for less on a fast move. The first to run ends the other. A stop is final: a pick that comes back after it runs wins without you.</p>
+      <p>On a combo, stop loss cashes out the whole ticket once ${VN}'s price for it is at the amount you pick or under. Stake back waits for the last pick, then buys the other team in that game from your ${VN} balance, so a miss there still brings back what the ticket cost.</p>
+      <p>A combo's price swings more than a single game's, so a stop on one can run on a ticket that would have gone on to win. A stop needs ${VN}'s firms to be pricing the ticket; while they are not, it waits, and the row says so.</p>` : ""}
       <h3>Combos</h3>
-      <p>A combo is locked whole: ${VN}'s firms name a cash out price for the ticket, you see it, and the lock takes it, never for less than shown. You can ask for as long as the ticket is live, a leg that has already won included; a ticket with a missed leg is over.${o.buy ? ` Where ${VN} runs combos you can build one on the Games tab: switch to Combo, pick 2 to ${Number.isInteger(o.comboMaxLegs) ? o.comboMaxLegs : 5} games and name a stake. ${VN}'s firms price it, and it pays only if every pick wins.` : ""}${o.lastLeg ? ` With one pick left and every other pick in, you can also keep the ticket open: buy the other team in the last game, here, for an amount you name. If your last pick loses, those contracts pay you; if it wins, the ticket pays as before. A game that ends level pays neither.` : ""}</p>
+      <p>A combo is locked whole: ${VN}'s firms name a cash out price for the ticket, you see it, and the lock takes it, never for less than shown. You can ask while the ticket is live; ${VN} decides when it prices one, and may stop once a leg has been decided. A ticket with a missed leg is over.${o.buy ? ` Where ${VN} runs combos you can build one on the Games tab: switch to Combo, pick 2 to ${Number.isInteger(o.comboMaxLegs) ? o.comboMaxLegs : 5} games and name a stake. ${VN}'s firms price it, and it pays only if every pick wins.` : ""}${o.lastLeg ? ` With one pick left and every other pick in, you can also keep the ticket open: buy the other team in the last game, here, for an amount you name. If your last pick loses, those contracts pay you; if it wins, the ticket pays as before. A game that ends level pays neither.` : ""}</p>
       <h3>Connecting</h3>
       <p>You sign in on ${VN}'s own page and allow five permissions once: read your profile, balance, portfolio and orders, and place orders. You can revoke them on ${VN} at any time. This page never holds your money, your login or your keys.</p>
       <h3>Your orders</h3>

@@ -7495,7 +7495,7 @@ function route(req: IncomingMessage, res: ServerResponse, url: URL): void {
       const headers: Record<string, string> = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex, nofollow" };
       if (memberSessions && !memberCookieValue(req)) headers["set-cookie"] = memberCookieHeader(randomBytes(32).toString("base64url"));
       res.writeHead(200, headers);
-      res.end(memberAppHtml({ venueName: VENUE_NAMES[MEMBER_VENUE], configured: Boolean(memberSessions), recordUrl: RECORD_URL, ...(MEMBER_APP_VENUE_URL ? { venueUrl: MEMBER_APP_VENUE_URL } : {}), buy: memberBuy.on, demo: memberDemo, comboMaxLegs: memberComboMaxLegs, lastLeg: memberLastLegOn(), rules: memberRulesOn() }));
+      res.end(memberAppHtml({ venueName: VENUE_NAMES[MEMBER_VENUE], configured: Boolean(memberSessions), recordUrl: RECORD_URL, ...(MEMBER_APP_VENUE_URL ? { venueUrl: MEMBER_APP_VENUE_URL } : {}), buy: memberBuy.on, demo: memberDemo, comboMaxLegs: memberComboMaxLegs, lastLeg: memberLastLegOn(), rules: memberRulesOn(), inPlay: memberInPlay }));
       return;
     }
     if (LOCK_PATHS.has(url.pathname)) {
