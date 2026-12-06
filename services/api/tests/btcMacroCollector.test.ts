@@ -240,6 +240,24 @@ test("price read: the last session's close under a fresh time is not taken for a
   assert.equal(carriedClose({ regularMarketPrice: 83.08, regularMarketDayLow: 82.9, regularMarketDayHigh: 83.47 }, SUN), null);
   assert.equal(carriedClose({}, SUN), null);
 
+  // a new high or low: the source moves its price before the range beside it. As it gave them at the weekday start on 30 November 2026, each a trade of that minute
+  const MON = et(2026, 11, 30, 18, 16);
+  const nqHigh = { regularMarketPrice: 27191.25, regularMarketDayLow: 27036.75, regularMarketDayHigh: 27191, chartPreviousClose: 27100.5 };
+  assert.equal(carriedClose(nqHigh, MON), null, "the Nasdaq 100 future a tick over its high, refused that evening");
+  assert.equal(carriedClose({ regularMarketPrice: 27229.25, regularMarketDayLow: 27036.75, regularMarketDayHigh: 27227, chartPreviousClose: 27100.5 }, MON), null);
+  assert.equal(carriedClose({ regularMarketPrice: 7369.75, regularMarketDayLow: 7342.25, regularMarketDayHigh: 7369.25, chartPreviousClose: 7351 }, MON), null);
+  assert.equal(carriedClose({ regularMarketPrice: 3660.2, regularMarketDayLow: 3650.2, regularMarketDayHigh: 3660.1, chartPreviousClose: 3665.8 }, MON), null);
+  assert.equal(carriedClose({ regularMarketPrice: 82.27, regularMarketDayLow: 82.29, regularMarketDayHigh: 82.66, chartPreviousClose: 82.4 }, NOW), null, "a new low, at any hour");
+  // that allowance is for a tick or so: a price well past the range is not a trade of the session, whatever it is
+  assert.equal(carriedClose({ ...nqHigh, regularMarketPrice: 27300 }, MON), "price 27300 is far outside its session's range, 27036.75 to 27191: not a trade of this session");
+  assert.match(carriedClose({ ...nqHigh, regularMarketPrice: 26900 }, NOW) ?? "", /^price 26900 is far outside its session's range/);
+  // the last close a hair outside the range is still the last close (the E-mini on the Sunday was 0.017% under its low)
+  assert.match(carriedClose({ ...nqHigh, chartPreviousClose: 27191.25 }, MON) ?? "", /the last close, not a trade$/);
+  // and with no last close given there is nothing to tell the two apart, so the range is taken at its word
+  assert.match(carriedClose({ regularMarketPrice: 27191.25, regularMarketDayLow: 27036.75, regularMarketDayHigh: 27191 }, MON) ?? "", /^price 27191\.25 is outside its session's range, 27036\.75 to 27191: the last close, not a trade$/);
+  const high = await readPrice("NQZ26.CME", "E-mini Nasdaq 100", { fetchImpl: chartFetch({ "NQZ26.CME": { price: 27191.25, atMs: MON - 600_000, lo: 27036.75, hi: 27191, last: 27100.5 } }), base: "https://prices.test", clock: () => MON });
+  assert.deepEqual([high.price, high.atMs], [27191.25, MON - 600_000]);
+
   const fresh = SUN - 600_000;
   const FRI = et(2026, 11, 27, 13, 38);
   const carried: Record<string, TestPrice> = {
