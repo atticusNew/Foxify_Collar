@@ -2824,3 +2824,34 @@ test("the weekly grade under a firm's name: a call on the feed and a page behind
   const index = await brandAsk(h, `/cerious/indexes?k=${FEED_KEY}`);
   assert.ok(index.body.includes(`/cerious/indexes/grade?k=${FEED_KEY}`) && index.body.includes("GET /cerious/feed/indexes/grade"));
 });
+
+test("the sheet gives a picked contract its table wherever it stands on the ladder: a clean contract more than twenty levels from the money is not dropped for want of one", async () => {
+  // 81 levels one point apart; the money is at the middle one, and the tightest book is 25 levels under it
+  const sd = FWD * 0.14 * Math.sqrt(5 / 8760);
+  const far = 7285;
+  const w = world(false);
+  w.markets.KXINXU = [];
+  for (let level = 7270; level <= 7350; level += 1) {
+    const mid = Math.round(100 * normCdf((FWD - level) / sd));
+    const [bid, offer] = level === far ? [mid - 1, mid] : [Math.max(0, mid - 4), Math.min(100, mid + 4)];
+    w.markets.KXINXU.push(market(HOURLY, `T${(level - 0.01).toFixed(2)}`, { strike_type: "greater", floor_strike: level - 0.01, yes_sub_title: `${level.toLocaleString("en-US")} or above`, yes_bid_dollars: (bid / 100).toFixed(4), yes_ask_dollars: (offer / 100).toFixed(4), yes_bid_size_fp: level === far ? "5000.00" : "200.00", yes_ask_size_fp: level === far ? "5000.00" : "200.00" }));
+  }
+  const c = collectorOf(w);
+  const d = await c.collectOnce();
+  const ticker = `${HOURLY}-T${(far - 0.01).toFixed(2)}`;
+  const ladder = d.assets.flatMap((a) => a.ladders).find((l) => l.event === HOURLY)!;
+  const at = ladder.rows.findIndex((r) => r.ticker === ticker);
+  const money = ladder.rows.reduce((best, r, i) => (Math.abs((r.lower ?? 0) - FWD) < Math.abs((ladder.rows[best].lower ?? 0) - FWD) ? i : best), 0);
+  assert.ok(Math.abs(at - money) > 20, `${Math.abs(at - money)} levels from the money`);
+  // the ladder's own table is the twenty either side of the money, and does not hold it
+  const whole = (c.feed("/indexes/ladder", new URL(`http://localhost/indexes/ladder?event=${HOURLY}`)) as { body: any }).body;
+  assert.ok(whole.table && !whole.rows.some((r: { ticker: string }) => r.ticker === ticker));
+  const url = new URL("http://localhost/indexes/sheet?kinds=hourly&perLadder=40&contracts=40");
+  const sheet = (c.feed(url.pathname, url) as { body: any }).body;
+  const picked = sheet.contracts.find((x: { ticker: string }) => x.ticker === ticker);
+  assert.ok(picked, `the far contract is on the sheet: ${sheet.short}`);
+  assert.equal(picked.rank, 1, "and it is the cleanest");
+  assert.ok(picked.fairAt.length === 10 && picked.fairAt.some((v: number | null) => v !== null));
+  // every clean contract of the ladder with a fair price somewhere in the table is on the sheet: none is short of a table for where it stands
+  assert.ok(sheet.short === null || !/no table/.test(sheet.short), sheet.short);
+});

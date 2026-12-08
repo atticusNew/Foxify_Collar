@@ -212,7 +212,7 @@ export interface TableOptions {
   count?: number;
   /** how far past now the table has to reach; a quarter hour when not given */
   aheadMs?: number;
-  /** these contracts only */
+  /** these contracts and no others, wherever they stand on the ladder */
   only?: ReadonlySet<string>;
 }
 
@@ -278,8 +278,10 @@ export function ladderTable(asset: AssetSpec, l: LadderView, refr: Reference | n
   const rows = new Map<string, TableRow>();
   // one point of the future is `multiplier` of the settlement value, which is what the slope of the fair price is taken against
   const offsetOf = (deltaPerUnit: number): number => Math.round(((-1000 * deltaPerUnit * link.multiplier) / asset.offset.dollarsPerUnit) * 1000) / 1000;
-  for (const r of nearRows(l, TABLE_ROWS_EACH_SIDE)) {
-    if (!r.fair || (opts.only && !opts.only.has(r.ticker))) continue;
+  // a caller that names its contracts is given each of them, however far from the money; otherwise the ones either side of it
+  const only = opts.only;
+  for (const r of only ? l.rows.filter((x) => only.has(x.ticker)) : nearRows(l, TABLE_ROWS_EACH_SIDE)) {
+    if (!r.fair) continue;
     const row: TableRow = { fair: [], low: [], high: [], offset: [] };
     let any = false;
     for (let i = 0; i < count; i += 1) {

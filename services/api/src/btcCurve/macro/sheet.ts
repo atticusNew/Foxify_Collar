@@ -262,7 +262,7 @@ export function indexSheet(report: MacroReport, reads: Map<AssetId, AssetRead> |
     else {
       why.push(`${clean.length} of the ${scored.length} contracts with a score on this reading${among} score ${minScore} or more`);
       if (overLimit) why.push(`${overLimit} more ${overLimit === 1 ? "was" : "were"} left out by the limit of ${ask.perLadder} a ladder`);
-      if (noTable) why.push(`${noTable} ${noTable === 1 ? "has" : "have"} no table (no future its market can be read off on this reading, or within five minutes of settling)`);
+      if (noTable) why.push(`${noTable} ${noTable === 1 ? "has" : "have"} no table (no future its market can be read off on this reading, within five minutes of settling, or no fair price at any entry)`);
     }
   }
   return {
