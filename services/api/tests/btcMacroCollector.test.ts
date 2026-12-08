@@ -14,7 +14,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { black76Call, normCdf } from "../src/btcCurve/model";
-import { ACTIVE_ROLL_DAYS, NOT_LISTED, activeFuture, assetSpec, etToUtcMs } from "../src/btcCurve/macro/contracts";
+import { ACTIVE_ROLL_DAYS, ASSETS, NOT_LISTED, activeFuture, assetSpec, etToUtcMs } from "../src/btcCurve/macro/contracts";
 import { joinBrackets, laddersFromMarkets, rowFromMarket, type RawMacroMarket } from "../src/btcCurve/macro/kalshi";
 import { PriceBook, READER_NAME, carriedClose, cashIsLive, forwardAt, gapRatioAt, readPrice, referenceFor } from "../src/btcCurve/macro/prices";
 import { GAP_MAX_AGE_MS, GAP_MIN, GAP_WANT, GapKeeper, gapAllowance, gapFrom, priceAtMinute, readMinutes, readSettlements, type GapSample } from "../src/btcCurve/macro/settlementGap";
@@ -2687,4 +2687,45 @@ test("the series Kalshi lists nothing in: looked at once an hour, on the health 
   assert.equal(log.filter((line) => line.includes("KXRUTD")).length, 1);
   assert.match(log.find((line) => line.includes("KXRUTD")) ?? "", /Kalshi now lists 1 open contract\. It is not read or priced here/);
   assert.ok(d.assets.every((a) => a.ladders.every((x) => !x.event.startsWith("KXRUT"))), "seen, not priced");
+});
+
+/* ---- the rule sheets, to print ---- */
+
+test("the rule sheets: one for each kind of contract, a blank line for every stop number not given, the numbers in words once they are, and nothing of the method", async () => {
+  const sheets = ASSETS.reduce((n, a) => n + a.series.length, 0);
+  const c = collectorOf(sheetWorld());
+  // before the first reading the sheets are already there: they are the rules, not the reading
+  const cold = ask(c, "/rules");
+  assert.deepEqual([cold.served, cold.status, (cold.body.match(/<section class="sheet">/g) ?? []).length], [true, 200, sheets]);
+  assert.match(text(cold.body), /On this reading No reading yet\./);
+  await c.collectOnce();
+  const blank = ask(c, "/rules").body;
+  const words = text(blank);
+  assert.match(words, /S&P 500, 15 minutes Kalshi series KXINX15M/);
+  assert.match(words, /S&P 500, hourly Kalshi series KXINXU .*?Table against E-mini S&P 500 future, the nearest quarterly month\..*?Offset Micro E-mini S&P 500 future \(MES\): \$5 an index point\..*?On this reading 1 open, 1 graded\. The next settles Mon, Nov 30, 4:00 PM New York\. Cleanest contract scores \d+ out of 100\./);
+  assert.match(words, /Gold, daily Kalshi series KXGOLDD .*?Table against COMEX gold future, the active month\./);
+  assert.match(words, /WTI oil, weekly Kalshi series KXWTIW .*?On this reading No ladder of this kind is open on this reading\./);
+  // every stop number is a line to write on: two in the first rule, two in the second, one in the third, the note, and two to sign
+  assert.equal((blank.match(/class="blank/g) ?? []).length, sheets * 8);
+  assert.equal((blank.match(/not given yet: write them in/g) ?? []).length, sheets);
+  assert.ok(!METHOD_WORDS.test(words) && !/[\u2013\u2014]/.test(blank), "nothing of the method, and no long dash");
+
+  const set = new MacroCollector({ dataDir: mkdtempSync(join(tmpdir(), "macro-rules-")), optionSource: null, fetchImpl: worldFetch(world()), clock: () => NOW, log: () => undefined, keeper: { appendImpl: () => undefined }, killRules: new KillBook(JSON.stringify({ "sp500.hourly": { jump: "10 cents", within: "250 us", levels: "2 of 3", pulls: "both", note: "<b>none</b>" } })) });
+  const given = set.rulesPage();
+  assert.match(text(given), /S&P 500, hourly Kalshi series KXINXU .*?Your stop numbers as given Pull when the price moves 10 cents of the Kalshi price inside 250 microseconds\. With orders resting at 3 prices, pull the rest once 2 have been taken\. What is pulled: the resting order and the offsetting future\. Notes: &lt;b&gt;none&lt;\/b&gt;/);
+  assert.ok(!given.includes("<b>none</b>"), "a note is text, not markup");
+  assert.equal((given.match(/as given/g) ?? []).length, 1, "the other sheets are still blank");
+
+  // under a firm's name: the same sheets inside its shell, behind its key
+  const brand = brandState(CERIOUS, FEED_KEY, []) as BrandState;
+  const feed = new BrandFeed({ dataDir: mkdtempSync(join(tmpdir(), "partner-")), otherKeys: [FEED_KEY], now: () => NOW, log: () => undefined });
+  const h: BrandHost = { brand, pairs: null, sports: null, indexes: c, feed, curve: () => null, refreshSec: 60 };
+  const page = await brandAsk(h, `/cerious/indexes/rules?k=${FEED_KEY}`);
+  assert.deepEqual([page.status, (page.body.match(/<section class="sheet">/g) ?? []).length], [200, sheets]);
+  assert.match(page.body, /GET \/cerious\/feed\/indexes\/sheet/);
+  assert.ok(page.body.includes("bx-tabs") && !METHOD_WORDS.test(text(page.body)));
+  assert.deepEqual([(await brandAsk(h, "/cerious/indexes/rules")).status, (await brandAsk(h, "/cerious/indexes/rules?k=wrong-key-0123456789")).status], [404, 404]);
+  // and the index page under the brand points at both
+  const index = await brandAsk(h, `/cerious/indexes?k=${FEED_KEY}`);
+  assert.ok(index.body.includes(`/cerious/indexes/rules?k=${FEED_KEY}`) && index.body.includes("/cerious/feed/indexes/sheet"));
 });

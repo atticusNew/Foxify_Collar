@@ -34,6 +34,7 @@ import { PriceBook, referenceFor, type ReadOptions } from "./prices";
 import { GapKeeper } from "./settlementGap";
 import { indexesFeed, ladderFeed, partnerOutside, partnerRow, readingGoodUntilMs, type LadderFeed } from "./feed";
 import { KillBook } from "./rules";
+import { renderRulesHtml } from "./rulesHtml";
 import { SHEET_DEFAULT, indexSheet, sheetAsk, sheetDefaultsFromEnv, type IndexSheet, type SheetAsk } from "./sheet";
 import { GRADE_MAX_OPTION_AGE_SEC, GRADE_MAX_PRICE_AGE_SEC, buildMacroReport, nearRows, rowPayload, stepRuns, summariseEpisodes, type AssetRead, type MacroReport, type OpenRun, type OptionState } from "./report";
 import type { AssetId, Episode, MacroLadder, MacroSmile, Reference } from "./types";
@@ -415,6 +416,11 @@ export class MacroCollector {
     return this.html.body;
   }
 
+  /** The rule sheets (rulesHtml.ts): one for each kind of contract, with the stop numbers as they are set. The same page for every reader. */
+  rulesPage(opts: { feedBase?: string } = {}): string {
+    return renderRulesHtml(this.latest, this.killRules, { sheet: this.sheetAsk, feedBase: opts.feedBase });
+  }
+
   /**
    * What a partner's engine asks for (feed.ts), by a path relative to the feed: `/indexes`
    * (every ladder in a line and the rows outside their band), `/indexes/ladder?event=` (one
@@ -473,7 +479,8 @@ export class MacroCollector {
    * Serve one request whose path is already relative to the mount: `/`, `/fragment` (the part
    * of the page that changes, for its own refresh), `/api/report` (every ladder),
    * `/api/outside` (the rows outside their band), `/api/row?ticker=` (one contract, for an
-   * engine) and `/api/episodes`. False when the path is not one of ours.
+   * engine), `/api/episodes` and `/rules` (the rule sheets, to print). False when the path is
+   * not one of ours.
    */
   handle(_req: IncomingMessage, res: ServerResponse, path: string, url: URL, opts: { links?: PageLink[]; operator?: boolean; api?: readonly string[]; base?: string; token?: string } = {}): boolean {
     const json = (status: number, body: unknown) => {
@@ -503,6 +510,11 @@ export class MacroCollector {
     }
     if (path === "/api/episodes") {
       json(200, { minCycles: 2, open: [...this.open.values()].filter((r) => r.cycles >= 2), episodes: [...this.finished].reverse() });
+      return true;
+    }
+    if (path === "/rules") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow" });
+      res.end(this.rulesPage());
       return true;
     }
     if (path === "/fragment") {

@@ -10,7 +10,9 @@
  *                     options, with the call its own script makes for the refresh
  *                     (/fragment) and two for an engine and for Launch (/api/outside for
  *                     every row outside its fair band, /api/row for one contract), and no
- *                     other API
+ *                     other API; and <base>/indexes/rules, the rule sheets to print: one for
+ *                     each kind of contract, with the firm's own stop numbers or a blank
+ *                     line for each (macro/rulesHtml.ts)
  *   <base>/manual     the manual for the feed, as one page that is printed to a PDF, with a
  *                     box for the two keys (brandManual.ts). Only where the feed is on
  *   <base>/feed/...   what the firm's own platform reads, with the key in a header, and
@@ -45,7 +47,7 @@ export interface BrandHost {
   /** null when the service runs without that part */
   pairs: Pick<PairsCollector, "latest" | "launchUrl" | "launchMode" | "handle"> | null;
   sports: Pick<SportsMount, "collector"> | null;
-  indexes?: Pick<MacroCollector, "page" | "handle" | "feed"> | null;
+  indexes?: Pick<MacroCollector, "page" | "handle" | "feed" | "rulesPage"> | null;
   /** the machine side of the address; without it the feed and the fills do not exist */
   feed?: BrandFeed | null;
   /** the curve report as of the last snapshot; null before the first */
@@ -149,6 +151,10 @@ export function serveBrand(req: IncomingMessage, res: ServerResponse, url: URL, 
     const html = host.indexes.page({ operator: false, base: `${brand.base}/indexes`, token: brand.key, feedBase: host.feed ? `${brand.base}/feed` : undefined });
     if (!html) return waiting("indexes", "First reading in progress. This page refreshes itself.");
     return page(200, html, "indexes");
+  }
+  if (sub === "/indexes/rules") {
+    if (!host.indexes) return notFound(res);
+    return page(200, host.indexes.rulesPage({ feedBase: host.feed ? `${brand.base}/feed` : undefined }), "indexes");
   }
   if (sub.startsWith("/indexes/")) {
     const call = sub.slice("/indexes".length);
