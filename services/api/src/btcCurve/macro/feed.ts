@@ -197,7 +197,27 @@ export interface TableRow {
   fair: Array<number | null>;
   low: Array<number | null>;
   high: Array<number | null>;
+  /** the offset futures to hold against 1,000 contracts bought, with the future at that entry; null where there is no fair price */
+  offset: Array<number | null>;
+  /**
+   * The most a straight line between two entries sits from the fair price or an end of its band,
+   * cents, measured half way between each pair. Only for a table of a set number of entries
+   * (TableOptions.count), whose low and high are already moved out by it.
+   */
+  readErrorCents?: number;
 }
+
+export interface TableOptions {
+  /** exactly this many entries, in place of as many as a straight line between two needs to be the curve */
+  count?: number;
+  /** how far past now the table has to reach; a quarter hour when not given */
+  aheadMs?: number;
+  /** these contracts only */
+  only?: ReadonlySet<string>;
+}
+
+/** the fewest entries a table of a set number may have: under three there is no middle to measure a straight line against */
+export const TABLE_COUNT_MIN = 3;
 
 export interface LadderTable {
   /** the futures contract the table is laid out against */
@@ -225,7 +245,7 @@ function decimalsFor(step: number): number {
  * when the ladder has no fair price, is within five minutes of settling, or has no future its
  * market can be read off.
  */
-export function ladderTable(asset: AssetSpec, l: LadderView, refr: Reference | null, smiles: MacroSmile[], nowMs: number, moneyRate: number | null): LadderTable | null {
+export function ladderTable(asset: AssetSpec, l: LadderView, refr: Reference | null, smiles: MacroSmile[], nowMs: number, moneyRate: number | null, opts: TableOptions = {}): LadderTable | null {
   if (!refr || l.forward === null || l.noFair) return null;
   const settleMs = Date.parse(l.settlesAt);
   if (!(settleMs - nowMs >= GRADE_MIN_SECONDS * 1000)) return null;
@@ -244,19 +264,23 @@ export function ladderTable(asset: AssetSpec, l: LadderView, refr: Reference | n
   if (!(center > 0)) return null;
   const iv = atmIv(smile);
   const rowMove = iv * Math.sqrt(tYears);
-  const reach = Math.min(TABLE_REACH_MAX, Math.max(TABLE_REACH_MIN, TABLE_REACH_MOVES * iv * Math.sqrt(movementYears(smile, Math.min(refr.read.atMs, nowMs), nowMs + TABLE_REACH_AHEAD_MS))));
+  const reach = Math.min(TABLE_REACH_MAX, Math.max(TABLE_REACH_MIN, TABLE_REACH_MOVES * iv * Math.sqrt(movementYears(smile, Math.min(refr.read.atMs, nowMs), nowMs + (opts.aheadMs ?? TABLE_REACH_AHEAD_MS)))));
   // fine enough that a straight line between two entries is the curve: a quarter of the contract's own standard move
   const want = Math.ceil((2 * reach) / Math.max(1e-9, rowMove / 4)) + 1;
-  const count = Math.min(TABLE_MAX_POINTS, Math.max(TABLE_MIN_POINTS, want % 2 === 0 ? want + 1 : want));
+  // a set number of entries covers the same reach with wider steps: what that costs is measured below, not assumed away
+  const set = opts.count !== undefined;
+  const count = set ? Math.min(TABLE_MAX_POINTS, Math.max(TABLE_COUNT_MIN, Math.floor(opts.count as number))) : Math.min(TABLE_MAX_POINTS, Math.max(TABLE_MIN_POINTS, want % 2 === 0 ? want + 1 : want));
   const rawStep = (2 * reach * center) / (count - 1);
   const digits = decimalsFor(rawStep);
   const round = (v: number): number => Number(v.toFixed(digits));
   const step = round(rawStep);
   const from = round(center - (step * (count - 1)) / 2);
   const rows = new Map<string, TableRow>();
+  // one point of the future is `multiplier` of the settlement value, which is what the slope of the fair price is taken against
+  const offsetOf = (deltaPerUnit: number): number => Math.round(((-1000 * deltaPerUnit * link.multiplier) / asset.offset.dollarsPerUnit) * 1000) / 1000;
   for (const r of nearRows(l, TABLE_ROWS_EACH_SIDE)) {
-    if (!r.fair) continue;
-    const row: TableRow = { fair: [], low: [], high: [] };
+    if (!r.fair || (opts.only && !opts.only.has(r.ticker))) continue;
+    const row: TableRow = { fair: [], low: [], high: [], offset: [] };
     let any = false;
     for (let i = 0; i < count; i += 1) {
       const f = fairRow(smile, r, (from + i * step) * link.multiplier, tYears, band, discount, swing);
@@ -264,9 +288,26 @@ export function ladderTable(asset: AssetSpec, l: LadderView, refr: Reference | n
       row.fair.push(f.beyond ? null : c2(f.p * 100));
       row.low.push(f.beyond ? null : c2(f.lo * 100));
       row.high.push(f.beyond ? null : c2(f.hi * 100));
+      row.offset.push(f.beyond ? null : offsetOf(f.deltaPerUnit));
       if (!f.beyond) any = true;
     }
-    if (any) rows.set(r.ticker, row);
+    if (!any) continue;
+    if (set) {
+      let worst = 0;
+      for (let i = 0; i + 1 < count; i += 1) {
+        if (row.fair[i] === null || row.fair[i + 1] === null) continue;
+        const f = fairRow(smile, r, (from + (i + 0.5) * step) * link.multiplier, tYears, band, discount, swing);
+        if (f.beyond) continue;
+        const half = (a: Array<number | null>): number => ((a[i] as number) + (a[i + 1] as number)) / 2;
+        worst = Math.max(worst, Math.abs(f.p * 100 - half(row.fair)), Math.abs(f.lo * 100 - half(row.low)), Math.abs(f.hi * 100 - half(row.high)));
+      }
+      // rounded up: the figure is a ceiling on what the straight line costs, and the band is moved out by all of it
+      const err = Math.ceil(worst * 100 - 1e-9) / 100;
+      row.readErrorCents = err;
+      row.low = row.low.map((v) => (v === null ? null : c2(Math.max(0, v - err))));
+      row.high = row.high.map((v) => (v === null ? null : c2(Math.min(100, v + err))));
+    }
+    rows.set(r.ticker, row);
   }
   if (!rows.size) return null;
   const secondsLeft = (settleMs - nowMs) / 1000;

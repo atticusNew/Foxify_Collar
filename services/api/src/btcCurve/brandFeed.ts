@@ -8,6 +8,9 @@
  *   GET  <base>/feed/indexes/ladder     ?event=  one ladder: its contracts, and the table of
  *                                       fair prices against the futures price (macro/feed.ts)
  *   GET  <base>/feed/indexes/contract   ?ticker= one contract, with its own row of that table
+ *   GET  <base>/feed/indexes/sheet      the cleanest contracts on the reading, ten unless asked
+ *                                       otherwise, each with a short table, the offset at each
+ *                                       entry and the platform's own stop numbers (macro/sheet.ts)
  *   GET  <base>/feed/pairs              the BTC contracts matched across Kalshi and Polymarket
  *                                       US: both ids, both books, what the pair costs to hold
  *                                       on both sides after both fees, and the model's price
@@ -357,6 +360,7 @@ export class BrandFeed {
               { get: at("/feed/indexes"), what: "Every S&P 500, Nasdaq 100, gold and oil ladder on Kalshi in one line each, and the contracts outside their fair band. Read once a minute." },
               { get: at("/feed/indexes/ladder?event=<Kalshi event ticker>"), what: "One ladder: each contract's Kalshi book, fair price, band and room to quote, and the table of fair prices against the futures price. Good until table.validUntil." },
               { get: at("/feed/indexes/contract?ticker=<Kalshi ticker>"), what: "One contract, with its own row of the table." },
+              { get: at("/feed/indexes/sheet"), what: "The cleanest contracts on the reading in one answer, ten unless asked otherwise, each with its own short table of fair price, band and offset against the futures price, and your own stop numbers once they are given. contracts=, rows= and perLadder= change the counts. Good until each table.validUntil." },
             ]
           : []),
         ...(host.pairs ? [{ get: at("/feed/pairs"), what: "The BTC contracts matched across Kalshi and Polymarket US: both ids, both books, what holding both sides costs after both fees, and a table of our model's price against the index. Read every everySec; a table is good until its validUntil." }] : []),

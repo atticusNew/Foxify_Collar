@@ -30,6 +30,8 @@ import { atmIv, buildSmile, optionSourceFromEnv, type OptionSource } from "./opt
 import { PriceBook, referenceFor, type ReadOptions } from "./prices";
 import { GapKeeper } from "./settlementGap";
 import { indexesFeed, ladderFeed, partnerOutside, partnerRow, readingGoodUntilMs, type LadderFeed } from "./feed";
+import { KillBook } from "./rules";
+import { SHEET_DEFAULT, indexSheet, sheetAsk, sheetDefaultsFromEnv, type IndexSheet, type SheetAsk } from "./sheet";
 import { GRADE_MAX_OPTION_AGE_SEC, GRADE_MAX_PRICE_AGE_SEC, buildMacroReport, nearRows, rowPayload, stepRuns, summariseEpisodes, type AssetRead, type MacroReport, type OpenRun, type OptionState } from "./report";
 import type { AssetId, Episode, MacroLadder, MacroSmile, Reference } from "./types";
 
@@ -60,6 +62,10 @@ export interface MacroCollectorOptions {
   /** the engine address the page's Launch starts with; the reader can change it on the page */
   launchUrl?: string;
   launchMode?: "send" | "open";
+  /** how many contracts the sheet carries, entries in each of its tables and contracts from one ladder, when a call does not say (sheet.ts) */
+  sheet?: SheetAsk;
+  /** a partner's own stop numbers, carried on the sheet and the rule page (rules.ts); blank when not given */
+  killRules?: KillBook;
   /** null: no source of option quotes connected */
   optionSource?: OptionSource | null;
   retention?: Retention;
@@ -114,6 +120,9 @@ export class MacroCollector {
   /** what the latest reading was graded on, kept so a partner's table can be worked out between readings (feed.ts) */
   private latestReads: Map<AssetId, AssetRead> | null = null;
   private readonly tables = new Map<string, { key: string; body: LadderFeed }>();
+  private readonly sheets = new Map<string, { key: string; body: IndexSheet }>();
+  readonly sheetAsk: SheetAsk;
+  readonly killRules: KillBook;
   latest: MacroReport | null = null;
   cycles = 0;
   lastError = "";
@@ -131,6 +140,8 @@ export class MacroCollector {
     this.marketClock = opts.marketClock === "flat" ? "flat" : "measured";
     this.launchUrl = opts.launchUrl ?? "";
     this.launchMode = opts.launchMode === "open" ? "open" : "send";
+    this.sheetAsk = opts.sheet ?? SHEET_DEFAULT;
+    this.killRules = opts.killRules ?? new KillBook();
     this.deadlineMs = Math.max(5_000, opts.sourceDeadlineMs ?? 45_000);
     this.optionSource = opts.optionSource ?? null;
     this.keeper = new DayKeeper({ dir: this.dataDir, families: [LADDERS, EPISODES], retention: opts.retention, budget: opts.budget, ...(opts.keeper ?? {}) });
@@ -339,6 +350,7 @@ export class MacroCollector {
     this.latest = report;
     this.latestReads = reads;
     this.tables.clear();
+    this.sheets.clear();
     this.html = null;
     this.cycles += 1;
     if (this.cycles % Math.max(1, Math.round(3600 / this.intervalSec)) === 0) void this.maintain();
@@ -356,6 +368,7 @@ export class MacroCollector {
       markets: d ? Object.fromEntries(d.assets.map((a) => [a.id, { ladders: a.ladders.length, price: a.reference ? "read" : "not read", options: a.options.state, seriesNotAnswering: a.failed.length, ...(this.gaps.has(a.id) ? { settlementGap: this.gaps.get(a.id)?.state(this.clock()) } : {}) }])) : undefined,
       outsideBand: d?.standouts.length ?? 0,
       episodesLast24h: d?.episodes.count ?? 0,
+      sheet: { ...this.sheetAsk, stopNumbers: this.killRules.keys ? `set for ${this.killRules.keys} ${this.killRules.keys === 1 ? "key" : "keys"}` : "blank", ...(this.killRules.problems.length ? { stopNumbersNotRead: this.killRules.problems.length } : {}) },
       pricesNotAnswering: d?.pricesFailed.length ?? 0,
       lastError: this.lastError || undefined,
       data: this.keeper.health(this.clock()),
@@ -380,23 +393,38 @@ export class MacroCollector {
   /**
    * What a partner's engine asks for (feed.ts), by a path relative to the feed: `/indexes`
    * (every ladder in a line and the rows outside their band), `/indexes/ladder?event=` (one
-   * ladder with its table against the futures price) and `/indexes/contract?ticker=` (one
-   * contract). Null when the path is not one of these.
+   * ladder with its table against the futures price), `/indexes/contract?ticker=` (one
+   * contract) and `/indexes/sheet` (the cleanest contracts, each with a short table: sheet.ts).
+   * Null when the path is not one of these.
    *
    * A reading is current for a few of its own intervals (readingGoodUntilMs). After that every
    * call here answers 503 until a cycle succeeds again.
    *
    * A ladder's table is worked out when it is asked for, as of that moment, and kept for
    * TABLE_HOLD_MS: an engine polling one ladder costs one table every few seconds, not one a call.
+   * The sheet is held the same way, for each set of counts asked for.
    */
   feed(path: string, url: URL): { status: number; body: unknown } | null {
-    if (path !== "/indexes" && path !== "/indexes/ladder" && path !== "/indexes/contract") return null;
+    if (path !== "/indexes" && path !== "/indexes/ladder" && path !== "/indexes/contract" && path !== "/indexes/sheet") return null;
     const d = this.latest;
     if (!d) return { status: 503, body: { ok: false, error: "warming up: the first reading is in progress" } };
     const nowMs = this.clock();
     // a reading that has stopped being renewed is not handed on as if it were current (feed.ts, readingGoodUntilMs)
     if (nowMs > readingGoodUntilMs(d)) return { status: 503, body: { ok: false, error: `no new reading since ${d.at}: nothing here is current. Ask again in a minute.`, lastReadingAt: d.at } };
     if (path === "/indexes") return { status: 200, body: indexesFeed(d) };
+    if (path === "/indexes/sheet") {
+      const ask = sheetAsk(url.searchParams, this.sheetAsk);
+      if (typeof ask === "string") return { status: 400, body: { ok: false, error: ask } };
+      const which = `${ask.contracts}|${ask.rows}|${ask.perLadder}`;
+      const key = `${d.at}|${Math.floor(nowMs / TABLE_HOLD_MS)}`;
+      const had = this.sheets.get(which);
+      if (had && had.key === key) return { status: 200, body: had.body };
+      const body = indexSheet(d, this.latestReads, nowMs, ask, this.killRules);
+      // one entry for each set of counts asked for; a caller that asks for a new set on every call is not kept a table for each
+      if (this.sheets.size >= SHEETS_HELD) this.sheets.clear();
+      this.sheets.set(which, { key, body });
+      return { status: 200, body };
+    }
     const ladder = (event: string): LadderFeed | null => {
       const key = `${d.at}|${Math.floor(nowMs / TABLE_HOLD_MS)}`;
       const had = this.tables.get(event);
@@ -469,6 +497,8 @@ export class MacroCollector {
 
 /** how long one ladder's table is served before it is worked out again */
 const TABLE_HOLD_MS = 3_000;
+/** sheets held at once, one for each set of counts asked for */
+const SHEETS_HELD = 16;
 
 export const WARMING = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="10"><title>First reading in progress</title></head><body><main><p style="font:16px system-ui;padding:40px">First reading in progress. This page refreshes itself.</p></main></body></html>`;
 
@@ -515,6 +545,10 @@ export function macroCollectorFromEnv(env: NodeJS.ProcessEnv, defaults: { dataDi
     return raw !== undefined && raw.trim() !== "" && Number.isFinite(n) ? n : fallback;
   };
   const own = (env.MACRO_RETAIN_DAYS ?? "").trim() !== "";
+  const sheet = sheetDefaultsFromEnv(env);
+  const killRules = new KillBook(env.MACRO_KILL_RULES);
+  // said once at start-up, without the value that was written: a stop number that could not be read is blank, not guessed
+  for (const line of [...sheet.problems, ...killRules.problems.map((p) => `MACRO_KILL_RULES: ${p}`)]) console.log(`[indexes] ${line}`);
   return new MacroCollector({
     intervalSec: numberOr(env.MACRO_INTERVAL_SEC, 60),
     dataDir: env.MACRO_DATA_DIR || defaults.dataDir,
@@ -528,6 +562,8 @@ export function macroCollectorFromEnv(env: NodeJS.ProcessEnv, defaults: { dataDi
     launchUrl: (env.MACRO_LAUNCH_URL ?? "").trim(),
     launchMode: (env.MACRO_LAUNCH_MODE ?? "").trim().toLowerCase() === "open" ? "open" : "send",
     optionSource: optionSourceFromEnv(env),
+    sheet: sheet.ask,
+    killRules,
     retention: own || defaults.retainDays === undefined ? parseRetention(env.MACRO_RETAIN_DAYS, "MACRO_RETAIN_DAYS") : parseRetention(defaults.retainDays, defaults.retainSetting ?? "the host service's retention setting"),
     budget: parseBudgetMb(env.MACRO_DISK_BUDGET_MB, "MACRO_DISK_BUDGET_MB"),
   });
