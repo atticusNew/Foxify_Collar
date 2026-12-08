@@ -55,7 +55,11 @@
  *                               (default https://sandbox.tradier.com/v1, the free delayed
  *                               one), or OPTIONS_FEED_URL / OPTIONS_FEED_FILE for chains in
  *                               the format written at the top of src/btcCurve/macro/options.ts.
- *                               OPTIONS_EVERY_SEC 300, OPTIONS_MAX_AGE_HOURS 96.)
+ *                               OPTIONS_EVERY_SEC 300, OPTIONS_MAX_AGE_HOURS 96.
+ *                               SHEET_CONTRACTS 10, SHEET_ROWS 10 and SHEET_PER_LADDER 3 are
+ *                               what the feed's sheet holds when the caller does not say;
+ *                               KILL_RULES is a platform's own stop numbers as JSON, blank
+ *                               when unset: docs/index-ladders.md, "Stop numbers".)
  *       SPORTS_VENUES_*         (the sports collector: INTERVAL_SEC 60, WINDOW_HOURS 24 here,
  *                               DATA_DIR under the curve data dir, RETAIN_DAYS, HORIZON_DAYS;
  *                               see scripts/sportsVenuesReportService.ts)

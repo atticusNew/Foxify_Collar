@@ -2370,6 +2370,29 @@ test("the manual a partner is sent: every field it names is one the feed sends, 
   assert.deepEqual(Object.keys(all.markets[0]), ["id", "name", "price"]);
   assert.deepEqual(Object.keys(contract.table).sort(), [...manualFields("ladder.table").filter((f) => f !== "rows"), "fairAt", "lowAt", "highAt"].sort());
 
+  // the sheet and the weekly grade, held to the manual the same way; the grade with one fill sent, so its fills are a line and not null
+  const wide = collectorOf(sheetWorld());
+  const hw: BrandHost = { ...h, indexes: wide };
+  wide.gradeFillsFrom(async () => [{ ticker: TICKER, side: "buy", contract: "yes", priceCents: 41, qty: 120, at: new Date(NOW).toISOString() }]);
+  await wide.collectOnce();
+  const getWide = async (path: string): Promise<any> => JSON.parse((await brandAsk(hw, path, { headers: bearer })).body);
+  const sheet = await getWide("/cerious/feed/indexes/sheet");
+  assert.ok(sheet.contracts.length > 0, "the sheet has a contract");
+  same("sheet", sheet);
+  same("sheet.contracts", sheet.contracts[0]);
+  same("sheet.table", sheet.contracts[0].table);
+  same("sheet.rules", sheet.contracts[0].rules);
+  assert.deepEqual(Object.keys(sheet.asked), ["contracts", "rows", "perLadder"]);
+  assert.equal((await brandAsk(hw, "/cerious/feed/indexes/grade", { headers: bearer })).status, 202);
+  await wide.weekly.pending;
+  const grade = await getWide("/cerious/feed/indexes/grade");
+  same("grade", grade);
+  same("grade.line", grade.listed.all);
+  same("grade.line", grade.fills.all);
+  same("grade.fair", grade.fairPrice.all);
+  same("grade.fills", grade.fills);
+  assert.deepEqual([Object.keys(grade.listed), Object.keys(grade.fairPrice), Object.keys(grade.ladders)], [["all", "buy", "sell", "byMarket", "byTimeLeft", "bySize"], ["all", "byMarket", "byKind", "byTimeLeft"], ["seen", "settled", "waiting", "open"]]);
+
   // the fill in its own example is one the intake takes, and the answer has the fields it lists
   const example = /-d '(\{"fills":[\s\S]*?\})'<\/code>/.exec(MANUAL);
   assert.ok(example, "the manual has an example of a fill");
