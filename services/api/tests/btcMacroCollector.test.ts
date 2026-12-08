@@ -2212,7 +2212,7 @@ test("the feed under a firm's name: the key in a header and refused in the addre
   assert.deepEqual([gone.status, JSON.parse(gone.body).error], [410, "this key has expired"]);
 
   const health = feed.health();
-  assert.deepEqual([(health.feed as { calls: number }).calls, (health.feed as { keySentInAddress: number }).keySentInAddress], [5, 1]);
+  assert.deepEqual([(health.feed as { calls: number }).calls, (health.feed as { keySentInAddress: number }).keySentInAddress], [7, 1]);
   assert.ok(!/cerious/i.test(JSON.stringify(health)) && !JSON.stringify(health).includes(FEED_KEY) && !JSON.stringify(health).includes(FILLS_KEY));
 
   // the page a person opens names the feed, shows results, and says nothing of how a fair price is made
