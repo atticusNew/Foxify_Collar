@@ -18,7 +18,8 @@
 
 export type AssetId = "sp500" | "nasdaq100" | "gold" | "oil";
 
-export type Tenor = "hourly" | "daily" | "weekly" | "monthly" | "yearly";
+/** how often a series lists a ladder; "fifteen" is the contract that opens every quarter hour and settles at the next */
+export type Tenor = "fifteen" | "hourly" | "daily" | "weekly" | "monthly" | "yearly";
 
 /** The question one contract answers at settlement. */
 export type RowKind =

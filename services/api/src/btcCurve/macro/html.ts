@@ -71,7 +71,7 @@ export function sizeWords(qty: number): string {
   return qty < 10 && !Number.isInteger(qty) ? num(qty, 1) : num(Math.round(qty));
 }
 
-const TENOR_WORD: Record<Tenor, string> = { hourly: "Hourly", daily: "Daily", weekly: "Weekly", monthly: "Monthly", yearly: "Year-end" };
+const TENOR_WORD: Record<Tenor, string> = { fifteen: "15 minutes", hourly: "Hourly", daily: "Daily", weekly: "Weekly", monthly: "Monthly", yearly: "Year-end" };
 /** ladders shown per tenor on the page; the rest are in the data */
 const SHOWN_PER_TENOR = 2;
 /** rows shown either side of the money */

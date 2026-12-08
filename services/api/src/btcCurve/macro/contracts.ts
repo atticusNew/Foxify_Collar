@@ -20,6 +20,15 @@
  *                          month named in each contract's rule, as ICE publishes it. Read here
  *                          from the same month on NYMEX.
  *
+ * The S&P 500's 15-minute contract (KXINX15M), read off Kalshi's listing on 8 December 2026: one
+ * contract a quarter hour from 9:45 AM to 4 PM ET, "up in the next 15 minutes?". It opens at the
+ * start of its quarter hour with the level already fixed (the close of the index's one-minute
+ * candle at that moment, to two decimals) and pays when the index is at or above that level at
+ * the end. So it is a ladder of one level with a life of fifteen minutes, on the same index and
+ * the same source as the hourly. It is graded for the first ten of them: inside five minutes of
+ * settling nothing is (report.ts). 25 contracts a trading day; from 5 November to 8 December
+ * 2026 they traded about 0.6 to 1.4 million contracts a day between them.
+ *
  * Coinbase's index contracts are not here on purpose: they track other indexes (MarketVector's)
  * and are not the S&P 500 or the Nasdaq 100.
  */
@@ -91,6 +100,7 @@ export const ASSETS: readonly AssetSpec[] = [
       { ticker: "KXINXY", tenor: "yearly" },
       { ticker: "KXINX", tenor: "daily" },
       { ticker: "KXINXU", tenor: "hourly" },
+      { ticker: "KXINX15M", tenor: "fifteen" },
     ],
     settlesOn: "The S&P 500 index value at the stated time, as S&P Dow Jones Indices publishes it. Not a futures price.",
     reference: { kind: "index", cash: "^GSPC", cashName: "S&P 500 index", futuresRoot: "ES", futuresSuffix: ".CME", futuresName: "E-mini S&P 500 future" },
@@ -154,6 +164,20 @@ export const ASSETS: readonly AssetSpec[] = [
     options: { symbol: "USO", pmRoots: [], what: "options on the oil fund USO, carried over by distance from the money" },
     offset: { name: "Micro WTI future (MCL, 100 barrels)", short: "MCL", dollarsPerUnit: 100, per: "$100 for each $1 a barrel" },
   },
+];
+
+/**
+ * Series Kalshi has defined and lists no contract in, that a reader has asked for. Nothing is
+ * priced from them. Each is looked at once an hour (collector.ts), so the day one opens is on
+ * the health check and in the log, and its rule can be read then and a market added here.
+ *
+ * Looked up on 8 December 2026: the Russell 2000 series (daily, weekly, monthly, yearly) and
+ * the Nasdaq 100 15-minute series each exist with no contract, open or settled, and no event.
+ */
+export const NOT_LISTED: ReadonlyArray<{ ticker: string; name: string }> = [
+  { ticker: "KXRUTD", name: "Russell 2000, daily close" },
+  { ticker: "KXRUTW", name: "Russell 2000, weekly close" },
+  { ticker: "KXNDQ15M", name: "Nasdaq 100, 15 minutes" },
 ];
 
 export function assetSpec(id: AssetId): AssetSpec {

@@ -398,7 +398,7 @@ export interface IndexGrade {
   notes: string[];
 }
 
-const TENORS: readonly Tenor[] = ["hourly", "daily", "weekly", "monthly", "yearly"];
+const TENORS: readonly Tenor[] = ["fifteen", "hourly", "daily", "weekly", "monthly", "yearly"];
 
 function keyed<K extends string>(keys: readonly K[]): Map<K, CutSum> {
   return new Map(keys.map((k) => [k, new CutSum()] as const));

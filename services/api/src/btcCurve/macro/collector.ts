@@ -14,6 +14,9 @@
  *   6. the runs of readings a contract stays outside its band are stepped, and every fifth
  *      minute the rows around the money are written to a day file.
  *
+ * Once an hour it also looks at the series Kalshi has defined and lists nothing in
+ * (contracts.ts, NOT_LISTED), so the day one opens is known. Nothing is priced from them.
+ *
  * One market that fails is a line in the report; the others still show. Read-only: public
  * endpoints, GET only, nothing that can place an order.
  */
@@ -21,9 +24,9 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename } from "node:path";
 import { DayKeeper, listDayFiles, maintainLines, parseBudgetMb, parseRetention, readLines, readablePath, type Budget, type DayKeeperOptions, type Retention } from "../dayFiles";
-import { readTopOnce } from "../kalshiLadders";
+import { fetchOpenMarkets, readTopOnce } from "../kalshiLadders";
 import type { PageLink } from "../pageLinks";
-import { ASSETS, type AssetSpec } from "./contracts";
+import { ASSETS, NOT_LISTED, type AssetSpec } from "./contracts";
 import { renderMacroBody, renderMacroHtml } from "./html";
 import { FeeCache, readAssetLadders } from "./kalshi";
 import { atmIv, buildSmile, optionSourceFromEnv, type OptionSource } from "./options";
@@ -113,6 +116,9 @@ export class MacroCollector {
   private readonly open = new Map<string, OpenRun>();
   private finished: Episode[] = [];
   private lastStoredMs = 0;
+  private lastLookedMs = 0;
+  /** open contracts in each series waited on, as of the last look; empty before the first */
+  private readonly notListed = new Map<string, number>();
   private collectingSince: string | null = null;
   private timer: NodeJS.Timeout | null = null;
   private stopped = false;
@@ -287,8 +293,26 @@ export class MacroCollector {
     this.log(`[indexes] ${asset.name}: the gap between Kalshi's settlement index and the future is ${line}${st.measured ? ` (index ${st.indexOverFuture} of the future over ${st.settlementsUsed} settlements, newest ${st.newestSettlement})` : "; no fair price until it is"}`);
   }
 
+  /** The series waited on: how many contracts each has open. One that does not answer keeps what was seen last. */
+  private async lookForListings(nowMs: number): Promise<void> {
+    if (this.lastLookedMs && nowMs - this.lastLookedMs < LOOK_EVERY_MS) return;
+    this.lastLookedMs = nowMs;
+    await Promise.all(
+      NOT_LISTED.map(async (s) => {
+        try {
+          const open = (await fetchOpenMarkets(s.ticker, this.fetchImpl)).length;
+          if (open > 0 && !this.notListed.get(s.ticker)) this.log(`[indexes] ${s.name} (${s.ticker}): Kalshi now lists ${open} open contract${open === 1 ? "" : "s"}. It is not read or priced here until its rule is read and it is added to the rule table.`);
+          this.notListed.set(s.ticker, open);
+        } catch {
+          // asked again in an hour
+        }
+      }),
+    );
+  }
+
   async collectOnce(): Promise<MacroReport> {
     const nowMs = this.clock();
+    await this.lookForListings(nowMs);
     const book = new PriceBook({ fetchImpl: this.fetchImpl, clock: this.clock, ...this.priceOpts });
     const reads = new Map<AssetId, AssetRead>();
     await Promise.all(
@@ -368,6 +392,7 @@ export class MacroCollector {
       markets: d ? Object.fromEntries(d.assets.map((a) => [a.id, { ladders: a.ladders.length, price: a.reference ? "read" : "not read", options: a.options.state, seriesNotAnswering: a.failed.length, ...(this.gaps.has(a.id) ? { settlementGap: this.gaps.get(a.id)?.state(this.clock()) } : {}) }])) : undefined,
       outsideBand: d?.standouts.length ?? 0,
       episodesLast24h: d?.episodes.count ?? 0,
+      waitingOnKalshi: NOT_LISTED.map((s) => ({ series: s.ticker, name: s.name, openContracts: this.notListed.get(s.ticker) ?? null })),
       sheet: { ...this.sheetAsk, stopNumbers: this.killRules.keys ? `set for ${this.killRules.keys} ${this.killRules.keys === 1 ? "key" : "keys"}` : "blank", ...(this.killRules.problems.length ? { stopNumbersNotRead: this.killRules.problems.length } : {}) },
       pricesNotAnswering: d?.pricesFailed.length ?? 0,
       lastError: this.lastError || undefined,
@@ -497,6 +522,8 @@ export class MacroCollector {
 
 /** how long one ladder's table is served before it is worked out again */
 const TABLE_HOLD_MS = 3_000;
+/** how often the series Kalshi lists nothing in are looked at */
+const LOOK_EVERY_MS = 3_600_000;
 /** sheets held at once, one for each set of counts asked for */
 const SHEETS_HELD = 16;
 

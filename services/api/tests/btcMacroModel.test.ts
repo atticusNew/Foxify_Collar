@@ -61,7 +61,7 @@ function trueAbove(level: number, fwd = F, t = T, iv = skew): number {
 
 test("rule table: four markets, each with its Kalshi series, what it settles on, and a futures contract that offsets it", () => {
   assert.deepEqual(ASSETS.map((a) => a.id), ["sp500", "nasdaq100", "gold", "oil"]);
-  assert.deepEqual(assetSpec("sp500").series.map((s) => s.ticker), ["KXINXY", "KXINX", "KXINXU"]);
+  assert.deepEqual(assetSpec("sp500").series.map((s) => [s.ticker, s.tenor]), [["KXINXY", "yearly"], ["KXINX", "daily"], ["KXINXU", "hourly"], ["KXINX15M", "fifteen"]]);
   assert.deepEqual(assetSpec("nasdaq100").series.map((s) => s.ticker), ["KXNASDAQ100Y", "KXNASDAQ100", "KXNASDAQ100U"]);
   assert.deepEqual(assetSpec("oil").series.map((s) => s.ticker), ["KXWTI", "KXWTIW"]);
   assert.deepEqual(ASSETS.map((a) => [a.offset.short, a.offset.dollarsPerUnit]), [["MES", 5], ["MNQ", 2], ["MGC", 10], ["MCL", 100]]);

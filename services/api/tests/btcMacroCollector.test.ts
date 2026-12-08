@@ -14,7 +14,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { black76Call, normCdf } from "../src/btcCurve/model";
-import { ACTIVE_ROLL_DAYS, activeFuture, assetSpec, etToUtcMs } from "../src/btcCurve/macro/contracts";
+import { ACTIVE_ROLL_DAYS, NOT_LISTED, activeFuture, assetSpec, etToUtcMs } from "../src/btcCurve/macro/contracts";
 import { joinBrackets, laddersFromMarkets, rowFromMarket, type RawMacroMarket } from "../src/btcCurve/macro/kalshi";
 import { PriceBook, READER_NAME, carriedClose, cashIsLive, forwardAt, gapRatioAt, readPrice, referenceFor } from "../src/btcCurve/macro/prices";
 import { GAP_MAX_AGE_MS, GAP_MIN, GAP_WANT, GapKeeper, gapAllowance, gapFrom, priceAtMinute, readMinutes, readSettlements, type GapSample } from "../src/btcCurve/macro/settlementGap";
@@ -26,6 +26,7 @@ import { serveBrand, type BrandHost } from "../src/btcCurve/brandRoutes";
 import { BrandFeed, FEED_MAX_PER_MINUTE, FILLS_MAX_PER_MINUTE, FILLS_MAX_PER_REQUEST, brandFeedFromEnv, checkFill, headerKey, type StoredFill } from "../src/btcCurve/brandFeed";
 import { OUTSIDE_LISTED, READING_GOOD_FOR_INTERVALS, READING_GOOD_FOR_MIN_SEC, TABLE_MIN_POINTS, indexesFeed, ladderFeed, partnerReason, partnerRow, readingGoodUntilMs } from "../src/btcCurve/macro/feed";
 import { Readable } from "node:stream";
+import { seriesOf } from "../src/btcCurve/macro/grade";
 import { KillBook } from "../src/btcCurve/macro/rules";
 import { SHEET_DEFAULT, SHEET_LIMITS, indexSheet, sheetAsk, sheetDefaultsFromEnv } from "../src/btcCurve/macro/sheet";
 import { buildSmile, type OptionSource } from "../src/btcCurve/macro/options";
@@ -2603,4 +2604,87 @@ test("the sheet's counts and stop numbers are settings: the service's own defaul
   // with the inputs of the reading not held there is no table to work out, and the sheet says so
   const bare = indexSheet(d, null, NOW);
   assert.deepEqual([bare.contracts.length, bare.short], [0, "0 of the 10 asked for: the inputs of this reading are not held, so no table can be worked out."]);
+});
+
+/* ---- the S&P 500's 15-minute contract, and the series Kalshi lists nothing in ---- */
+
+const QUARTER = "KXINX15M-26NOV301115";
+/** The quarter hour that opened at 11:00 with the index at `level`, as Kalshi lists it: one contract, "at least the level it opened on". */
+function quarterMarket(level: number, bid: string, ask: string, closesMs: number): RawMacroMarket {
+  return market(QUARTER, "15", {
+    close_time: iso(closesMs),
+    title: "S&P 500 price up in the next 15 mins?",
+    strike_type: "greater_or_equal",
+    floor_strike: level,
+    yes_sub_title: `Target price: $${level.toLocaleString("en-US", { minimumFractionDigits: 2 })}`,
+    yes_bid_dollars: bid,
+    yes_ask_dollars: ask,
+    yes_bid_size_fp: "800.00",
+    yes_ask_size_fp: "900.00",
+    rules_primary: "If the value of the S&P 500 index, as calculated by S&P Dow Jones Indices, on Nov 30, 2026 at 11:15 AM EST is at least the close price of the 1-minute candlestick for the S&P 500 at 11:00 AM EST on November 30, 2026, then the market resolves to Yes.",
+  });
+}
+
+test("the S&P 500's 15-minute contract: a ladder of one level on the same index, graded and tabled until five minutes from settling", async () => {
+  let now = NOW;
+  const w = world(false);
+  // twelve minutes left, the index two points over the level the quarter hour opened on
+  w.markets.KXINX15M = [quarterMarket(FWD - 2, "0.5400", "0.5600", NOW + 12 * 60_000)];
+  const c = collectorOf(w, { clock: () => now });
+  const feed = (path: string): { status: number; body: any } => {
+    const url = new URL(path, "http://localhost");
+    return c.feed(url.pathname, url) as { status: number; body: any };
+  };
+  const d = await c.collectOnce();
+  const l = d.assets[0].ladders.find((x) => x.event === QUARTER)!;
+  assert.deepEqual([l.series, l.tenor, l.secondsLeft, l.rows.length, l.rows[0].kind, l.rows[0].lower, l.notGraded, l.noFair], ["KXINX15M", "fifteen", 720, 1, "above", FWD - 2, null, null]);
+  // over the level with twelve minutes to run: better than an even chance, and nowhere near certain
+  const fair = l.rows[0].fair!;
+  assert.ok(fair.p > 0.5 && fair.p < 0.75 && fair.lo < fair.p && fair.p < fair.hi, `${fair.p} in ${fair.lo} to ${fair.hi}`);
+  assert.equal(seriesOf(QUARTER)?.tenor, "fifteen");
+  assert.match(renderMacroBody(d), /15 minutes · settles/);
+
+  const one = feed(`/indexes/ladder?event=${QUARTER}`).body;
+  assert.deepEqual([one.graded, one.table.future.symbol, one.table.rows, one.rows.length], [true, "ESZ26.CME", 1, 1]);
+  // twelve minutes left: the table holds for twelve seconds
+  assert.equal(Date.parse(one.table.validUntil) - Date.parse(one.table.computedAt), 12_000);
+  const at = one.rows[0].fairAt.filter((v: number | null) => v !== null);
+  assert.ok(at.length >= 20 && at[0] < 10 && at[at.length - 1] > 90 && at.every((v: number, i: number) => i === 0 || v >= at[i - 1]), "from near nothing to near a dollar across the table, rising with the future");
+  // on the sheet beside the hourly and the daily when it is clean enough, under its own kind
+  const listed = feed("/indexes").body.ladders.find((x: { event: string }) => x.event === QUARTER);
+  assert.deepEqual([listed.tenor, listed.graded, listed.priced], ["fifteen", true, 1]);
+
+  // inside five minutes of settling it is shown and not graded, and there is no table
+  now = NOW + 8 * 60_000;
+  for (const [symbol, v] of Object.entries(w.prices)) if (typeof v !== "number") w.prices[symbol] = { ...v, atMs: v.atMs + 8 * 60_000 };
+  await c.collectOnce();
+  const late = feed(`/indexes/ladder?event=${QUARTER}`).body;
+  assert.deepEqual([late.graded, late.notGraded, late.table, late.secondsLeft], [false, "Within five minutes of settling: shown, not graded.", null, 240]);
+});
+
+test("the series Kalshi lists nothing in: looked at once an hour, on the health check, one line when one opens, and nothing priced from it", async () => {
+  let now = NOW;
+  const w = world(false);
+  const log: string[] = [];
+  const c = collectorOf(w, { clock: () => now, log });
+  const waiting = (): Array<{ series: string; openContracts: number | null }> => (c.health() as { waitingOnKalshi: Array<{ series: string; openContracts: number | null }> }).waitingOnKalshi;
+  assert.deepEqual(waiting().map((x) => [x.series, x.openContracts]), NOT_LISTED.map((s) => [s.ticker, null]), "before the first look");
+  await c.collectOnce();
+  assert.deepEqual(waiting().map((x) => x.openContracts), NOT_LISTED.map(() => 0));
+  const looks = (): number => w.asked.filter((a) => a.includes("series_ticker=KXRUTD")).length;
+  assert.equal(looks(), 1);
+
+  // a minute later it is not asked again; Kalshi lists a Russell 2000 contract, and it is seen within the hour
+  w.markets.KXRUTD = [market("KXRUTD-26NOV30", "T2500", { strike_type: "greater", floor_strike: 2500, yes_bid_dollars: "0.4000", yes_ask_dollars: "0.4400" })];
+  now = NOW + 60_000;
+  for (const [symbol, v] of Object.entries(w.prices)) if (typeof v !== "number") w.prices[symbol] = { ...v, atMs: v.atMs + 60_000 };
+  await c.collectOnce();
+  assert.deepEqual([looks(), waiting()[0].openContracts], [1, 0]);
+  now = NOW + 3_600_000;
+  for (const [symbol, v] of Object.entries(w.prices)) if (typeof v !== "number") w.prices[symbol] = { ...v, atMs: v.atMs + 3_540_000 };
+  const d = await c.collectOnce();
+  assert.deepEqual([looks(), waiting()[0]], [2, { series: "KXRUTD", name: "Russell 2000, daily close", openContracts: 1 }]);
+  assert.equal(log.filter((line) => line.includes("KXRUTD")).length, 1);
+  assert.match(log.find((line) => line.includes("KXRUTD")) ?? "", /Kalshi now lists 1 open contract\. It is not read or priced here/);
+  assert.ok(d.assets.every((a) => a.ladders.every((x) => !x.event.startsWith("KXRUT"))), "seen, not priced");
 });
