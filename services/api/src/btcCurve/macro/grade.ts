@@ -16,7 +16,11 @@
  *                 price and our gap to it was noise), below 0 is worse than none.
  *   The list      every contract the page listed outside its band, taken once at the listed
  *                 price when it was first listed, held to settlement, after Kalshi's taker
- *                 fee: cents a contract, and how often it paid.
+ *                 fee: cents a contract, and how often it paid. Cut by market, by the time
+ *                 left to the close when it was listed, and by the size listed.
+ *   Fills         a trader's own fills, when they are handed in (GradeOptions.fills), held to
+ *                 settlement the same way and cut the same way. A fill is real and the list
+ *                 is paper; they are never added together.
  *
  * HOW SURE. Rows of one ladder are one bet seen many times: the brackets of a ladder share one
  * settlement, and readings five minutes apart are nearly the same reading. So every error
@@ -227,6 +231,15 @@ export function timeLeftOf(sec: number): (typeof TIME_LEFT)[number] {
   return TIME_LEFT[4];
 }
 
+/** Order sizes, contracts: the size listed at the price for a contract on the list, the size filled for a fill. */
+export const ORDER_SIZES = ["under 100", "100 to 499", "500 to 1,999", "2,000 or more"] as const;
+export function orderSizeOf(qty: number): (typeof ORDER_SIZES)[number] {
+  if (qty < 100) return ORDER_SIZES[0];
+  if (qty < 500) return ORDER_SIZES[1];
+  if (qty < 2000) return ORDER_SIZES[2];
+  return ORDER_SIZES[3];
+}
+
 /** Fair price buckets, cents: the low end of each, and 100. */
 export const FAIR_EDGES = [0, 2, 5, 10, 20, 35, 50, 65, 80, 90, 95, 98, 100] as const;
 
@@ -394,8 +407,47 @@ export interface IndexGrade {
   /** by the UTC day the ladder settled */
   byDay: Array<{ day: string } & GradeCut>;
   calibration: CalibrationRow[];
-  flagged: { all: FlaggedCut; buy: FlaggedCut; sell: FlaggedCut; byMarket: Array<{ id: AssetId; name: string } & FlaggedCut>; storedEverySec: number | null };
+  flagged: {
+    all: FlaggedCut;
+    buy: FlaggedCut;
+    sell: FlaggedCut;
+    byMarket: Array<{ id: AssetId; name: string } & FlaggedCut>;
+    /** by the time left to the close when the contract was first listed, and by the size listed at the price */
+    byTimeLeft: Array<{ timeLeft: string } & FlaggedCut>;
+    bySize: Array<{ size: string } & FlaggedCut>;
+    storedEverySec: number | null;
+  };
+  /** a trader's own fills held to settlement; null when none were handed in to grade */
+  fills: FillsGrade | null;
   notes: string[];
+}
+
+/** One fill as it is graded: which contract, which way, at what price, how many, when, and the whole fee when it is known. */
+export interface FillToGrade {
+  ticker: string;
+  side: "buy" | "sell";
+  contract: "yes" | "no";
+  priceCents: number;
+  qty: number;
+  at: string;
+  feeCents?: number;
+}
+
+export interface FillsGrade {
+  /** fills handed in, and those on ladders with a result */
+  sent: number;
+  graded: number;
+  /** on a ladder read here that has not settled, or whose result is not read yet */
+  waiting: number;
+  /** on a contract no stored reading of these days holds: nothing to set it against */
+  notHere: number;
+  /** graded fills that came with no fee: counted with none, which flatters them by whatever was paid */
+  feeNotGiven: number;
+  /** cents a contract after the fee given, held to settlement; `atListedSizeDollars` is the dollars at the size filled */
+  all: FlaggedCut;
+  byMarket: Array<{ id: AssetId; name: string } & FlaggedCut>;
+  byTimeLeft: Array<{ timeLeft: string } & FlaggedCut>;
+  bySize: Array<{ size: string } & FlaggedCut>;
 }
 
 const TENORS: readonly Tenor[] = ["fifteen", "hourly", "daily", "weekly", "monthly", "yearly"];
@@ -424,7 +476,77 @@ export interface GradeOptions {
   progress?: (words: string) => void;
   /** test seam: no pause between two requests */
   pauseMs?: number;
+  /** a trader's own fills to hold to settlement beside the list; none when not given */
+  fills?: FillToGrade[];
 }
+
+const flagAdd = (f: FlagSum, event: string, profit: number, pastBand: number, qty: number): void => {
+  f.trades += 1;
+  f.profit += profit;
+  f.pastBand += pastBand;
+  f.atSizeDollars += (profit * qty) / 100;
+  if (profit > 0) f.wins += 1;
+  const e = f.events.get(event) ?? { n: 0, p: 0 };
+  e.n += 1;
+  e.p += profit;
+  f.events.set(event, e);
+};
+
+const flagRows = <K extends string>(m: Map<K, FlagSum>): Array<[K, FlaggedCut]> => [...m].filter(([, f]) => f.trades > 0).map(([k, f]) => [k, flagOf(f)] as [K, FlaggedCut]);
+
+/**
+ * A trader's fills held to settlement: bought Yes pays the result less the price, sold Yes the
+ * price less the result, and No is the other side of the same contract. The fee is the one
+ * sent with the fill; a fill sent without one is counted with none and the count says so.
+ * `events` is every ladder the stored readings hold with when it settles; a fill on anything
+ * else has nothing here to be set against.
+ */
+export function gradeFills(fills: FillToGrade[], events: Map<string, number>, book: Pick<ResultBook, "get">): FillsGrade {
+  const all = emptyFlag();
+  const byMarket = new Map<AssetId, FlagSum>(ASSETS.map((a) => [a.id, emptyFlag()] as const));
+  const byTimeLeft = new Map(TIME_LEFT.map((k) => [k, emptyFlag()] as const));
+  const bySize = new Map(ORDER_SIZES.map((k) => [k, emptyFlag()] as const));
+  let graded = 0;
+  let waiting = 0;
+  let notHere = 0;
+  let feeNotGiven = 0;
+  for (const f of fills) {
+    // a ticker's own part can hold a dash: the ladder is the longest one read here that starts it
+    const event = [...events.keys()].filter((e) => f.ticker.startsWith(`${e}-`)).sort((a, b) => b.length - a.length)[0];
+    const series = event ? seriesOf(event) : null;
+    const atMs = Date.parse(f.at);
+    if (!event || !series || !Number.isFinite(atMs) || !(f.qty > 0) || !(f.priceCents > 0 && f.priceCents < 100)) {
+      notHere += 1;
+      continue;
+    }
+    const y = book.get(event)?.rows[f.ticker.slice(event.length + 1)];
+    if (y === undefined) {
+      waiting += 1;
+      continue;
+    }
+    const pays = 100 * (f.contract === "yes" ? y : 1 - y);
+    if (f.feeCents === undefined) feeNotGiven += 1;
+    const fee = (f.feeCents ?? 0) / f.qty;
+    const profit = (f.side === "buy" ? pays - f.priceCents : f.priceCents - pays) - fee;
+    graded += 1;
+    const left = timeLeftOf(Math.max(0, ((events.get(event) as number) - atMs) / 1000));
+    for (const cut of [all, byMarket.get(series.asset) as FlagSum, byTimeLeft.get(left) as FlagSum, bySize.get(orderSizeOf(f.qty)) as FlagSum]) flagAdd(cut, event, profit, 0, f.qty);
+  }
+  return {
+    sent: fills.length,
+    graded,
+    waiting,
+    notHere,
+    feeNotGiven,
+    all: own(flagOf(all)),
+    byMarket: flagRows(byMarket).map(([id, c]) => ({ id, name: ASSETS.find((a) => a.id === id)?.name ?? id, ...own(c) })),
+    byTimeLeft: flagRows(byTimeLeft).map(([timeLeft, c]) => ({ timeLeft, ...own(c) })),
+    bySize: flagRows(bySize).map(([size, c]) => ({ size, ...own(c) })),
+  };
+}
+
+/** a fill was not listed by anyone: it has no distance outside a band */
+const own = (c: FlaggedCut): FlaggedCut => ({ ...c, meanOutsideBandCents: null });
 
 /** Read the stored ladder lines of the last `days` UTC days in `dir`, the results they need, and grade them. */
 export async function gradeIndexes(dir: string, days: number, opts: GradeOptions = {}): Promise<IndexGrade> {
@@ -468,6 +590,8 @@ export async function gradeIndexes(dir: string, days: number, opts: GradeOptions
   const flagAll = emptyFlag();
   const flagSide = { buy: emptyFlag(), sell: emptyFlag() };
   const flagMarket = new Map<AssetId, FlagSum>(ASSETS.map((a) => [a.id, emptyFlag()] as const));
+  const flagTimeLeft = new Map(TIME_LEFT.map((k) => [k, emptyFlag()] as const));
+  const flagSize = new Map(ORDER_SIZES.map((k) => [k, emptyFlag()] as const));
   let readings = 0;
   let firstAt: string | null = null;
   let lastAt: string | null = null;
@@ -558,17 +682,8 @@ export async function gradeIndexes(dir: string, days: number, opts: GradeOptions
       if (!l || !series || y === undefined || !(price > 0 && price < 100)) continue;
       const fee = takerFeeCents(l.fee ?? FEE_FALLBACK, price);
       const profit = side === "buy" ? 100 * y - price - fee : price - fee - 100 * y;
-      for (const f of [flagAll, flagSide[side], flagMarket.get(series.asset) as FlagSum]) {
-        f.trades += 1;
-        f.profit += profit;
-        f.pastBand += pastBand;
-        f.atSizeDollars += (profit * qty) / 100;
-        if (profit > 0) f.wins += 1;
-        const e = f.events.get(event) ?? { n: 0, p: 0 };
-        e.n += 1;
-        e.p += profit;
-        f.events.set(event, e);
-      }
+      const left = timeLeftOf(Math.max(0, (Date.parse(l.s) - atMs) / 1000));
+      for (const f of [flagAll, flagSide[side], flagMarket.get(series.asset) as FlagSum, flagTimeLeft.get(left) as FlagSum, flagSize.get(orderSizeOf(qty)) as FlagSum]) flagAdd(f, event, profit, pastBand, qty);
     }
     listedBefore = listedNow;
   }
@@ -623,8 +738,11 @@ export async function gradeIndexes(dir: string, days: number, opts: GradeOptions
       buy: flagOf(flagSide.buy),
       sell: flagOf(flagSide.sell),
       byMarket: [...flagMarket].filter(([, f]) => f.trades > 0).map(([id, f]) => ({ id, name: ASSETS.find((a) => a.id === id)?.name ?? id, ...flagOf(f) })),
+      byTimeLeft: flagRows(flagTimeLeft).map(([timeLeft, c]) => ({ timeLeft, ...c })),
+      bySize: flagRows(flagSize).map(([size, c]) => ({ size, ...c })),
       storedEverySec: gaps ? Math.round(gapSum / gaps / 1000) : null,
     },
+    fills: opts.fills && opts.fills.length ? gradeFills(opts.fills, events, book) : null,
     notes,
   };
 }

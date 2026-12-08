@@ -11,6 +11,10 @@
  *   GET  <base>/feed/indexes/sheet      the cleanest contracts on the reading, ten unless asked
  *                                       otherwise, each with a short table, the offset at each
  *                                       entry and the platform's own stop numbers (macro/sheet.ts)
+ *   GET  <base>/feed/indexes/grade      the last seven days of fair prices and listed contracts
+ *                                       against what Kalshi settled, by market, time to the
+ *                                       close and size, and the firm's own fills held to
+ *                                       settlement the same way (macro/weekly.ts)
  *   GET  <base>/feed/pairs              the BTC contracts matched across Kalshi and Polymarket
  *                                       US: both ids, both books, what the pair costs to hold
  *                                       on both sides after both fees, and the model's price
@@ -38,6 +42,9 @@
  *
  * WHAT THE FEED LEAVES OUT. The same as the pages under the brand: no Lock in, no replay, no
  * scorecard, nothing made for another reader, and no input to a fair price (macro/feed.ts).
+ * The one grade it does carry is of the numbers it hands over: the index fair prices and the
+ * contracts it listed, against Kalshi's settlements, and the firm's own fills. A reader who
+ * is asked to trade on a figure is owed how that figure has done.
  */
 
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -360,6 +367,7 @@ export class BrandFeed {
               { get: at("/feed/indexes"), what: "Every S&P 500, Nasdaq 100, gold and oil ladder on Kalshi in one line each, and the contracts outside their fair band. Read once a minute." },
               { get: at("/feed/indexes/ladder?event=<Kalshi event ticker>"), what: "One ladder: each contract's Kalshi book, fair price, band and room to quote, and the table of fair prices against the futures price. Good until table.validUntil." },
               { get: at("/feed/indexes/contract?ticker=<Kalshi ticker>"), what: "One contract, with its own row of the table." },
+              { get: at("/feed/indexes/grade"), what: "The last seven days against what Kalshi settled: the contracts listed outside their band held to settlement on paper, and the fair price against Kalshi's own middle price, by market, by time to the close and by size; and your own fills, once sent, held to settlement the same way. 202 while the first one is read. Read once an hour at the most." },
               { get: at("/feed/indexes/sheet"), what: "The cleanest contracts on the reading in one answer, ten unless asked otherwise, each with its own short table of fair price, band and offset against the futures price, and your own stop numbers once they are given. contracts=, rows= and perLadder= change the counts. Good until each table.validUntil." },
             ]
           : []),
@@ -460,6 +468,14 @@ export class BrandFeed {
     this.fills.rejected += rejected.length;
     if (accepted) this.fills.lastAt = new Date(nowMs).toISOString();
     return { ok: notWritten === 0, accepted, duplicates, rejected, notWritten };
+  }
+
+  /** The fills kept for the last `days` UTC days, today included, oldest first: what the weekly grade holds to settlement. */
+  async recent(days: number): Promise<StoredFill[]> {
+    const nowMs = this.now();
+    const out: StoredFill[] = [];
+    for (let back = Math.max(1, Math.floor(days)) - 1; back >= 0; back -= 1) out.push(...(await this.day(utcDay(nowMs - back * 86_400_000))));
+    return out;
   }
 
   /** The fills kept for one UTC day, oldest first, for the service's own reader. */

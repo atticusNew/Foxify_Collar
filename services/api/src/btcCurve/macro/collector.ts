@@ -35,6 +35,8 @@ import { GapKeeper } from "./settlementGap";
 import { indexesFeed, ladderFeed, partnerOutside, partnerRow, readingGoodUntilMs, type LadderFeed } from "./feed";
 import { KillBook } from "./rules";
 import { renderRulesHtml } from "./rulesHtml";
+import type { FillToGrade } from "./grade";
+import { WeeklyGrade, renderWeeklyHtml, weeklyAnswer, type WeeklyOptions } from "./weekly";
 import { SHEET_DEFAULT, indexSheet, sheetAsk, sheetDefaultsFromEnv, type IndexSheet, type SheetAsk } from "./sheet";
 import { GRADE_MAX_OPTION_AGE_SEC, GRADE_MAX_PRICE_AGE_SEC, buildMacroReport, nearRows, rowPayload, stepRuns, summariseEpisodes, type AssetRead, type MacroReport, type OpenRun, type OptionState } from "./report";
 import type { AssetId, Episode, MacroLadder, MacroSmile, Reference } from "./types";
@@ -77,6 +79,7 @@ export interface MacroCollectorOptions {
   /** one market may take this long before the cycle goes on without it */
   sourceDeadlineMs?: number;
   /** test seams */
+  weekly?: Pick<WeeklyOptions, "keepMs" | "pauseMs">;
   keeper?: Pick<DayKeeperOptions, "appendImpl" | "graceMs" | "compress">;
   fetchImpl?: typeof fetch;
   prices?: Pick<ReadOptions, "base" | "timeoutMs">;
@@ -130,6 +133,8 @@ export class MacroCollector {
   private readonly sheets = new Map<string, { key: string; body: IndexSheet }>();
   readonly sheetAsk: SheetAsk;
   readonly killRules: KillBook;
+  /** the last seven days graded against Kalshi's settlements, built when first asked for and kept (weekly.ts) */
+  readonly weekly: WeeklyGrade;
   latest: MacroReport | null = null;
   cycles = 0;
   lastError = "";
@@ -156,6 +161,7 @@ export class MacroCollector {
     this.priceOpts = opts.prices ?? {};
     this.clock = opts.clock ?? Date.now;
     this.log = opts.log ?? ((line) => console.log(line));
+    this.weekly = new WeeklyGrade(this.dataDir, { clock: this.clock, fetchImpl: this.fetchImpl, log: this.log, ...(opts.weekly ?? {}) });
     for (const asset of ASSETS) if (asset.reference.kind === "measured") this.gaps.set(asset.id, new GapKeeper(asset, { fetchImpl: this.fetchImpl, prices: this.priceOpts }));
   }
 
@@ -416,6 +422,17 @@ export class MacroCollector {
     return this.html.body;
   }
 
+  /** A trader's own fills of the last `days` days, to be held to settlement beside the list when the weekly grade is built. */
+  gradeFillsFrom(fills: (days: number) => Promise<FillToGrade[]>): void {
+    this.weekly.fills = fills;
+  }
+
+  /** The weekly grade as a page (weekly.ts): the same page for every reader, results only. */
+  gradePage(): { status: number; html: string } {
+    const view = this.weekly.view();
+    return { status: view.state === "ready" ? 200 : view.state === "reading" ? 202 : 500, html: renderWeeklyHtml(view) };
+  }
+
   /** The rule sheets (rulesHtml.ts): one for each kind of contract, with the stop numbers as they are set. The same page for every reader. */
   rulesPage(opts: { feedBase?: string } = {}): string {
     return renderRulesHtml(this.latest, this.killRules, { sheet: this.sheetAsk, feedBase: opts.feedBase });
@@ -425,8 +442,9 @@ export class MacroCollector {
    * What a partner's engine asks for (feed.ts), by a path relative to the feed: `/indexes`
    * (every ladder in a line and the rows outside their band), `/indexes/ladder?event=` (one
    * ladder with its table against the futures price), `/indexes/contract?ticker=` (one
-   * contract) and `/indexes/sheet` (the cleanest contracts, each with a short table: sheet.ts).
-   * Null when the path is not one of these.
+   * contract), `/indexes/sheet` (the cleanest contracts, each with a short table: sheet.ts) and
+   * `/indexes/grade` (the last seven days against Kalshi's settlements: weekly.ts). Null when
+   * the path is not one of these.
    *
    * A reading is current for a few of its own intervals (readingGoodUntilMs). After that every
    * call here answers 503 until a cycle succeeds again.
@@ -436,6 +454,8 @@ export class MacroCollector {
    * The sheet is held the same way, for each set of counts asked for.
    */
   feed(path: string, url: URL): { status: number; body: unknown } | null {
+    // the grade is of days that have settled: it does not wait on a reading, or stop with one
+    if (path === "/indexes/grade") return weeklyAnswer(this.weekly.view());
     if (path !== "/indexes" && path !== "/indexes/ladder" && path !== "/indexes/contract" && path !== "/indexes/sheet") return null;
     const d = this.latest;
     if (!d) return { status: 503, body: { ok: false, error: "warming up: the first reading is in progress" } };
@@ -479,8 +499,8 @@ export class MacroCollector {
    * Serve one request whose path is already relative to the mount: `/`, `/fragment` (the part
    * of the page that changes, for its own refresh), `/api/report` (every ladder),
    * `/api/outside` (the rows outside their band), `/api/row?ticker=` (one contract, for an
-   * engine), `/api/episodes` and `/rules` (the rule sheets, to print). False when the path is
-   * not one of ours.
+   * engine), `/api/episodes`, `/rules` (the rule sheets, to print) and `/grade` (the weekly
+   * grade). False when the path is not one of ours.
    */
   handle(_req: IncomingMessage, res: ServerResponse, path: string, url: URL, opts: { links?: PageLink[]; operator?: boolean; api?: readonly string[]; base?: string; token?: string } = {}): boolean {
     const json = (status: number, body: unknown) => {
@@ -510,6 +530,12 @@ export class MacroCollector {
     }
     if (path === "/api/episodes") {
       json(200, { minCycles: 2, open: [...this.open.values()].filter((r) => r.cycles >= 2), episodes: [...this.finished].reverse() });
+      return true;
+    }
+    if (path === "/grade") {
+      const page = this.gradePage();
+      res.writeHead(page.status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow" });
+      res.end(page.html);
       return true;
     }
     if (path === "/rules") {

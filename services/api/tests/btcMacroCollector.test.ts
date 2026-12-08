@@ -2170,7 +2170,7 @@ test("the feed under a firm's name: the key in a header and refused in the addre
   const index = await brandAsk(h, "/cerious/feed", { headers: bearer });
   const doc = JSON.parse(index.body);
   assert.deepEqual([index.served, index.status, doc.type, doc.version], [true, 200, "atticus.feed", 1]);
-  assert.deepEqual(doc.calls.map((x: { get: string }) => x.get), ["/cerious/feed/indexes", "/cerious/feed/indexes/ladder?event=<Kalshi event ticker>", "/cerious/feed/indexes/contract?ticker=<Kalshi ticker>", "/cerious/feed/indexes/sheet"], "the pairs are not offered where they are not running");
+  assert.deepEqual(doc.calls.map((x: { get: string }) => x.get), ["/cerious/feed/indexes", "/cerious/feed/indexes/ladder?event=<Kalshi event ticker>", "/cerious/feed/indexes/contract?ticker=<Kalshi ticker>", "/cerious/feed/indexes/grade", "/cerious/feed/indexes/sheet"], "the pairs are not offered where they are not running");
   assert.equal(doc.fills.post, "/cerious/fills");
   assert.equal(index.headers["cache-control"], "no-store");
 
@@ -2728,4 +2728,52 @@ test("the rule sheets: one for each kind of contract, a blank line for every sto
   // and the index page under the brand points at both
   const index = await brandAsk(h, `/cerious/indexes?k=${FEED_KEY}`);
   assert.ok(index.body.includes(`/cerious/indexes/rules?k=${FEED_KEY}`) && index.body.includes("/cerious/feed/indexes/sheet"));
+});
+
+/* ---- the weekly grade, for the firm the feed is for ---- */
+
+test("the weekly grade under a firm's name: a call on the feed and a page behind its key, read off the request, with the firm's own fills asked for when it is built", async () => {
+  const c = collectorOf(world());
+  const brand = brandState(CERIOUS, FEED_KEY, []) as BrandState;
+  const feed = new BrandFeed({ dataDir: mkdtempSync(join(tmpdir(), "partner-")), fillsKey: FILLS_KEY, otherKeys: [FEED_KEY], now: () => NOW, log: () => undefined });
+  const h: BrandHost = { brand, pairs: null, sports: null, indexes: c, feed, curve: () => null, refreshSec: 60 };
+  const bearer = { authorization: `Bearer ${FEED_KEY}` };
+  const askedFor: number[] = [];
+  c.gradeFillsFrom(async (days) => {
+    askedFor.push(days);
+    return feed.recent(days);
+  });
+  // a fill sent today and one sent six days ago are both among the fills of the week; one sent eight days ago is not
+  const fill = { id: "f-1", ticker: TICKER, side: "buy", contract: "yes", priceCents: 41, qty: 120, at: new Date(NOW - 60_000).toISOString(), feeCents: 180 };
+  assert.equal((await brandAsk(h, "/cerious/fills", { method: "POST", headers: { authorization: `Bearer ${FILLS_KEY}`, "content-type": "application/json" }, body: JSON.stringify({ fills: [fill] }) })).status, 200);
+  assert.deepEqual((await feed.recent(7)).map((f) => f.id), ["f-1"]);
+  assert.deepEqual(await feed.recent(1), await feed.recent(7));
+
+  // the grade is of days that have settled: it is asked for before any reading, and the first ask starts the read
+  const first = await brandAsk(h, "/cerious/feed/indexes/grade", { headers: bearer });
+  assert.deepEqual([first.status, JSON.parse(first.body).state], [202, "reading"]);
+  await c.weekly.pending;
+  const ready = await brandAsk(h, "/cerious/feed/indexes/grade", { headers: bearer });
+  const doc = JSON.parse(ready.body);
+  assert.deepEqual([ready.status, doc.type, doc.version, doc.days, doc.readings, doc.listed.all.trades], [200, "atticus.kalshi_grade", 1, 7, 0, 0]);
+  assert.deepEqual(askedFor, [7]);
+  // the fill is on a contract no stored reading holds yet: counted, and not graded
+  assert.deepEqual([doc.fills.sent, doc.fills.graded, doc.fills.notHere], [1, 0, 1]);
+  assert.ok(!METHOD_WORDS.test(ready.body) && !/Lock in|scorecard|replay/i.test(ready.body) && !ready.body.includes(FEED_KEY));
+  // the key in the address is refused on the feed, as on every feed call
+  assert.equal((await brandAsk(h, `/cerious/feed/indexes/grade?k=${FEED_KEY}`)).status, 400);
+
+  // the page: behind the key, inside the firm's shell; the operator's copy is the same page
+  const page = await brandAsk(h, `/cerious/indexes/grade?k=${FEED_KEY}`);
+  assert.equal(page.status, 200);
+  assert.match(text(page.body), /Weekly grade .*?0 readings .*?Your fills 0 of 1 graded .*?What these figures are not/);
+  assert.ok(page.body.includes("bx-tabs") && !METHOD_WORDS.test(text(page.body)) && !/[\u2013\u2014]/.test(page.body));
+  assert.deepEqual([(await brandAsk(h, "/cerious/indexes/grade")).status, (await brandAsk(h, "/cerious/indexes/grade?k=wrong-key-0123456789")).status], [404, 404]);
+  const own = ask(c, "/grade");
+  assert.deepEqual([own.served, own.status], [true, 200]);
+  assert.match(text(own.body), /Weekly grade/);
+  // and the index page under the brand points at it
+  await c.collectOnce();
+  const index = await brandAsk(h, `/cerious/indexes?k=${FEED_KEY}`);
+  assert.ok(index.body.includes(`/cerious/indexes/grade?k=${FEED_KEY}`) && index.body.includes("GET /cerious/feed/indexes/grade"));
 });

@@ -127,6 +127,13 @@
  * minute, and one compact line every five minutes on the disk. Like sports it is behind a
  * boundary: a fault in it is a line on /healthz.
  *
+ * /indexes/grade is the weekly grade of the index fair prices (src/btcCurve/macro/weekly.ts): the
+ * contracts listed outside their band and the fair price itself against Kalshi's settlements,
+ * by market, time to the close and size, with a partner's own fills beside them. /indexes/rules
+ * is the rule sheets to print (src/btcCurve/macro/rulesHtml.ts). Both also sit under the brand,
+ * and the feed has the grade and the sheet of the cleanest contracts (/cerious/feed/indexes/grade,
+ * /cerious/feed/indexes/sheet).
+ *
  * /scorecard is the edge scorecard (src/btcCurve/scorecard.ts): the pairs replay and the sports
  * crossings replay over the day files this process already writes, and the index, gold and oil
  * fair prices graded against Kalshi's settlements (src/btcCurve/macro/grade.ts), on one page,
@@ -207,6 +214,8 @@ const indexes: MacroCollector | null = (() => {
   try {
     const c = macroCollectorFromEnv(process.env, { dataDir: join(DATA_DIR, "indexes"), retainDays: process.env.BTC_CURVE_RETAIN_DAYS ?? "", retainSetting: "BTC_CURVE_RETAIN_DAYS" });
     if (!c) indexesOff = "off (BTC_CURVE_INDEXES)";
+    // the partner's own fills, when any were sent, are held to settlement beside the list on the weekly grade
+    c?.gradeFillsFrom((days) => PARTNER_FEED.recent(days));
     return c;
   } catch (err) {
     indexesOff = `off: it could not start (${(err as Error).message.slice(0, 120)})`;

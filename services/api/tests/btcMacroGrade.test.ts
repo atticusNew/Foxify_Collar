@@ -15,7 +15,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { takerFeeCents } from "../src/btcCurve/analytics";
-import { FEW_LADDERS, ResultBook, gradeIndexes, readEventResult, seriesOf, timeLeftOf, verdictOf, type GradeCut, type IndexGrade } from "../src/btcCurve/macro/grade";
+import { FEW_LADDERS, ORDER_SIZES, ResultBook, gradeIndexes, orderSizeOf, readEventResult, seriesOf, timeLeftOf, verdictOf, type FillToGrade, type GradeCut, type IndexGrade } from "../src/btcCurve/macro/grade";
+import { GRADE_NOTES, PAPER_WORDS, WeeklyGrade, partnerGrade, renderWeeklyHtml, weeklyAnswer, type PartnerGrade, type WeeklyView } from "../src/btcCurve/macro/weekly";
 import { Scorecard, buildScorecard, type ScorecardView } from "../src/btcCurve/scorecard";
 import { renderScorecardHtml } from "../src/btcCurve/scorecardHtml";
 
@@ -241,6 +242,12 @@ test("the list: a contract listed outside its band is taken once when first list
   near(f.sell.meanCents, (sell1 + sell2) / 2, 0.005);
   assert.deepEqual(f.byMarket.map((m) => [m.id, m.trades]), [["sp500", 3]]);
   assert.equal(f.storedEverySec, 300);
+  // by the time left when first listed: an hour to the close at 14:00 (twice), fifty minutes at 14:10; and by the size listed
+  assert.deepEqual(f.byTimeLeft.map((c) => [c.timeLeft, c.trades]), [["15 to 60 minutes", 1], ["1 to 6 hours", 2]]);
+  near(f.byTimeLeft[0].meanCents, sell2, 0.005);
+  near(f.byTimeLeft[1].meanCents, (buy + sell1) / 2, 0.005);
+  assert.deepEqual(f.bySize.map((c) => [c.size, c.trades]), [["under 100", 3]]);
+  assert.equal(g.fills, null, "no fills were handed in");
 
   // the other way: had T1 not paid, the buy loses its price and the fee, and a sale of a contract that paid loses the rest
   const lost = await gradeIndexes(dirWith(LINES), 2, {
@@ -361,4 +368,146 @@ test("on the scorecard: the grade is read with the card, laid out in its own sec
   assert.deepEqual(((view as Extract<ScorecardView, { state: "ready" }>).card.indexes as IndexGrade).all.rows, 5);
   assert.deepEqual(k.asked, [WAITING], "the two results kept on the disk are not asked for again");
   now += 1;
+});
+
+/**
+ * Six fills. Four are on contracts that settled:
+ *   T1 paid    bought Yes at 60, 200 contracts, 300 cents of fees     100 - 60 - 1.5 = +38.5
+ *   T2 did not sold Yes at 25, 50 contracts, no fee sent               25             = +25
+ *   T2 did not bought No at 70, 1,000 contracts, 1,000 cents of fees   100 - 70 - 1   = +29
+ *   T4 did not sold No at 40, 10 contracts, a fee of nothing           40 - 100       = -60
+ * One is on a ladder with no result yet, and one on a contract no stored reading holds.
+ */
+const FILLS: FillToGrade[] = [
+  { ticker: `${A}-T1`, side: "buy", contract: "yes", priceCents: 60, qty: 200, at: at("14:20"), feeCents: 300 },
+  { ticker: `${A}-T2`, side: "sell", contract: "yes", priceCents: 25, qty: 50, at: at("14:00") },
+  { ticker: `${A}-T2`, side: "buy", contract: "no", priceCents: 70, qty: 1000, at: at("14:30"), feeCents: 1000 },
+  { ticker: `${B}-T4`, side: "sell", contract: "no", priceCents: 40, qty: 10, at: at("14:00"), feeCents: 0 },
+  { ticker: `${WAITING}-T1`, side: "buy", contract: "yes", priceCents: 50, qty: 10, at: at("14:00"), feeCents: 2 },
+  { ticker: "KXBTCD-26NOV2017-T1", side: "buy", contract: "yes", priceCents: 50, qty: 10, at: at("14:00"), feeCents: 2 },
+];
+
+test("fills held to settlement: either side of either contract, after the fee sent, cut by market, time to the close and size; what cannot be graded is counted and said", async () => {
+  assert.deepEqual([0, 99, 100, 499, 500, 1999, 2000].map(orderSizeOf), [ORDER_SIZES[0], ORDER_SIZES[0], ORDER_SIZES[1], ORDER_SIZES[1], ORDER_SIZES[2], ORDER_SIZES[2], ORDER_SIZES[3]]);
+  const g = await gradeIndexes(dirWith(LINES), 2, { nowMs: NOW, fetchImpl: kalshi().fetchImpl, pauseMs: 0, fills: FILLS });
+  const f = g.fills;
+  assert.ok(f);
+  assert.deepEqual([f.sent, f.graded, f.waiting, f.notHere, f.feeNotGiven], [6, 4, 1, 1, 1]);
+  assert.deepEqual([f.all.trades, f.all.ladders, f.all.won, f.all.meanCents, f.all.meanOutsideBandCents], [4, 2, 0.75, 8.13, null]);
+  // dollars at the size filled: 200, 50, 1,000 and 10 contracts
+  near(f.all.atListedSizeDollars, (38.5 * 200 + 25 * 50 + 29 * 1000 - 60 * 10) / 100, 0.005);
+  assert.deepEqual(f.byMarket.map((c) => [c.id, c.trades, c.meanCents]), [["sp500", 3, 30.83], ["gold", 1, -60]]);
+  assert.deepEqual(f.byTimeLeft.map((c) => [c.timeLeft, c.trades, c.meanCents]), [["15 to 60 minutes", 2, 33.75], ["1 to 6 hours", 1, 25], ["6 to 24 hours", 1, -60]]);
+  assert.deepEqual(f.bySize.map((c) => [c.size, c.trades, c.meanCents]), [["under 100", 2, -17.5], ["100 to 499", 1, 38.5], ["500 to 1,999", 1, 29]]);
+  // the list is graded as it was: fills are beside it, never in it
+  assert.equal(g.flagged.all.trades, 3);
+});
+
+const viewOf = async (job: WeeklyGrade): Promise<WeeklyView> => {
+  let view = job.view();
+  for (let i = 0; i < 200 && view.state === "reading"; i++) {
+    await job.pending;
+    view = job.view();
+  }
+  return view;
+};
+
+/** what a partner must not be handed: how a fair price is made, and the words kept off a brand's pages */
+const METHOD = /swing|smile|option|strike|slope|smooth|carry|gapRatio|"iv"|"sd"|tradier|yahoo|MACRO_|BTC_CURVE_|allowance|standard move/i;
+
+test("the weekly grade: built off the request and kept; the list three ways, the fair price against Kalshi's own with what it says, the fills, and results only", async () => {
+  const k = kalshi();
+  let now = NOW;
+  const asked: number[] = [];
+  const job = new WeeklyGrade(dirWith(LINES), { clock: () => now, keepMs: 60_000, fetchImpl: k.fetchImpl, pauseMs: 0, log: () => undefined });
+  assert.equal(job.days, 7);
+  job.fills = async (days) => {
+    asked.push(days);
+    return FILLS;
+  };
+
+  // the first view starts the read and is told to come back
+  const first = job.view();
+  assert.equal(first.state, "reading");
+  assert.deepEqual([weeklyAnswer(first).status, (weeklyAnswer(first).body as { state: string }).state], [202, "reading"]);
+  assert.ok(renderWeeklyHtml(first).includes('http-equiv="refresh"'));
+
+  const view = await viewOf(job);
+  assert.equal(view.state, "ready");
+  assert.deepEqual(asked, [7], "the fills of the days graded are asked for once, when the grade is built");
+  const answer = weeklyAnswer(view);
+  assert.equal(answer.status, 200);
+  const body = answer.body as PartnerGrade & { ageSec: number; refreshing: boolean };
+  assert.deepEqual([body.type, body.version, body.days, body.toDay, body.readings], ["atticus.kalshi_grade", 1, 7, DAY, 3]);
+  assert.deepEqual(body.ladders, { seen: 4, settled: 2, waiting: 1, open: 1 });
+  assert.equal(body.paper, PAPER_WORDS);
+  assert.deepEqual([body.listed.all.trades, body.listed.buy.trades, body.listed.sell.trades], [3, 1, 2]);
+  assert.deepEqual(body.listed.byMarket.map((c) => [c.name, c.trades]), [["S&P 500", 3]]);
+  assert.deepEqual(body.listed.byTimeLeft.map((c) => [c.timeLeft, c.trades]), [["15 to 60 minutes", 1], ["1 to 6 hours", 2]]);
+  assert.deepEqual(body.listed.bySize.map((c) => [c.size, c.trades]), [["under 100", 3]]);
+  // the fair price against Kalshi's middle, each line with what it is fair to say of it: two ladders say nothing
+  assert.deepEqual([body.fairPrice.all.contracts, body.fairPrice.all.ladders, body.fairPrice.all.fairError, body.fairPrice.all.kalshiError], [5, 2, 0.102, 0.166]);
+  assert.deepEqual(body.fairPrice.all.difference, { mean: -0.064, se: 0.00896 });
+  assert.ok(body.fairPrice.all.gapShare && body.fairPrice.all.gapShare.share > 0);
+  assert.equal(body.fairPrice.all.reading, "Too few ladders (2) to read anything into this yet: under 30 it is a count, not a result.");
+  assert.deepEqual(body.fairPrice.byMarket.map((c) => c.id), ["sp500", "gold"]);
+  assert.ok(body.fairPrice.byKind.every((c) => typeof c.reading === "string") && body.fairPrice.byTimeLeft.length > 0);
+  assert.ok(body.calibration.length > 0 && body.calibration.every((c) => c.contracts > 0));
+  assert.deepEqual([body.fills?.sent, body.fills?.graded, body.fills?.all.meanCents], [6, 4, 8.13]);
+  for (const note of GRADE_NOTES) assert.ok(body.notes.includes(note));
+  const raw = JSON.stringify(body);
+  assert.ok(!METHOD.test(raw), `nothing of how a fair price is made: ${raw.match(METHOD)?.[0]}`);
+  assert.ok(!/Lock in|scorecard|replay|guarantee|risk[- ]free|protect/i.test(raw) && !/[\u2013\u2014]/.test(raw));
+
+  // the page: the same figures, each table, and the words that say what they are not
+  const html = renderWeeklyHtml(view);
+  const text = words(html);
+  assert.ok(text.includes("3 readings") && text.includes("4 ladders seen: 2 settled and graded, 1 waiting on a result, 1 still open."));
+  assert.ok(text.includes(PAPER_WORDS.replace("'", "&#39;")) && text.includes("The readings graded are 5 minutes apart."));
+  for (const head of ["By market", "By time to the close when listed", "By size listed at the price, contracts", "By time to the close when filled", "By size filled, contracts"]) assert.ok(html.includes(`<th>${head}</th>`), head);
+  assert.ok(html.includes('<td>Listed to buy <small title="too few ladders to read anything into">count only</small></td><td>1</td><td>1</td><td>100%</td><td class="">+34.39¢</td><td>$3</td>'));
+  assert.ok(html.includes("<td>1 to 6 hours to the close</td>") && html.includes("<td>Hourly</td>") && html.includes("<td>Gold</td>"));
+  assert.ok(text.includes("Your fills 4 of 6 graded"));
+  assert.ok(text.includes("Not graded: 1 on ladders that have not settled or whose result is not read yet; 1 on contracts no stored reading of these days holds."));
+  assert.ok(text.includes("1 came with no fee and is counted with none, which flatters it by whatever was paid."));
+  assert.ok(html.includes('+8.13¢ <span class="dim">± ') && html.includes("<td>$374</td>"), "cents a fill, and the dollars at the size filled");
+  assert.ok(text.includes("Fills are real and the list is paper. They are never added together."));
+  assert.ok(!METHOD.test(text), `the page: ${text.match(METHOD)?.[0]}`);
+  assert.ok(!/Lock in|scorecard|replay|guarantee|risk[- ]free|protect/i.test(text) && !/[\u2013\u2014]/.test(html));
+
+  // kept: a view inside the keep time reads nothing; one after it is served the kept grade while a new one is built
+  k.asked.length = 0;
+  now += 30_000;
+  assert.deepEqual([job.view().state, job.pending, asked.length], ["ready", null, 1]);
+  now += 60_000;
+  const stale = job.view();
+  assert.ok(stale.state === "ready" && stale.refreshing && stale.ageSec === 90);
+  await job.pending;
+  assert.deepEqual(asked, [7, 7]);
+  assert.deepEqual(k.asked, [WAITING], "the results kept on the disk are not asked for again");
+});
+
+test("the weekly grade with nothing to grade or nothing sent: said in words, and a fault reading the fills costs the grade nothing", async () => {
+  const quiet = new WeeklyGrade(dirWith(LINES), { clock: () => NOW, fetchImpl: kalshi().fetchImpl, pauseMs: 0, log: () => undefined });
+  const view = await viewOf(quiet);
+  assert.ok(view.state === "ready" && view.grade.fills === null);
+  assert.equal((weeklyAnswer(view).body as PartnerGrade).fills, null);
+  assert.ok(words(renderWeeklyHtml(view)).includes("Your fills None were sent in these days."));
+
+  const broken = new WeeklyGrade(dirWith(LINES), { clock: () => NOW, fetchImpl: kalshi().fetchImpl, pauseMs: 0, log: () => undefined });
+  broken.fills = async () => {
+    throw new Error("the fills file <could> not be read");
+  };
+  const still = await viewOf(broken);
+  assert.ok(still.state === "ready" && still.grade.flagged.all.trades === 3);
+  assert.ok(partnerGrade((still as Extract<WeeklyView, { state: "ready" }>).grade).notes.some((n) => n.startsWith("The fills could not be read for this grade")));
+  assert.ok(renderWeeklyHtml(still).includes("the fills file &lt;could&gt; not be read"));
+
+  // no stored reading at all: counts of nothing, and no table of the list
+  const empty = new WeeklyGrade(mkdtempSync(join(tmpdir(), "btc-macro-weekly-")), { clock: () => NOW, fetchImpl: kalshi().fetchImpl, pauseMs: 0, log: () => undefined });
+  const none = await viewOf(empty);
+  assert.ok(none.state === "ready");
+  const page = renderWeeklyHtml(none);
+  assert.ok(words(page).includes("0 readings") && !page.includes("By market"));
+  assert.equal((weeklyAnswer(none).body as PartnerGrade).listed.all.trades, 0);
 });
