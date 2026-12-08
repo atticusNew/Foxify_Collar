@@ -57,7 +57,8 @@
  *                               the format written at the top of src/btcCurve/macro/options.ts.
  *                               OPTIONS_EVERY_SEC 300, OPTIONS_MAX_AGE_HOURS 96.
  *                               SHEET_CONTRACTS 10, SHEET_ROWS 10 and SHEET_PER_LADDER 3 are
- *                               what the feed's sheet holds when the caller does not say;
+ *                               what the feed's sheet holds when the caller does not say, and
+ *                               SHEET_MARKETS and SHEET_KINDS what it ranks among (every one);
  *                               KILL_RULES is a platform's own stop numbers as JSON, blank
  *                               when unset: docs/index-ladders.md, "Stop numbers".)
  *       SPORTS_VENUES_*         (the sports collector: INTERVAL_SEC 60, WINDOW_HOURS 24 here,

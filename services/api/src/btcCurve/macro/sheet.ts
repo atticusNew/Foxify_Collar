@@ -29,7 +29,7 @@
  * takes its own: `contracts`, `rows` and `perLadder` in the address.
  */
 
-import { assetSpec } from "./contracts";
+import { ASSETS, assetSpec } from "./contracts";
 import { TABLE_COUNT_MIN, TABLE_MAX_POINTS, TABLE_VALID_MAX_SEC, ladderTable, partnerRow, readingGoodUntilMs, type LadderTable, type PartnerRow, type TableRow } from "./feed";
 import { CLEAN_MIN_PICK, type AssetRead, type LadderView, type MacroReport, type RowView } from "./report";
 import { KillBook, STANDING_RULES, type KillNumbers } from "./rules";
@@ -42,6 +42,9 @@ export interface SheetAsk {
   rows: number;
   /** contracts taken from one ladder at the most */
   perLadder: number;
+  /** the markets to rank among, and the kinds of contract; null is every one */
+  markets: AssetId[] | null;
+  kinds: Tenor[] | null;
 }
 
 export const SHEET_LIMITS = {
@@ -50,20 +53,39 @@ export const SHEET_LIMITS = {
   perLadder: { fallback: 3, min: 1, max: 40 },
 } as const;
 
-export const SHEET_DEFAULT: SheetAsk = { contracts: SHEET_LIMITS.contracts.fallback, rows: SHEET_LIMITS.rows.fallback, perLadder: SHEET_LIMITS.perLadder.fallback };
+export const SHEET_DEFAULT: SheetAsk = { contracts: SHEET_LIMITS.contracts.fallback, rows: SHEET_LIMITS.rows.fallback, perLadder: SHEET_LIMITS.perLadder.fallback, markets: null, kinds: null };
+
+export const SHEET_KINDS: readonly Tenor[] = ["fifteen", "hourly", "daily", "weekly", "monthly", "yearly"];
+const SHEET_MARKETS: readonly AssetId[] = ASSETS.map((a) => a.id);
+type CountField = "contracts" | "rows" | "perLadder";
 
 /** a sheet's table reaches as far past now as the future goes in twice the longest a table holds */
 export const SHEET_AHEAD_MS = 2 * TABLE_VALID_MAX_SEC * 1000;
 
-const ASK_WORDS: Record<keyof SheetAsk, string> = { contracts: "contracts on the sheet", rows: "entries in a table", perLadder: "contracts from one ladder" };
+const ASK_WORDS: Record<CountField, string> = { contracts: "contracts on the sheet", rows: "entries in a table", perLadder: "contracts from one ladder" };
 
 /** A whole number inside its limits, or why it is not one. `raw` null or empty is the fallback given. */
-function askNumber(field: keyof SheetAsk, raw: string | null | undefined, fallback: number): number | string {
+function askNumber(field: CountField, raw: string | null | undefined, fallback: number): number | string {
   if (raw === null || raw === undefined || raw.trim() === "") return fallback;
   const { min, max } = SHEET_LIMITS[field];
   if (!/^[0-9]+$/.test(raw.trim())) return `${field}: a whole number from ${min} to ${max} (${ASK_WORDS[field]})`;
   const n = Number(raw.trim());
   return n >= min && n <= max ? n : `${field}: from ${min} to ${max} (${ASK_WORDS[field]}); ${n} was asked for`;
+}
+
+/**
+ * A list of names out of the ones there are, in their own order with none twice, or why it is
+ * not one. `raw` null or empty is the fallback given; `all` is every one.
+ */
+function askList<T extends string>(field: "markets" | "kinds", raw: string | null | undefined, known: readonly T[], fallback: T[] | null): T[] | null | string {
+  if (raw === null || raw === undefined || raw.trim() === "") return fallback;
+  const names = raw.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  if (names.length === 1 && names[0] === "all") return null;
+  const lower = new Map(known.map((k) => [k.toLowerCase(), k] as const));
+  // what was written is not said back: it is a caller's text, and the answer says what can be asked
+  if (!names.length || names.some((n) => !lower.has(n))) return `${field}: one or more of ${known.join(", ")}, with commas between, or all`;
+  const picked = new Set(names.map((n) => lower.get(n) as T));
+  return picked.size === known.length ? null : known.filter((k) => picked.has(k));
 }
 
 /** What a call asks for, read off its address over the service's own defaults. A string is why it cannot be read. */
@@ -74,8 +96,15 @@ export function sheetAsk(params: URLSearchParams, defaults: SheetAsk = SHEET_DEF
     if (typeof got === "string") return got;
     out[field] = got;
   }
-  return out;
+  const markets = askList("markets", params.get("markets"), SHEET_MARKETS, defaults.markets);
+  if (typeof markets === "string") return markets;
+  const kinds = askList("kinds", params.get("kinds"), SHEET_KINDS, defaults.kinds);
+  if (typeof kinds === "string") return kinds;
+  return { ...out, markets, kinds };
 }
+
+/** one sheet's asking as a key: the same asking is the same key */
+export const sheetKey = (ask: SheetAsk): string => `${ask.contracts}|${ask.rows}|${ask.perLadder}|${ask.markets?.join(",") ?? "all"}|${ask.kinds?.join(",") ?? "all"}`;
 
 /** The service's own defaults as the environment sets them; a setting that cannot be read is named and the fallback stands. */
 export function sheetDefaultsFromEnv(env: NodeJS.ProcessEnv): { ask: SheetAsk; problems: string[] } {
@@ -86,6 +115,12 @@ export function sheetDefaultsFromEnv(env: NodeJS.ProcessEnv): { ask: SheetAsk; p
     if (typeof got === "string") problems.push(`${name} is not ${got.slice(field.length + 2)}: ${SHEET_DEFAULT[field]} is used`);
     else ask[field] = got;
   }
+  const markets = askList("markets", env.MACRO_SHEET_MARKETS, SHEET_MARKETS, null);
+  if (typeof markets === "string") problems.push(`MACRO_SHEET_MARKETS is not ${markets.slice("markets: ".length)}: every market is used`);
+  else ask.markets = markets;
+  const kinds = askList("kinds", env.MACRO_SHEET_KINDS, SHEET_KINDS, null);
+  if (typeof kinds === "string") problems.push(`MACRO_SHEET_KINDS is not ${kinds.slice("kinds: ".length)}: every kind is used`);
+  else ask.kinds = kinds;
   return { ask, problems };
 }
 
@@ -125,7 +160,7 @@ export interface IndexSheet {
   /** what stops a fair price being one, for every contract here */
   standing: readonly string[];
   contracts: SheetContract[];
-  /** contracts with a score on this reading, and how many of them score `minScore` or more */
+  /** contracts with a score on this reading among the markets and kinds asked for, and how many of them score `minScore` or more */
   scored: number;
   cleanEnough: number;
   minScore: number;
@@ -151,7 +186,9 @@ const depth = (r: RowView): number => Math.min(r.bidQty, r.askQty);
  */
 export function indexSheet(report: MacroReport, reads: Map<AssetId, AssetRead> | null, nowMs: number, ask: SheetAsk = SHEET_DEFAULT, rules: KillBook = new KillBook(), minScore: number = CLEAN_MIN_PICK): IndexSheet {
   const goodUntilMs = readingGoodUntilMs(report);
-  const scored: Candidate[] = report.assets.flatMap((a) => a.ladders.filter(graded).flatMap((l) => l.rows.filter((r) => r.clean !== null && r.fair !== null).map((r) => ({ marketId: a.id, l, r }))));
+  const wanted = (id: AssetId, l: LadderView): boolean => (!ask.markets || ask.markets.includes(id)) && (!ask.kinds || ask.kinds.includes(l.tenor));
+  const scored: Candidate[] = report.assets.flatMap((a) => a.ladders.filter((l) => graded(l) && wanted(a.id, l)).flatMap((l) => l.rows.filter((r) => r.clean !== null && r.fair !== null).map((r) => ({ marketId: a.id, l, r }))));
+  const among = ask.markets || ask.kinds ? " among the markets and kinds asked for" : "";
   const clean = scored
     .filter((c) => (c.r.clean as number) >= minScore)
     .sort((x, y) => (y.r.clean as number) - (x.r.clean as number) || depth(y.r) - depth(x.r) || Date.parse(x.l.settlesAt) - Date.parse(y.l.settlesAt) || x.r.ticker.localeCompare(y.r.ticker));
@@ -223,7 +260,7 @@ export function indexSheet(report: MacroReport, reads: Map<AssetId, AssetRead> |
     if (nowMs > goodUntilMs) why.push("the reading is past its time");
     else if (!reads) why.push("the inputs of this reading are not held, so no table can be worked out");
     else {
-      why.push(`${clean.length} of the ${scored.length} contracts with a score on this reading score ${minScore} or more`);
+      why.push(`${clean.length} of the ${scored.length} contracts with a score on this reading${among} score ${minScore} or more`);
       if (overLimit) why.push(`${overLimit} more ${overLimit === 1 ? "was" : "were"} left out by the limit of ${ask.perLadder} a ladder`);
       if (noTable) why.push(`${noTable} ${noTable === 1 ? "has" : "have"} no table (no future its market can be read off on this reading, or within five minutes of settling)`);
     }

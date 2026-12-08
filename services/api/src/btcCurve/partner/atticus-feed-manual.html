@@ -344,14 +344,14 @@ sell Yes at the bid B:     B - fee(B) - high  is at least minPastBandCents</code
 <p class="note">To follow several contracts on one ladder, ask for the ladder once. It costs one call instead of one a contract.</p>
 
 <h3>GET /cerious/feed/indexes/sheet</h3>
-<p>The cleanest contracts on this reading in one answer, each with a short table of its own. Made for a platform that holds a fixed number of contracts and a fixed number of entries for each: 10 and 10 unless you ask otherwise, with <code>?contracts=</code> (1 to 40), <code>?rows=</code> (3 to 81) and <code>?perLadder=</code> (1 to 40, 3 unless asked).</p>
+<p>The cleanest contracts on this reading in one answer, each with a short table of its own. Made for a platform that holds a fixed number of contracts and a fixed number of entries for each: 10 and 10 unless you ask otherwise, with <code>?contracts=</code> (1 to 40), <code>?rows=</code> (3 to 81) and <code>?perLadder=</code> (1 to 40, 3 unless asked). To rank only some of them, name the markets and the kinds of contract with commas between: <code>?markets=sp500,nasdaq100</code> (also <code>gold</code>, <code>oil</code>) and <code>?kinds=fifteen,hourly</code> (also <code>daily</code>, <code>weekly</code>, <code>monthly</code>, <code>yearly</code>).</p>
 <table class="fields" data-msg="sheet">
   <tr><th>Field</th><th>Meaning</th></tr>
   <tr><td><code>type</code>, <code>version</code></td><td><code>atticus.kalshi_sheet</code>, 1</td></tr>
   <tr><td><code>at</code></td><td>The reading the Kalshi prices and the scores are from</td></tr>
   <tr><td><code>computedAt</code></td><td>When the tables were worked out</td></tr>
   <tr><td><code>goodUntil</code>, <code>everySec</code></td><td>When the sheet stops being current, and how often a reading is made</td></tr>
-  <tr><td><code>asked</code></td><td>The counts this answer was made with: <code>contracts</code>, <code>rows</code>, <code>perLadder</code></td></tr>
+  <tr><td><code>asked</code></td><td>What this answer was made with: <code>contracts</code>, <code>rows</code>, <code>perLadder</code>, and <code>markets</code> and <code>kinds</code> (<code>null</code> is every one)</td></tr>
   <tr><td><code>use</code></td><td>How to read a table, in words</td></tr>
   <tr><td><code>standing</code></td><td>The rules for when there is no fair price, in words</td></tr>
   <tr><td><code>contracts</code></td><td>The contracts, cleanest first</td></tr>

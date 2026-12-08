@@ -37,7 +37,7 @@ import { KillBook } from "./rules";
 import { renderRulesHtml } from "./rulesHtml";
 import type { FillToGrade } from "./grade";
 import { WeeklyGrade, renderWeeklyHtml, weeklyAnswer, type WeeklyOptions } from "./weekly";
-import { SHEET_DEFAULT, indexSheet, sheetAsk, sheetDefaultsFromEnv, type IndexSheet, type SheetAsk } from "./sheet";
+import { SHEET_DEFAULT, indexSheet, sheetAsk, sheetDefaultsFromEnv, sheetKey, type IndexSheet, type SheetAsk } from "./sheet";
 import { GRADE_MAX_OPTION_AGE_SEC, GRADE_MAX_PRICE_AGE_SEC, buildMacroReport, nearRows, rowPayload, stepRuns, summariseEpisodes, type AssetRead, type MacroReport, type OpenRun, type OptionState } from "./report";
 import type { AssetId, Episode, MacroLadder, MacroSmile, Reference } from "./types";
 
@@ -466,7 +466,7 @@ export class MacroCollector {
     if (path === "/indexes/sheet") {
       const ask = sheetAsk(url.searchParams, this.sheetAsk);
       if (typeof ask === "string") return { status: 400, body: { ok: false, error: ask } };
-      const which = `${ask.contracts}|${ask.rows}|${ask.perLadder}`;
+      const which = sheetKey(ask);
       const key = `${d.at}|${Math.floor(nowMs / TABLE_HOLD_MS)}`;
       const had = this.sheets.get(which);
       if (had && had.key === key) return { status: 200, body: had.body };

@@ -668,6 +668,7 @@ contracts on this reading, ranked, each one whole in itself.
 | | |
 |---|---|
 | How many | 10 contracts, 10 entries a table, 3 contracts a ladder at the most, unless asked otherwise: `?contracts=` (1 to 40), `?rows=` (3 to 81), `?perLadder=` (1 to 40). The defaults are `MACRO_SHEET_CONTRACTS`, `MACRO_SHEET_ROWS`, `MACRO_SHEET_PER_LADDER`. A count out of range is a 400 that says the range |
+| Among | Every market and every kind of contract, unless asked otherwise: `?markets=sp500,nasdaq100` and `?kinds=fifteen,hourly`, with `MACRO_SHEET_MARKETS` and `MACRO_SHEET_KINDS` as the defaults. Out of New York hours the cleanest contracts are mostly the daily and year-end ones, so a platform that trades the hourlies asks for them by kind |
 | Which | Contracts on graded ladders with a clean score of 40 or more, by score, then size at the best price, then the sooner to settle. A sheet shorter than asked says why in `short` |
 | The table | `fairAt`, `lowAt`, `highAt` at `table.from + i * table.step`, the same grid for every entry. Its reach is four standard moves of the future over the age of our price read plus two minutes: shorter than a ladder's table, because ten entries have to cover it |
 | Reading error | `table.readErrorCents`: the most a straight line between two entries is off the true figure, measured at every midpoint and rounded up. `lowAt` and `highAt` are already moved out by it, so a price read off the table and found outside the band is outside the true band. More entries make it smaller |
@@ -882,6 +883,7 @@ public data and its script is not in the repository; these figures are its recor
 | `MACRO_DATA_DIR`, `MACRO_RETAIN_DAYS`, `MACRO_DISK_BUDGET_MB` | under the curve data dir | Where the record sits and how long it is kept |
 | `MACRO_PRICES_BASE` | Yahoo's chart host | Another host answering the same price question |
 | `MACRO_SHEET_CONTRACTS`, `MACRO_SHEET_ROWS`, `MACRO_SHEET_PER_LADDER` | 10, 10, 3 | What the sheet holds when the caller does not say: contracts (1 to 40), entries in each table (3 to 81), contracts from one ladder at the most |
+| `MACRO_SHEET_MARKETS`, `MACRO_SHEET_KINDS` | every one | What the sheet ranks among when the caller does not say: markets (`sp500`, `nasdaq100`, `gold`, `oil`) and kinds (`fifteen`, `hourly`, `daily`, `weekly`, `monthly`, `yearly`), with commas between |
 | `MACRO_KILL_RULES` | unset | A platform's own stop numbers, as JSON. See "Stop numbers". Unset, every one is blank |
 | `CERIOUS_PAGE_KEY_EXPIRES` | unset | When the key of the pages under the Cerious name stops, as a time with its zone (`2026-11-30T21:00:00Z` or `2026-11-30T16:00:00-05:00`). See [btc-curve-report.md](btc-curve-report.md) |
 | `CERIOUS_FILLS_KEY` | unset | The key of `POST /cerious/fills`, the one address that takes anything in. Unset, that address does not exist. See [btc-curve-report.md](btc-curve-report.md) |
