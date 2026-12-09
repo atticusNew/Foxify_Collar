@@ -23,6 +23,7 @@
  * endpoints, GET only, nothing that can place an order.
  */
 
+import { createReadStream, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename } from "node:path";
 import { DayKeeper, listDayFiles, maintainLines, parseBudgetMb, parseRetention, readLines, readablePath, type Budget, type DayKeeperOptions, type Retention } from "../dayFiles";
@@ -40,7 +41,8 @@ import { indexesFeed, ladderFeed, partnerOutside, partnerRow, readingGoodUntilMs
 import { KillBook } from "./rules";
 import { renderRulesHtml } from "./rulesHtml";
 import type { FillToGrade } from "./grade";
-import { REPLAY_DAYS, ReplayKeeper, type ReplayView } from "./replay";
+import { REPLAY_DAYS, ReplayKeeper, TICKS_HOW, keepTickFile, ticksDir, type ReplayView } from "./replay";
+import { TickStore, type TickFile } from "./ticks";
 import { renderReplayHtml } from "./replayHtml";
 import { WeeklyGrade, renderWeeklyHtml, weeklyAnswer, type WeeklyOptions } from "./weekly";
 import { SHEET_DEFAULT, indexSheet, sheetAsk, sheetDefaultsFromEnv, sheetKey, type IndexSheet, type SheetAsk } from "./sheet";
@@ -53,6 +55,8 @@ const EPISODES = "episodes";
 export const STREAM = "stream";
 /** what a page says where a stream would be, with no key set */
 export const STREAM_OFF_WORDS = "No stream is recorded: no Kalshi key is set (KALSHI_API_KEY_ID and KALSHI_PRIVATE_KEY_PEM). A read-only key is enough.";
+/** days of stream files kept unless set: the books cannot be read again later, and they wait here for the futures ticks of the same days */
+export const STREAM_RETAIN_DAYS = 30;
 /** the stream watches a ladder from this long before it settles: its final hour and the run-up to it */
 export const STREAM_AHEAD_MS = 75 * 60_000;
 
@@ -129,7 +133,7 @@ export interface MacroCollectorOptions {
   budget?: Budget;
   /** one market may take this long before the cycle goes on without it */
   sourceDeadlineMs?: number;
-  /** New York trading days the replay runs over (replay.ts), 1 to 5 */
+  /** New York trading days the replay runs over (replay.ts), 1 to 20 */
   replayDays?: number;
   /** test seams */
   weekly?: Pick<WeeklyOptions, "keepMs" | "pauseMs">;
@@ -231,7 +235,7 @@ export class MacroCollector {
     this.minuteBook = new MinuteBook({ fetchImpl: this.fetchImpl, base: this.priceOpts.base ?? pricesBase(), userAgent: READER_NAME, timeoutMs: this.priceOpts.timeoutMs });
     this.streamSettings = opts.stream ?? { key: null };
     const key = this.streamSettings.key;
-    this.streamKeeper = key ? new DayKeeper({ dir: this.dataDir, families: [STREAM], retention: parseRetention(String(Math.max(1, Math.round(this.streamSettings.retainDays ?? 5))), "MACRO_STREAM_RETAIN_DAYS"), ...(opts.keeper ?? {}) }) : null;
+    this.streamKeeper = key ? new DayKeeper({ dir: this.dataDir, families: [STREAM], retention: parseRetention(String(Math.max(1, Math.round(this.streamSettings.retainDays ?? STREAM_RETAIN_DAYS))), "MACRO_STREAM_RETAIN_DAYS"), ...(opts.keeper ?? {}) }) : null;
     this.streamWriter = key ? new StreamWriter((atMs, line) => this.streamWrite(atMs, line)) : null;
     this.stream = key ? new KalshiStream({ key, url: this.streamSettings.url, socket: this.streamSettings.socket, clock: this.clock, log: this.log, onEvent: (e) => this.streamWriter?.take(e) }) : null;
     this.weekly = new WeeklyGrade(this.dataDir, { clock: this.clock, fetchImpl: this.fetchImpl, log: this.log, ...(opts.weekly ?? {}) });
@@ -570,6 +574,7 @@ export class MacroCollector {
       stream: this.stream
         ? { on: true, connected: this.stream.connected, connectedSince: this.stream.connectedSinceMs ? new Date(this.stream.connectedSinceMs).toISOString() : null, watching: this.stream.watching, linesWritten: this.streamWriter?.lines ?? 0, writtenTodayMb: Math.round((this.streamDay.bytes / 1_048_576) * 10) / 10, ...(this.streamDay.full ? { dayLimitReached: true } : {}), ...this.stream.counts, lastError: this.stream.lastError || undefined }
         : { on: false, why: this.streamSettings.problem ?? "no Kalshi key is set (KALSHI_API_KEY_ID and KALSHI_PRIVATE_KEY_PEM): the order book is read once a minute and not recorded between readings" },
+      ticks: { files: new TickStore(ticksDir(this.dataDir)).count() },
       waitingOnKalshi: NOT_LISTED.map((s) => ({ series: s.ticker, name: s.name, openContracts: this.notListed.get(s.ticker) ?? null })),
       sheet: { ...this.sheetAsk, stopNumbers: this.killRules.keys ? `set for ${this.killRules.keys} ${this.killRules.keys === 1 ? "key" : "keys"}` : "blank", ...(this.killRules.problems.length ? { stopNumbersNotRead: this.killRules.problems.length } : {}) },
       pricesNotAnswering: d?.pricesFailed.length ?? 0,
@@ -598,10 +603,29 @@ export class MacroCollector {
     this.weekly.fills = fills;
   }
 
-  /** The weekly grade as a page (weekly.ts): results only; the operator's also sets the two swings side by side. */
   /** The replay as it stands: ready, being read (the first ask starts it), or failed. */
   replayView(): ReplayView {
     return this.replay.view();
+  }
+
+  /** The tick files held for the replay (ticks.ts). */
+  tickFiles(): TickFile[] {
+    return new TickStore(ticksDir(this.dataDir)).list();
+  }
+
+  /**
+   * A firm's tick file, as the body of a request (replay.ts, keepTickFile): read a line at a
+   * time, checked against the index's own one-minute bars, and kept for the replay, which is
+   * built again with it the next time it is asked for.
+   */
+  async takeTicks(body: AsyncIterable<Buffer | string>, url: URL): Promise<{ status: number; body: Record<string, unknown> }> {
+    const q = url.searchParams;
+    const r = await keepTickFile(body, { market: q.get("market"), source: q.get("source"), assume: q.get("assume"), force: q.get("force") === "1" }, { dataDir: this.dataDir, fetchImpl: this.fetchImpl, pricesBase: this.priceOpts.base, nowMs: this.clock() });
+    if (r.kept) {
+      this.replay.forget();
+      this.log(`[indexes] ticks: ${r.kept} day file${r.kept === 1 ? "" : "s"} kept`);
+    }
+    return { status: r.status, body: r.body };
   }
 
   gradePage(opts: { operator?: boolean } = {}): { status: number; html: string } {
@@ -676,9 +700,12 @@ export class MacroCollector {
    * of the page that changes, for its own refresh), `/api/report` (every ladder),
    * `/api/outside` (the rows outside their band), `/api/row?ticker=` (one contract, for an
    * engine), `/api/episodes`, `/rules` (the rule sheets, to print) and `/grade` (the weekly
-   * grade). False when the path is not one of ours.
+   * grade). For the operator only: `/replay` and `/api/replay`, `/api/ticks` (GET: the tick
+   * files held; POST: a tick file to keep), `/api/stream-days` and `/api/stream-day?day=` (the
+   * recorded stream, to keep a copy of or to replay elsewhere). False when the path is not one
+   * of ours.
    */
-  handle(_req: IncomingMessage, res: ServerResponse, path: string, url: URL, opts: { links?: PageLink[]; operator?: boolean; api?: readonly string[]; base?: string; token?: string } = {}): boolean {
+  handle(req: IncomingMessage, res: ServerResponse, path: string, url: URL, opts: { links?: PageLink[]; operator?: boolean; api?: readonly string[]; base?: string; token?: string } = {}): boolean {
     const json = (status: number, body: unknown) => {
       res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "access-control-allow-origin": "*" });
       res.end(JSON.stringify(body));
@@ -723,6 +750,44 @@ export class MacroCollector {
         res.writeHead(view.state === "failed" ? 503 : 200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow" });
         res.end(renderReplayHtml(view));
       }
+      return true;
+    }
+    if (path === "/api/ticks") {
+      if (opts.operator === false) return false;
+      if (req.method === "POST" || req.method === "PUT") {
+        void this.takeTicks(req, url).then(
+          (r) => json(r.status, r.body),
+          (err) => json(500, { ok: false, error: String((err as Error).message ?? err).slice(0, 160) }),
+        );
+        return true;
+      }
+      json(200, { ok: true, files: this.tickFiles(), how: TICKS_HOW });
+      return true;
+    }
+    if (path === "/api/stream-days" || path === "/api/stream-day") {
+      if (opts.operator === false) return false;
+      const files = listDayFiles(this.dataDir, [STREAM]);
+      const size = (file: string): number => {
+        try {
+          return statSync(file).size;
+        } catch {
+          return 0;
+        }
+      };
+      if (path === "/api/stream-days") {
+        json(200, { ok: true, on: Boolean(this.stream), retainDays: this.streamSettings.retainDays ?? STREAM_RETAIN_DAYS, days: files.map((f) => ({ day: f.day, bytes: size(readablePath(f)), gzip: !f.plain })) });
+        return true;
+      }
+      const f = files.find((x) => x.day === url.searchParams.get("day"));
+      if (!f) {
+        json(404, { ok: false, error: "no stream was recorded on that day; use day=YYYY-MM-DD from /api/stream-days" });
+        return true;
+      }
+      const file = readablePath(f);
+      res.writeHead(200, { "content-type": f.plain ? "application/x-ndjson" : "application/gzip", "content-disposition": `attachment; filename="${basename(file)}"`, "cache-control": "no-store", "x-robots-tag": "noindex, nofollow" });
+      createReadStream(file)
+        .on("error", () => res.destroy())
+        .pipe(res);
       return true;
     }
     if (path === "/rules") {
@@ -804,7 +869,7 @@ function streamFromEnv(env: NodeJS.ProcessEnv, numberOr: (raw: string | undefine
     problem,
     rowsEachSide: Math.min(20, Math.max(1, Math.round(numberOr(env.MACRO_STREAM_ROWS, 6)))),
     priceEverySec: Math.max(0, numberOr(env.MACRO_STREAM_PRICE_EVERY_SEC, 10)),
-    retainDays: Math.max(1, numberOr(env.MACRO_STREAM_RETAIN_DAYS, 5)),
+    retainDays: Math.max(1, numberOr(env.MACRO_STREAM_RETAIN_DAYS, STREAM_RETAIN_DAYS)),
     maxMbADay: Math.max(1, numberOr(env.MACRO_STREAM_MAX_MB_A_DAY, 100)),
     url: (env.MACRO_STREAM_URL ?? "").trim() || undefined,
   };

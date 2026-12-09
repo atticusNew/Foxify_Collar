@@ -172,6 +172,22 @@ export class MinuteIndex {
     }
     return at < 0 ? null : { price: this.bars.c[at], atMs: t[at] + 60_000 };
   }
+
+  /** The close of the first minute to close after `ms`, and when it closed; null when there is none. */
+  next(ms: number): { price: number; atMs: number } | null {
+    const t = this.bars.t;
+    let lo = 0;
+    let hi = t.length - 1;
+    let at = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (t[mid] + 60_000 > ms) {
+        at = mid;
+        hi = mid - 1;
+      } else lo = mid + 1;
+    }
+    return at < 0 ? null : { price: this.bars.c[at], atMs: t[at] + 60_000 };
+  }
 }
 
 /** The rate as of `nowMs` from a set of bars (MinuteIndex.rate), for a caller that asks once. */

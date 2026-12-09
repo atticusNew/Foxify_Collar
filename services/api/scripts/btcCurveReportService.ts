@@ -143,7 +143,9 @@
  * S&P 500 and Nasdaq 100 contracts again, against Kalshi's public trade tape and, with a Kalshi
  * key set (KALSHI_API_KEY_ID and KALSHI_PRIVATE_KEY_PEM, a read-only key is enough), against the
  * order book stream recorded in those hours (src/btcCurve/macro/stream.ts, replay.ts). Without
- * a key there is no stream and nothing else changes. MACRO_STREAM=off, MACRO_MINUTE_SWING=off,
+ * a key there is no stream and nothing else changes. A trading firm's own futures ticks for the
+ * same days are sent to POST /indexes/api/ticks (the file is the body; src/btcCurve/macro/ticks.ts)
+ * and the replay then prices off them; /indexes/api/stream-day?day= hands a recorded day out. MACRO_STREAM=off, MACRO_MINUTE_SWING=off,
  * MACRO_SHEET_WITHIN_MIN and MACRO_REPLAY_DAYS are in docs/index-ladders.md.
  *
  * /scorecard is the edge scorecard (src/btcCurve/scorecard.ts): the pairs replay and the sports

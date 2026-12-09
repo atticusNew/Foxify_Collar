@@ -23,6 +23,7 @@ import {
   buildReplay,
   chanceOf,
   daysBefore,
+  deltaOf,
   eventsOfDay,
   fairBand,
   readTapeEvent,
@@ -31,7 +32,7 @@ import {
   type StreamTerms,
   type TapeEvent,
 } from "../src/btcCurve/macro/replay";
-import { fairWords, renderReplayHtml, takeWords } from "../src/btcCurve/macro/replayHtml";
+import { fairWords, hedgedWords, renderReplayHtml, takeWords } from "../src/btcCurve/macro/replayHtml";
 import type { StreamLine } from "../src/btcCurve/macro/stream";
 
 const MIN = 60_000;
@@ -111,8 +112,23 @@ test("replay: a contract's chance and the band around it", () => {
   assert.ok(aged.lo < fresh.lo && aged.hi > fresh.hi, "an older index price widens the band");
 });
 
-test("replay: the trade tape: every trade against the fair price, and the ones outside the band taken", () => {
+/**
+ * What the futures offset of one contract made, in cents: sized on the price the trade was judged
+ * on, put on at the close of the minute under way (the first price after the trade), held to the
+ * settlement.
+ */
+function offsetAt(level: number, ms: number): number {
+  const bar = INDEX.last(ms) as { price: number; atMs: number };
+  const entry = INDEX.next(ms) as { price: number; atMs: number };
+  const rate = INDEX.rate(bar.atMs);
+  assert.ok(rate);
+  assert.ok(entry.atMs > ms && entry.atMs - ms <= MIN && entry.price !== bar.price, "the offset goes on after the trade, at another price");
+  return 100 * deltaOf({ kind: "above", lower: level, upper: null }, bar.price, minuteMove(rate, ms, SETTLE, "sp500")) * (LAST - entry.price);
+}
+
+test("replay: the trade tape: every trade against the fair price, and the ones outside the band taken, with and without the futures offset", async () => {
   const level = Math.round(LAST * 0.99995 * 100) / 100;
+  // an even number of minutes before the settlement, so the minute under way closes one move away from where the index settles
   const at = SETTLE - 30 * MIN + 20_000;
   const b = bandAt(level, at);
   assert.ok(b.p > 0.2 && b.p < 0.8, `a contract near the money: ${b.p}`);
@@ -151,7 +167,7 @@ test("replay: the trade tape: every trade against the fair price, and the ones o
     // a day with no bars
     { event: "KXINXU-26DEC09H1100", market: "sp500", tenor: "hourly", settleMs: et(9, 11), value: 7000, rows: [] },
   ];
-  const r = replayTape(events, INPUTS, 5);
+  const r = await replayTape(events, INPUTS, 5);
   assert.deepEqual({ ...r.ladders, leftOut: r.ladders.leftOut.map((x) => [x.event, x.why]) }, { asked: 5, settled: 3, used: 1, leftOut: [["KXINXU-26DEC08H1200", "Kalshi settled it 1.00% away from the index's last minute"], ["KXINXU-26DEC09H1100", "no index bar for its last minute was read"]] });
   assert.deepEqual([r.trades, r.contracts], [3, 300]);
 
@@ -159,9 +175,14 @@ test("replay: the trade tape: every trade against the fair price, and the ones o
   const sellCents = dear - takerFeeCents(THETA, dear) - 100 * paid;
   assert.ok(buyCents > 0 && sellCents < 0, "on a ladder that paid, the buy made money and the sell lost it");
   const round = (v: number): number => Math.round(v * 100) / 100;
-  assert.deepEqual(r.taken.buy, { taken: 1, ladders: 1, won: 1, centsEach: round(buyCents), centsSe: null, dollarsAtClip: Math.round((buyCents * 40) / 100), dollarsSe: null });
+  // with the offset on: a contract bought has the future sold against it, a contract sold has it bought
+  const buyHedged = buyCents - offsetAt(level, at);
+  const sellHedged = sellCents + offsetAt(level, at + 1000);
+  assert.ok(Math.abs(offsetAt(level, at)) > 1, "the index moved between the offset going on and the settlement");
+  assert.deepEqual(r.taken.buy, { taken: 1, ladders: 1, won: 1, centsEach: round(buyCents), centsSe: null, days: 1, centsSeByDay: null, dollarsAtClip: Math.round((buyCents * 40) / 100), dollarsSe: null, hedged: { centsEach: round(buyHedged), centsSe: null, centsSeByDay: null, dollarsAtClip: Math.round((buyHedged * 40) / 100), dollarsSe: null } });
   // 250 contracts went; dollars are at 100 a price at the most
-  assert.deepEqual(r.taken.sell, { taken: 1, ladders: 1, won: 0, centsEach: round(sellCents), centsSe: null, dollarsAtClip: Math.round((sellCents * REPLAY_CLIP) / 100), dollarsSe: null });
+  assert.deepEqual(r.taken.sell, { taken: 1, ladders: 1, won: 0, centsEach: round(sellCents), centsSe: null, days: 1, centsSeByDay: null, dollarsAtClip: Math.round((sellCents * REPLAY_CLIP) / 100), dollarsSe: null, hedged: { centsEach: round(sellHedged), centsSe: null, centsSeByDay: null, dollarsAtClip: Math.round((sellHedged * REPLAY_CLIP) / 100), dollarsSe: null } });
+  assert.deepEqual(r.list.map((x) => x.hedgedCents), [round(sellHedged), round(buyHedged)]);
   assert.equal(r.taken.all?.taken, 2);
   assert.deepEqual(r.taken.byKind.map((c) => [c.name, c.taken]), [["S&P 500, hourly", 2]]);
   assert.deepEqual(r.taken.byTimeLeft.map((c) => [c.timeLeft, c.taken]), [["15 to 30 minutes", 2]]);
@@ -176,9 +197,25 @@ test("replay: the trade tape: every trade against the fair price, and the ones o
   assert.equal(r.fair.all?.trades, 3);
   assert.ok(Math.abs((r.fair.all?.fairError ?? 0) - mean(fairs.map(sq))) < 1e-4);
   assert.ok(Math.abs((r.fair.all?.tradedError ?? 0) - mean(traded.map(sq))) < 1e-4);
-  assert.deepEqual(r.priceAge.map((a) => a.olderBySec), [0, 60, 180, 600]);
+  // no tick file: every fair price is off the minute bar, and the page will say so
+  assert.deepEqual(r.priceFrom, { ticks: 0, minuteBar: 3 });
+  assert.deepEqual(r.priceAge.map((a) => [a.price, a.olderBySec]), [["bar", 0], ["bar", 60], ["bar", 180], ["bar", 600]]);
   assert.ok(r.priceAge.every((a) => a.byKind[0].trades === 3));
   assert.deepEqual(r.lean, { trades: 3, meanPriceCents: round((cheap + dear + inside) / 3), paidPct: 100 });
+
+  // a ladder with no settlement value has no offset to work: the column is left out, not guessed
+  const noValue = await replayTape([{ ...events[0], value: null }], INPUTS);
+  assert.equal(noValue.trades, 0, "and with no value it cannot be checked against the index, so it is left out");
+
+  // the error over days beside the one over ladders: two ladders of one day, one of another
+  const one = (event: string, settleMs: number, price: number): TapeEvent => {
+    const last = (INDEX.last(settleMs) as { price: number }).price;
+    const lv = Math.round(last * 0.99995 * 100) / 100;
+    return { event, market: "sp500", tenor: "hourly", settleMs, value: last, rows: [{ ticker: `${event}-T${lv}`, kind: "above", lower: lv, upper: null, result: 1, volume: 500, trades: [[settleMs - 30 * MIN + 20_000, price, 10, "yes"]] }] };
+  };
+  const days = await replayTape([one("KXINXU-26DEC07H1100", et(7, 11), 20), one("KXINXU-26DEC07H1200", et(7, 12), 22), one("KXINXU-26DEC08H1100", SETTLE, 24)], INPUTS);
+  assert.deepEqual([days.taken.all?.taken, days.taken.all?.ladders, days.taken.all?.days], [3, 3, 2]);
+  assert.ok((days.taken.all?.centsSe ?? 0) > 0 && (days.taken.all?.centsSeByDay ?? 0) > 0);
 });
 
 test("replay: the recorded stream: how long a price outside the band stood, how many contracts were on it, and what taking it made", async () => {
@@ -210,10 +247,14 @@ test("replay: the recorded stream: how long a price outside the band stood, how 
   assert.deepEqual(r.stood, { ended: 1, medianSec: 4, p90Sec: 4, under1Sec: 0, from1To10Sec: 1, from10To60Sec: 0, over60Sec: 0 });
   assert.equal(r.medianContracts, 10);
   const made = (price: number): number => 100 - price - takerFeeCents(THETA, price);
-  assert.deepEqual(r.taken.all, { taken: 2, ladders: 1, won: 1, centsEach: Math.round(((made(cheap) + made(cheapLater)) / 2) * 100) / 100, centsSe: null, dollarsAtClip: Math.round((made(cheap) * 50 + made(cheapLater) * 10) / 100), dollarsSe: null });
+  // these terms carry no settlement value, so no offset is worked
+  assert.deepEqual(r.taken.all, { taken: 2, ladders: 1, won: 1, centsEach: Math.round(((made(cheap) + made(cheapLater)) / 2) * 100) / 100, centsSe: null, days: 1, centsSeByDay: null, dollarsAtClip: Math.round((made(cheap) * 50 + made(cheapLater) * 10) / 100), dollarsSe: null, hedged: null });
+  // both were put there by Kalshi's own quote
+  assert.deepEqual(r.byOpener.map((o) => [o.openedBy, o.taken?.taken ?? 0, o.stood?.ended ?? 0]), [["price", 0, 0], ["book", 2, 1]]);
+  assert.equal(r.trigger, null, "no tick file was used");
   assert.deepEqual([r.taken.buy?.taken, r.taken.sell], [2, null]);
   const [cut, whole] = r.list;
-  assert.deepEqual([whole.from, whole.side, whole.seconds, whole.cutShort, whole.priceCents, whole.contracts, whole.fewest, whole.traded, whole.paid], [new Date(t0).toISOString(), "buy", 4, false, cheap, 50, 30, 20, 1]);
+  assert.deepEqual([whole.from, whole.side, whole.openedBy, whole.seconds, whole.cutShort, whole.priceCents, whole.contracts, whole.fewest, whole.traded, whole.paid, whole.hedgedCents], [new Date(t0).toISOString(), "buy", "book", 4, false, cheap, 50, 30, 20, 1, null]);
   assert.deepEqual([cut.seconds, cut.cutShort, cut.contracts], [2, true, 10]);
   // no index price was recorded with the stream, so the minute bar is under each fair price
   assert.deepEqual([r.priceFrom.recorded > 0, r.priceFrom.minuteBar > 0], [false, true]);
@@ -230,9 +271,45 @@ test("replay: the recorded stream: how long a price outside the band stood, how 
     INPUTS,
   );
   assert.equal(moved.windows, 1);
-  assert.deepEqual([moved.list[0].side, moved.list[0].seconds, moved.list[0].priceCents, moved.list[0].contracts, moved.list[0].priceAgeSec], ["sell", 6, fair - 2, 80, 1]);
+  assert.deepEqual([moved.list[0].side, moved.list[0].openedBy, moved.list[0].seconds, moved.list[0].priceCents, moved.list[0].contracts, moved.list[0].priceAgeSec], ["sell", "price", 6, fair - 2, 80, 1]);
+  // the index moved and Kalshi's quote stayed: that is the window a faster engine is for
+  assert.deepEqual(moved.byOpener.map((o) => [o.openedBy, o.taken?.taken ?? 0, o.stood?.medianSec ?? null]), [["price", 1, 6], ["book", 0, null]]);
   assert.ok(moved.priceFrom.recorded >= 1);
   assert.equal(moved.priceFrom.medianAgeSec, 1);
+});
+
+test("replay: Kalshi's own book near the money, measured with no index price: spread, size, how often its prices change and how long a quote lives", async () => {
+  const ticker = `${EVENT}-T7000`;
+  const terms = new Map<string, StreamTerms>([[ticker, { event: EVENT, market: "sp500", tenor: "hourly", settleMs: SETTLE, kind: "above", lower: 7000, upper: null, result: 1 }]]);
+  const at = (minLeft: number): number => SETTLE - minLeft * MIN;
+  const r = await replayStream(
+    [
+      ["b", at(70), ticker, 48, 100, 52, 200], // before the final hour: counted from the hour on
+      ["b", at(40), ticker, 48, 100, 52, 50], // the size at the offer alone changes: not a change of price
+      ["b", at(30), ticker, 49, 300, 51, 400], // both prices move: the first pair stood from 70 minutes out
+      ["b", at(20), ticker, 5, 10, 7, 10], // far from the money now
+      ["b", at(10), ticker, 5, 10, 0, 0], // one-sided
+      ["o", at(5)],
+    ],
+    terms,
+    { bars: new Map(), feeOf: () => THETA },
+  );
+  assert.equal(r.windows, 0, "with no index price nothing is priced");
+  // seen from 60 to 5 minutes left; near the money from 60 to 20
+  assert.deepEqual(r.book, [{ name: "S&P 500, hourly", contracts: 1, hours: 0.92, nearShare: 0.7273, spreadMedianCents: 4, spreadMeanCents: 3.5, bidSizeMedian: 100, offerSizeMedian: 200, priceChangesAMinute: 0.05, quoteLifeMedianSec: 600 }]);
+
+  // across a hole the book is not known: nothing is counted until it is seen again
+  const holed = await replayStream(
+    [
+      ["b", at(50), ticker, 48, 100, 52, 200],
+      ["h", at(40), "the stream went quiet"],
+      ["b", at(20), ticker, 48, 100, 52, 200],
+      ["o", at(10)],
+    ],
+    terms,
+    { bars: new Map(), feeOf: () => THETA },
+  );
+  assert.deepEqual([holed.book[0].hours, holed.book[0].priceChangesAMinute], [0.17, 0]);
 });
 
 /** Kalshi's public listing and the price source, as far as the replay asks of them. */
@@ -300,8 +377,10 @@ test("replay: a settled ladder is read off Kalshi's public record, and kept once
   cache.put(e, true);
   assert.deepEqual(cache.get(EVENT, true), e);
   assert.equal(cache.get(EVENT, false), null, "the terms alone are kept apart from the tape");
-  cache.prune(Date.now() + 22 * 86_400_000);
-  assert.equal(cache.get(EVENT, true), null, "removed after three weeks");
+  cache.prune(Date.now() + 44 * 86_400_000);
+  assert.deepEqual(cache.get(EVENT, true), e, "kept while the stream of its day may still be waiting for ticks");
+  cache.prune(Date.now() + 46 * 86_400_000);
+  assert.equal(cache.get(EVENT, true), null, "removed after 45 days");
 });
 
 test("replay: built end to end over a day, with a recorded stream when one is on disk, and the second build asks Kalshi for nothing", async () => {
@@ -315,7 +394,9 @@ test("replay: built end to end over a day, with a recorded stream when one is on
   assert.deepEqual([first.stream, first.streamOff], [null, "No stream is recorded: no Kalshi key is set."]);
   assert.ok(first.paper.startsWith("Paper: no order was placed."));
   assert.equal(asked.filter((a) => a.includes("/markets?event_ticker=")).length, 40);
-  assert.deepEqual(readdirSync(join(dir, "replay")), [`tape-${EVENT}.json.gz`]);
+  // the settled ladder and the index's bars are kept: the price source lets a day go after a month
+  assert.deepEqual(readdirSync(join(dir, "replay")).sort(), ["bars-nasdaq100.json.gz", "bars-sp500.json.gz", `tape-${EVENT}.json.gz`]);
+  assert.deepEqual([first.ticks, first.streamOnTrades, /^No futures tick file is held for these days/.test(first.ticksOff ?? "")], [[], null, true]);
 
   // a stream recorded that day: its windows are replayed against the same settled ladder
   mkdirSync(dir, { recursive: true });
@@ -326,6 +407,9 @@ test("replay: built end to end over a day, with a recorded stream when one is on
   const second = await buildReplay({ nowMs, days: 1, dataDir: dir, pricesBase: "https://prices.test", fetchImpl: recordFetch(again, LISTING), pauseMs: 0 });
   assert.equal(again.filter((a) => a.includes(`event_ticker=${EVENT}`) || a.includes("/markets/trades")).length, 0, "the settled ladder is not read twice");
   assert.deepEqual(second.tape.taken, first.tape.taken);
+  // the price source down on the second build: the bars kept from the first stand in
+  const third = await buildReplay({ nowMs, days: 1, dataDir: dir, pricesBase: "https://prices.test", fetchImpl: (async (input: string) => (String(input).includes("/v8/finance/chart/") ? new Response("no", { status: 503 }) : recordFetch([], LISTING)(input))) as unknown as typeof fetch, pauseMs: 0 });
+  assert.deepEqual(third.tape.taken, first.tape.taken);
   assert.ok(second.stream);
   assert.deepEqual([second.streamOff, second.stream.lines, second.stream.windows, second.stream.stood?.medianSec, second.stream.list[0].contracts, second.stream.taken.buy?.taken], [null, 3, 1, 2.5, 50, 1]);
 
@@ -348,14 +432,19 @@ test("replay: the page and the call: built off the first ask, kept, for the oper
   assert.ok(ready.state === "ready" && !ready.refreshing);
   assert.match(log[0], /replay built over 1 days in \d+s: 2 trades on 1 ladders/);
   const html = renderReplayHtml(ready);
-  for (const want of ["Final hour replay", "Paper: no order was placed.", "Kalshi's trade tape", "Bought: an offer under the band", "What an older price costs", "No stream is recorded: no Kalshi key is set.", "What these figures are not", TICKER]) assert.ok(html.includes(want), want);
+  for (const want of ["Final hour replay", "Paper: no order was placed.", "Kalshi's trade tape", "Bought: an offer under the band", "What an older price costs", "No stream is recorded: no Kalshi key is set.", "What these figures are not", "With the futures offset", "Waiting on the futures tick file.", "The trade trigger", TICKER]) assert.ok(html.includes(want), want);
   assert.ok(!/[\u2013\u2014]/.test(html), "no em or en dash on the page");
   assert.ok(!/guarantee|risk-free/i.test(html));
   // one ladder is a count, not a result, and the page says so
   assert.match(takeWords(ready.replay.tape.taken.all), /^2 prices taken on 1 ladder made \+\d+\.\d\d cents a contract\. Under 30 ladders that is a count, not a result\.$/);
   assert.equal(takeWords(null), "No price stood outside the band after the fee.");
-  assert.match(takeWords({ taken: 400, ladders: 30, won: 0.4, centsEach: 1.2, centsSe: 1.1, dollarsAtClip: 300, dollarsSe: 280 }), /cannot be told from nothing/);
-  assert.match(takeWords({ taken: 400, ladders: 30, won: 0.6, centsEach: 4, centsSe: 1.1, dollarsAtClip: 900, dollarsSe: 280 }), /clear of nothing on these days, in favour of taking them/);
+  const line = { taken: 400, ladders: 30, won: 0.4, centsEach: 1.2, centsSe: 1.1, days: 1, centsSeByDay: null, dollarsAtClip: 300, dollarsSe: 280, hedged: null };
+  assert.match(takeWords(line), /cannot be told from nothing/);
+  assert.match(takeWords({ ...line, won: 0.6, centsEach: 4 }), /clear of nothing on these days, in favour of taking them/);
+  // ladders of one day share its market: where the error over days is the wider, it is the one a result is held to
+  assert.match(takeWords({ ...line, won: 0.6, centsEach: 4, days: 5, centsSeByDay: 2.6 }), /give or take 2\.60\. That cannot be told from nothing\.$/);
+  assert.equal(hedgedWords(line), "");
+  assert.match(hedgedWords({ ...line, hedged: { centsEach: -3, centsSe: 0.9, centsSeByDay: 1.2, dollarsAtClip: -700, dollarsSe: 200 } }), /^With the futures offset on they made -3\.00 cents a contract, give or take 1\.20\. That is clear of nothing on these days, against taking them\.$/);
   const fairLine = { trades: 900, ladders: 40, contracts: 9000, fairError: 0.19, tradedError: 0.18 };
   assert.match(fairWords({ ...fairLine, difference: { mean: 0.01, se: 0.003 } }), /the price traded was closer to the settlement than the fair price/);
   assert.match(fairWords({ ...fairLine, difference: { mean: -0.01, se: 0.003 } }), /the fair price was closer to the settlement than the price traded/);
