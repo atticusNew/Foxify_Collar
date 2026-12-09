@@ -39,6 +39,8 @@ Modules: `services/api/src/btcCurve/macro/**` · mounted by
 | `/indexes/rules`, `/cerious/indexes/rules` | `BTC_CURVE_TOKEN`, `CERIOUS_PAGE_KEY` | One sheet to print for each kind of contract, with a blank line for every stop number not given |
 | `/indexes/grade`, `/cerious/indexes/grade` | `BTC_CURVE_TOKEN`, `CERIOUS_PAGE_KEY` | The weekly grade as a page |
 | `/indexes/replay`, `/indexes/api/replay` | `BTC_CURVE_TOKEN` | The final hour of the last few trading days run again against prices known the day after, as a page and as JSON. Not under the brand. See "The final hour" |
+| `/indexes/desk`, `/indexes/desk/record`, `/indexes/desk/rules` | `BTC_CURVE_TOKEN` | The operator's view of the S&P 500 and Nasdaq 100 contracts that settle in 15 minutes or on the hour, as three screens: Now, Record, Rules. Not under the brand. See "The operator's view" |
+| `/indexes/api/desk/trades`, `/indexes/api/desk/trades.csv` | `BTC_CURVE_TOKEN` | Every price the replay took, sorted, filtered and paged as JSON, or every matching row as a CSV file. Not under the brand |
 | `/indexes/api/ticks` | `BTC_CURVE_TOKEN` | GET: the futures tick files held for the replay. POST: a tick file to keep (the file is the body). Not under the brand. See "A firm's futures ticks" |
 | `/indexes/api/stream-days`, `/indexes/api/stream-day?day=` | `BTC_CURVE_TOKEN` | The days of Kalshi's stream on disk, and one day's file to download: a copy of a record that cannot be read again, and what the replay needs to run elsewhere. Not under the brand |
 
@@ -996,6 +998,64 @@ second old is worth cannot be read off the tape. It needs the recorded stream an
 ticks of the same days, and neither is held yet. The five days from 2 to 8 December, read
 first on their own, gave +2.15 cents a contract (give or take 2.36) and +0.78 with the offset
 (1.76): the same answer.
+
+### The operator's view (`src/btcCurve/macro/desk.ts`, `deskHtml.ts`)
+
+`/indexes/desk`, operator's key only. Three screens over the S&P 500 and Nasdaq 100 contracts
+that settle in 15 minutes or on the hour, linked from the line of pages at the top of every
+operator page and from the Indexes page. Each screen is its own address, so it can be
+bookmarked. Under a firm's name every address here answers 404.
+
+**Now** (`/indexes/desk`). What the service holds at this moment. Six tiles: whether the New
+York session is open (9:30 AM to 4 PM on weekdays; holidays are not known to this clock), how
+old the reading is, whether Kalshi's book stream is recording, the index price under the fair
+prices for each market with its age, and whether a futures tick file is held. Under them, the
+ladders in their final hour, soonest first, each with the contracts either side of the money
+(bid, offer, size, fair price, band), and above them the Kalshi prices outside the band after
+the fee. With the session shut it says so and names the next ladder to settle. A price
+flagged here is a lead, not a result, and the screen says so: the reading is up to a minute
+old. The screen reads what is held and starts nothing: it never starts a replay. The part
+that changes is also at `/indexes/desk/now` and the page swaps it in every 15 seconds,
+keeping open whatever ladder was open.
+
+**Record** (`/indexes/desk/record`). The replay of the section above, laid out to be read.
+First whether the price under the fair price was a futures tick or the stand-in, then one
+line for each kind of contract: prices taken, how many a day, how long a price stood (from
+the stream; "needs the stream" until one has recorded those days), cents a contract with its
+error, the same with the futures offset, dollars at 100 contracts a price, and one word for
+how the line reads. That word is "clear gain" or "clear loss" only when the figure is more
+than twice the wider error from nothing on 30 ladders or more **and** the figure with the
+offset agrees; otherwise "not clear", or "too few ladders". The rest is folded away: by day,
+by time left, bought and sold, the fair price against the price traded, what an older price
+costs, ladders left out, the tick files, the stream, the trade trigger.
+
+Under that, every price taken as a list: New York time, contract, kind, side, price, fair
+price and band, contracts, time left, whether it paid, cents after the fee, and the same with
+the offset. A column heading sorts by it; day, kind and side filter it; it pages 50 at a
+time. With a stream recorded the list can be switched to the windows on the stream, which
+adds how long each stood, what opened it, and how much traded there. The mean of whatever
+the filters leave is shown and, when anything is filtered, labelled a count and not a result:
+a slice picked after the fact proves nothing. **Download** gives every matching row as a CSV
+file, not the page on screen. The page works without its script (every sort, filter and page
+is an address); the script only swaps the list in place.
+
+    GET /indexes/api/desk/trades?k=<key>&sort=cents&dir=asc&side=buy&day=2026-12-08&limit=50&offset=0
+    GET /indexes/api/desk/trades.csv?k=<key>&kind=S%26P+500%2C+hourly
+
+`source` is `tape` (the default) or `stream`; `sort` is one of `at`, `cents`, `hedgedCents`,
+`contracts`, `secondsLeft`, `priceCents`, `seconds`; `limit` is 500 at the most. While the
+replay is being read both answer 202.
+
+For this the service's replay keeps up to 60,000 prices taken in each list instead of 200.
+`/indexes/api/replay` still carries the newest 200 and says `listIsAll: false` when there
+were more.
+
+**Rules** (`/indexes/desk/rules`). The numbers the code runs on, read from the code: what is
+watched and what each settles on; how near Kalshi's settlement values were to the close of
+the index's one-minute bar, for each kind of contract, on the days replayed (measured, and
+shown once Record has been opened); when a price is taken; which price is under a fair price
+and in what order; the futures offset; how a result is judged; the stop numbers as set, with
+a blank left blank; and the settings in force.
 
 ## The record
 
