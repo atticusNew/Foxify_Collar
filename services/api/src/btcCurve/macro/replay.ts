@@ -81,10 +81,15 @@ export const REPLAY_CLIP = 100;
 /** a contract with less volume than this has its trades left unread */
 const MIN_VOLUME = 20;
 /** a recorded index price older than this is not used; the minute bar is */
-const TICK_MAX_AGE_MS = 60_000;
-const BAR_MAX_AGE_MS = 180_000;
+export const TICK_MAX_AGE_MS = 60_000;
+export const BAR_MAX_AGE_MS = 180_000;
 const FEE_FALLBACK = 0.07;
-const TRADES_LISTED = 200;
+/** prices taken that a replay lists when it is not told how many: the newest */
+export const TRADES_LISTED = 200;
+/** the most a replay built for the operator's view keeps, so its list can be sorted, filtered and downloaded whole */
+export const TRADES_KEPT = 60_000;
+/** Kalshi's settlement value counts as the minute's close when it is within this of it, index points: the cent both are given to */
+export const SETTLE_EXACT_POINTS = 0.0051;
 const CACHE_KEEP_MS = 45 * 86_400_000;
 /** the price source keeps one-minute bars this far back and no further */
 const BARS_REACH_MS = 29 * 86_400_000;
@@ -316,6 +321,9 @@ export interface TakeLine {
   hedged: { centsEach: number; centsSe: number | null; centsSeByDay: number | null; dollarsAtClip: number; dollarsSe: number | null } | null;
 }
 
+/** The error to judge a result by: the wider of the one over ladders and the one over days. */
+export const widerError = (c: { centsSe: number | null; centsSeByDay: number | null }): number | null => (c.centsSe === null ? null : Math.max(c.centsSe, c.centsSeByDay ?? 0));
+
 /** The day a ladder settles on, from its name (KXINXU-26DEC08H1100 gives 26DEC08). */
 const dayOfEvent = (event: string): string => (event.split("-")[1] ?? event).slice(0, 7);
 
@@ -401,7 +409,8 @@ const keyed = <T>(make: () => T): { of(key: string): T; map: Map<string, T> } =>
 };
 
 const marketName = (id: AssetId): string => ASSETS.find((a) => a.id === id)?.name ?? id;
-const cutName = (market: AssetId, tenor: ReplayKind): string => `${marketName(market)}, ${KIND_WORD[tenor]}`;
+/** A market and a kind of contract as every table names them: "S&P 500, 15 minute". */
+export const cutName = (market: AssetId, tenor: ReplayKind): string => `${marketName(market)}, ${KIND_WORD[tenor]}`;
 
 /** Rates asked for once a minute of each market, kept. */
 class Rates {
@@ -440,6 +449,8 @@ function settlementProblem(e: Pick<TapeEvent, "event" | "settleMs" | "value">, i
 export interface TapeTrade {
   at: string;
   ticker: string;
+  /** the market and kind of contract, as the tables name it */
+  kind: string;
   side: "buy" | "sell";
   priceCents: number;
   fairCents: number;
@@ -457,8 +468,22 @@ export interface TapeTrade {
   hedgedCents: number | null;
 }
 
+/** How near Kalshi's settlement values were to the close of the index's one-minute bar ending at the settlement, for one kind of contract. */
+export interface SettleLine {
+  name: string;
+  ladders: number;
+  /** the share settled on that close to the cent, and within half an index point of it */
+  exact: number;
+  withinHalfPoint: number;
+  /** how far off, index points: the middle ladder and the furthest */
+  medianOffPoints: number;
+  worstOffPoints: number;
+}
+
 export interface TapeReplay {
   ladders: { asked: number; settled: number; used: number; leftOut: LeftOut[] };
+  /** every settled ladder with a settlement value and a bar for its last minute, the ones left out among them */
+  settlement: SettleLine[];
   trades: number;
   contracts: number;
   /** the fair price against the price traded, on every trade */
@@ -468,11 +493,12 @@ export interface TapeReplay {
   /** the same comparison by the price under the fair price: a futures tick where there is one, then the minute bar made older. What an older price costs */
   priceAge: Array<{ price: "tick" | "bar"; olderBySec: number; byKind: Array<{ name: string } & FairLine> }>;
   /** the trades where the taker's price was outside the band after the fee: had we been first, that price was ours */
-  taken: { all: TakeLine | null; buy: TakeLine | null; sell: TakeLine | null; byKind: Array<{ name: string } & TakeLine>; byTimeLeft: Array<{ timeLeft: string } & TakeLine> };
+  taken: { all: TakeLine | null; buy: TakeLine | null; sell: TakeLine | null; byKind: Array<{ name: string } & TakeLine>; byTimeLeft: Array<{ timeLeft: string } & TakeLine>; byDay: Array<{ day: string } & TakeLine> };
   /** how the days leaned: over every trade in contracts that pay above a level, the mean price traded and the share that paid */
   lean: { trades: number; meanPriceCents: number; paidPct: number } | null;
-  /** the newest trades taken, newest first */
+  /** the newest trades taken, newest first, and whether that is every one of them */
   list: TapeTrade[];
+  listIsAll: boolean;
 }
 
 export interface ReplayInputs {
@@ -494,7 +520,8 @@ interface Priced {
 const PRICE_AGES_SEC = [0, 60, 180, 600] as const;
 
 /** The trade tape replayed: every trade of the final hour against the fair price at that moment. */
-export async function replayTape(events: Iterable<TapeEvent> | AsyncIterable<TapeEvent>, inputs: ReplayInputs, asked?: number): Promise<TapeReplay> {
+export async function replayTape(events: Iterable<TapeEvent> | AsyncIterable<TapeEvent>, inputs: ReplayInputs, asked?: number, listed: number = TRADES_LISTED): Promise<TapeReplay> {
+  const keep = Math.max(1, Math.floor(listed));
   const rates = new Rates(inputs.bars);
   const feeOf = inputs.feeOf ?? (() => FEE_FALLBACK);
   const fairAll = new FairSum();
@@ -506,8 +533,11 @@ export async function replayTape(events: Iterable<TapeEvent> | AsyncIterable<Tap
   const takeSide = { buy: new TakeSum(), sell: new TakeSum() };
   const takeKind = keyed(() => new TakeSum());
   const takeLeft = keyed(() => new TakeSum());
+  const takeDay = keyed(() => new TakeSum());
+  const settledOff = keyed(() => [] as number[]);
   const leftOut: LeftOut[] = [];
   let list: TapeTrade[] = [];
+  let dropped = false;
   const from = { ticks: 0, minuteBar: 0 };
   const pause = new Pause();
   let settled = 0;
@@ -519,6 +549,8 @@ export async function replayTape(events: Iterable<TapeEvent> | AsyncIterable<Tap
   for await (const e of events) {
     settled += 1;
     const idx = inputs.bars.get(e.market);
+    const lastBar = idx?.last(e.settleMs) ?? null;
+    if (lastBar && e.value !== null && e.settleMs - lastBar.atMs <= BAR_MAX_AGE_MS) settledOff.of(cutName(e.market, e.tenor)).push(Math.abs(e.value - lastBar.price));
     const problem = settlementProblem(e, idx);
     if (problem || !idx) {
       if (problem) leftOut.push(problem);
@@ -579,14 +611,17 @@ export async function replayTape(events: Iterable<TapeEvent> | AsyncIterable<Tap
         if (!hit) continue;
         const cents = hit.side === "buy" ? 100 * row.result - hit.priceCents - hit.feeCents : hit.priceCents - hit.feeCents - 100 * row.result;
         const hedged = hedgedCents(hit.side, cents, deltaOf(row, now.price, now.sd), offsetEntry(live ? ticks : null, idx, ms, e.settleMs), e.value);
-        for (const sum of [takeAll, takeSide[hit.side], takeKind.of(name), takeLeft.of(bucket)]) sum.add(e.event, cents, qty, hedged);
-        list.push({ at: new Date(ms).toISOString(), ticker: row.ticker, side: hit.side, priceCents: hit.priceCents, fairCents: r2(now.band.p * 100), lowCents: r2(now.band.lo * 100), highCents: r2(now.band.hi * 100), feeCents: r2(hit.feeCents), contracts: qty, secondsLeft: Math.round(left / 1000), priceAgeSec: Math.round(now.ageMs / 100) / 10, paid: row.result, cents: r2(cents), hedgedCents: hedged === null ? null : r2(hedged) });
+        for (const sum of [takeAll, takeSide[hit.side], takeKind.of(name), takeLeft.of(bucket), takeDay.of(day)]) sum.add(e.event, cents, qty, hedged);
+        list.push({ at: new Date(ms).toISOString(), ticker: row.ticker, kind: name, side: hit.side, priceCents: hit.priceCents, fairCents: r2(now.band.p * 100), lowCents: r2(now.band.lo * 100), highCents: r2(now.band.hi * 100), feeCents: r2(hit.feeCents), contracts: qty, secondsLeft: Math.round(left / 1000), priceAgeSec: Math.round(now.ageMs / 100) / 10, paid: row.result, cents: r2(cents), hedgedCents: hedged === null ? null : r2(hedged) });
         // only the newest are listed: the rest are in the sums
-        if (list.length >= TRADES_LISTED * 4) list = list.sort((a, b) => (a.at < b.at ? 1 : -1)).slice(0, TRADES_LISTED);
+        if (list.length >= keep * 2 + 512) {
+          list = list.sort((a, b) => (a.at < b.at ? 1 : -1)).slice(0, keep);
+          dropped = true;
+        }
       }
     }
   }
-  const lines = <T extends object>(k: { map: Map<string, { line(): T | null }> }, label: "name" | "timeLeft", order?: readonly string[]): any[] =>
+  const lines = <T extends object>(k: { map: Map<string, { line(): T | null }> }, label: "name" | "timeLeft" | "day", order?: readonly string[]): any[] =>
     [...k.map]
       .sort(([a], [b]) => (order ? order.indexOf(a) - order.indexOf(b) : a.localeCompare(b)))
       .flatMap(([key, sum]) => {
@@ -595,14 +630,18 @@ export async function replayTape(events: Iterable<TapeEvent> | AsyncIterable<Tap
       });
   return {
     ladders: { asked: asked ?? settled, settled, used, leftOut },
+    settlement: [...settledOff.map]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, off]) => ({ name, ladders: off.length, exact: r4(off.filter((d) => d <= SETTLE_EXACT_POINTS).length / off.length), withinHalfPoint: r4(off.filter((d) => d <= 0.5).length / off.length), medianOffPoints: r2(median(off)), worstOffPoints: r2(Math.max(...off)) })),
     trades,
     contracts: Math.round(contracts),
     fair: { all: fairAll.line(), byKind: lines(fairKind, "name"), byTimeLeft: lines(fairLeft, "timeLeft", TIME_LEFT) },
     priceFrom: from,
     priceAge: [...(from.ticks ? [{ price: "tick" as const, olderBySec: 0, byKind: lines(onTick, "name") }] : []), ...onBar.map((a) => ({ price: "bar" as const, olderBySec: a.sec, byKind: lines(a.byKind, "name") }))],
-    taken: { all: takeAll.line(), buy: takeSide.buy.line(), sell: takeSide.sell.line(), byKind: lines(takeKind, "name"), byTimeLeft: lines(takeLeft, "timeLeft", TIME_LEFT) },
+    taken: { all: takeAll.line(), buy: takeSide.buy.line(), sell: takeSide.sell.line(), byKind: lines(takeKind, "name"), byTimeLeft: lines(takeLeft, "timeLeft", TIME_LEFT), byDay: lines(takeDay, "day") },
     lean: lean.n ? { trades: lean.n, meanPriceCents: r2(lean.price / lean.n), paidPct: r2((100 * lean.paid) / lean.n) } : null,
-    list: list.sort((a, b) => (a.at < b.at ? 1 : -1)).slice(0, TRADES_LISTED),
+    list: list.sort((a, b) => (a.at < b.at ? 1 : -1)).slice(0, keep),
+    listIsAll: !dropped && list.length <= keep,
   };
 }
 
@@ -625,6 +664,8 @@ export type OpenedBy = "price" | "book";
 export interface StreamWindow {
   from: string;
   ticker: string;
+  /** the market and kind of contract, as the tables name it */
+  kind: string;
   side: "buy" | "sell";
   openedBy: OpenedBy;
   /** how long the price stood outside the band, seconds: every spell of it added up, until Kalshi's price changed */
@@ -709,10 +750,14 @@ export interface StreamReplay {
   /** could the price still be taken a given time after the window opened */
   still: StillLine[];
   medianContracts: number | null;
-  taken: { all: TakeLine | null; buy: TakeLine | null; sell: TakeLine | null; byKind: Array<{ name: string } & TakeLine>; byTimeLeft: Array<{ timeLeft: string } & TakeLine> };
+  taken: { all: TakeLine | null; buy: TakeLine | null; sell: TakeLine | null; byKind: Array<{ name: string } & TakeLine>; byTimeLeft: Array<{ timeLeft: string } & TakeLine>; byDay: Array<{ day: string } & TakeLine> };
+  /** how long a price outside the band stood, for each kind of contract */
+  stoodByKind: Array<{ name: string; windows: number; stood: StoodLine | null; medianContracts: number | null }>;
   /** the windows by what opened them */
   byOpener: Array<{ openedBy: OpenedBy; stood: StoodLine | null; still: StillLine[]; medianContracts: number | null; taken: TakeLine | null }>;
+  /** the newest windows, newest first, and whether that is every one of them */
   list: StreamWindow[];
+  listIsAll: boolean;
 }
 
 interface OpenWindow {
@@ -842,8 +887,10 @@ const nearMoney = (top: BookTop): boolean => {
  * Kalshi's own book near the money (spread, size, how often its prices change) is measured
  * beside the windows and needs no index price at all.
  */
-export async function replayStream(lines: Iterable<StreamLine> | AsyncIterable<StreamLine>, terms: Map<string, StreamTerms>, inputs: ReplayInputs, opts: { trigger?: TickTrigger } = {}): Promise<StreamReplay> {
+export async function replayStream(lines: Iterable<StreamLine> | AsyncIterable<StreamLine>, terms: Map<string, StreamTerms>, inputs: ReplayInputs, opts: { trigger?: TickTrigger; listed?: number } = {}): Promise<StreamReplay> {
   const trigger = opts.trigger ?? "quotes";
+  const keep = Math.max(1, Math.floor(opts.listed ?? TRADES_LISTED));
+  let dropped = false;
   const rates = new Rates(inputs.bars);
   const feeOf = inputs.feeOf ?? (() => FEE_FALLBACK);
   const tops = new Map<string, BookTop>();
@@ -856,6 +903,8 @@ export async function replayStream(lines: Iterable<StreamLine> | AsyncIterable<S
   const takeSide = { buy: new TakeSum(), sell: new TakeSum() };
   const takeKind = keyed(() => new TakeSum());
   const takeLeft = keyed(() => new TakeSum());
+  const takeDay = keyed(() => new TakeSum());
+  const kindStood = keyed(() => ({ windows: 0, stood: [] as number[], sizes: [] as number[] }));
   const opener = { price: { take: new TakeSum(), stood: [] as number[], sizes: [] as number[], still: new StillSum() }, book: { take: new TakeSum(), stood: [] as number[], sizes: [] as number[], still: new StillSum() } };
   const stillAll = new StillSum();
   /** a price taken whose window ended with the price still there: not taken again until it changes */
@@ -891,18 +940,27 @@ export async function replayStream(lines: Iterable<StreamLine> | AsyncIterable<S
     const cents = w.side === "buy" ? 100 * t.result - w.priceCents - w.feeCents : w.priceCents - w.feeCents - 100 * t.result;
     const hedged = hedgedCents(w.side, cents, w.delta, w.entry, t.value ?? null);
     const name = cutName(t.market, t.tenor);
-    for (const sum of [takeAll, takeSide[w.side], takeKind.of(name), takeLeft.of(timeLeftOf(w.left)), opener[w.openedBy].take]) sum.add(t.event, cents, w.contracts, hedged);
+    for (const sum of [takeAll, takeSide[w.side], takeKind.of(name), takeLeft.of(timeLeftOf(w.left)), takeDay.of(new Date(t.settleMs).toISOString().slice(0, 10)), opener[w.openedBy].take]) sum.add(t.event, cents, w.contracts, hedged);
+    const ofKind = kindStood.of(name);
+    ofKind.windows += 1;
+    ofKind.sizes.push(w.contracts);
     if (!cutShort) {
       stoodMs.push(w.outsideMs);
       opener[w.openedBy].stood.push(w.outsideMs);
+      ofKind.stood.push(w.outsideMs);
     }
     stillAll.add(w.still);
     opener[w.openedBy].still.add(w.still);
     sizes.push(w.contracts);
     opener[w.openedBy].sizes.push(w.contracts);
-    if (list.length >= TRADES_LISTED * 2) list.splice(0, list.length - TRADES_LISTED);
+    if (list.length >= keep * 2 + 512) {
+      // windows end in time order near enough: the oldest are at the front
+      list.sort((a, b) => (a.from < b.from ? -1 : 1));
+      list.splice(0, list.length - keep);
+      dropped = true;
+    }
     windows += 1;
-    list.push({ from: new Date(w.startMs).toISOString(), ticker, side: w.side, openedBy: w.openedBy, seconds: Math.round(w.outsideMs / 10) / 100, quoteSeconds: Math.round((endMs - w.startMs) / 10) / 100, cutShort, priceCents: w.priceCents, fairCents: r2(w.band.p * 100), lowCents: r2(w.band.lo * 100), highCents: r2(w.band.hi * 100), feeCents: r2(w.feeCents), contracts: w.contracts, fewest: w.fewest, traded: Math.round(w.traded), secondsLeft: Math.round(w.left / 1000), priceAgeSec: Math.round(w.ageMs / 100) / 10, paid: t.result, cents: r2(cents), hedgedCents: hedged === null ? null : r2(hedged) });
+    list.push({ from: new Date(w.startMs).toISOString(), ticker, kind: name, side: w.side, openedBy: w.openedBy, seconds: Math.round(w.outsideMs / 10) / 100, quoteSeconds: Math.round((endMs - w.startMs) / 10) / 100, cutShort, priceCents: w.priceCents, fairCents: r2(w.band.p * 100), lowCents: r2(w.band.lo * 100), highCents: r2(w.band.hi * 100), feeCents: r2(w.feeCents), contracts: w.contracts, fewest: w.fewest, traded: Math.round(w.traded), secondsLeft: Math.round(w.left / 1000), priceAgeSec: Math.round(w.ageMs / 100) / 10, paid: t.result, cents: r2(cents), hedgedCents: hedged === null ? null : r2(hedged) });
   };
   const closeBoth = (ticker: string, atMs: number, how: Ended): void => {
     for (const side of ["buy", "sell"] as const) {
@@ -1079,7 +1137,7 @@ export async function replayStream(lines: Iterable<StreamLine> | AsyncIterable<S
     finish(ticker, w, Math.min(Math.max(lastMs, w.startMs), end), lastMs < end ? "cut" : "over");
   }
 
-  const lines2 = (k: { map: Map<string, TakeSum> }, label: "name" | "timeLeft", order?: readonly string[]): any[] =>
+  const lines2 = (k: { map: Map<string, TakeSum> }, label: "name" | "timeLeft" | "day", order?: readonly string[]): any[] =>
     [...k.map]
       .sort(([a], [b]) => (order ? order.indexOf(a) - order.indexOf(b) : a.localeCompare(b)))
       .flatMap(([key, sum]) => {
@@ -1100,9 +1158,11 @@ export async function replayStream(lines: Iterable<StreamLine> | AsyncIterable<S
     stood: stoodOf(stoodMs),
     still: stillAll.lines(),
     medianContracts: sizes.length ? Math.round(median(sizes)) : null,
-    taken: { all: takeAll.line(), buy: takeSide.buy.line(), sell: takeSide.sell.line(), byKind: lines2(takeKind, "name"), byTimeLeft: lines2(takeLeft, "timeLeft", TIME_LEFT) },
+    taken: { all: takeAll.line(), buy: takeSide.buy.line(), sell: takeSide.sell.line(), byKind: lines2(takeKind, "name"), byTimeLeft: lines2(takeLeft, "timeLeft", TIME_LEFT), byDay: lines2(takeDay, "day") },
+    stoodByKind: [...kindStood.map].sort(([a], [b]) => a.localeCompare(b)).map(([name, k]) => ({ name, windows: k.windows, stood: stoodOf(k.stood), medianContracts: k.sizes.length ? Math.round(median(k.sizes)) : null })),
     byOpener: (["price", "book"] as const).map((openedBy) => ({ openedBy, stood: stoodOf(opener[openedBy].stood), still: opener[openedBy].still.lines(), medianContracts: opener[openedBy].sizes.length ? Math.round(median(opener[openedBy].sizes)) : null, taken: opener[openedBy].take.line() })),
-    list: list.sort((a, b) => (a.from < b.from ? 1 : -1)).slice(0, TRADES_LISTED),
+    list: list.sort((a, b) => (a.from < b.from ? 1 : -1)).slice(0, keep),
+    listIsAll: !dropped && list.length <= keep,
   };
 }
 
@@ -1425,6 +1485,8 @@ export interface ReplayBuildOptions extends ReadOptions {
   pricesBase?: string;
   /** why no stream is recorded, when none is (no key set) */
   streamOff?: string | null;
+  /** prices taken that each list keeps, the newest: TRADES_LISTED when not said */
+  listed?: number;
   progress?: (words: string) => void;
 }
 
@@ -1496,6 +1558,7 @@ export async function buildReplay(opts: ReplayBuildOptions): Promise<IndexReplay
     })(),
     inputs,
     specs.length,
+    opts.listed,
   );
 
   // the stream, where one was recorded on those days
@@ -1546,7 +1609,7 @@ export async function buildReplay(opts: ReplayBuildOptions): Promise<IndexReplay
     const quotes = tickFiles.some((f) => f.quotes > 0);
     const trades = tickFiles.some((f) => f.trades > 0);
     say("Replaying the recorded stream.");
-    stream = await replayStream(recorded(), terms, inputs, { trigger: quotes || !trades ? "quotes" : "trades" });
+    stream = await replayStream(recorded(), terms, inputs, { trigger: quotes || !trades ? "quotes" : "trades", listed: opts.listed });
     stream.ladders.leftOut.push(...leftOut);
     if (quotes && trades) {
       say("Replaying the recorded stream on futures trades alone.");
@@ -1592,6 +1655,19 @@ export class ReplayKeeper {
   private forgotten = false;
 
   constructor(private readonly opts: Omit<ReplayBuildOptions, "nowMs" | "progress" | "streamOff"> & { clock?: () => number; log?: (line: string) => void; keepMs?: number; streamOff?: () => string | null }) {}
+
+  /** the New York days a build runs over */
+  get days(): number {
+    return Math.min(REPLAY_DAYS_MAX, Math.max(1, Math.floor(this.opts.days ?? REPLAY_DAYS)));
+  }
+
+  /** What is held, without starting a read: null when no replay has been asked for yet, or the last one is past its time. */
+  peek(): ReplayView | null {
+    const nowMs = (this.opts.clock ?? Date.now)();
+    if (this.kept) return { state: "ready", replay: this.kept.replay, ageSec: Math.max(0, Math.round((nowMs - this.kept.atMs) / 1000)), refreshing: Boolean(this.running) };
+    if (this.running) return { state: "reading", since: new Date(this.running.sinceMs).toISOString(), progress: this.running.progress };
+    return null;
+  }
 
   view(): ReplayView {
     const clock = this.opts.clock ?? Date.now;

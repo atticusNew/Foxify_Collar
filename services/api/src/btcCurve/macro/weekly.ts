@@ -271,7 +271,7 @@ ${tradeTable("By time to the close when filled", f.byTimeLeft.map((c) => tradeRo
 ${tradeTable("By size filled, contracts", f.bySize.map((c) => tradeRow(c.size, c)), "Dollars at the size filled")}`;
 }
 
-const STYLE = `:root{--ink:#111;--dim:#6b7280;--line:#e5e7eb;--k:#0a66c2;--hot:#b91c1c;--ok:#047857}
+export const STYLE = `:root{--ink:#111;--dim:#6b7280;--line:#e5e7eb;--k:#0a66c2;--hot:#b91c1c;--ok:#047857}
 *{box-sizing:border-box}body{margin:0;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;color:var(--ink);background:#fff}
 main{max-width:920px;margin:0 auto;padding:14px 16px 40px}h1{font-size:18px;margin:0 0 6px;letter-spacing:-.01em}h2{font-size:15px;margin:26px 0 4px}
 small{font-weight:400;font-size:12px;color:var(--dim);margin-left:6px}.lead{margin:0 0 8px;font-size:13px;color:var(--dim);max-width:820px}.lead b{color:var(--ink)}

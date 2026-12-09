@@ -6,7 +6,7 @@
  */
 
 import { FEW_LADDERS } from "./grade";
-import { NEAR_MONEY_CENTS, REPLAY_CLIP, type BookLine, type FairLine, type IndexReplay, type LeftOut, type ReplayView, STILL_AFTER_MS, type StillLine, type StoodLine, type StreamReplay, type TakeLine, type TapeReplay } from "./replay";
+import { NEAR_MONEY_CENTS, REPLAY_CLIP, type BookLine, type FairLine, type IndexReplay, type LeftOut, type ReplayView, STILL_AFTER_MS, type StillLine, type StoodLine, type StreamReplay, type TakeLine, type TapeReplay, widerError } from "./replay";
 import type { TickFile } from "./ticks";
 import { shell } from "./weekly";
 
@@ -20,21 +20,21 @@ const few = (ladders: number): string => (ladders < FEW_LADDERS ? ' <small title
 const seconds = (v: number): string => (v >= 100 ? num(v) : v >= 10 ? num(v, 1) : num(v, 2));
 
 /** The error to judge a result by: the wider of the one over ladders and the one over days. */
-const wider = (c: { centsSe: number | null; centsSeByDay: number | null }): number | null => (c.centsSe === null ? null : Math.max(c.centsSe, c.centsSeByDay ?? 0));
+export const wider = widerError;
 
-const centsCell = (c: { centsEach: number; centsSe: number | null; centsSeByDay: number | null } | null, ladders: number): string => {
+export const centsCell = (c: { centsEach: number; centsSe: number | null; centsSeByDay: number | null } | null, ladders: number): string => {
   if (!c) return '<td class="dim">not worked</td>';
   const se = wider(c);
   const clear = se !== null && ladders >= FEW_LADDERS && Math.abs(c.centsEach) > 2 * se;
   return `<td class="${clear ? (c.centsEach > 0 ? "up" : "down") : ""}">${signed(c.centsEach)}¢${se === null ? "" : ` <span class="dim" title="${c.centsSeByDay === null ? "over ladders" : `over ladders ${num(c.centsSe as number, 2)}, over days ${num(c.centsSeByDay, 2)}: the wider is shown`}">± ${num(se, 2)}</span>`}</td>`;
 };
 
-function takeRow(label: string, c: TakeLine | null, strong = false): string {
+export function takeRow(label: string, c: TakeLine | null, strong = false): string {
   if (!c) return `<tr><td>${esc(label)}</td><td colspan="6" class="dim">none</td></tr>`;
   return `<tr${strong ? ' class="all"' : ""}><td>${esc(label)}${few(c.ladders)}</td><td>${num(c.taken)}</td><td>${num(c.ladders)}</td><td>${Math.round(c.won * 100)}%</td>${centsCell(c, c.ladders)}${centsCell(c.hedged, c.ladders)}<td>${dollars(c.dollarsAtClip)}${c.dollarsSe === null ? "" : ` <span class="dim">± ${num(c.dollarsSe)}</span>`}</td></tr>`;
 }
 
-const takeTable = (head: string, first: string, rows: string[]): string =>
+export const takeTable = (head: string, first: string, rows: string[]): string =>
   `<div class="tbl"><table><thead><tr><th>${esc(head)}</th><th>${esc(first)}</th><th>Ladders</th><th>Made money</th><th>Cents a contract</th><th>With the futures offset</th><th>Dollars at ${REPLAY_CLIP} a price</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
 
 function fairRow(label: string, c: FairLine | null, strong = false): string {
@@ -77,7 +77,7 @@ export function fairWords(c: FairLine | null, onTicks = false): string {
 }
 
 /** The left-out ladders, the first few by name. */
-const leftOutList = (xs: LeftOut[]): string => {
+export const leftOutList = (xs: LeftOut[]): string => {
   if (!xs.length) return "";
   const shown = xs.slice(0, 8);
   return `<p class="lead"><b>Left out: ${num(xs.length)} ladder${xs.length === 1 ? "" : "s"}.</b> ${shown.map((x) => `${esc(x.event)}: ${esc(x.why)}${x.settledOn !== null && x.indexThen !== null ? ` (settled on ${num(x.settledOn, 2)}, the index stood at ${num(x.indexThen, 2)})` : ""}`).join("; ")}${xs.length > shown.length ? `; and ${num(xs.length - shown.length)} more, all in the call` : ""}.</p>`;
@@ -86,7 +86,7 @@ const leftOutList = (xs: LeftOut[]): string => {
 const MARKET_WORD: Record<string, string> = { sp500: "S&P 500", nasdaq100: "Nasdaq 100" };
 
 /** The price under the fair price: the firm's tick files where they are held, the stand-ins said plainly where they are not. */
-function priceSection(r: IndexReplay): string {
+export function priceSection(r: IndexReplay): string {
   if (!r.ticks.length) return `<h2>The price under the fair price <small>stand-in</small></h2><p class="lead"><b>Waiting on the futures tick file.</b> ${esc(r.ticksOff ?? "")}</p>`;
   const row = (f: TickFile): string => `<tr><td>${esc(f.day)}</td><td>${esc(MARKET_WORD[f.market] ?? f.market)}</td><td>${f.source === "future" ? "future" : "index"}${f.symbol ? ` ${esc(f.symbol)}` : ""}</td><td>${num(f.quotes)}</td><td>${num(f.trades)}</td><td>${f.from && f.to ? `${esc(when(f.from))} to ${esc(when(f.to))}` : ""}</td></tr>`;
   const held = new Set(r.ticks.map((f) => f.day));
@@ -96,28 +96,48 @@ function priceSection(r: IndexReplay): string {
 <div class="tbl"><table><thead><tr><th>Day</th><th>Market</th><th>Price</th><th>Quotes kept</th><th>Trades</th><th>New York</th></tr></thead><tbody>${r.ticks.map(row).join("")}</tbody></table></div>`;
 }
 
+/** What the futures offset is and how it is put on. */
+export const OFFSET_WORDS =
+  "The offset is the future sold against a contract bought, or bought against one sold, in the size that cancels the contract's move for one index point when the price was taken. It is put on at the first price to come after the taking (the next futures tick, or the close of the minute under way where no tick is held), never at the price the taking was judged on, and held to the settlement. Half the future's spread is paid where it is known; no futures fee or margin is counted. It takes part of the day's direction out of each result, not all of it: an offset set once falls behind as the index moves. The error shown is the wider of two: over ladders, and over days.";
+
+/** Which way the days replayed went, and what that does to buying and selling. Empty when it was not measured. */
+export const leanWords = (t: TapeReplay): string =>
+  t.lean
+    ? `How these days leaned: over ${num(t.lean.trades)} trades in contracts that pay above a level, the mean price was ${num(t.lean.meanPriceCents, 1)} cents and ${num(t.lean.paidPct, 1)}% paid. When that share is well under the price the index fell into its settlements more often than it rose, which on its own makes selling look good and buying look bad. The column with the offset leans with it less.`
+    : "";
+
+/** The fair price against the price traded, on every trade: one sentence and the table under it. */
+export function fairTable(t: TapeReplay): string {
+  return `<p class="lead"><b>${esc(fairWords(t.fair.all, t.priceFrom.ticks > t.priceFrom.minuteBar))}</b> On every trade: squared error against the settlement, lower is better. A difference under 0 means the fair price was the closer of the two.</p>
+<div class="tbl"><table><thead><tr><th></th><th>Trades</th><th>Ladders</th><th>Fair price</th><th>Price traded</th><th>Difference</th></tr></thead><tbody>
+${fairRow("All", t.fair.all, true)}
+${t.fair.byKind.map((c) => fairRow(c.name, c)).join("")}
+${t.fair.byTimeLeft.map((c) => fairRow(`${c.timeLeft} left`, c)).join("")}
+</tbody></table></div>`;
+}
+
+/** The same difference by how old the price under the fair price was. */
+export function priceAgeTable(t: TapeReplay): string {
+  const kinds = [...new Set(t.priceAge.flatMap((a) => a.byKind.map((c) => c.name)))];
+  return `<p class="lead">The same difference by the index price under the fair price. It is the case for a live price: the older the index price, the further the fair price lands from the settlement, measured against the price traded.${t.priceFrom.ticks ? " The first row is the trades priced off a futures tick, which are not all the trades of the rows under it." : ""}</p>
+<div class="tbl"><table><thead><tr><th>Index price</th>${kinds.map((k) => `<th>${esc(k)}</th>`).join("")}</tr></thead><tbody>
+${t.priceAge.map((a) => `<tr><td>${a.price === "tick" ? "a futures tick" : a.olderBySec === 0 ? "a minute bar, up to a minute old" : `a minute bar, ${a.olderBySec / 60} to ${a.olderBySec / 60 + 1} minutes old`}</td>${kinds.map((k) => { const c = a.byKind.find((x) => x.name === k); return `<td>${c ? `${signed(c.difference.mean, 4)}${c.difference.se === null ? "" : ` <span class="dim">± ${c.difference.se.toFixed(4)}</span>`}` : ""}</td>`; }).join("")}</tr>`).join("")}
+</tbody></table></div>`;
+}
+
 function tapeSection(t: TapeReplay): string {
   if (!t.trades) return `<h2>Kalshi's trade tape</h2><p class="lead">No trade was read in the final hour of a settled ladder on these days (${num(t.ladders.settled)} settled of ${num(t.ladders.asked)} looked for).</p>${leftOutList(t.ladders.leftOut)}`;
-  const kinds = [...new Set(t.priceAge.flatMap((a) => a.byKind.map((c) => c.name)))];
   const all = t.priceFrom.ticks + t.priceFrom.minuteBar;
   const source = t.priceFrom.ticks ? `The fair price was worked off a futures tick on ${num(t.priceFrom.ticks)} of ${num(all)} trades and off the last one-minute bar on the rest.` : "The index price under each fair price is the close of the last one-minute bar, so up to a minute old.";
   return `<h2>Kalshi's trade tape <small>${num(t.trades)} trades, ${num(t.contracts)} contracts, the final hour of ${num(t.ladders.used)} ladders</small></h2>
 <p class="lead"><b>${esc(takeWords(t.taken.all))}</b> ${esc(hedgedWords(t.taken.all))} A trade is taken when the taker bought under the band or sold over it after the fee: had we been first, that price was ours. ${source}</p>
 ${takeTable("Prices outside the band", "Taken", [takeRow("All", t.taken.all, true), takeRow("Bought: an offer under the band", t.taken.buy), takeRow("Sold: a bid over the band", t.taken.sell), ...t.taken.byKind.map((c) => takeRow(c.name, c)), ...t.taken.byTimeLeft.map((c) => takeRow(`${c.timeLeft} left`, c))])}
-<p class="lead">The offset is the future sold against a contract bought, or bought against one sold, in the size that cancels the contract's move for one index point when the price was taken. It is put on at the first price to come after the taking (the next futures tick, or the close of the minute under way where no tick is held), never at the price the taking was judged on, and held to the settlement. Half the future's spread is paid where it is known; no futures fee or margin is counted. It takes part of the day's direction out of each result, not all of it: an offset set once falls behind as the index moves. The error shown is the wider of two: over ladders, and over days.</p>
-${t.lean ? `<p class="lead">How these days leaned: over ${num(t.lean.trades)} trades in contracts that pay above a level, the mean price was ${num(t.lean.meanPriceCents, 1)} cents and ${num(t.lean.paidPct, 1)}% paid. When that share is well under the price the index fell into its settlements more often than it rose, which on its own makes selling look good and buying look bad. The column with the offset leans with it less.</p>` : ""}
+<p class="lead">${OFFSET_WORDS}</p>
+${leanWords(t) ? `<p class="lead">${leanWords(t)}</p>` : ""}
 <h2>The fair price against the price traded</h2>
-<p class="lead"><b>${esc(fairWords(t.fair.all, t.priceFrom.ticks > t.priceFrom.minuteBar))}</b> On every trade: squared error against the settlement, lower is better. A difference under 0 means the fair price was the closer of the two.</p>
-<div class="tbl"><table><thead><tr><th></th><th>Trades</th><th>Ladders</th><th>Fair price</th><th>Price traded</th><th>Difference</th></tr></thead><tbody>
-${fairRow("All", t.fair.all, true)}
-${t.fair.byKind.map((c) => fairRow(c.name, c)).join("")}
-${t.fair.byTimeLeft.map((c) => fairRow(`${c.timeLeft} left`, c)).join("")}
-</tbody></table></div>
+${fairTable(t)}
 <h2>What an older price costs</h2>
-<p class="lead">The same difference by the index price under the fair price. It is the case for a live price: the older the index price, the further the fair price lands from the settlement, measured against the price traded.${t.priceFrom.ticks ? " The first row is the trades priced off a futures tick, which are not all the trades of the rows under it." : ""}</p>
-<div class="tbl"><table><thead><tr><th>Index price</th>${kinds.map((k) => `<th>${esc(k)}</th>`).join("")}</tr></thead><tbody>
-${t.priceAge.map((a) => `<tr><td>${a.price === "tick" ? "a futures tick" : a.olderBySec === 0 ? "a minute bar, up to a minute old" : `a minute bar, ${a.olderBySec / 60} to ${a.olderBySec / 60 + 1} minutes old`}</td>${kinds.map((k) => { const c = a.byKind.find((x) => x.name === k); return `<td>${c ? `${signed(c.difference.mean, 4)}${c.difference.se === null ? "" : ` <span class="dim">± ${c.difference.se.toFixed(4)}</span>`}` : ""}</td>`; }).join("")}</tr>`).join("")}
-</tbody></table></div>
+${priceAgeTable(t)}
 ${leftOutList(t.ladders.leftOut)}
 ${
   t.list.length
@@ -159,7 +179,7 @@ const priceFromWords = (s: StreamReplay): string => {
   return `The fair price was worked ${parts.join(", ")}${s.priceFrom.medianAgeSec === null ? "" : `; at the middle window that price was ${num(s.priceFrom.medianAgeSec, 1)} seconds old`}.`;
 };
 
-function streamSection(s: StreamReplay | null, off: string | null): string {
+export function streamSection(s: StreamReplay | null, off: string | null): string {
   if (!s) return `<h2>Kalshi's order book by stream</h2><p class="lead">${esc(off ?? "No stream was recorded on these days.")} With one, this section says how wide and how deep Kalshi's book is near the money, how long each price outside the band stood, what put it there, and what taking it made.</p>`;
   return `<h2>Kalshi's order book by stream <small>${num(s.bookChanges)} changes of a best bid or offer, ${num(s.contractsWatched)} contracts, ${num(s.ladders.seen)} ladders</small></h2>
 ${bookTable(s.book)}
@@ -187,7 +207,7 @@ ${s.list.slice(0, 40).map((x) => `<tr><td>${esc(x.ticker)}</td><td>${esc(when(x.
 }
 
 /** The trade trigger: the same record with the price moving only when the future trades, beside the run on its quotes. */
-function triggerSection(r: IndexReplay): string {
+export function triggerSection(r: IndexReplay): string {
   const head = "<h2>The trade trigger</h2>";
   const what = "A fill is the first news a firm gets that the future moved, and a trade on the public feed is the same news a moment later. Here the record is replayed twice: once with the fair price moving on every change of the future's best bid and offer, once moving only when the future trades.";
   const q = r.stream;

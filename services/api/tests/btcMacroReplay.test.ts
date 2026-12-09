@@ -216,6 +216,16 @@ test("replay: the trade tape: every trade against the fair price, and the ones o
   const days = await replayTape([one("KXINXU-26DEC07H1100", et(7, 11), 20), one("KXINXU-26DEC07H1200", et(7, 12), 22), one("KXINXU-26DEC08H1100", SETTLE, 24)], INPUTS);
   assert.deepEqual([days.taken.all?.taken, days.taken.all?.ladders, days.taken.all?.days], [3, 3, 2]);
   assert.ok((days.taken.all?.centsSe ?? 0) > 0 && (days.taken.all?.centsSeByDay ?? 0) > 0);
+  // the same takings by the day each ladder settled, how Kalshi settled them against the minute's close, and each row named for its kind
+  assert.deepEqual(days.taken.byDay.map((d) => [d.day, d.taken, d.ladders]), [["2026-12-07", 2, 2], ["2026-12-08", 1, 1]]);
+  assert.deepEqual(days.settlement, [{ name: "S&P 500, hourly", ladders: 3, exact: 1, withinHalfPoint: 1, medianOffPoints: 0, worstOffPoints: 0 }]);
+  assert.deepEqual([days.list.map((x) => x.kind), days.listIsAll], [["S&P 500, hourly", "S&P 500, hourly", "S&P 500, hourly"], true]);
+  // a list asked to keep fewer keeps the newest and says it is not all of them; the sums are of every taking all the same
+  const short = await replayTape([one("KXINXU-26DEC07H1100", et(7, 11), 20), one("KXINXU-26DEC07H1200", et(7, 12), 22), one("KXINXU-26DEC08H1100", SETTLE, 24)], INPUTS, undefined, 2);
+  assert.deepEqual([short.list.map((x) => x.priceCents), short.listIsAll, short.taken.all?.taken], [[24, 22], false, 3]);
+  // a settlement off the minute's close is measured on every ladder, the ones left out for it among them
+  const off = await replayTape([{ ...one("KXINXU-26DEC08H1100", SETTLE, 24), value: LAST + 0.4 }, { ...one("KXINXU-26DEC07H1100", et(7, 11), 20), value: (INDEX.last(et(7, 11)) as { price: number }).price * 1.01 }], INPUTS);
+  assert.deepEqual([off.ladders.used, off.settlement[0].ladders, off.settlement[0].exact, off.settlement[0].withinHalfPoint, off.settlement[0].worstOffPoints > 60], [1, 2, 0, 0.5, true]);
 });
 
 test("replay: the recorded stream: how long a price outside the band stood, how many contracts were on it, and what taking it made", async () => {
