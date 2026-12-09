@@ -240,6 +240,7 @@ const LINKS = pageLinks(TOKEN || undefined, [
   ...(pairs ? [{ label: "BTC pairs", base: PAIRS_BASE }] : []),
   ...(sports ? [{ label: "Sports", base: SPORTS_BASE }] : []),
   ...(indexes ? [{ label: "Indexes, gold, oil", base: INDEXES_BASE }] : []),
+  ...(indexes ? [{ label: "Operator view", base: `${INDEXES_BASE}/desk` }] : []),
   ...(scorecard ? [{ label: "Scorecard", base: SCORECARD_BASE }] : []),
 ]);
 

@@ -41,11 +41,13 @@ import { indexesFeed, ladderFeed, partnerOutside, partnerRow, readingGoodUntilMs
 import { KillBook } from "./rules";
 import { renderRulesHtml } from "./rulesHtml";
 import type { FillToGrade } from "./grade";
-import { REPLAY_DAYS, ReplayKeeper, TICKS_HOW, keepTickFile, ticksDir, type ReplayView } from "./replay";
+import { REPLAY_DAYS, ReplayKeeper, TICKS_HOW, TRADES_KEPT, TRADES_LISTED, keepTickFile, ticksDir, type IndexReplay, type ReplayView } from "./replay";
+import { TAKEN_DEFAULT, deskNow, deskRules, takenAsk, takenCsv, takenPage, type DeskNow, type DeskRules, type DeskStream } from "./desk";
+import { renderDeskNow, renderDeskNowBody, renderDeskRecord, renderDeskRules, renderTaken, type DeskFrame } from "./deskHtml";
 import { TickStore, type TickFile } from "./ticks";
 import { renderReplayHtml } from "./replayHtml";
 import { WeeklyGrade, renderWeeklyHtml, weeklyAnswer, type WeeklyOptions } from "./weekly";
-import { SHEET_DEFAULT, indexSheet, sheetAsk, sheetDefaultsFromEnv, sheetKey, type IndexSheet, type SheetAsk } from "./sheet";
+import { SHEET_DEFAULT, indexSheet, sheetAsk, sheetDefaultsFromEnv, sheetKey, sheetWords, type IndexSheet, type SheetAsk } from "./sheet";
 import { GRADE_MAX_OPTION_AGE_SEC, GRADE_MAX_PRICE_AGE_SEC, buildMacroReport, nearRows, rowPayload, stepRuns, summariseEpisodes, type AssetRead, type MacroReport, type OpenRun, type OptionState } from "./report";
 import type { AssetId, Episode, MacroLadder, MacroSmile, Reference } from "./types";
 
@@ -242,6 +244,8 @@ export class MacroCollector {
     this.replay = new ReplayKeeper({
       dataDir: this.dataDir,
       days: opts.replayDays ?? REPLAY_DAYS,
+      // every price taken is kept, so the operator's view can sort, filter and download the list whole (desk.ts)
+      listed: TRADES_KEPT,
       fetchImpl: this.fetchImpl,
       pricesBase: this.priceOpts.base,
       timeoutMs: this.priceOpts.timeoutMs,
@@ -608,6 +612,30 @@ export class MacroCollector {
     return this.replay.view();
   }
 
+  /** What the operator's view shows now (desk.ts). It reads what is held and starts nothing. */
+  deskNow(): DeskNow {
+    const s = this.stream;
+    const ticks = this.tickFiles();
+    const held = this.replay.peek();
+    const stream: DeskStream = s
+      ? { on: true, connected: s.connected, connectedSince: s.connectedSinceMs ? new Date(s.connectedSinceMs).toISOString() : null, aheadMin: STREAM_AHEAD_MS / 60_000, watching: s.watching, holes: s.counts.holes, linesWritten: this.streamWriter?.lines ?? 0, writtenTodayMb: Math.round((this.streamDay.bytes / 1_048_576) * 10) / 10, ...(this.streamDay.full ? { dayLimitReached: true } : {}), ...(s.lastError ? { lastError: s.lastError } : {}) }
+      : { on: false, why: this.streamSettings.problem ?? "no Kalshi key is set, so the order book is read once a reading and not recorded between readings", connected: false, connectedSince: null, aheadMin: STREAM_AHEAD_MS / 60_000, watching: 0, holes: 0, linesWritten: 0, writtenTodayMb: 0 };
+    return deskNow(this.latest, this.clock(), { stream, ticks: { files: ticks.length, newestDay: ticks.reduce<string | null>((d, f) => (d === null || f.day > d ? f.day : d), null) }, record: held === null ? "none" : held.state === "ready" ? "ready" : "reading" });
+  }
+
+  /** What the Rules screen of the operator's view shows: the settings in force, and what a replay already held measured. */
+  deskRules(): DeskRules {
+    const held = this.replay.peek();
+    const st = this.streamSettings;
+    return deskRules(this.killRules, held?.state === "ready" ? held.replay : null, {
+      readingEverySec: this.intervalSec,
+      minPastBandCents: this.minPastBandCents,
+      replayDays: this.replay.days,
+      stream: { on: this.stream !== null, why: this.stream ? null : (st.problem ?? "no Kalshi key is set"), aheadMin: STREAM_AHEAD_MS / 60_000, rowsEachSide: st.rowsEachSide ?? 6, priceEverySec: st.priceEverySec ?? 10, retainDays: st.retainDays ?? STREAM_RETAIN_DAYS, maxMbADay: st.maxMbADay ?? 100 },
+      sheet: sheetWords(this.sheetAsk),
+    });
+  }
+
   /** The tick files held for the replay (ticks.ts). */
   tickFiles(): TickFile[] {
     return new TickStore(ticksDir(this.dataDir)).list();
@@ -745,11 +773,39 @@ export class MacroCollector {
       // worked from Kalshi's trades and books: for the operator, not for a reader shown results
       if (opts.operator === false) return false;
       const view = this.replayView();
-      if (path === "/api/replay") json(view.state === "ready" ? 200 : view.state === "reading" ? 202 : 503, view.state === "ready" ? { ok: true, ageSec: view.ageSec, refreshing: view.refreshing, ...view.replay } : { ok: false, ...view });
+      if (path === "/api/replay") json(view.state === "ready" ? 200 : view.state === "reading" ? 202 : 503, view.state === "ready" ? { ok: true, ageSec: view.ageSec, refreshing: view.refreshing, ...shortLists(view.replay) } : { ok: false, ...view });
       else {
         res.writeHead(view.state === "failed" ? 503 : 200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow" });
         res.end(renderReplayHtml(view));
       }
+      return true;
+    }
+    if (path === "/desk" || path.startsWith("/desk/") || path === "/api/desk/trades" || path === "/api/desk/trades.csv") {
+      // the operator's view (desk.ts): worked from Kalshi's trades and books, so for the operator alone
+      if (opts.operator === false) return false;
+      const frame: DeskFrame = { base: opts.base ?? "", token: opts.token, links: opts.links };
+      const html = (status: number, body: string) => {
+        res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow" });
+        res.end(body);
+      };
+      if (path === "/desk") html(200, renderDeskNow(this.deskNow(), frame));
+      else if (path === "/desk/now") html(200, renderDeskNowBody(this.deskNow(), frame));
+      else if (path === "/desk/rules") html(200, renderDeskRules(this.deskRules(), frame));
+      else if (path === "/desk/record" || path === "/desk/taken" || path.startsWith("/api/desk/")) {
+        const view = this.replayView();
+        const ask = takenAsk(url.searchParams);
+        const page = path === "/desk/record";
+        if (typeof ask === "string" && !page) json(400, { ok: false, error: ask });
+        else if (page) html(view.state === "failed" ? 503 : 200, renderDeskRecord(view, typeof ask === "string" ? TAKEN_DEFAULT : ask, frame));
+        else if (view.state !== "ready") json(view.state === "reading" ? 202 : 503, { ok: false, ...view });
+        else if (typeof ask === "string") json(400, { ok: false, error: ask });
+        else if (path === "/desk/taken") html(200, renderTaken(takenPage(view.replay, ask), frame));
+        else if (path === "/api/desk/trades") json(200, { ok: true, paper: view.replay.paper, replayed: view.replay.days, ...takenPage(view.replay, ask) });
+        else {
+          res.writeHead(200, { "content-type": "text/csv; charset=utf-8", "content-disposition": `attachment; filename="prices-taken-${ask.source}-${view.replay.days[0] ?? ""}-to-${view.replay.days[view.replay.days.length - 1] ?? ""}.csv"`, "cache-control": "no-store", "x-robots-tag": "noindex, nofollow" });
+          res.end(takenCsv(view.replay, ask));
+        }
+      } else return false;
       return true;
     }
     if (path === "/api/ticks") {
@@ -876,6 +932,12 @@ function streamFromEnv(env: NodeJS.ProcessEnv, numberOr: (raw: string | undefine
 }
 
 /** The collector as the environment sets it; null when BTC_CURVE_INDEXES switches it off. */
+/** A replay with each list cut to the newest TRADES_LISTED: what the replay call has always carried. The whole list is the operator's view's (desk.ts). */
+function shortLists(r: IndexReplay): IndexReplay {
+  const cut = <T extends { list: unknown[]; listIsAll: boolean }>(x: T): T => (x.list.length > TRADES_LISTED ? { ...x, list: x.list.slice(0, TRADES_LISTED), listIsAll: false } : x);
+  return { ...r, tape: cut(r.tape), stream: r.stream ? cut(r.stream) : null, streamOnTrades: r.streamOnTrades ? cut(r.streamOnTrades) : null };
+}
+
 export function macroCollectorFromEnv(env: NodeJS.ProcessEnv, defaults: { dataDir: string; retainDays?: string; retainSetting?: string }): MacroCollector | null {
   if (OFF.includes((env.BTC_CURVE_INDEXES ?? "").trim().toLowerCase())) return null;
   const numberOr = (raw: string | undefined, fallback: number): number => {
