@@ -14,7 +14,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { black76Call, normCdf } from "../src/btcCurve/model";
-import { ACTIVE_ROLL_DAYS, activeFuture, assetSpec, etToUtcMs } from "../src/btcCurve/macro/contracts";
+import { ACTIVE_ROLL_DAYS, ASSETS, NOT_LISTED, activeFuture, assetSpec, etToUtcMs } from "../src/btcCurve/macro/contracts";
 import { joinBrackets, laddersFromMarkets, rowFromMarket, type RawMacroMarket } from "../src/btcCurve/macro/kalshi";
 import { PriceBook, READER_NAME, carriedClose, cashIsLive, forwardAt, gapRatioAt, readPrice, referenceFor } from "../src/btcCurve/macro/prices";
 import { GAP_MAX_AGE_MS, GAP_MIN, GAP_WANT, GapKeeper, gapAllowance, gapFrom, priceAtMinute, readMinutes, readSettlements, type GapSample } from "../src/btcCurve/macro/settlementGap";
@@ -26,6 +26,9 @@ import { serveBrand, type BrandHost } from "../src/btcCurve/brandRoutes";
 import { BrandFeed, FEED_MAX_PER_MINUTE, FILLS_MAX_PER_MINUTE, FILLS_MAX_PER_REQUEST, brandFeedFromEnv, checkFill, headerKey, type StoredFill } from "../src/btcCurve/brandFeed";
 import { OUTSIDE_LISTED, READING_GOOD_FOR_INTERVALS, READING_GOOD_FOR_MIN_SEC, TABLE_MIN_POINTS, indexesFeed, ladderFeed, partnerReason, partnerRow, readingGoodUntilMs } from "../src/btcCurve/macro/feed";
 import { Readable } from "node:stream";
+import { seriesOf } from "../src/btcCurve/macro/grade";
+import { KillBook } from "../src/btcCurve/macro/rules";
+import { SHEET_DEFAULT, SHEET_LIMITS, indexSheet, sheetAsk, sheetDefaultsFromEnv, sheetKey, type SheetAsk } from "../src/btcCurve/macro/sheet";
 import { buildSmile, type OptionSource } from "../src/btcCurve/macro/options";
 import type { ChainRow, LadderRow, MacroLadder, MacroSmile, OptionChain, PriceRead, Reference, SettlementGap, Standout } from "../src/btcCurve/macro/types";
 
@@ -2167,7 +2170,7 @@ test("the feed under a firm's name: the key in a header and refused in the addre
   const index = await brandAsk(h, "/cerious/feed", { headers: bearer });
   const doc = JSON.parse(index.body);
   assert.deepEqual([index.served, index.status, doc.type, doc.version], [true, 200, "atticus.feed", 1]);
-  assert.deepEqual(doc.calls.map((x: { get: string }) => x.get), ["/cerious/feed/indexes", "/cerious/feed/indexes/ladder?event=<Kalshi event ticker>", "/cerious/feed/indexes/contract?ticker=<Kalshi ticker>"], "the pairs are not offered where they are not running");
+  assert.deepEqual(doc.calls.map((x: { get: string }) => x.get), ["/cerious/feed/indexes", "/cerious/feed/indexes/ladder?event=<Kalshi event ticker>", "/cerious/feed/indexes/contract?ticker=<Kalshi ticker>", "/cerious/feed/indexes/grade", "/cerious/feed/indexes/sheet"], "the pairs are not offered where they are not running");
   assert.equal(doc.fills.post, "/cerious/fills");
   assert.equal(index.headers["cache-control"], "no-store");
 
@@ -2176,7 +2179,10 @@ test("the feed under a firm's name: the key in a header and refused in the addre
   const ladder = await brandAsk(h, `/cerious/feed/indexes/ladder?event=${EVENT}`, { headers: bearer });
   assert.deepEqual([ladder.status, JSON.parse(ladder.body).table.future.symbol], [200, "ESZ26.CME"]);
   assert.equal(JSON.parse((await brandAsk(h, `/cerious/feed/indexes/contract?ticker=${TICKER}`, { headers: bearer })).body).version, 2);
-  for (const body of [index.body, ladders.body, ladder.body]) assert.ok(!METHOD_WORDS.test(body) && !body.includes(FEED_KEY) && !/Lock in|scorecard|replay/i.test(body));
+  const sheetCall = await brandAsk(h, "/cerious/feed/indexes/sheet?rows=7", { headers: bearer });
+  assert.deepEqual([sheetCall.status, JSON.parse(sheetCall.body).type, JSON.parse(sheetCall.body).asked], [200, "atticus.kalshi_sheet", { contracts: 10, rows: 7, perLadder: 3, markets: null, kinds: null }]);
+  assert.equal((await brandAsk(h, "/cerious/feed/indexes/sheet?rows=1", { headers: bearer })).status, 400);
+  for (const body of [index.body, ladders.body, ladder.body, sheetCall.body]) assert.ok(!METHOD_WORDS.test(body) && !body.includes(FEED_KEY) && !/Lock in|scorecard|replay/i.test(body));
 
   // the key in the address: refused in words when it is the right key, and never echoed
   const inAddress = await brandAsk(h, `/cerious/feed/indexes?k=${FEED_KEY}`);
@@ -2207,7 +2213,7 @@ test("the feed under a firm's name: the key in a header and refused in the addre
   assert.deepEqual([gone.status, JSON.parse(gone.body).error], [410, "this key has expired"]);
 
   const health = feed.health();
-  assert.deepEqual([(health.feed as { calls: number }).calls, (health.feed as { keySentInAddress: number }).keySentInAddress], [5, 1]);
+  assert.deepEqual([(health.feed as { calls: number }).calls, (health.feed as { keySentInAddress: number }).keySentInAddress], [7, 1]);
   assert.ok(!/cerious/i.test(JSON.stringify(health)) && !JSON.stringify(health).includes(FEED_KEY) && !JSON.stringify(health).includes(FILLS_KEY));
 
   // the page a person opens names the feed, shows results, and says nothing of how a fair price is made
@@ -2364,6 +2370,29 @@ test("the manual a partner is sent: every field it names is one the feed sends, 
   assert.deepEqual(Object.keys(all.markets[0]), ["id", "name", "price"]);
   assert.deepEqual(Object.keys(contract.table).sort(), [...manualFields("ladder.table").filter((f) => f !== "rows"), "fairAt", "lowAt", "highAt"].sort());
 
+  // the sheet and the weekly grade, held to the manual the same way; the grade with one fill sent, so its fills are a line and not null
+  const wide = collectorOf(sheetWorld());
+  const hw: BrandHost = { ...h, indexes: wide };
+  wide.gradeFillsFrom(async () => [{ ticker: TICKER, side: "buy", contract: "yes", priceCents: 41, qty: 120, at: new Date(NOW).toISOString() }]);
+  await wide.collectOnce();
+  const getWide = async (path: string): Promise<any> => JSON.parse((await brandAsk(hw, path, { headers: bearer })).body);
+  const sheet = await getWide("/cerious/feed/indexes/sheet");
+  assert.ok(sheet.contracts.length > 0, "the sheet has a contract");
+  same("sheet", sheet);
+  same("sheet.contracts", sheet.contracts[0]);
+  same("sheet.table", sheet.contracts[0].table);
+  same("sheet.rules", sheet.contracts[0].rules);
+  assert.deepEqual(Object.keys(sheet.asked), ["contracts", "rows", "perLadder", "markets", "kinds"]);
+  assert.equal((await brandAsk(hw, "/cerious/feed/indexes/grade", { headers: bearer })).status, 202);
+  await wide.weekly.pending;
+  const grade = await getWide("/cerious/feed/indexes/grade");
+  same("grade", grade);
+  same("grade.line", grade.listed.all);
+  same("grade.line", grade.fills.all);
+  same("grade.fair", grade.fairPrice.all);
+  same("grade.fills", grade.fills);
+  assert.deepEqual([Object.keys(grade.listed), Object.keys(grade.fairPrice), Object.keys(grade.ladders)], [["all", "buy", "sell", "byMarket", "byTimeLeft", "bySize"], ["all", "byMarket", "byKind", "byTimeLeft"], ["seen", "settled", "waiting", "open"]]);
+
   // the fill in its own example is one the intake takes, and the answer has the fields it lists
   const example = /-d '(\{"fills":[\s\S]*?\})'<\/code>/.exec(MANUAL);
   assert.ok(example, "the manual has an example of a fill");
@@ -2445,4 +2474,384 @@ test("the manual is handed out at the partner's own address: under the page key 
   assert.deepEqual([ended.status, ended.body.includes("feedKey")], [410, false]);
   // asking for the manual is not a call on the feed
   assert.equal((feed.health().feed as { calls: number }).calls, 0);
+});
+
+/* ---- the sheet: the cleanest contracts, each with a short table ---- */
+
+/** A world with today's brackets and an hourly ladder of fifteen levels, tight and near fair: enough clean contracts to fill a sheet. */
+function sheetWorld(): World {
+  const w = world(false);
+  w.markets.KXINXU = levelMarkets(FWD);
+  return w;
+}
+
+test("the sheet: the cleanest contracts in one answer, a set number of entries each, no more than three a ladder, and a short sheet says why", async () => {
+  let now = NOW;
+  const c = collectorOf(sheetWorld(), { clock: () => now });
+  const feed = (path: string): { status: number; body: any } => {
+    const url = new URL(path, "http://localhost");
+    return c.feed(url.pathname, url) as { status: number; body: any };
+  };
+  assert.equal(feed("/indexes/sheet").status, 503, "before the first reading");
+  const d = await c.collectOnce();
+
+  const got = feed("/indexes/sheet");
+  const sheet = got.body;
+  assert.deepEqual([got.status, sheet.type, sheet.version, sheet.at, sheet.computedAt, sheet.everySec], [200, "atticus.kalshi_sheet", 1, d.at, iso(NOW), 60]);
+  assert.deepEqual(sheet.asked, { contracts: 10, rows: 10, perLadder: 3, markets: null, kinds: null });
+  // two ladders are graded, so three from each is all there is: the sheet is short and says so, and is not padded
+  const byLadder = new Map<string, number>();
+  for (const x of sheet.contracts) byLadder.set(x.event, (byLadder.get(x.event) ?? 0) + 1);
+  assert.ok(sheet.contracts.length >= 4 && sheet.contracts.length <= 6 && [...byLadder.values()].every((n) => n <= 3), JSON.stringify([...byLadder]));
+  assert.match(sheet.short, new RegExp(`^${sheet.contracts.length} of the 10 asked for: ${sheet.cleanEnough} of the ${sheet.scored} contracts with a score on this reading score ${CLEAN_MIN_PICK} or more; \\d+ more (was|were) left out by the limit of 3 a ladder\\.$`));
+  // ranked by the same clean score the rest of the feed carries, the cleanest first
+  assert.deepEqual(sheet.contracts.map((x: { rank: number }) => x.rank), sheet.contracts.map((_: unknown, i: number) => i + 1));
+  assert.ok(sheet.contracts.every((x: { clean: number }, i: number) => x.clean >= CLEAN_MIN_PICK && (i === 0 || x.clean <= sheet.contracts[i - 1].clean)));
+  for (const x of sheet.contracts) {
+    const row = partnerRow(d, x.ticker)!;
+    assert.deepEqual([x.kalshi, x.fair, x.clean, x.room, x.offset, x.settlesAt], [row.kalshi, row.fair, row.clean, row.room, row.offset, row.settlesAt], `${x.ticker}: the same contract as the contract call gives`);
+    assert.deepEqual([x.marketId, x.series, x.tenor, x.secondsLeft], ["sp500", x.event.split("-")[0], x.event === HOURLY ? "hourly" : "daily", 18_000]);
+    const t = x.table;
+    assert.deepEqual([t.future.symbol, t.count, t.computedAt, t.validUntil], ["ESZ26.CME", 10, iso(NOW), iso(NOW + 60_000)]);
+    assert.deepEqual([x.fairAt.length, x.lowAt.length, x.highAt.length, x.offsetAt.length], [10, 10, 10, 10], x.ticker);
+    assert.ok(t.from < t.center && t.center < t.from + 9 * t.step, "where this service has the future is inside the table");
+    assert.ok(t.readErrorCents >= 0 && t.readErrorCents < 5, `${x.ticker} ${t.readErrorCents}`);
+    for (let i = 0; i < 10; i += 1) {
+      if (x.fairAt[i] === null) continue;
+      assert.ok(x.lowAt[i] <= x.fairAt[i] && x.fairAt[i] <= x.highAt[i], `${x.ticker} at ${i}`);
+      // bought Yes on a level gains as the future rises, so the offset against it is sold: under 0
+      if (x.kind === "above") assert.ok(x.offsetAt[i] <= 0, `${x.ticker} offset at ${i}`);
+    }
+    // the platform's own stop numbers are blank until they are given
+    assert.deepEqual(x.rules, { jump: null, within: null, levels: null, pulls: null, note: null, set: false });
+  }
+  assert.ok(sheet.standing.length >= 4 && sheet.standing.every((line: string) => typeof line === "string"));
+  assert.ok(!METHOD_WORDS.test(JSON.stringify(sheet)), "nothing of the method on the sheet");
+
+  // the counts are the caller's: more from one ladder fills the sheet, and every table has the entries asked for
+  const full = feed("/indexes/sheet?contracts=8&rows=21&perLadder=8").body;
+  assert.deepEqual([full.asked, full.contracts.length, full.short], [{ contracts: 8, rows: 21, perLadder: 8, markets: null, kinds: null }, 8, null]);
+  assert.ok(full.contracts.every((x: { table: { count: number }; fairAt: unknown[] }) => x.table.count === 21 && x.fairAt.length === 21));
+  // more entries over the same reach: a straight line between two is nearer the curve, on every contract
+  const wide = feed("/indexes/sheet?contracts=8&rows=5&perLadder=8").body;
+  for (const x of full.contracts) {
+    const coarse = wide.contracts.find((y: { ticker: string }) => y.ticker === x.ticker);
+    assert.ok(coarse && coarse.table.readErrorCents >= x.table.readErrorCents, `${x.ticker}: ${coarse?.table.readErrorCents} with 5 entries, ${x.table.readErrorCents} with 21`);
+    assert.ok(Math.abs(coarse.table.from - x.table.from) < x.table.step && Math.abs(coarse.table.from + 4 * coarse.table.step - (x.table.from + 20 * x.table.step)) < x.table.step, "the same reach either way");
+  }
+  assert.ok(wide.contracts.some((x: { table: { readErrorCents: number } }) => x.table.readErrorCents > 0));
+
+  // what cannot be asked for is refused in words, and the service's own limits are named
+  assert.deepEqual([feed("/indexes/sheet?rows=2").status, feed("/indexes/sheet?contracts=0").status, feed("/indexes/sheet?perLadder=x").status, feed(`/indexes/sheet?rows=${SHEET_LIMITS.rows.max + 1}`).status], [400, 400, 400, 400]);
+  assert.match(feed("/indexes/sheet?rows=2").body.error, /^rows: from 3 to 81 \(entries in a table\); 2 was asked for$/);
+
+  // held three seconds like a ladder's table, then worked out as of the new moment
+  now = NOW + 1_000;
+  assert.equal(feed("/indexes/sheet").body, sheet, "held");
+  now = NOW + 4_000;
+  assert.equal(feed("/indexes/sheet").body.computedAt, iso(NOW + 4_000));
+  // a reading that has stopped being renewed gives no sheet
+  now = NOW + (READING_GOOD_FOR_MIN_SEC + 1) * 1000;
+  assert.equal(feed("/indexes/sheet").status, 503);
+});
+
+test("the sheet's reading error is a ceiling: a straight line through ten entries is never further from the fine table than the figure given, and the band read off it still holds the band", async () => {
+  const c = collectorOf(sheetWorld());
+  const feed = (path: string): any => {
+    const url = new URL(path, "http://localhost");
+    return (c.feed(url.pathname, url) as { body: any }).body;
+  };
+  await c.collectOnce();
+  const sheet = feed("/indexes/sheet?contracts=20&perLadder=20&rows=6");
+  assert.ok(sheet.contracts.length >= 8);
+  const line = (t: { from: number; step: number }, values: Array<number | null>, px: number): number | null => {
+    const at = (px - t.from) / t.step;
+    const lo = Math.floor(at);
+    const a = values[lo];
+    const b = values[lo + 1];
+    return a === null || b === null || a === undefined || b === undefined ? null : a + (at - lo) * (b - a);
+  };
+  let checked = 0;
+  for (const x of sheet.contracts) {
+    const ladder = feed(`/indexes/ladder?event=${x.event}`);
+    const fine = ladder.rows.find((r: { ticker: string }) => r.ticker === x.ticker);
+    assert.ok(fine.fairAt && ladder.table.count >= 21);
+    for (let i = 0; i + 1 < x.table.count; i += 1) {
+      for (const part of [0.25, 0.5, 0.75]) {
+        const px = x.table.from + (i + part) * x.table.step;
+        const [coarse, truth] = [line(x.table, x.fairAt, px), line(ladder.table, fine.fairAt, px)];
+        const [low, high, trueLow, trueHigh] = [line(x.table, x.lowAt, px), line(x.table, x.highAt, px), line(ladder.table, fine.lowAt, px), line(ladder.table, fine.highAt, px)];
+        if (coarse === null || truth === null || low === null || high === null || trueLow === null || trueHigh === null) continue;
+        checked += 1;
+        // 0.3 cents is what the fine table's own straight line and the rounding to a hundredth leave
+        assert.ok(Math.abs(coarse - truth) <= x.table.readErrorCents + 0.3, `${x.ticker} at ${px}: read ${coarse}, the curve ${truth}, error given ${x.table.readErrorCents}`);
+        assert.ok(low <= trueLow + 0.3 && high >= trueHigh - 0.3, `${x.ticker} at ${px}: band read ${low} to ${high}, the band ${trueLow} to ${trueHigh}`);
+      }
+    }
+  }
+  assert.ok(checked > 60, `${checked} points checked`);
+});
+
+test("the sheet's counts and stop numbers are settings: the service's own defaults, a call's own counts over them, and stop numbers carried to each contract", async () => {
+  assert.deepEqual(sheetDefaultsFromEnv({}), { ask: SHEET_DEFAULT, problems: [] });
+  assert.deepEqual(sheetDefaultsFromEnv({ MACRO_SHEET_CONTRACTS: "5", MACRO_SHEET_ROWS: "21", MACRO_SHEET_PER_LADDER: "2" }).ask, { contracts: 5, rows: 21, perLadder: 2, markets: null, kinds: null });
+  // which markets and which kinds of contract are ranked: a list in the service's own order, every one when all are named, and a name that is not one refused without being said back
+  assert.deepEqual(sheetDefaultsFromEnv({ MACRO_SHEET_MARKETS: "nasdaq100, SP500", MACRO_SHEET_KINDS: "hourly,fifteen,hourly" }).ask, { ...SHEET_DEFAULT, markets: ["sp500", "nasdaq100"], kinds: ["fifteen", "hourly"] });
+  assert.deepEqual(sheetDefaultsFromEnv({ MACRO_SHEET_MARKETS: "all", MACRO_SHEET_KINDS: "fifteen,hourly,daily,weekly,monthly,yearly" }).ask, SHEET_DEFAULT);
+  const wrong = sheetDefaultsFromEnv({ MACRO_SHEET_MARKETS: "sp500,<russell>", MACRO_SHEET_KINDS: "," });
+  assert.deepEqual(wrong.problems, ["MACRO_SHEET_MARKETS is not one or more of sp500, nasdaq100, gold, oil, with commas between, or all: every market is used", "MACRO_SHEET_KINDS is not one or more of fifteen, hourly, daily, weekly, monthly, yearly, with commas between, or all: every kind is used"]);
+  assert.equal(sheetAsk(new URLSearchParams("kinds=hourly,minutely")), "kinds: one or more of fifteen, hourly, daily, weekly, monthly, yearly, with commas between, or all");
+  const narrow = sheetAsk(new URLSearchParams("markets=gold&kinds=all"), { ...SHEET_DEFAULT, kinds: ["hourly"] }) as SheetAsk;
+  assert.deepEqual([narrow.markets, narrow.kinds], [["gold"], null], "a call's own list is over the service's, and all is every one");
+  assert.notEqual(sheetKey(narrow), sheetKey(SHEET_DEFAULT));
+  const bad = sheetDefaultsFromEnv({ MACRO_SHEET_CONTRACTS: "ten", MACRO_SHEET_ROWS: "500" });
+  assert.deepEqual([bad.ask, bad.problems.length], [SHEET_DEFAULT, 2]);
+  assert.match(bad.problems[0], /^MACRO_SHEET_CONTRACTS is not a whole number from 1 to 40 \(contracts on the sheet\): 10 is used$/);
+  assert.deepEqual(sheetAsk(new URLSearchParams("rows=21"), { ...SHEET_DEFAULT, contracts: 5, perLadder: 2 }), { contracts: 5, rows: 21, perLadder: 2, markets: null, kinds: null });
+
+  const w = sheetWorld();
+  const dir = mkdtempSync(join(tmpdir(), "macro-sheet-"));
+  const c = new MacroCollector({
+    dataDir: dir,
+    optionSource: spxSource(),
+    fetchImpl: worldFetch(w),
+    prices: { base: "https://prices.test" },
+    clock: () => NOW,
+    log: () => undefined,
+    keeper: { appendImpl: () => undefined },
+    sheet: { contracts: 4, rows: 7, perLadder: 2, markets: null, kinds: null },
+    killRules: new KillBook(JSON.stringify({ default: { jump: "10 cents", within: "250 us", levels: "2 of 3", pulls: "both" }, "sp500.hourly": { within: "90 ns" }, KXINX: { pulls: "order", note: "no resting orders after 3:50 PM" } })),
+  });
+  const d = await c.collectOnce();
+  const url = new URL("http://localhost/indexes/sheet");
+  const sheet = (c.feed(url.pathname, url) as { body: any }).body;
+  assert.deepEqual([sheet.asked, sheet.contracts.length, sheet.short], [{ contracts: 4, rows: 7, perLadder: 2, markets: null, kinds: null }, 4, null]);
+  assert.ok(sheet.contracts.every((x: { table: { count: number } }) => x.table.count === 7));
+  const hourly = sheet.contracts.find((x: { event: string }) => x.event === HOURLY).rules;
+  const daily = sheet.contracts.find((x: { event: string }) => x.event === EVENT).rules;
+  assert.deepEqual(hourly, { jump: { value: 10, unit: "cents" }, within: { value: 90, unit: "ns" }, levels: { resting: 3, taken: 2 }, pulls: "both", note: null, set: true });
+  assert.deepEqual(daily, { jump: { value: 10, unit: "cents" }, within: { value: 250, unit: "us" }, levels: { resting: 3, taken: 2 }, pulls: "order", note: "no resting orders after 3:50 PM", set: true });
+  assert.deepEqual((c.health() as { sheet: unknown }).sheet, { contracts: 4, rows: 7, perLadder: 2, markets: null, kinds: null, stopNumbers: "set for 3 keys" });
+
+  // asked for by kind: only the hourly ladder's contracts are ranked, and a short sheet says among what
+  const only = (query: string): any => {
+    const at = new URL(`http://localhost/indexes/sheet?${query}`);
+    return c.feed(at.pathname, at) as { status: number; body: any };
+  };
+  const hourlies = only("kinds=hourly").body;
+  assert.deepEqual([hourlies.asked.kinds, hourlies.asked.markets], [["hourly"], null]);
+  assert.ok(hourlies.contracts.length > 0 && hourlies.contracts.every((x: { tenor: string; event: string }) => x.tenor === "hourly" && x.event === HOURLY));
+  assert.ok(hourlies.scored < sheet.scored);
+  assert.match(hourlies.short, /contracts with a score on this reading among the markets and kinds asked for score 40 or more/);
+  const gold = only("markets=gold").body;
+  assert.deepEqual([gold.contracts.length, gold.scored], [0, 0]);
+  assert.match(gold.short, /^0 of the 4 asked for: 0 of the 0 contracts with a score on this reading among the markets and kinds asked for score 40 or more\.$/);
+  assert.deepEqual([only("markets=russell").status, only("markets=russell").body.error], [400, "markets: one or more of sp500, nasdaq100, gold, oil, with commas between, or all"]);
+
+  // with the inputs of the reading not held there is no table to work out, and the sheet says so
+  const bare = indexSheet(d, null, NOW);
+  assert.deepEqual([bare.contracts.length, bare.short], [0, "0 of the 10 asked for: the inputs of this reading are not held, so no table can be worked out."]);
+});
+
+/* ---- the S&P 500's 15-minute contract, and the series Kalshi lists nothing in ---- */
+
+const QUARTER = "KXINX15M-26NOV301115";
+/** The quarter hour that opened at 11:00 with the index at `level`, as Kalshi lists it: one contract, "at least the level it opened on". */
+function quarterMarket(level: number, bid: string, ask: string, closesMs: number): RawMacroMarket {
+  return market(QUARTER, "15", {
+    close_time: iso(closesMs),
+    title: "S&P 500 price up in the next 15 mins?",
+    strike_type: "greater_or_equal",
+    floor_strike: level,
+    yes_sub_title: `Target price: $${level.toLocaleString("en-US", { minimumFractionDigits: 2 })}`,
+    yes_bid_dollars: bid,
+    yes_ask_dollars: ask,
+    yes_bid_size_fp: "800.00",
+    yes_ask_size_fp: "900.00",
+    rules_primary: "If the value of the S&P 500 index, as calculated by S&P Dow Jones Indices, on Nov 30, 2026 at 11:15 AM EST is at least the close price of the 1-minute candlestick for the S&P 500 at 11:00 AM EST on November 30, 2026, then the market resolves to Yes.",
+  });
+}
+
+test("the S&P 500's 15-minute contract: a ladder of one level on the same index, graded and tabled until five minutes from settling", async () => {
+  let now = NOW;
+  const w = world(false);
+  // twelve minutes left, the index two points over the level the quarter hour opened on
+  w.markets.KXINX15M = [quarterMarket(FWD - 2, "0.5400", "0.5600", NOW + 12 * 60_000)];
+  const c = collectorOf(w, { clock: () => now });
+  const feed = (path: string): { status: number; body: any } => {
+    const url = new URL(path, "http://localhost");
+    return c.feed(url.pathname, url) as { status: number; body: any };
+  };
+  const d = await c.collectOnce();
+  const l = d.assets[0].ladders.find((x) => x.event === QUARTER)!;
+  assert.deepEqual([l.series, l.tenor, l.secondsLeft, l.rows.length, l.rows[0].kind, l.rows[0].lower, l.notGraded, l.noFair], ["KXINX15M", "fifteen", 720, 1, "above", FWD - 2, null, null]);
+  // over the level with twelve minutes to run: better than an even chance, and nowhere near certain
+  const fair = l.rows[0].fair!;
+  assert.ok(fair.p > 0.5 && fair.p < 0.75 && fair.lo < fair.p && fair.p < fair.hi, `${fair.p} in ${fair.lo} to ${fair.hi}`);
+  assert.equal(seriesOf(QUARTER)?.tenor, "fifteen");
+  assert.match(renderMacroBody(d), /15 minutes · settles/);
+
+  const one = feed(`/indexes/ladder?event=${QUARTER}`).body;
+  assert.deepEqual([one.graded, one.table.future.symbol, one.table.rows, one.rows.length], [true, "ESZ26.CME", 1, 1]);
+  // twelve minutes left: the table holds for twelve seconds
+  assert.equal(Date.parse(one.table.validUntil) - Date.parse(one.table.computedAt), 12_000);
+  const at = one.rows[0].fairAt.filter((v: number | null) => v !== null);
+  assert.ok(at.length >= 20 && at[0] < 10 && at[at.length - 1] > 90 && at.every((v: number, i: number) => i === 0 || v >= at[i - 1]), "from near nothing to near a dollar across the table, rising with the future");
+  // on the sheet beside the hourly and the daily when it is clean enough, under its own kind
+  const listed = feed("/indexes").body.ladders.find((x: { event: string }) => x.event === QUARTER);
+  assert.deepEqual([listed.tenor, listed.graded, listed.priced], ["fifteen", true, 1]);
+
+  // inside five minutes of settling it is shown and not graded, and there is no table
+  now = NOW + 8 * 60_000;
+  for (const [symbol, v] of Object.entries(w.prices)) if (typeof v !== "number") w.prices[symbol] = { ...v, atMs: v.atMs + 8 * 60_000 };
+  await c.collectOnce();
+  const late = feed(`/indexes/ladder?event=${QUARTER}`).body;
+  assert.deepEqual([late.graded, late.notGraded, late.table, late.secondsLeft], [false, "Within five minutes of settling: shown, not graded.", null, 240]);
+});
+
+test("the series Kalshi lists nothing in: looked at once an hour, on the health check, one line when one opens, and nothing priced from it", async () => {
+  let now = NOW;
+  const w = world(false);
+  const log: string[] = [];
+  const c = collectorOf(w, { clock: () => now, log });
+  const waiting = (): Array<{ series: string; openContracts: number | null }> => (c.health() as { waitingOnKalshi: Array<{ series: string; openContracts: number | null }> }).waitingOnKalshi;
+  assert.deepEqual(waiting().map((x) => [x.series, x.openContracts]), NOT_LISTED.map((s) => [s.ticker, null]), "before the first look");
+  await c.collectOnce();
+  assert.deepEqual(waiting().map((x) => x.openContracts), NOT_LISTED.map(() => 0));
+  const looks = (): number => w.asked.filter((a) => a.includes("series_ticker=KXRUTD")).length;
+  assert.equal(looks(), 1);
+
+  // a minute later it is not asked again; Kalshi lists a Russell 2000 contract, and it is seen within the hour
+  w.markets.KXRUTD = [market("KXRUTD-26NOV30", "T2500", { strike_type: "greater", floor_strike: 2500, yes_bid_dollars: "0.4000", yes_ask_dollars: "0.4400" })];
+  now = NOW + 60_000;
+  for (const [symbol, v] of Object.entries(w.prices)) if (typeof v !== "number") w.prices[symbol] = { ...v, atMs: v.atMs + 60_000 };
+  await c.collectOnce();
+  assert.deepEqual([looks(), waiting()[0].openContracts], [1, 0]);
+  now = NOW + 3_600_000;
+  for (const [symbol, v] of Object.entries(w.prices)) if (typeof v !== "number") w.prices[symbol] = { ...v, atMs: v.atMs + 3_540_000 };
+  const d = await c.collectOnce();
+  assert.deepEqual([looks(), waiting()[0]], [2, { series: "KXRUTD", name: "Russell 2000, daily close", openContracts: 1 }]);
+  assert.equal(log.filter((line) => line.includes("KXRUTD")).length, 1);
+  assert.match(log.find((line) => line.includes("KXRUTD")) ?? "", /Kalshi now lists 1 open contract\. It is not read or priced here/);
+  assert.ok(d.assets.every((a) => a.ladders.every((x) => !x.event.startsWith("KXRUT"))), "seen, not priced");
+});
+
+/* ---- the rule sheets, to print ---- */
+
+test("the rule sheets: one for each kind of contract, a blank line for every stop number not given, the numbers in words once they are, and nothing of the method", async () => {
+  const sheets = ASSETS.reduce((n, a) => n + a.series.length, 0);
+  const c = collectorOf(sheetWorld());
+  // before the first reading the sheets are already there: they are the rules, not the reading
+  const cold = ask(c, "/rules");
+  assert.deepEqual([cold.served, cold.status, (cold.body.match(/<section class="sheet">/g) ?? []).length], [true, 200, sheets]);
+  assert.match(text(cold.body), /On this reading No reading yet\./);
+  await c.collectOnce();
+  const blank = ask(c, "/rules").body;
+  const words = text(blank);
+  assert.match(words, /S&P 500, 15 minutes Kalshi series KXINX15M/);
+  assert.match(words, /S&P 500, hourly Kalshi series KXINXU .*?Table against E-mini S&P 500 future, the nearest quarterly month\..*?Offset Micro E-mini S&P 500 future \(MES\): \$5 an index point\..*?On this reading 1 open, 1 graded\. The next settles Mon, Nov 30, 4:00 PM New York\. Cleanest contract scores \d+ out of 100\./);
+  assert.match(words, /Gold, daily Kalshi series KXGOLDD .*?Table against COMEX gold future, the active month\./);
+  assert.match(words, /WTI oil, weekly Kalshi series KXWTIW .*?On this reading No ladder of this kind is open on this reading\./);
+  // every stop number is a line to write on: two in the first rule, two in the second, one in the third, the note, and two to sign
+  assert.equal((blank.match(/class="blank/g) ?? []).length, sheets * 8);
+  assert.equal((blank.match(/not given yet: write them in/g) ?? []).length, sheets);
+  assert.ok(!METHOD_WORDS.test(words) && !/[\u2013\u2014]/.test(blank), "nothing of the method, and no long dash");
+
+  const set = new MacroCollector({ dataDir: mkdtempSync(join(tmpdir(), "macro-rules-")), optionSource: null, fetchImpl: worldFetch(world()), clock: () => NOW, log: () => undefined, keeper: { appendImpl: () => undefined }, killRules: new KillBook(JSON.stringify({ "sp500.hourly": { jump: "10 cents", within: "250 us", levels: "2 of 3", pulls: "both", note: "<b>none</b>" } })) });
+  const given = set.rulesPage();
+  assert.match(text(given), /S&P 500, hourly Kalshi series KXINXU .*?Your stop numbers as given Pull when the price moves 10 cents of the Kalshi price inside 250 microseconds\. With orders resting at 3 prices, pull the rest once 2 have been taken\. What is pulled: the resting order and the offsetting future\. Notes: &lt;b&gt;none&lt;\/b&gt;/);
+  assert.ok(!given.includes("<b>none</b>"), "a note is text, not markup");
+  assert.equal((given.match(/as given/g) ?? []).length, 1, "the other sheets are still blank");
+
+  // under a firm's name: the same sheets inside its shell, behind its key
+  const brand = brandState(CERIOUS, FEED_KEY, []) as BrandState;
+  const feed = new BrandFeed({ dataDir: mkdtempSync(join(tmpdir(), "partner-")), otherKeys: [FEED_KEY], now: () => NOW, log: () => undefined });
+  const h: BrandHost = { brand, pairs: null, sports: null, indexes: c, feed, curve: () => null, refreshSec: 60 };
+  const page = await brandAsk(h, `/cerious/indexes/rules?k=${FEED_KEY}`);
+  assert.deepEqual([page.status, (page.body.match(/<section class="sheet">/g) ?? []).length], [200, sheets]);
+  assert.match(page.body, /GET \/cerious\/feed\/indexes\/sheet/);
+  assert.ok(page.body.includes("bx-tabs") && !METHOD_WORDS.test(text(page.body)));
+  assert.deepEqual([(await brandAsk(h, "/cerious/indexes/rules")).status, (await brandAsk(h, "/cerious/indexes/rules?k=wrong-key-0123456789")).status], [404, 404]);
+  // and the index page under the brand points at both
+  const index = await brandAsk(h, `/cerious/indexes?k=${FEED_KEY}`);
+  assert.ok(index.body.includes(`/cerious/indexes/rules?k=${FEED_KEY}`) && index.body.includes("/cerious/feed/indexes/sheet"));
+});
+
+/* ---- the weekly grade, for the firm the feed is for ---- */
+
+test("the weekly grade under a firm's name: a call on the feed and a page behind its key, read off the request, with the firm's own fills asked for when it is built", async () => {
+  const c = collectorOf(world());
+  const brand = brandState(CERIOUS, FEED_KEY, []) as BrandState;
+  const feed = new BrandFeed({ dataDir: mkdtempSync(join(tmpdir(), "partner-")), fillsKey: FILLS_KEY, otherKeys: [FEED_KEY], now: () => NOW, log: () => undefined });
+  const h: BrandHost = { brand, pairs: null, sports: null, indexes: c, feed, curve: () => null, refreshSec: 60 };
+  const bearer = { authorization: `Bearer ${FEED_KEY}` };
+  const askedFor: number[] = [];
+  c.gradeFillsFrom(async (days) => {
+    askedFor.push(days);
+    return feed.recent(days);
+  });
+  // a fill sent today and one sent six days ago are both among the fills of the week; one sent eight days ago is not
+  const fill = { id: "f-1", ticker: TICKER, side: "buy", contract: "yes", priceCents: 41, qty: 120, at: new Date(NOW - 60_000).toISOString(), feeCents: 180 };
+  assert.equal((await brandAsk(h, "/cerious/fills", { method: "POST", headers: { authorization: `Bearer ${FILLS_KEY}`, "content-type": "application/json" }, body: JSON.stringify({ fills: [fill] }) })).status, 200);
+  assert.deepEqual((await feed.recent(7)).map((f) => f.id), ["f-1"]);
+  assert.deepEqual(await feed.recent(1), await feed.recent(7));
+
+  // the grade is of days that have settled: it is asked for before any reading, and the first ask starts the read
+  const first = await brandAsk(h, "/cerious/feed/indexes/grade", { headers: bearer });
+  assert.deepEqual([first.status, JSON.parse(first.body).state], [202, "reading"]);
+  await c.weekly.pending;
+  const ready = await brandAsk(h, "/cerious/feed/indexes/grade", { headers: bearer });
+  const doc = JSON.parse(ready.body);
+  assert.deepEqual([ready.status, doc.type, doc.version, doc.days, doc.readings, doc.listed.all.trades], [200, "atticus.kalshi_grade", 1, 7, 0, 0]);
+  assert.deepEqual(askedFor, [7]);
+  // the fill is on a contract no stored reading holds yet: counted, and not graded
+  assert.deepEqual([doc.fills.sent, doc.fills.graded, doc.fills.notHere], [1, 0, 1]);
+  assert.ok(!METHOD_WORDS.test(ready.body) && !/Lock in|scorecard|replay/i.test(ready.body) && !ready.body.includes(FEED_KEY));
+  // the key in the address is refused on the feed, as on every feed call
+  assert.equal((await brandAsk(h, `/cerious/feed/indexes/grade?k=${FEED_KEY}`)).status, 400);
+
+  // the page: behind the key, inside the firm's shell; the operator's copy is the same page
+  const page = await brandAsk(h, `/cerious/indexes/grade?k=${FEED_KEY}`);
+  assert.equal(page.status, 200);
+  assert.match(text(page.body), /Weekly grade .*?0 readings .*?Your fills 0 of 1 graded .*?What these figures are not/);
+  assert.ok(page.body.includes("bx-tabs") && !METHOD_WORDS.test(text(page.body)) && !/[\u2013\u2014]/.test(page.body));
+  assert.deepEqual([(await brandAsk(h, "/cerious/indexes/grade")).status, (await brandAsk(h, "/cerious/indexes/grade?k=wrong-key-0123456789")).status], [404, 404]);
+  const own = ask(c, "/grade");
+  assert.deepEqual([own.served, own.status], [true, 200]);
+  assert.match(text(own.body), /Weekly grade/);
+  // and the index page under the brand points at it
+  await c.collectOnce();
+  const index = await brandAsk(h, `/cerious/indexes?k=${FEED_KEY}`);
+  assert.ok(index.body.includes(`/cerious/indexes/grade?k=${FEED_KEY}`) && index.body.includes("GET /cerious/feed/indexes/grade"));
+});
+
+test("the sheet gives a picked contract its table wherever it stands on the ladder: a clean contract more than twenty levels from the money is not dropped for want of one", async () => {
+  // 81 levels one point apart; the money is at the middle one, and the tightest book is 25 levels under it
+  const sd = FWD * 0.14 * Math.sqrt(5 / 8760);
+  const far = 7285;
+  const w = world(false);
+  w.markets.KXINXU = [];
+  for (let level = 7270; level <= 7350; level += 1) {
+    const mid = Math.round(100 * normCdf((FWD - level) / sd));
+    const [bid, offer] = level === far ? [mid - 1, mid] : [Math.max(0, mid - 4), Math.min(100, mid + 4)];
+    w.markets.KXINXU.push(market(HOURLY, `T${(level - 0.01).toFixed(2)}`, { strike_type: "greater", floor_strike: level - 0.01, yes_sub_title: `${level.toLocaleString("en-US")} or above`, yes_bid_dollars: (bid / 100).toFixed(4), yes_ask_dollars: (offer / 100).toFixed(4), yes_bid_size_fp: level === far ? "5000.00" : "200.00", yes_ask_size_fp: level === far ? "5000.00" : "200.00" }));
+  }
+  const c = collectorOf(w);
+  const d = await c.collectOnce();
+  const ticker = `${HOURLY}-T${(far - 0.01).toFixed(2)}`;
+  const ladder = d.assets.flatMap((a) => a.ladders).find((l) => l.event === HOURLY)!;
+  const at = ladder.rows.findIndex((r) => r.ticker === ticker);
+  const money = ladder.rows.reduce((best, r, i) => (Math.abs((r.lower ?? 0) - FWD) < Math.abs((ladder.rows[best].lower ?? 0) - FWD) ? i : best), 0);
+  assert.ok(Math.abs(at - money) > 20, `${Math.abs(at - money)} levels from the money`);
+  // the ladder's own table is the twenty either side of the money, and does not hold it
+  const whole = (c.feed("/indexes/ladder", new URL(`http://localhost/indexes/ladder?event=${HOURLY}`)) as { body: any }).body;
+  assert.ok(whole.table && !whole.rows.some((r: { ticker: string }) => r.ticker === ticker));
+  const url = new URL("http://localhost/indexes/sheet?kinds=hourly&perLadder=40&contracts=40");
+  const sheet = (c.feed(url.pathname, url) as { body: any }).body;
+  const picked = sheet.contracts.find((x: { ticker: string }) => x.ticker === ticker);
+  assert.ok(picked, `the far contract is on the sheet: ${sheet.short}`);
+  assert.equal(picked.rank, 1, "and it is the cleanest");
+  assert.ok(picked.fairAt.length === 10 && picked.fairAt.some((v: number | null) => v !== null));
+  // every clean contract of the ladder with a fair price somewhere in the table is on the sheet: none is short of a table for where it stands
+  assert.ok(sheet.short === null || !/no table/.test(sheet.short), sheet.short);
 });

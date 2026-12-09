@@ -34,6 +34,10 @@ Modules: `services/api/src/btcCurve/macro/**` · mounted by
 | `/cerious/indexes/fragment` | `CERIOUS_PAGE_KEY` | The same refresh for the branded page |
 | `/cerious/indexes/api/outside`, `/cerious/indexes/api/row?ticker=` | `CERIOUS_PAGE_KEY` | The two calls an engine may make; the rest of the API is not opened to the brand's key |
 | `/cerious/feed/indexes`, `/cerious/feed/indexes/ladder?event=`, `/cerious/feed/indexes/contract?ticker=` | `CERIOUS_PAGE_KEY`, in a header | What the firm's own platform reads: results only, with each ladder's table against the futures price. See "The feed for a partner's platform" |
+| `/cerious/feed/indexes/sheet` | `CERIOUS_PAGE_KEY`, in a header | The cleanest contracts on this reading, a fixed number of them, each with a short table, the offset at every entry and the firm's own stop numbers. See "The sheet, the rule sheets and the weekly grade" |
+| `/cerious/feed/indexes/grade` | `CERIOUS_PAGE_KEY`, in a header | The last seven days against what Kalshi settled, with the firm's own fills beside them |
+| `/indexes/rules`, `/cerious/indexes/rules` | `BTC_CURVE_TOKEN`, `CERIOUS_PAGE_KEY` | One sheet to print for each kind of contract, with a blank line for every stop number not given |
+| `/indexes/grade`, `/cerious/indexes/grade` | `BTC_CURVE_TOKEN`, `CERIOUS_PAGE_KEY` | The weekly grade as a page |
 
 `/healthz` carries an `indexes` line: ladders per market, whether each price and each option
 read answered, rows outside the band, and the data folder. Gold's entry also carries
@@ -156,10 +160,34 @@ Read from each contract's own rule on Kalshi on 29 November 2026.
 
 | Market | Kalshi series | Settles on | Price read here | Offset |
 |---|---|---|---|---|
-| S&P 500 | `KXINXY` (year end), `KXINX` (4 PM), `KXINXU` (hourly) | The index value at the stated time. Not a futures price | The index while New York is open; out of hours the near E-mini future, worked back to the settlement time by the financing between two futures months | Micro E-mini, $5 a point |
+| S&P 500 | `KXINXY` (year end), `KXINX` (4 PM), `KXINXU` (hourly), `KXINX15M` (15 minutes) | The index value at the stated time. Not a futures price | The index while New York is open; out of hours the near E-mini future, worked back to the settlement time by the financing between two futures months | Micro E-mini, $5 a point |
 | Nasdaq 100 | `KXNASDAQ100Y`, `KXNASDAQ100`, `KXNASDAQ100U` | The index value at the stated time | The same, with the Nasdaq future | Micro E-mini Nasdaq, $2 a point |
 | Gold | `KXGOLDMON`, `KXGOLDW`, `KXGOLDD`, `KXGOLDH` | The close of the one-minute candle of Pyth's 1-ounce gold index at the stated time. Not a futures price | The active COMEX gold future, moved by the gap measured between it and Kalshi's own settlements | Micro gold, $10 for each $1 |
 | WTI oil | `KXWTI`, `KXWTIW` | The settlement price of ICE's WTI future for the month the contract names | The same month on NYMEX stands in for it | Micro WTI, $100 for each $1 |
+
+**The S&P 500's 15-minute contract** (`KXINX15M`), read off Kalshi's public listing on
+8 December 2026 (`GET https://api.elections.kalshi.com/trade-api/v2/markets?series_ticker=KXINX15M`).
+One contract for each quarter hour from 9:45 AM to 4 PM New York: will the index finish the
+window at or above where it started. The level is the close of the index's one-minute candle at
+the start of the window, and is not set until then: a window that has not started is listed
+with no level and is not priced. 549 had settled since 5 November 2026, with a median of about
+29,000 contracts traded a window. It is priced like the hourly contract: the same index, the
+same option quotes for that day's close, the same five minutes before settling with no grade.
+With ten minutes of life at the most the band is wide, and that is the honest answer for it.
+
+**Series that are waited on.** On the same day Kalshi listed no market of any status, and no
+event, in a Russell 2000 series (`KXRUTD`, `KXRUTW`, `KXRUTM`, `KXRUTA`, `KXRUT`) or in a
+15-minute Nasdaq 100 series (`KXNDQ15M`). There is nothing to price. The service asks Kalshi
+once an hour whether `KXRUTD`, `KXRUTW` or `KXNDQ15M` has opened (`NOT_LISTED` in
+`contracts.ts`), says so on `/healthz` under `waitingOnKalshi`, and writes one log line when
+one does. Nothing is priced until that contract's own rule has been read and a market added:
+what it settles on decides which price it is set against.
+
+Kalshi also lists 15-minute contracts on gold (`KXGOLD15M`) and oil (`KXWTI15M`), and they
+trade far more than the S&P 500's. They are not priced here. The gold one settles on Pyth's
+one-minute candle, and with a futures price about ten minutes old the band over fifteen minutes
+would be wider than the contract is worth. The oil one settles on Pyth's oil index, which is not
+the source the daily and weekly contracts settle on, so it needs its own measured gap first.
 
 Where the price read is not the settlement source itself, the fair band carries an allowance
 for the difference: 0.03% of the price for the indexes, 0.05% for oil, set by judgment and not
@@ -626,6 +654,99 @@ one (five minutes at the most, `MACRO_OPTIONS_EVERY_SEC`). For the indexes it ta
 for the index through the measured carry; a move in that relation inside a day is covered only
 by the settlement-source allowance in the band. It has not yet been graded against settlements.
 
+## The sheet, the rule sheets and the weekly grade
+
+Three things built on 8 December 2026 for a platform that reads the feed into hardware. Each is
+made to be changed by a setting and not by a rewrite, since the platform's own figures (how
+many it holds, how often it reads, where it stops) are still to come.
+
+### The sheet (`src/btcCurve/macro/sheet.ts`)
+
+`GET <base>/feed/indexes/sheet` answers `atticus.kalshi_sheet`, version 1: the cleanest
+contracts on this reading, ranked, each one whole in itself.
+
+| | |
+|---|---|
+| How many | 10 contracts, 10 entries a table, 3 contracts a ladder at the most, unless asked otherwise: `?contracts=` (1 to 40), `?rows=` (3 to 81), `?perLadder=` (1 to 40). The defaults are `MACRO_SHEET_CONTRACTS`, `MACRO_SHEET_ROWS`, `MACRO_SHEET_PER_LADDER`. A count out of range is a 400 that says the range |
+| Among | Every market and every kind of contract, unless asked otherwise: `?markets=sp500,nasdaq100` and `?kinds=fifteen,hourly`, with `MACRO_SHEET_MARKETS` and `MACRO_SHEET_KINDS` as the defaults. Out of New York hours the cleanest contracts are mostly the daily and year-end ones, so a platform that trades the hourlies asks for them by kind |
+| Which | Contracts on graded ladders with a clean score of 40 or more, by score, then size at the best price, then the sooner to settle. A sheet shorter than asked says why in `short` |
+| The table | `fairAt`, `lowAt`, `highAt` at `table.from + i * table.step`, the same grid for every entry. Its reach is four standard moves of the future over the age of our price read plus two minutes: shorter than a ladder's table, because ten entries have to cover it |
+| Reading error | `table.readErrorCents`: the most a straight line between two entries is off the true figure, measured at every midpoint and rounded up. `lowAt` and `highAt` are already moved out by it, so a price read off the table and found outside the band is outside the true band. More entries make it smaller |
+| The offset | `offsetAt`: micro futures for each 1,000 contracts bought, at every entry (negative is sold). `offset` is the same figure at the price the reading was made on |
+| Stop numbers | `rules`: the platform's own numbers for this contract, or blank, with `set: false` |
+| Good until | `table.validUntil`, the same rule as a ladder's table, and the sheet's own `goodUntil` |
+
+A table asked for with a fixed count is kept three seconds like any other, and sixteen
+different askings are held at once at the most.
+
+### Stop numbers (`src/btcCurve/macro/rules.ts`)
+
+The numbers at which a platform pulls its own order or its offsetting future. They are the
+platform's, never ours: none is guessed, and one not given is blank everywhere it appears.
+They are set in `MACRO_KILL_RULES`, one JSON object:
+
+```json
+{
+  "default": { "pulls": "both" },
+  "sp500": { "levels": "2 of 3" },
+  "sp500.hourly": { "jump": "10 cents", "within": "250 us", "note": "from the call of 8 December" },
+  "KXGOLDD": { "jump": "4 ticks", "within": "2 ms" }
+}
+```
+
+| Field | Written as | Means |
+|---|---|---|
+| `jump` | `"10 cents"` or `"4 ticks"` | A move this large, in cents of the Kalshi price or ticks of the future |
+| `within` | `"250 us"` (`ns`, `us`, `ms`, `s`) | inside this long |
+| `levels` | `"2 of 3"` | With orders resting at three prices, pull the rest once two are taken |
+| `pulls` | `order`, `offset` or `both` | What is pulled |
+| `note` | up to 200 characters | Shown as text |
+
+A key is `default`, a market (`sp500`, `nasdaq100`, `gold`, `oil`), a market and a kind
+(`sp500.hourly`), or a Kalshi series (`KXINXU`). The narrowest one that names a field gives it.
+A value that cannot be read is left out and counted on `/healthz` (`sheet.stopNumbersNotRead`);
+the log says which key and field, and never the value. The times are carried as written, down
+to the nanosecond: nothing here acts on them, so their size changes nothing in this service.
+
+### The rule sheets (`src/btcCurve/macro/rulesHtml.ts`)
+
+`/indexes/rules`, and `<base>/indexes/rules` under a brand's key: one sheet for each kind of
+contract (13 on 8 December 2026), each on its own page when printed. A sheet says what the
+contract is and what it settles on, which future its table is against, the offset, how the kind
+stands on this reading, the feed's own six rules for when there is no fair price, and the stop
+numbers as given or a blank line for each, with a line to sign. It is there to be marked up.
+
+### The weekly grade (`src/btcCurve/macro/weekly.ts`)
+
+`/indexes/grade`, `<base>/indexes/grade`, and `GET <base>/feed/indexes/grade`
+(`atticus.kalshi_grade`, version 1). The same measurement as "Graded against the settlements"
+below, over the last seven days, cut the three ways a trader can act on:
+
+- **The contracts listed outside their band**, each taken once at the price listed when it was
+  first listed and held to settlement after Kalshi's taker fee: all, to buy, to sell, by market,
+  by the time left to the close when listed, and by the size listed at the price (under 100,
+  100 to 499, 500 to 1,999, 2,000 or more). Paper: no order was placed.
+- **The fair price against Kalshi's own middle price** on the same contracts, by squared error,
+  by market, kind and time left, each line with what it is fair to say of it in words. Under 30
+  ladders a line is a count and is given no reading.
+- **The firm's own fills**, when any were sent to the fills address in those days: each held to
+  settlement after the fee sent with it, by market, time left when filled and size filled.
+  A fill is graded as it was sent: nothing here checks it against Kalshi's own record.
+  Either side of either contract is read (a No fill is the other side of the Yes contract). A
+  fill with no fee is counted with none and the page says how many. A fill on a ladder with no
+  result yet, or on a contract no stored reading holds, is counted and not graded. Cents a
+  contract is the mean over fills, each counted once whatever its size; the dollars are at the
+  size filled.
+
+It is built off the request and kept fifteen minutes: the first ask starts the read and answers
+202, and an ask after that is served the kept grade while a new one is built. A fault reading
+the fills is a note on the grade and costs it nothing.
+
+Two cautions. The grade is seen by whoever holds the brand's key, and it is the measurement as
+it is, the bad lines with the good. And every figure in it comes from Kalshi's prices and
+settlements: Kalshi's data terms bar publishing or passing on figures made from its data without
+its written agreement, so the grade is for the firm the feed is for and is not to be posted.
+
 ## The record
 
 Written under `<BTC_CURVE_DATA_DIR>/indexes` in day files, kept and compressed by the same rules
@@ -762,6 +883,9 @@ public data and its script is not in the repository; these figures are its recor
 | `MACRO_STORE_EVERY_SEC` | 300 | Seconds between stored ladder lines |
 | `MACRO_DATA_DIR`, `MACRO_RETAIN_DAYS`, `MACRO_DISK_BUDGET_MB` | under the curve data dir | Where the record sits and how long it is kept |
 | `MACRO_PRICES_BASE` | Yahoo's chart host | Another host answering the same price question |
+| `MACRO_SHEET_CONTRACTS`, `MACRO_SHEET_ROWS`, `MACRO_SHEET_PER_LADDER` | 10, 10, 3 | What the sheet holds when the caller does not say: contracts (1 to 40), entries in each table (3 to 81), contracts from one ladder at the most |
+| `MACRO_SHEET_MARKETS`, `MACRO_SHEET_KINDS` | every one | What the sheet ranks among when the caller does not say: markets (`sp500`, `nasdaq100`, `gold`, `oil`) and kinds (`fifteen`, `hourly`, `daily`, `weekly`, `monthly`, `yearly`), with commas between |
+| `MACRO_KILL_RULES` | unset | A platform's own stop numbers, as JSON. See "Stop numbers". Unset, every one is blank |
 | `CERIOUS_PAGE_KEY_EXPIRES` | unset | When the key of the pages under the Cerious name stops, as a time with its zone (`2026-11-30T21:00:00Z` or `2026-11-30T16:00:00-05:00`). See [btc-curve-report.md](btc-curve-report.md) |
 | `CERIOUS_FILLS_KEY` | unset | The key of `POST /cerious/fills`, the one address that takes anything in. Unset, that address does not exist. See [btc-curve-report.md](btc-curve-report.md) |
 

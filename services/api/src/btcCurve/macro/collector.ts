@@ -14,6 +14,9 @@
  *   6. the runs of readings a contract stays outside its band are stepped, and every fifth
  *      minute the rows around the money are written to a day file.
  *
+ * Once an hour it also looks at the series Kalshi has defined and lists nothing in
+ * (contracts.ts, NOT_LISTED), so the day one opens is known. Nothing is priced from them.
+ *
  * One market that fails is a line in the report; the others still show. Read-only: public
  * endpoints, GET only, nothing that can place an order.
  */
@@ -21,15 +24,20 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename } from "node:path";
 import { DayKeeper, listDayFiles, maintainLines, parseBudgetMb, parseRetention, readLines, readablePath, type Budget, type DayKeeperOptions, type Retention } from "../dayFiles";
-import { readTopOnce } from "../kalshiLadders";
+import { fetchOpenMarkets, readTopOnce } from "../kalshiLadders";
 import type { PageLink } from "../pageLinks";
-import { ASSETS, type AssetSpec } from "./contracts";
+import { ASSETS, NOT_LISTED, type AssetSpec } from "./contracts";
 import { renderMacroBody, renderMacroHtml } from "./html";
 import { FeeCache, readAssetLadders } from "./kalshi";
 import { atmIv, buildSmile, optionSourceFromEnv, type OptionSource } from "./options";
 import { PriceBook, referenceFor, type ReadOptions } from "./prices";
 import { GapKeeper } from "./settlementGap";
 import { indexesFeed, ladderFeed, partnerOutside, partnerRow, readingGoodUntilMs, type LadderFeed } from "./feed";
+import { KillBook } from "./rules";
+import { renderRulesHtml } from "./rulesHtml";
+import type { FillToGrade } from "./grade";
+import { WeeklyGrade, renderWeeklyHtml, weeklyAnswer, type WeeklyOptions } from "./weekly";
+import { SHEET_DEFAULT, indexSheet, sheetAsk, sheetDefaultsFromEnv, sheetKey, type IndexSheet, type SheetAsk } from "./sheet";
 import { GRADE_MAX_OPTION_AGE_SEC, GRADE_MAX_PRICE_AGE_SEC, buildMacroReport, nearRows, rowPayload, stepRuns, summariseEpisodes, type AssetRead, type MacroReport, type OpenRun, type OptionState } from "./report";
 import type { AssetId, Episode, MacroLadder, MacroSmile, Reference } from "./types";
 
@@ -60,6 +68,10 @@ export interface MacroCollectorOptions {
   /** the engine address the page's Launch starts with; the reader can change it on the page */
   launchUrl?: string;
   launchMode?: "send" | "open";
+  /** how many contracts the sheet carries, entries in each of its tables and contracts from one ladder, when a call does not say (sheet.ts) */
+  sheet?: SheetAsk;
+  /** a partner's own stop numbers, carried on the sheet and the rule page (rules.ts); blank when not given */
+  killRules?: KillBook;
   /** null: no source of option quotes connected */
   optionSource?: OptionSource | null;
   retention?: Retention;
@@ -67,6 +79,7 @@ export interface MacroCollectorOptions {
   /** one market may take this long before the cycle goes on without it */
   sourceDeadlineMs?: number;
   /** test seams */
+  weekly?: Pick<WeeklyOptions, "keepMs" | "pauseMs">;
   keeper?: Pick<DayKeeperOptions, "appendImpl" | "graceMs" | "compress">;
   fetchImpl?: typeof fetch;
   prices?: Pick<ReadOptions, "base" | "timeoutMs">;
@@ -107,6 +120,9 @@ export class MacroCollector {
   private readonly open = new Map<string, OpenRun>();
   private finished: Episode[] = [];
   private lastStoredMs = 0;
+  private lastLookedMs = 0;
+  /** open contracts in each series waited on, as of the last look; empty before the first */
+  private readonly notListed = new Map<string, number>();
   private collectingSince: string | null = null;
   private timer: NodeJS.Timeout | null = null;
   private stopped = false;
@@ -114,6 +130,11 @@ export class MacroCollector {
   /** what the latest reading was graded on, kept so a partner's table can be worked out between readings (feed.ts) */
   private latestReads: Map<AssetId, AssetRead> | null = null;
   private readonly tables = new Map<string, { key: string; body: LadderFeed }>();
+  private readonly sheets = new Map<string, { key: string; body: IndexSheet }>();
+  readonly sheetAsk: SheetAsk;
+  readonly killRules: KillBook;
+  /** the last seven days graded against Kalshi's settlements, built when first asked for and kept (weekly.ts) */
+  readonly weekly: WeeklyGrade;
   latest: MacroReport | null = null;
   cycles = 0;
   lastError = "";
@@ -131,6 +152,8 @@ export class MacroCollector {
     this.marketClock = opts.marketClock === "flat" ? "flat" : "measured";
     this.launchUrl = opts.launchUrl ?? "";
     this.launchMode = opts.launchMode === "open" ? "open" : "send";
+    this.sheetAsk = opts.sheet ?? SHEET_DEFAULT;
+    this.killRules = opts.killRules ?? new KillBook();
     this.deadlineMs = Math.max(5_000, opts.sourceDeadlineMs ?? 45_000);
     this.optionSource = opts.optionSource ?? null;
     this.keeper = new DayKeeper({ dir: this.dataDir, families: [LADDERS, EPISODES], retention: opts.retention, budget: opts.budget, ...(opts.keeper ?? {}) });
@@ -138,6 +161,7 @@ export class MacroCollector {
     this.priceOpts = opts.prices ?? {};
     this.clock = opts.clock ?? Date.now;
     this.log = opts.log ?? ((line) => console.log(line));
+    this.weekly = new WeeklyGrade(this.dataDir, { clock: this.clock, fetchImpl: this.fetchImpl, log: this.log, ...(opts.weekly ?? {}) });
     for (const asset of ASSETS) if (asset.reference.kind === "measured") this.gaps.set(asset.id, new GapKeeper(asset, { fetchImpl: this.fetchImpl, prices: this.priceOpts }));
   }
 
@@ -276,8 +300,26 @@ export class MacroCollector {
     this.log(`[indexes] ${asset.name}: the gap between Kalshi's settlement index and the future is ${line}${st.measured ? ` (index ${st.indexOverFuture} of the future over ${st.settlementsUsed} settlements, newest ${st.newestSettlement})` : "; no fair price until it is"}`);
   }
 
+  /** The series waited on: how many contracts each has open. One that does not answer keeps what was seen last. */
+  private async lookForListings(nowMs: number): Promise<void> {
+    if (this.lastLookedMs && nowMs - this.lastLookedMs < LOOK_EVERY_MS) return;
+    this.lastLookedMs = nowMs;
+    await Promise.all(
+      NOT_LISTED.map(async (s) => {
+        try {
+          const open = (await fetchOpenMarkets(s.ticker, this.fetchImpl)).length;
+          if (open > 0 && !this.notListed.get(s.ticker)) this.log(`[indexes] ${s.name} (${s.ticker}): Kalshi now lists ${open} open contract${open === 1 ? "" : "s"}. It is not read or priced here until its rule is read and it is added to the rule table.`);
+          this.notListed.set(s.ticker, open);
+        } catch {
+          // asked again in an hour
+        }
+      }),
+    );
+  }
+
   async collectOnce(): Promise<MacroReport> {
     const nowMs = this.clock();
+    await this.lookForListings(nowMs);
     const book = new PriceBook({ fetchImpl: this.fetchImpl, clock: this.clock, ...this.priceOpts });
     const reads = new Map<AssetId, AssetRead>();
     await Promise.all(
@@ -339,6 +381,7 @@ export class MacroCollector {
     this.latest = report;
     this.latestReads = reads;
     this.tables.clear();
+    this.sheets.clear();
     this.html = null;
     this.cycles += 1;
     if (this.cycles % Math.max(1, Math.round(3600 / this.intervalSec)) === 0) void this.maintain();
@@ -356,6 +399,8 @@ export class MacroCollector {
       markets: d ? Object.fromEntries(d.assets.map((a) => [a.id, { ladders: a.ladders.length, price: a.reference ? "read" : "not read", options: a.options.state, seriesNotAnswering: a.failed.length, ...(this.gaps.has(a.id) ? { settlementGap: this.gaps.get(a.id)?.state(this.clock()) } : {}) }])) : undefined,
       outsideBand: d?.standouts.length ?? 0,
       episodesLast24h: d?.episodes.count ?? 0,
+      waitingOnKalshi: NOT_LISTED.map((s) => ({ series: s.ticker, name: s.name, openContracts: this.notListed.get(s.ticker) ?? null })),
+      sheet: { ...this.sheetAsk, stopNumbers: this.killRules.keys ? `set for ${this.killRules.keys} ${this.killRules.keys === 1 ? "key" : "keys"}` : "blank", ...(this.killRules.problems.length ? { stopNumbersNotRead: this.killRules.problems.length } : {}) },
       pricesNotAnswering: d?.pricesFailed.length ?? 0,
       lastError: this.lastError || undefined,
       data: this.keeper.health(this.clock()),
@@ -377,26 +422,60 @@ export class MacroCollector {
     return this.html.body;
   }
 
+  /** A trader's own fills of the last `days` days, to be held to settlement beside the list when the weekly grade is built. */
+  gradeFillsFrom(fills: (days: number) => Promise<FillToGrade[]>): void {
+    this.weekly.fills = fills;
+  }
+
+  /** The weekly grade as a page (weekly.ts): the same page for every reader, results only. */
+  gradePage(): { status: number; html: string } {
+    const view = this.weekly.view();
+    return { status: view.state === "ready" ? 200 : view.state === "reading" ? 202 : 500, html: renderWeeklyHtml(view) };
+  }
+
+  /** The rule sheets (rulesHtml.ts): one for each kind of contract, with the stop numbers as they are set. The same page for every reader. */
+  rulesPage(opts: { feedBase?: string } = {}): string {
+    return renderRulesHtml(this.latest, this.killRules, { sheet: this.sheetAsk, feedBase: opts.feedBase });
+  }
+
   /**
    * What a partner's engine asks for (feed.ts), by a path relative to the feed: `/indexes`
    * (every ladder in a line and the rows outside their band), `/indexes/ladder?event=` (one
-   * ladder with its table against the futures price) and `/indexes/contract?ticker=` (one
-   * contract). Null when the path is not one of these.
+   * ladder with its table against the futures price), `/indexes/contract?ticker=` (one
+   * contract), `/indexes/sheet` (the cleanest contracts, each with a short table: sheet.ts) and
+   * `/indexes/grade` (the last seven days against Kalshi's settlements: weekly.ts). Null when
+   * the path is not one of these.
    *
    * A reading is current for a few of its own intervals (readingGoodUntilMs). After that every
    * call here answers 503 until a cycle succeeds again.
    *
    * A ladder's table is worked out when it is asked for, as of that moment, and kept for
    * TABLE_HOLD_MS: an engine polling one ladder costs one table every few seconds, not one a call.
+   * The sheet is held the same way, for each set of counts asked for.
    */
   feed(path: string, url: URL): { status: number; body: unknown } | null {
-    if (path !== "/indexes" && path !== "/indexes/ladder" && path !== "/indexes/contract") return null;
+    // the grade is of days that have settled: it does not wait on a reading, or stop with one
+    if (path === "/indexes/grade") return weeklyAnswer(this.weekly.view());
+    if (path !== "/indexes" && path !== "/indexes/ladder" && path !== "/indexes/contract" && path !== "/indexes/sheet") return null;
     const d = this.latest;
     if (!d) return { status: 503, body: { ok: false, error: "warming up: the first reading is in progress" } };
     const nowMs = this.clock();
     // a reading that has stopped being renewed is not handed on as if it were current (feed.ts, readingGoodUntilMs)
     if (nowMs > readingGoodUntilMs(d)) return { status: 503, body: { ok: false, error: `no new reading since ${d.at}: nothing here is current. Ask again in a minute.`, lastReadingAt: d.at } };
     if (path === "/indexes") return { status: 200, body: indexesFeed(d) };
+    if (path === "/indexes/sheet") {
+      const ask = sheetAsk(url.searchParams, this.sheetAsk);
+      if (typeof ask === "string") return { status: 400, body: { ok: false, error: ask } };
+      const which = sheetKey(ask);
+      const key = `${d.at}|${Math.floor(nowMs / TABLE_HOLD_MS)}`;
+      const had = this.sheets.get(which);
+      if (had && had.key === key) return { status: 200, body: had.body };
+      const body = indexSheet(d, this.latestReads, nowMs, ask, this.killRules);
+      // one entry for each set of counts asked for; a caller that asks for a new set on every call is not kept a table for each
+      if (this.sheets.size >= SHEETS_HELD) this.sheets.clear();
+      this.sheets.set(which, { key, body });
+      return { status: 200, body };
+    }
     const ladder = (event: string): LadderFeed | null => {
       const key = `${d.at}|${Math.floor(nowMs / TABLE_HOLD_MS)}`;
       const had = this.tables.get(event);
@@ -420,7 +499,8 @@ export class MacroCollector {
    * Serve one request whose path is already relative to the mount: `/`, `/fragment` (the part
    * of the page that changes, for its own refresh), `/api/report` (every ladder),
    * `/api/outside` (the rows outside their band), `/api/row?ticker=` (one contract, for an
-   * engine) and `/api/episodes`. False when the path is not one of ours.
+   * engine), `/api/episodes`, `/rules` (the rule sheets, to print) and `/grade` (the weekly
+   * grade). False when the path is not one of ours.
    */
   handle(_req: IncomingMessage, res: ServerResponse, path: string, url: URL, opts: { links?: PageLink[]; operator?: boolean; api?: readonly string[]; base?: string; token?: string } = {}): boolean {
     const json = (status: number, body: unknown) => {
@@ -452,6 +532,17 @@ export class MacroCollector {
       json(200, { minCycles: 2, open: [...this.open.values()].filter((r) => r.cycles >= 2), episodes: [...this.finished].reverse() });
       return true;
     }
+    if (path === "/grade") {
+      const page = this.gradePage();
+      res.writeHead(page.status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow" });
+      res.end(page.html);
+      return true;
+    }
+    if (path === "/rules") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow" });
+      res.end(this.rulesPage());
+      return true;
+    }
     if (path === "/fragment") {
       res.writeHead(d ? 200 : 503, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex, nofollow" });
       res.end(d ? renderMacroBody(d, { operator: opts.operator !== false }) : "");
@@ -469,6 +560,10 @@ export class MacroCollector {
 
 /** how long one ladder's table is served before it is worked out again */
 const TABLE_HOLD_MS = 3_000;
+/** how often the series Kalshi lists nothing in are looked at */
+const LOOK_EVERY_MS = 3_600_000;
+/** sheets held at once, one for each set of counts asked for */
+const SHEETS_HELD = 16;
 
 export const WARMING = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="10"><title>First reading in progress</title></head><body><main><p style="font:16px system-ui;padding:40px">First reading in progress. This page refreshes itself.</p></main></body></html>`;
 
@@ -515,6 +610,10 @@ export function macroCollectorFromEnv(env: NodeJS.ProcessEnv, defaults: { dataDi
     return raw !== undefined && raw.trim() !== "" && Number.isFinite(n) ? n : fallback;
   };
   const own = (env.MACRO_RETAIN_DAYS ?? "").trim() !== "";
+  const sheet = sheetDefaultsFromEnv(env);
+  const killRules = new KillBook(env.MACRO_KILL_RULES);
+  // said once at start-up, without the value that was written: a stop number that could not be read is blank, not guessed
+  for (const line of [...sheet.problems, ...killRules.problems.map((p) => `MACRO_KILL_RULES: ${p}`)]) console.log(`[indexes] ${line}`);
   return new MacroCollector({
     intervalSec: numberOr(env.MACRO_INTERVAL_SEC, 60),
     dataDir: env.MACRO_DATA_DIR || defaults.dataDir,
@@ -528,6 +627,8 @@ export function macroCollectorFromEnv(env: NodeJS.ProcessEnv, defaults: { dataDi
     launchUrl: (env.MACRO_LAUNCH_URL ?? "").trim(),
     launchMode: (env.MACRO_LAUNCH_MODE ?? "").trim().toLowerCase() === "open" ? "open" : "send",
     optionSource: optionSourceFromEnv(env),
+    sheet: sheet.ask,
+    killRules,
     retention: own || defaults.retainDays === undefined ? parseRetention(env.MACRO_RETAIN_DAYS, "MACRO_RETAIN_DAYS") : parseRetention(defaults.retainDays, defaults.retainSetting ?? "the host service's retention setting"),
     budget: parseBudgetMb(env.MACRO_DISK_BUDGET_MB, "MACRO_DISK_BUDGET_MB"),
   });

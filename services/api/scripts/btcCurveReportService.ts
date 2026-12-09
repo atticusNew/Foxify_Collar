@@ -55,7 +55,12 @@
  *                               (default https://sandbox.tradier.com/v1, the free delayed
  *                               one), or OPTIONS_FEED_URL / OPTIONS_FEED_FILE for chains in
  *                               the format written at the top of src/btcCurve/macro/options.ts.
- *                               OPTIONS_EVERY_SEC 300, OPTIONS_MAX_AGE_HOURS 96.)
+ *                               OPTIONS_EVERY_SEC 300, OPTIONS_MAX_AGE_HOURS 96.
+ *                               SHEET_CONTRACTS 10, SHEET_ROWS 10 and SHEET_PER_LADDER 3 are
+ *                               what the feed's sheet holds when the caller does not say, and
+ *                               SHEET_MARKETS and SHEET_KINDS what it ranks among (every one);
+ *                               KILL_RULES is a platform's own stop numbers as JSON, blank
+ *                               when unset: docs/index-ladders.md, "Stop numbers".)
  *       SPORTS_VENUES_*         (the sports collector: INTERVAL_SEC 60, WINDOW_HOURS 24 here,
  *                               DATA_DIR under the curve data dir, RETAIN_DAYS, HORIZON_DAYS;
  *                               see scripts/sportsVenuesReportService.ts)
@@ -126,6 +131,13 @@
  * /cerious/indexes. It adds no service: about fifteen Kalshi requests and ten price requests a
  * minute, and one compact line every five minutes on the disk. Like sports it is behind a
  * boundary: a fault in it is a line on /healthz.
+ *
+ * /indexes/grade is the weekly grade of the index fair prices (src/btcCurve/macro/weekly.ts): the
+ * contracts listed outside their band and the fair price itself against Kalshi's settlements,
+ * by market, time to the close and size, with a partner's own fills beside them. /indexes/rules
+ * is the rule sheets to print (src/btcCurve/macro/rulesHtml.ts). Both also sit under the brand,
+ * and the feed has the grade and the sheet of the cleanest contracts (/cerious/feed/indexes/grade,
+ * /cerious/feed/indexes/sheet).
  *
  * /scorecard is the edge scorecard (src/btcCurve/scorecard.ts): the pairs replay and the sports
  * crossings replay over the day files this process already writes, and the index, gold and oil
@@ -207,6 +219,8 @@ const indexes: MacroCollector | null = (() => {
   try {
     const c = macroCollectorFromEnv(process.env, { dataDir: join(DATA_DIR, "indexes"), retainDays: process.env.BTC_CURVE_RETAIN_DAYS ?? "", retainSetting: "BTC_CURVE_RETAIN_DAYS" });
     if (!c) indexesOff = "off (BTC_CURVE_INDEXES)";
+    // the partner's own fills, when any were sent, are held to settlement beside the list on the weekly grade
+    c?.gradeFillsFrom((days) => PARTNER_FEED.recent(days));
     return c;
   } catch (err) {
     indexesOff = `off: it could not start (${(err as Error).message.slice(0, 120)})`;

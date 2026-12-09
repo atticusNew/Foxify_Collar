@@ -88,7 +88,7 @@ const pm = (v: number, se: number | null, digits: number): string => `${v.toFixe
 const cents = (v: number | null): string => (v === null ? "none" : `${v.toFixed(1)}¢`);
 const signed = (v: number): string => `${v > 0 ? "+" : v < 0 ? "-" : ""}${Math.abs(v).toFixed(2)}¢`;
 const stamp = (iso: string | null): string => (iso ? `${iso.slice(0, 16).replace("T", " ")} UTC` : "none");
-const TENOR_WORDS: Record<string, string> = { hourly: "On the hour", daily: "On the day", weekly: "On the week", monthly: "On the month", yearly: "On the year" };
+const TENOR_WORDS: Record<string, string> = { fifteen: "On the quarter hour", hourly: "On the hour", daily: "On the day", weekly: "On the week", monthly: "On the month", yearly: "On the year" };
 
 function gradeRow(label: string, c: GradeCut): string {
   const none = `<td>none</td>`;
