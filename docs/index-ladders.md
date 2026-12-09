@@ -38,6 +38,7 @@ Modules: `services/api/src/btcCurve/macro/**` · mounted by
 | `/cerious/feed/indexes/grade` | `CERIOUS_PAGE_KEY`, in a header | The last seven days against what Kalshi settled, with the firm's own fills beside them |
 | `/indexes/rules`, `/cerious/indexes/rules` | `BTC_CURVE_TOKEN`, `CERIOUS_PAGE_KEY` | One sheet to print for each kind of contract, with a blank line for every stop number not given |
 | `/indexes/grade`, `/cerious/indexes/grade` | `BTC_CURVE_TOKEN`, `CERIOUS_PAGE_KEY` | The weekly grade as a page |
+| `/indexes/replay`, `/indexes/api/replay` | `BTC_CURVE_TOKEN` | The final hour of the last few trading days run again against prices known the day after, as a page and as JSON. Not under the brand. See "The final hour" |
 
 `/healthz` carries an `indexes` line: ladders per market, whether each price and each option
 read answered, rows outside the band, and the data folder. Gold's entry also carries
@@ -668,7 +669,7 @@ contracts on this reading, ranked, each one whole in itself.
 | | |
 |---|---|
 | How many | 10 contracts, 10 entries a table, 3 contracts a ladder at the most, unless asked otherwise: `?contracts=` (1 to 40), `?rows=` (3 to 81), `?perLadder=` (1 to 40). The defaults are `MACRO_SHEET_CONTRACTS`, `MACRO_SHEET_ROWS`, `MACRO_SHEET_PER_LADDER`. A count out of range is a 400 that says the range |
-| Among | Every market and every kind of contract, unless asked otherwise: `?markets=sp500,nasdaq100` and `?kinds=fifteen,hourly`, with `MACRO_SHEET_MARKETS` and `MACRO_SHEET_KINDS` as the defaults. Out of New York hours the cleanest contracts are mostly the daily and year-end ones, so a platform that trades the hourlies asks for them by kind |
+| Among | Since 9 December 2026: the S&P 500 and Nasdaq 100 contracts that settle in 15 minutes or on the hour, within 60 minutes of settling, unless asked otherwise: `?markets=sp500,nasdaq100`, `?kinds=fifteen,hourly`, `?within=60` (minutes, or `any`), with `MACRO_SHEET_MARKETS`, `MACRO_SHEET_KINDS` and `MACRO_SHEET_WITHIN_MIN` as the defaults. `markets=all`, `kinds=all` and `within=any` give every contract, as before. Those contracts settle in the New York session only, so out of it the sheet is empty and `short` says so. Before this date the default was every contract, and a year-end contract ranked cleanest |
 | Which | Contracts on graded ladders with a clean score of 40 or more, by score, then size at the best price, then the sooner to settle. A sheet shorter than asked says why in `short` |
 | The table | `fairAt`, `lowAt`, `highAt` at `table.from + i * table.step`, the same grid for every entry. Its reach is four standard moves of the future over the age of our price read plus two minutes: shorter than a ladder's table, because ten entries have to cover it |
 | Reading error | `table.readErrorCents`: the most a straight line between two entries is off the true figure, measured at every midpoint and rounded up. `lowAt` and `highAt` are already moved out by it, so a price read off the table and found outside the band is outside the true band. More entries make it smaller |
@@ -747,6 +748,126 @@ it is, the bad lines with the good. And every figure in it comes from Kalshi's p
 settlements: Kalshi's data terms bar publishing or passing on figures made from its data without
 its written agreement, so the grade is for the firm the feed is for and is not to be posted.
 
+## The final hour
+
+Built on 9 December 2026. What the page listed outside its band before this was mostly small
+and slow: long-dated contracts, priced off option quotes minutes old. The contracts where speed
+is worth something are the S&P 500 and Nasdaq 100 ones that settle in 15 minutes or on the
+hour, in their final hour. Four parts point the service at them.
+
+### A swing built for minutes (`src/btcCurve/macro/minutes.ts`)
+
+For a contract of those two indexes that settles in 15 minutes or on the hour, within 60
+minutes, in the New York session, the swing no longer comes from options that expire hours or
+days later. It is measured from the index's own one-minute moves:
+
+- each one-minute move squared, divided by that minute's share of the market's measured day
+  (the same clock the option swing is stretched on), is one reading of the day's rate;
+- the starting figure is the mean over up to five sessions before today (200 moves at the
+  least), and today's minutes are mixed in with a half-life of 60 minutes, the starting figure
+  counting as 60 minutes;
+- one standard move to settlement is the square root of that rate times the clock left.
+
+The curve is flat, so there is no lean in it, and the band takes a quarter of the swing either
+way. The bars must be fresh within five minutes or the option swing is used as before.
+`MACRO_MINUTE_SWING=off` puts every contract back on the option swing.
+
+Measured on 19 sessions of one-minute bars read on 9 December 2026: the index's move to the
+end of each window, divided by the standard move this gives, had a spread of 0.87 at 60
+minutes to go, 0.81 at 30, 0.96 at 15, 1.10 at 10 and 1.24 at 5 (1.00 is exact). So it is
+about right from 15 to 60 minutes and too narrow inside 10. It is not shown to be better than
+the option swing: each stored row carries both chances, and the weekly grade, for the operator
+only, gives the squared error of each beside Kalshi's middle price.
+
+### The sheet
+
+Points at these contracts by default. See "The sheet" above.
+
+### Kalshi's order book by stream (`src/btcCurve/macro/stream.ts`)
+
+With a Kalshi key set, the contracts of those ladders within 75 minutes of settling (six each
+side of the money on an hourly ladder) are followed on Kalshi's WebSocket
+(`wss://external-api-ws.kalshi.com/trade-api/ws/v2`, channels `orderbook_delta` and `trade`;
+Kalshi's API documentation, read 9 December 2026). The stream keeps each book, and writes a
+line when a best bid or offer changes, when a trade prints, and every ten seconds the cash
+index price, to `stream-YYYY-MM-DD.jsonl`. It reconnects with a growing wait, and a message
+out of order ends the connection and is written as a hole, so the replay never reads across
+one. Kept five days, and no more than 100 MB a day.
+
+The key is `KALSHI_API_KEY_ID` and `KALSHI_PRIVATE_KEY_PEM` (line breaks may be written `\n`).
+A read-only key is enough and is the one to use: the stream only asks for public market data
+and nothing in this service places an order. Without a key the service runs as before and
+`/healthz` says the stream is off. `MACRO_STREAM=off` keeps it off with a key set.
+
+Not yet run against Kalshi: the client is tested against a local stand-in that checks the
+signature and speaks the documented messages. The first session with a key is its first live
+run, and `/healthz` (`indexes.stream`) shows connects, holes and refusals.
+
+### The replay (`src/btcCurve/macro/replay.ts`)
+
+`/indexes/replay` and `/indexes/api/replay`, operator's key only. It runs the final hour (60
+minutes to 1 minute before settling) of the last three New York trading days again
+(`MACRO_REPLAY_DAYS`, 1 to 5), with the swing built for minutes worked from each day's own
+bars, against two records:
+
+- **Kalshi's public trade tape.** Every trade is priced: the fair price against the price
+  traded, by squared error against the settlement, by kind and time left. A trade where the
+  taker bought under the band or sold over it after the fee is taken once at that price and
+  held to settlement, bought and sold apart. Only contracts with a fair price between 5 and 95
+  cents are taken. Dollars are at 100 contracts a price at the most. Each error is over
+  ladders, and under 30 ladders a line is a count.
+- **The recorded stream**, when there is one for those days. Each time a book or the recorded
+  index price changes the contract is priced again. A window opens when the best offer is
+  under the band after the fee, or the best bid over it, and closes when it no longer is. The
+  replay gives how long the windows stood (middle, nine in ten, and the shares under 1 second,
+  1 to 10, 10 to 60 and over a minute), how many contracts were at the price, how many traded
+  there, and what taking each once made after the fee.
+
+It also says what an older index price costs (the same comparison with the price 1, 3 and 10
+minutes older) and how the days leaned (the mean price traded in contracts that pay above a
+level against the share that paid), because a few days that all went one way make selling look
+good and buying look bad.
+
+A ladder Kalshi settled more than 0.25% from the index's own last minute is left out and
+listed. On 8 December 2026 that was `KXNASDAQ100U-26DEC08H1600`, settled on 26,454.18 with the
+index near 26,691. Whether Kalshi corrects it is not known.
+
+What it is not. The index price under the trade tape is the close of the last one-minute bar,
+so up to a minute old: a Kalshi price that moved because the index moved inside that minute
+reads as outside the band when it was not. The tape's result is therefore not a forecast of
+what a fast engine makes. The price recorded with the stream is the cash index every ten
+seconds, not a futures tick: a true tick replay needs a tick record this service does not
+have. Everything here is paper, and every figure is made from Kalshi's data, so it is for the
+operator and is not to be posted or passed on.
+
+`npx tsx scripts/indexReplay.ts [days] [data dir] [--json]` prints the same replay from the
+command line. A settled ladder is read once and kept three weeks under `<data dir>/replay`.
+The first read of a day takes about ten minutes (some 600 public requests); the page answers
+at once and fills in when the read is done.
+
+**Measured on 9 December 2026** over 2, 3, 4, 7 and 8 December, off the trade tape only (no
+stream was recorded on those days): 106,647 trades, 11.8 million contracts, in the final hour
+of 194 ladders. 195 of 200 ladders looked for had settled, and one was left out.
+
+- Taking every trade outside the band made +2.15 cents a contract, give or take 2.36, on 9,418
+  trades over 191 ladders ($10,574, give or take 9,450, at 100 contracts a price). That cannot
+  be told from nothing. Bought made -13.67 cents (15% made money) and sold +14.94 (44%). The
+  days leaned down: in contracts that pay above a level the mean price traded was 51.9 cents
+  and 43.0% paid, which on its own makes selling look good and buying look bad.
+- The fair price was further from the settlement than the price traded: squared error 0.1857
+  against 0.1750, a difference of +0.0107, give or take 0.0025. By kind: Nasdaq 100 hourly
+  -0.0015 (give or take 0.0034) and S&P 500 hourly +0.0040 (0.0032), neither told apart, and
+  S&P 500 15 minute +0.0155 (0.0037), where the price traded was clearly closer.
+- An older price costs. S&P 500 15 minute: +0.0155 with the index price up to a minute old,
+  +0.0358 at 1 to 2 minutes, +0.0542 at 3 to 4, +0.1012 at 10 to 11. S&P 500 hourly: +0.0040,
+  +0.0112, +0.0214, +0.0555.
+
+So with an index price up to a minute old there is no edge shown on these contracts, and the
+fair price gets worse fast as its price ages. What a price under a second old is worth cannot
+be read off the tape. It needs the recorded stream, and no stream has been recorded yet. The
+same five days read by a separate download of Kalshi's trades gave the same figures to the
+last digit.
+
 ## The record
 
 Written under `<BTC_CURVE_DATA_DIR>/indexes` in day files, kept and compressed by the same rules
@@ -761,6 +882,12 @@ as the service's other files (`MACRO_RETAIN_DAYS`, else `BTC_CURVE_RETAIN_DAYS`)
   least size on the book. This is what says whether an order could have reached it.
 - `settled.jsonl`: Kalshi's own result for each ladder that has settled, one line a ladder,
   read once (see below). It is small and is not a day file, so it is kept.
+- `stream-YYYY-MM-DD.jsonl`: with a Kalshi key set, the best bid and offer of the index
+  contracts in their final hour as they change, the trades, and the cash index price every ten
+  seconds. Kept five days and capped at 100 MB a day (`MACRO_STREAM_RETAIN_DAYS`,
+  `MACRO_STREAM_MAX_MB_A_DAY`).
+- `replay/`: settled ladders with the trades of their final hour, read once for the replay and
+  removed after three weeks.
 
 ### Graded against the settlements
 
@@ -885,6 +1012,13 @@ public data and its script is not in the repository; these figures are its recor
 | `MACRO_PRICES_BASE` | Yahoo's chart host | Another host answering the same price question |
 | `MACRO_SHEET_CONTRACTS`, `MACRO_SHEET_ROWS`, `MACRO_SHEET_PER_LADDER` | 10, 10, 3 | What the sheet holds when the caller does not say: contracts (1 to 40), entries in each table (3 to 81), contracts from one ladder at the most |
 | `MACRO_SHEET_MARKETS`, `MACRO_SHEET_KINDS` | every one | What the sheet ranks among when the caller does not say: markets (`sp500`, `nasdaq100`, `gold`, `oil`) and kinds (`fifteen`, `hourly`, `daily`, `weekly`, `monthly`, `yearly`), with commas between |
+| `MACRO_SHEET_WITHIN_MIN` | 60 | The sheet ranks contracts within this many minutes of settling when the caller does not say; `any` for no limit. With none of the three sheet settings given the sheet is pointed at the S&P 500 and Nasdaq 100 contracts that settle in 15 minutes or on the hour |
+| `MACRO_MINUTE_SWING` | on | `off` prices every contract off the option swing, as before 9 December 2026 |
+| `KALSHI_API_KEY_ID`, `KALSHI_PRIVATE_KEY_PEM` | unset | A Kalshi key for the order book stream. A read-only key is enough. Set them in the dashboard, never in git. Unset, there is no stream |
+| `MACRO_STREAM` | on with a key | `off` keeps the stream off with a key set |
+| `MACRO_STREAM_ROWS`, `MACRO_STREAM_PRICE_EVERY_SEC` | 6, 10 | Contracts followed each side of the money on a ladder; seconds between index prices written beside the books (0 for none) |
+| `MACRO_STREAM_RETAIN_DAYS`, `MACRO_STREAM_MAX_MB_A_DAY` | 5, 100 | How long the stream's files are kept, and the most written in one UTC day |
+| `MACRO_REPLAY_DAYS` | 3 | New York trading days the replay runs over (1 to 5) |
 | `MACRO_KILL_RULES` | unset | A platform's own stop numbers, as JSON. See "Stop numbers". Unset, every one is blank |
 | `CERIOUS_PAGE_KEY_EXPIRES` | unset | When the key of the pages under the Cerious name stops, as a time with its zone (`2026-11-30T21:00:00Z` or `2026-11-30T16:00:00-05:00`). See [btc-curve-report.md](btc-curve-report.md) |
 | `CERIOUS_FILLS_KEY` | unset | The key of `POST /cerious/fills`, the one address that takes anything in. Unset, that address does not exist. See [btc-curve-report.md](btc-curve-report.md) |
