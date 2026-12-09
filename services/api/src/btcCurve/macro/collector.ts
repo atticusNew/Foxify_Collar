@@ -12,7 +12,9 @@
  *   5. the live order book of the largest of those read once each, because the listing can be
  *      15 seconds old: a row whose book no longer agrees is dropped;
  *   6. the runs of readings a contract stays outside its band are stepped, and every fifth
- *      minute the rows around the money are written to a day file.
+ *      minute the rows around the money are written to a day file;
+ *   7. with a Kalshi key set, the index contracts in their final hour are handed to the stream
+ *      (stream.ts), which records their books as they change, between the readings.
  *
  * Once an hour it also looks at the series Kalshi has defined and lists nothing in
  * (contracts.ts, NOT_LISTED), so the day one opens is known. Nothing is priced from them.
@@ -30,9 +32,10 @@ import { ASSETS, NOT_LISTED, type AssetSpec } from "./contracts";
 import { renderMacroBody, renderMacroHtml } from "./html";
 import { FeeCache, readAssetLadders } from "./kalshi";
 import { atmIv, buildSmile, optionSourceFromEnv, type OptionSource } from "./options";
-import { MINUTE_SYMBOLS, MinuteBook, minuteSmile, minuteSwingFor } from "./minutes";
-import { PriceBook, READER_NAME, pricesBase, referenceFor, type ReadOptions } from "./prices";
+import { MINUTE_SYMBOLS, MINUTE_TENORS, MinuteBook, minuteSmile, minuteSwingFor } from "./minutes";
+import { PriceBook, READER_NAME, pricesBase, readPrice, referenceFor, type ReadOptions } from "./prices";
 import { GapKeeper } from "./settlementGap";
+import { KalshiStream, StreamWriter, streamKeyFromEnv, type StreamKey, type StreamLine, type StreamOptions } from "./stream";
 import { indexesFeed, ladderFeed, partnerOutside, partnerRow, readingGoodUntilMs, type LadderFeed } from "./feed";
 import { KillBook } from "./rules";
 import { renderRulesHtml } from "./rulesHtml";
@@ -44,6 +47,45 @@ import type { AssetId, Episode, MacroLadder, MacroSmile, Reference } from "./typ
 
 const LADDERS = "ladders";
 const EPISODES = "episodes";
+/** what the stream records (stream.ts): kept by its own keeper, for fewer days than the readings */
+export const STREAM = "stream";
+/** the stream watches a ladder from this long before it settles: its final hour and the run-up to it */
+export const STREAM_AHEAD_MS = 75 * 60_000;
+
+export interface StreamSettings {
+  /** null: no key, the stream is off */
+  key: StreamKey | null;
+  /** why a key that was set is not used; said on the health check */
+  problem?: string | null;
+  /** contracts either side of the money watched on each ladder */
+  rowsEachSide?: number;
+  /** seconds between reads of the index price while contracts are watched; 0 records no price */
+  priceEverySec?: number;
+  /** days of stream files kept */
+  retainDays?: number;
+  /** the most written in one UTC day, MB; past it nothing more is written that day */
+  maxMbADay?: number;
+  /** test seams */
+  url?: string;
+  socket?: StreamOptions["socket"];
+}
+
+/**
+ * The contracts the stream should hold a book for: on each S&P 500 and Nasdaq 100 ladder that
+ * settles in 15 minutes or on the hour, within STREAM_AHEAD_MS, the rows around the money.
+ */
+export function streamWatchList(report: MacroReport, nowMs: number, rowsEachSide = 6): string[] {
+  const out: string[] = [];
+  for (const a of report.assets) {
+    if (MINUTE_SYMBOLS[a.id] === undefined) continue;
+    for (const l of a.ladders) {
+      const left = Date.parse(l.settlesAt) - nowMs;
+      if (!MINUTE_TENORS.includes(l.tenor) || !(left > 0) || left > STREAM_AHEAD_MS) continue;
+      for (const r of nearRows(l, rowsEachSide)) out.push(r.ticker);
+    }
+  }
+  return out;
+}
 const RELOAD_DAYS_MS = 3 * 86_400_000;
 const EPISODES_KEPT = 2000;
 
@@ -77,6 +119,8 @@ export interface MacroCollectorOptions {
   killRules?: KillBook;
   /** null: no source of option quotes connected */
   optionSource?: OptionSource | null;
+  /** Kalshi's order book by stream (stream.ts); off without a key */
+  stream?: StreamSettings;
   retention?: Retention;
   budget?: Budget;
   /** one market may take this long before the cycle goes on without it */
@@ -113,6 +157,14 @@ export class MacroCollector {
   private readonly optionSource: OptionSource | null;
   readonly minuteSwing: boolean;
   private readonly minuteBook: MinuteBook;
+  private readonly stream: KalshiStream | null;
+  private readonly streamWriter: StreamWriter | null;
+  private readonly streamKeeper: DayKeeper | null;
+  private readonly streamSettings: StreamSettings;
+  private streamTimer: NodeJS.Timeout | null = null;
+  private streamPriceMs = 0;
+  private readonly streamPrices = new Map<string, string>();
+  private streamDay = { day: "", bytes: 0, full: false };
   private readonly keeper: DayKeeper;
   private readonly fees = new FeeCache();
   private readonly fetchImpl: typeof fetch;
@@ -168,6 +220,11 @@ export class MacroCollector {
     this.log = opts.log ?? ((line) => console.log(line));
     this.minuteSwing = opts.minuteSwing !== false;
     this.minuteBook = new MinuteBook({ fetchImpl: this.fetchImpl, base: this.priceOpts.base ?? pricesBase(), userAgent: READER_NAME, timeoutMs: this.priceOpts.timeoutMs });
+    this.streamSettings = opts.stream ?? { key: null };
+    const key = this.streamSettings.key;
+    this.streamKeeper = key ? new DayKeeper({ dir: this.dataDir, families: [STREAM], retention: parseRetention(String(Math.max(1, Math.round(this.streamSettings.retainDays ?? 5))), "MACRO_STREAM_RETAIN_DAYS"), ...(opts.keeper ?? {}) }) : null;
+    this.streamWriter = key ? new StreamWriter((atMs, line) => this.streamWrite(atMs, line)) : null;
+    this.stream = key ? new KalshiStream({ key, url: this.streamSettings.url, socket: this.streamSettings.socket, clock: this.clock, log: this.log, onEvent: (e) => this.streamWriter?.take(e) }) : null;
     this.weekly = new WeeklyGrade(this.dataDir, { clock: this.clock, fetchImpl: this.fetchImpl, log: this.log, ...(opts.weekly ?? {}) });
     for (const asset of ASSETS) if (asset.reference.kind === "measured") this.gaps.set(asset.id, new GapKeeper(asset, { fetchImpl: this.fetchImpl, prices: this.priceOpts }));
   }
@@ -180,13 +237,63 @@ export class MacroCollector {
         if (this.stopped) return;
         void this.maintain();
         void this.loop();
+        if (this.stream) this.streamTimer = setInterval(() => void this.streamTick().catch(() => undefined), 1000);
       });
   }
 
   stop(): void {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
+    if (this.streamTimer) clearInterval(this.streamTimer);
+    this.streamTimer = null;
+    this.stream?.stop();
   }
+
+  /** One line of the stream to its day file, up to the day's limit: past it nothing more is written until the next UTC day. */
+  private streamWrite(atMs: number, line: StreamLine): void {
+    const nowMs = this.clock();
+    const day = new Date(nowMs).toISOString().slice(0, 10);
+    if (this.streamDay.day !== day) this.streamDay = { day, bytes: 0, full: false };
+    if (this.streamDay.full) return;
+    const text = JSON.stringify(line);
+    this.streamDay.bytes += text.length + 1;
+    if (this.streamDay.bytes > Math.max(1, this.streamSettings.maxMbADay ?? 100) * 1_048_576) {
+      this.streamDay.full = true;
+      this.log(`[indexes] stream: the day's limit of ${this.streamSettings.maxMbADay ?? 100} MB is reached; nothing more is recorded until the next UTC day (MACRO_STREAM_MAX_MB_A_DAY)`);
+      return;
+    }
+    // filed by when it is written, so a line Kalshi stamped just before midnight does not open yesterday's file again
+    this.streamKeeper?.append(STREAM, nowMs, text, nowMs);
+  }
+
+  /**
+   * Once a second while the stream runs: sizes held back are written, and every few seconds the
+   * index price of each market with a watched contract is read and written beside the books, so
+   * a replay has a price nearer in time than the minute bars.
+   */
+  private async streamTick(): Promise<void> {
+    const nowMs = this.clock();
+    this.streamWriter?.flush(nowMs);
+    const every = Math.max(0, this.streamSettings.priceEverySec ?? 10) * 1000;
+    if (!every || !this.stream?.connected || !this.streamWatched.length || nowMs - this.streamPriceMs < every) return;
+    this.streamPriceMs = nowMs;
+    const markets = ASSETS.filter((a) => a.reference.kind === "index" && this.streamWatched.some((t) => a.series.some((s) => t.startsWith(`${s.ticker}-`))));
+    await Promise.all(
+      markets.map(async (a) => {
+        if (a.reference.kind !== "index") return;
+        try {
+          const read = await readPrice(a.reference.cash, a.reference.cashName, { fetchImpl: this.fetchImpl, clock: this.clock, ...this.priceOpts, timeoutMs: 4000 });
+          const said = `${read.price}|${read.atMs}`;
+          if (this.streamPrices.get(a.id) === said) return;
+          this.streamPrices.set(a.id, said);
+          this.streamWriter?.price(this.clock(), a.id, read.price, read.atMs);
+        } catch {
+          // the next read is a few seconds away
+        }
+      }),
+    );
+  }
+  private streamWatched: string[] = [];
 
   private async reload(): Promise<void> {
     const nowMs = this.clock();
@@ -216,9 +323,15 @@ export class MacroCollector {
   }
 
   maintain(nowMs = this.clock()): Promise<void> {
-    return this.keeper.maintain(nowMs).then((r) => {
-      for (const line of maintainLines(r, this.keeper.retention)) this.log(`[indexes] ${line}`);
-    });
+    return this.keeper
+      .maintain(nowMs)
+      .then((r) => {
+        for (const line of maintainLines(r, this.keeper.retention)) this.log(`[indexes] ${line}`);
+      })
+      .then(() => this.streamKeeper?.maintain(nowMs))
+      .then((r) => {
+        if (r && this.streamKeeper) for (const line of maintainLines(r, this.streamKeeper.retention)) this.log(`[indexes] stream: ${line}`);
+      });
   }
 
   private async loop(): Promise<void> {
@@ -408,6 +521,10 @@ export class MacroCollector {
       this.keeper.append(LADDERS, nowMs, JSON.stringify(storedReading(report)), this.clock());
       this.lastStoredMs = nowMs;
     }
+    if (this.stream) {
+      this.streamWatched = streamWatchList(report, nowMs, this.streamSettings.rowsEachSide);
+      this.stream.watch(this.streamWatched);
+    }
     this.latest = report;
     this.latestReads = reads;
     this.tables.clear();
@@ -430,6 +547,9 @@ export class MacroCollector {
       markets: d ? Object.fromEntries(d.assets.map((a) => [a.id, { ladders: a.ladders.length, price: a.reference ? "read" : "not read", options: a.options.state, seriesNotAnswering: a.failed.length, ...(this.gaps.has(a.id) ? { settlementGap: this.gaps.get(a.id)?.state(this.clock()) } : {}) }])) : undefined,
       outsideBand: d?.standouts.length ?? 0,
       episodesLast24h: d?.episodes.count ?? 0,
+      stream: this.stream
+        ? { on: true, connected: this.stream.connected, connectedSince: this.stream.connectedSinceMs ? new Date(this.stream.connectedSinceMs).toISOString() : null, watching: this.stream.watching, linesWritten: this.streamWriter?.lines ?? 0, writtenTodayMb: Math.round((this.streamDay.bytes / 1_048_576) * 10) / 10, ...(this.streamDay.full ? { dayLimitReached: true } : {}), ...this.stream.counts, lastError: this.stream.lastError || undefined }
+        : { on: false, why: this.streamSettings.problem ?? "no Kalshi key is set (KALSHI_API_KEY_ID and KALSHI_PRIVATE_KEY_PEM): the order book is read once a minute and not recorded between readings" },
       waitingOnKalshi: NOT_LISTED.map((s) => ({ series: s.ticker, name: s.name, openContracts: this.notListed.get(s.ticker) ?? null })),
       sheet: { ...this.sheetAsk, stopNumbers: this.killRules.keys ? `set for ${this.killRules.keys} ${this.killRules.keys === 1 ? "key" : "keys"}` : "blank", ...(this.killRules.problems.length ? { stopNumbersNotRead: this.killRules.problems.length } : {}) },
       pricesNotAnswering: d?.pricesFailed.length ?? 0,
@@ -638,6 +758,22 @@ export function storedReading(d: MacroReport): Record<string, unknown> {
 
 const OFF = ["off", "0", "false", "no"];
 
+/** The stream's settings as the environment gives them. MACRO_STREAM=off keeps it off with a key set. */
+function streamFromEnv(env: NodeJS.ProcessEnv, numberOr: (raw: string | undefined, fallback: number) => number): StreamSettings {
+  if (OFF.includes((env.MACRO_STREAM ?? "").trim().toLowerCase())) return { key: null, problem: "MACRO_STREAM switches the stream off" };
+  const { key, problem } = streamKeyFromEnv(env);
+  if (problem) console.log(`[indexes] stream: ${problem}`);
+  return {
+    key,
+    problem,
+    rowsEachSide: Math.min(20, Math.max(1, Math.round(numberOr(env.MACRO_STREAM_ROWS, 6)))),
+    priceEverySec: Math.max(0, numberOr(env.MACRO_STREAM_PRICE_EVERY_SEC, 10)),
+    retainDays: Math.max(1, numberOr(env.MACRO_STREAM_RETAIN_DAYS, 5)),
+    maxMbADay: Math.max(1, numberOr(env.MACRO_STREAM_MAX_MB_A_DAY, 100)),
+    url: (env.MACRO_STREAM_URL ?? "").trim() || undefined,
+  };
+}
+
 /** The collector as the environment sets it; null when BTC_CURVE_INDEXES switches it off. */
 export function macroCollectorFromEnv(env: NodeJS.ProcessEnv, defaults: { dataDir: string; retainDays?: string; retainSetting?: string }): MacroCollector | null {
   if (OFF.includes((env.BTC_CURVE_INDEXES ?? "").trim().toLowerCase())) return null;
@@ -664,6 +800,7 @@ export function macroCollectorFromEnv(env: NodeJS.ProcessEnv, defaults: { dataDi
     launchUrl: (env.MACRO_LAUNCH_URL ?? "").trim(),
     launchMode: (env.MACRO_LAUNCH_MODE ?? "").trim().toLowerCase() === "open" ? "open" : "send",
     optionSource: optionSourceFromEnv(env),
+    stream: streamFromEnv(env, numberOr),
     sheet: sheet.ask,
     killRules,
     retention: own || defaults.retainDays === undefined ? parseRetention(env.MACRO_RETAIN_DAYS, "MACRO_RETAIN_DAYS") : parseRetention(defaults.retainDays, defaults.retainSetting ?? "the host service's retention setting"),
