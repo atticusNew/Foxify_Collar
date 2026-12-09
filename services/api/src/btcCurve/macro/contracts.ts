@@ -190,12 +190,23 @@ export function assetSpec(id: AssetId): AssetSpec {
 
 const ET_PARTS = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
+/** the wall clock of the last few minutes asked about: it is the same for every instant of a minute, and working it out is slow */
+const ET_HELD = new Map<number, { y: number; m: number; d: number; hh: number; mm: number; dow: number }>();
+
 /** The wall clock in New York at an instant. */
 export function etParts(ms: number): { y: number; m: number; d: number; hh: number; mm: number; dow: number } {
+  const minute = Math.floor(ms / 60_000);
+  const had = ET_HELD.get(minute);
+  if (had) return { ...had };
   const p: Record<string, number> = {};
   for (const part of ET_PARTS.formatToParts(new Date(ms))) if (part.type !== "literal") p[part.type] = Number(part.value);
   const dow = new Date(Date.UTC(p.year, p.month - 1, p.day)).getUTCDay();
-  return { y: p.year, m: p.month, d: p.day, hh: p.hour, mm: p.minute, dow };
+  const out = { y: p.year, m: p.month, d: p.day, hh: p.hour, mm: p.minute, dow };
+  if (Number.isFinite(minute)) {
+    if (ET_HELD.size >= 256) ET_HELD.delete(ET_HELD.keys().next().value as number);
+    ET_HELD.set(minute, out);
+  }
+  return { ...out };
 }
 
 /** The instant a New York wall-clock time falls on, daylight saving included. */
