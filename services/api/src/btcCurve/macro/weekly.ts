@@ -290,7 +290,22 @@ ${body}
 </main></body></html>`;
 
 /** The weekly grade as one page: the list three ways, the fair price against Kalshi's own, the fills, and what the figures are not. */
-export function renderWeeklyHtml(view: WeeklyView): string {
+/** The minute swing beside the option swing on the same contracts: for the operator, since it is about how the fair price is made. */
+function swingsSection(w: IndexGrade["swings"]): string {
+  if (!w) return `<h2>The swing built for minutes against the option swing</h2><p class="lead">Nothing yet. Index contracts settling within the hour are priced with a swing measured from the index's own one-minute moves, and each stored reading keeps what the option swing gave the same contract. The two are set side by side here once such contracts have settled.</p>`;
+  const diff = (d: { mean: number; se: number | null }): string => {
+    const clear = d.se !== null && w.ladders >= FEW_LADDERS && Math.abs(d.mean) > 2 * d.se;
+    return `<td class="${clear ? (d.mean < 0 ? "up" : "down") : ""}">${signed(d.mean, 4)}${d.se === null ? "" : ` <span class="dim">± ${d.se.toFixed(4)}</span>`}</td>`;
+  };
+  return `<h2>The swing built for minutes against the option swing <small>${num(w.rows)} contracts on ${num(w.ladders)} ladders</small></h2>
+<p class="lead">Index contracts settling within the hour, priced both ways on the same reading. Squared error against the settlement: lower is better, and a difference under 0 means the minute swing was the closer one.${w.ladders < FEW_LADDERS ? ` Under ${FEW_LADDERS} ladders this is a count, not a result.` : ""}</p>
+<div class="tbl"><table><thead><tr><th></th><th>Minute swing</th><th>Other</th><th>Difference</th></tr></thead><tbody>
+<tr><td>Against the option swing</td><td>${w.brierMinute.toFixed(4)}</td><td>${w.brierOption.toFixed(4)}</td>${diff(w.minuteLessOption)}</tr>
+<tr><td>Against Kalshi's middle</td><td>${w.brierMinute.toFixed(4)}</td><td>${w.brierKalshi.toFixed(4)}</td>${diff(w.minuteLessKalshi)}</tr>
+</tbody></table></div>`;
+}
+
+export function renderWeeklyHtml(view: WeeklyView, opts: { operator?: boolean } = {}): string {
   if (view.state === "reading") return shell("Weekly grade", `<h1>Weekly grade</h1><p class="lead">The stored readings and Kalshi's settlements are being read. This page refreshes itself.</p><p class="lead">${esc(view.progress)}</p>`, 15);
   if (view.state === "failed") return shell("Weekly grade", `<h1>Weekly grade</h1><p class="lead">The grade could not be read: ${esc(view.error)}. This page tries again when it refreshes.</p>`, 60);
   const g = view.grade;
@@ -323,6 +338,7 @@ ${g.byTimeLeft.map((c) => fairRow(`${c.timeLeft} to the close`, c)).join("")}
 </tbody></table></div>`
     : `<p class="lead">Nothing to grade yet: no settled ladder has a stored reading with a fair price and a Kalshi book tight enough to have a middle.</p>`
 }`}
+${opts.operator && !none ? swingsSection(g.swings) : ""}
 ${fillsSection(g.fills)}
 <h2>What these figures are not</h2>
 <ul>${[...GRADE_NOTES, ...g.notes].map((n) => `<li>${esc(n)}</li>`).join("")}</ul>`,

@@ -31,7 +31,7 @@
 
 import { ASSETS, assetSpec } from "./contracts";
 import { TABLE_COUNT_MIN, TABLE_MAX_POINTS, TABLE_VALID_MAX_SEC, ladderTable, partnerRow, readingGoodUntilMs, type LadderTable, type PartnerRow, type TableRow } from "./feed";
-import { CLEAN_MIN_PICK, type AssetRead, type LadderView, type MacroReport, type RowView } from "./report";
+import { CLEAN_MIN_PICK, smilesOf, type AssetRead, type LadderView, type MacroReport, type RowView } from "./report";
 import { KillBook, STANDING_RULES, type KillNumbers } from "./rules";
 import type { AssetId, Tenor } from "./types";
 
@@ -199,7 +199,7 @@ export function indexSheet(report: MacroReport, reads: Map<AssetId, AssetRead> |
     if (tables.has(c.l.event)) return tables.get(c.l.event) ?? null;
     const read = reads?.get(c.marketId);
     const only = new Set(clean.filter((x) => x.l.event === c.l.event).map((x) => x.r.ticker));
-    const made = read && nowMs <= goodUntilMs ? ladderTable(assetSpec(c.marketId), c.l, read.references.get(c.l.event) ?? null, read.smiles, nowMs, report.moneyRate?.perYear ?? null, { count: ask.rows, aheadMs: SHEET_AHEAD_MS, only }) : null;
+    const made = read && nowMs <= goodUntilMs ? ladderTable(assetSpec(c.marketId), c.l, read.references.get(c.l.event) ?? null, smilesOf(read, c.l.event), nowMs, report.moneyRate?.perYear ?? null, { count: ask.rows, aheadMs: SHEET_AHEAD_MS, only }) : null;
     // a table does not outlive the reading it was worked from
     const table = made && Date.parse(made.validUntil) > goodUntilMs ? { ...made, validUntil: new Date(goodUntilMs).toISOString() } : made;
     tables.set(c.l.event, table);

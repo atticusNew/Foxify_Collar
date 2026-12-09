@@ -45,6 +45,8 @@ export const LEVEL_SHIFT_MOVES: readonly number[] = [0.5, -0.5, 1, -1, 1.5, -1.5
 
 export interface RowView extends LadderRow {
   fair: RowFair | null;
+  /** on a ladder priced with the minute swing: the chance the option swing gives the same row, kept so the two can be graded side by side; absent otherwise */
+  optionFair?: number;
   buy: Standout | null;
   sell: Standout | null;
   /** 0 to 100: how tight and deep Kalshi's book is and how well the fair price is pinned; null when the row is not scored */
@@ -191,8 +193,10 @@ export interface LadderView {
   forward: number | null;
   /** the measured distance between the price read and the value Kalshi settles on, where the forward was worked through one; null otherwise */
   gap: SettlementGap | null;
-  /** the expiry of the options the swing was taken from (ISO); null when no fair price is given */
+  /** the expiry of the options the swing was taken from (ISO); with the minute swing, the contract's own settlement; null when no fair price is given */
   swingFrom: string | null;
+  /** what the swing was read from: option quotes, or the index's own one-minute moves (minutes.ts); null when no fair price is given */
+  swingKind: "options" | "minutes" | null;
   /** when those option quotes were made (ISO); null when no fair price is given */
   optionsAsOf: string | null;
   /** those options settle on the morning's opening prices, not at the close the contracts name */
@@ -303,6 +307,8 @@ export interface GradeOptions {
   minPastBandCents?: number;
   /** the interest rate for the cost of money, decimal a year; without it each ladder uses its own options' */
   moneyRate?: number | null;
+  /** the option curves, when `smiles` is the minute swing: each row then also carries what the option swing gives it */
+  beside?: MacroSmile[];
 }
 
 /** One ladder graded against its reference and the option swing. */
@@ -326,6 +332,7 @@ export function gradeLadder(asset: AssetSpec, ladder: MacroLadder, refr: Referen
     forward: null,
     gap: refr?.gap ?? null,
     swingFrom: null,
+    swingKind: null,
     optionsAsOf: null,
     optionsMorning: false,
     kalshiMiddle: null,
@@ -366,6 +373,7 @@ export function gradeLadder(asset: AssetSpec, ladder: MacroLadder, refr: Referen
   const rate = opts.moneyRate ?? impliedRate(smile);
   const discount = Math.exp((-rate * (settleMs - nowMs)) / YEAR_MS);
   view.swingFrom = new Date(smile.expiryMs).toISOString();
+  view.swingKind = smile.minutes ? "minutes" : "options";
   view.optionsAsOf = new Date(smile.asOfMs).toISOString();
   view.optionsMorning = smile.morning === true;
   const swing = swingShare(smile, nowMs, settleMs);
@@ -392,7 +400,7 @@ export function gradeLadder(asset: AssetSpec, ladder: MacroLadder, refr: Referen
   } else if (ageSec > maxPriceAgeSec) {
     view.notGradedFor = "price";
     view.notGraded = `The price this ladder is set against printed ${ageWords(ageSec)} ago. Past ${Math.round(maxPriceAgeSec / 60)} minutes a price is not graded against: the fair prices are as of that print.`;
-  } else if (sessionOpen(nowMs) && optionAgeSec > maxOptionAgeSec) {
+  } else if (!smile.minutes && sessionOpen(nowMs) && optionAgeSec > maxOptionAgeSec) {
     view.notGradedFor = "options";
     view.notGraded = `The option quotes these fair prices are built on were made ${ageWords(optionAgeSec)} ago. In New York trading hours option quotes older than ${Math.round(maxOptionAgeSec / 60)} minutes are not graded against: the options are trading, and these do not show it.`;
   } else if (asset.standIn && view.kalshiMiddle !== null && Math.abs(view.kalshiMiddle - view.forward) > standInRoom) {
@@ -405,11 +413,17 @@ export function gradeLadder(asset: AssetSpec, ladder: MacroLadder, refr: Referen
   const grade = view.notGraded === null;
   let top: Standout | null = null;
   let best: RowView | null = null;
+  const other = smile.minutes && opts.beside?.length ? smileFor(opts.beside, nowMs, settleMs) : null;
+  const otherYears = other ? movementYears(other, nowMs, settleMs) : 0;
   for (const row of view.rows) {
     const fair = fairRow(smile, row, view.forward, tYears, band, discount, swing);
     // past the last option strike read there is nothing to build a fair price from
     if (fair.beyond) continue;
     row.fair = fair;
+    if (other && otherYears > 0) {
+      const beside = fairRow(other, row, view.forward, otherYears, 0, discount, 0);
+      if (!beside.beyond) row.optionFair = beside.p;
+    }
     row.buy = grade ? standoutOf(asset, ladder, row, fair, "buy") : null;
     row.sell = grade ? standoutOf(asset, ladder, row, fair, "sell") : null;
     row.clean = grade ? cleanScore(row, fair) : null;
@@ -605,6 +619,14 @@ export interface AssetRead {
   references: Map<string, Reference | null>;
   smiles: MacroSmile[];
   options: OptionState;
+  /** by ladder event: the minute swing for the ladders it is for (minutes.ts); a ladder not here uses the options */
+  minutes?: Map<string, MacroSmile>;
+}
+
+/** The curves one ladder is priced from: its minute swing when it has one, else the options. */
+export function smilesOf(read: Pick<AssetRead, "smiles" | "minutes">, event: string): MacroSmile[] {
+  const own = read.minutes?.get(event);
+  return own ? [own] : read.smiles;
 }
 
 /** The reference most of an asset's ladders share: the one of its soonest ladder that has one. */
@@ -647,7 +669,7 @@ export function buildMacroReport(input: {
       reference,
       referenceAgeSec: reference ? Math.max(0, Math.round((input.nowMs - reference.read.atMs) / 1000)) : null,
       options: read.options,
-      ladders: read.ladders.map((l) => gradeLadder(spec, l, read.references.get(l.event) ?? null, read.smiles, input.nowMs, grade)),
+      ladders: read.ladders.map((l) => gradeLadder(spec, l, read.references.get(l.event) ?? null, smilesOf(read, l.event), input.nowMs, read.minutes?.has(l.event) ? { ...grade, beside: read.smiles } : grade)),
       failed: read.failed,
     });
   }
@@ -688,7 +710,8 @@ export interface RowPayload {
   kalshi: { bidCents: number; askCents: number; bidQty: number; askQty: number; feeTheta: number; fromOrderBook: boolean };
   /** `settlementGap`: for a market whose settlement value sits a measured distance from the price read (gold), that distance as it stands on this reading; null for the others */
   reference: { symbol: string; name: string; price: number; printedAt: string; forward: number; settlementGap: { indexOverPrice: number; settlementsUsed: number; newestSettlement: string; widestFromMiddle: number } | null } | null;
-  fair: { cents: number; bandLowCents: number; bandHighCents: number; swing: number; optionsExpiry: string | null; beyondStrikes: boolean; optionsQuotedAt: string | null; optionsSettleInTheMorning: boolean } | null;
+  /** `swingFrom` says what the swing was read from: "options", or "minutes" for the index's own one-minute moves (then `optionsExpiry` is the contract's own settlement and `optionsQuotedAt` the reading) */
+  fair: { cents: number; bandLowCents: number; bandHighCents: number; swing: number; swingFrom: "options" | "minutes"; optionsExpiry: string | null; beyondStrikes: boolean; optionsQuotedAt: string | null; optionsSettleInTheMorning: boolean } | null;
   /** false when the fair price is shown and nothing is graded against it on this reading; `notGraded` says why */
   graded: boolean;
   notGraded: string | null;
@@ -718,7 +741,7 @@ export function rowPayload(report: MacroReport, ticker: string): RowPayload | nu
         settlesAt: l.settlesAt,
         kalshi: { bidCents: r.bidCents, askCents: r.askCents, bidQty: r.bidQty, askQty: r.askQty, feeTheta: l.feeTheta, fromOrderBook: r.bookAtMs !== undefined },
         reference: read && l.forward !== null ? { symbol: read.symbol, name: read.name, price: read.price, printedAt: new Date(read.atMs).toISOString(), forward: l.forward, settlementGap: gap ? { indexOverPrice: gap.ratio, settlementsUsed: gap.samples, newestSettlement: gap.newestAt, widestFromMiddle: gap.spread } : null } : null,
-        fair: r.fair ? { cents: r.fair.p * 100, bandLowCents: r.fair.lo * 100, bandHighCents: r.fair.hi * 100, swing: r.fair.iv, optionsExpiry: l.swingFrom, beyondStrikes: r.fair.beyond, optionsQuotedAt: l.optionsAsOf, optionsSettleInTheMorning: l.optionsMorning } : null,
+        fair: r.fair ? { cents: r.fair.p * 100, bandLowCents: r.fair.lo * 100, bandHighCents: r.fair.hi * 100, swing: r.fair.iv, swingFrom: l.swingKind ?? "options", optionsExpiry: l.swingFrom, beyondStrikes: r.fair.beyond, optionsQuotedAt: l.optionsAsOf, optionsSettleInTheMorning: l.optionsMorning } : null,
         graded: r.fair !== null && l.notGraded === null,
         notGraded: r.fair !== null ? l.notGraded : l.noFair,
         clean: r.clean,

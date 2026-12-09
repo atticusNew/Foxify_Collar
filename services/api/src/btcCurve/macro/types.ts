@@ -156,6 +156,8 @@ export interface MacroSmile {
   quoteShare?: number;
   /** whose day the market clock counts for this curve (model.ts); absent, the one flat clock */
   clock?: AssetId;
+  /** set when the curve is not from options but from the index's own one-minute moves (minutes.ts): what it was measured from */
+  minutes?: { priorDays: number; todayMoves: number; barsAsOfMs: number };
 }
 
 /** The fair price of one row. */

@@ -30,7 +30,8 @@ import { ASSETS, NOT_LISTED, type AssetSpec } from "./contracts";
 import { renderMacroBody, renderMacroHtml } from "./html";
 import { FeeCache, readAssetLadders } from "./kalshi";
 import { atmIv, buildSmile, optionSourceFromEnv, type OptionSource } from "./options";
-import { PriceBook, referenceFor, type ReadOptions } from "./prices";
+import { MINUTE_SYMBOLS, MinuteBook, minuteSmile, minuteSwingFor } from "./minutes";
+import { PriceBook, READER_NAME, pricesBase, referenceFor, type ReadOptions } from "./prices";
 import { GapKeeper } from "./settlementGap";
 import { indexesFeed, ladderFeed, partnerOutside, partnerRow, readingGoodUntilMs, type LadderFeed } from "./feed";
 import { KillBook } from "./rules";
@@ -65,6 +66,8 @@ export interface MacroCollectorOptions {
   maxOptionAgeSec?: number;
   /** "flat" counts time on the one flat clock for every market instead of each market's measured day (model.ts) */
   marketClock?: "measured" | "flat";
+  /** false prices every contract off the option swing, as before the minute swing (minutes.ts) */
+  minuteSwing?: boolean;
   /** the engine address the page's Launch starts with; the reader can change it on the page */
   launchUrl?: string;
   launchMode?: "send" | "open";
@@ -108,6 +111,8 @@ export class MacroCollector {
   private readonly deadlineMs: number;
   readonly marketClock: "measured" | "flat";
   private readonly optionSource: OptionSource | null;
+  readonly minuteSwing: boolean;
+  private readonly minuteBook: MinuteBook;
   private readonly keeper: DayKeeper;
   private readonly fees = new FeeCache();
   private readonly fetchImpl: typeof fetch;
@@ -161,6 +166,8 @@ export class MacroCollector {
     this.priceOpts = opts.prices ?? {};
     this.clock = opts.clock ?? Date.now;
     this.log = opts.log ?? ((line) => console.log(line));
+    this.minuteSwing = opts.minuteSwing !== false;
+    this.minuteBook = new MinuteBook({ fetchImpl: this.fetchImpl, base: this.priceOpts.base ?? pricesBase(), userAgent: READER_NAME, timeoutMs: this.priceOpts.timeoutMs });
     this.weekly = new WeeklyGrade(this.dataDir, { clock: this.clock, fetchImpl: this.fetchImpl, log: this.log, ...(opts.weekly ?? {}) });
     for (const asset of ASSETS) if (asset.reference.kind === "measured") this.gaps.set(asset.id, new GapKeeper(asset, { fetchImpl: this.fetchImpl, prices: this.priceOpts }));
   }
@@ -288,7 +295,30 @@ export class MacroCollector {
       }),
     );
     const held = ladders.length ? await this.smilesFor(asset, ladders, nowMs) : { atMs: nowMs, smiles: [], state: { state: "none" } as OptionState };
-    return { ladders, failed, references, smiles: held.smiles, options: this.optionSource ? held.state : { state: "none" } };
+    const minutes = await this.minuteSmiles(asset, ladders, references, nowMs);
+    return { ladders, failed, references, smiles: held.smiles, options: this.optionSource ? held.state : { state: "none" }, minutes };
+  }
+
+  /**
+   * The minute swing for the ladders it is for (minutes.ts): the index contracts settling within
+   * the hour, in the New York session. The bars are read only when there is such a ladder. A
+   * ladder that gets none here is priced off the options, as every ladder was before.
+   */
+  private async minuteSmiles(asset: AssetSpec, ladders: MacroLadder[], references: Map<string, Reference | null>, nowMs: number): Promise<Map<string, MacroSmile>> {
+    const out = new Map<string, MacroSmile>();
+    const symbol = MINUTE_SYMBOLS[asset.id];
+    if (!symbol || !this.minuteSwing) return out;
+    const due = ladders.filter((l) => minuteSwingFor(asset.id, l.tenor, nowMs, Date.parse(l.settlesAt)));
+    if (!due.length) return out;
+    await this.minuteBook.refresh(symbol, nowMs);
+    const clock = this.marketClock === "measured" ? asset.id : undefined;
+    const rate = this.minuteBook.rate(symbol, nowMs, clock);
+    if (!rate) return out;
+    for (const l of due) {
+      const smile = minuteSmile(symbol, rate, references.get(l.event)?.read.price ?? 0, nowMs, Date.parse(l.settlesAt), clock);
+      if (smile) out.set(l.event, smile);
+    }
+    return out;
   }
 
   /** One log line when a market's gap is first measured, moves to another futures month, stops being measured, or its read starts failing. */
@@ -396,6 +426,7 @@ export class MacroCollector {
       cycles: this.cycles,
       intervalSec: this.intervalSec,
       optionSource: this.optionSource ? this.optionSource.kind : "none connected: no fair prices are shown",
+      minuteSwing: this.minuteSwing ? { on: true, laddersOnIt: d ? d.assets.flatMap((a) => a.ladders).filter((l) => l.swingKind === "minutes").length : 0, ...(this.minuteBook.failed.size ? { barsNotAnswering: [...this.minuteBook.failed.entries()].map(([symbol, detail]) => ({ symbol, detail })) } : {}) } : { on: false },
       markets: d ? Object.fromEntries(d.assets.map((a) => [a.id, { ladders: a.ladders.length, price: a.reference ? "read" : "not read", options: a.options.state, seriesNotAnswering: a.failed.length, ...(this.gaps.has(a.id) ? { settlementGap: this.gaps.get(a.id)?.state(this.clock()) } : {}) }])) : undefined,
       outsideBand: d?.standouts.length ?? 0,
       episodesLast24h: d?.episodes.count ?? 0,
@@ -427,10 +458,10 @@ export class MacroCollector {
     this.weekly.fills = fills;
   }
 
-  /** The weekly grade as a page (weekly.ts): the same page for every reader, results only. */
-  gradePage(): { status: number; html: string } {
+  /** The weekly grade as a page (weekly.ts): results only; the operator's also sets the two swings side by side. */
+  gradePage(opts: { operator?: boolean } = {}): { status: number; html: string } {
     const view = this.weekly.view();
-    return { status: view.state === "ready" ? 200 : view.state === "reading" ? 202 : 500, html: renderWeeklyHtml(view) };
+    return { status: view.state === "ready" ? 200 : view.state === "reading" ? 202 : 500, html: renderWeeklyHtml(view, opts) };
   }
 
   /** The rule sheets (rulesHtml.ts): one for each kind of contract, with the stop numbers as they are set. The same page for every reader. */
@@ -533,7 +564,7 @@ export class MacroCollector {
       return true;
     }
     if (path === "/grade") {
-      const page = this.gradePage();
+      const page = this.gradePage({ operator: opts.operator !== false });
       res.writeHead(page.status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow" });
       res.end(page.html);
       return true;
@@ -592,8 +623,13 @@ export function storedReading(d: MacroReport): Record<string, unknown> {
         // whether this reading graded the ladder, and Kalshi's fee coefficient on it: what grade.ts needs to judge the fair prices later
         g: l.notGraded === null && l.noFair === null && l.swingFrom !== null ? 1 : 0,
         fee: l.feeTheta,
-        // [ticker after the event, bid, ask, bid size, ask size, fair, band low, band high], cents
-        rows: nearRows(l, 12).map((r) => [r.ticker.slice(l.event.length + 1), r.bidCents, r.askCents, Math.round(r.bidQty), Math.round(r.askQty), r1(r.fair ? r.fair.p * 100 : null), r1(r.fair ? r.fair.lo * 100 : null), r1(r.fair ? r.fair.hi * 100 : null)]),
+        // "m" when the fair prices are from the minute swing (minutes.ts); absent when from the options
+        sw: l.swingKind === "minutes" ? "m" : undefined,
+        // [ticker after the event, bid, ask, bid size, ask size, fair, band low, band high], cents; on a minute-swing ladder a ninth: what the option swing gives the row
+        rows: nearRows(l, 12).map((r) => {
+          const row = [r.ticker.slice(l.event.length + 1), r.bidCents, r.askCents, Math.round(r.bidQty), Math.round(r.askQty), r1(r.fair ? r.fair.p * 100 : null), r1(r.fair ? r.fair.lo * 100 : null), r1(r.fair ? r.fair.hi * 100 : null)];
+          return l.swingKind === "minutes" ? [...row, r1(r.optionFair === undefined ? null : r.optionFair * 100)] : row;
+        }),
       })),
     ),
     outside: d.standouts.map((s) => [s.ticker, s.side, s.priceCents, Math.round(s.qty), r1(s.pastBandCents), s.confirmed ? 1 : 0]),
@@ -624,6 +660,7 @@ export function macroCollectorFromEnv(env: NodeJS.ProcessEnv, defaults: { dataDi
     maxPriceAgeSec: numberOr(env.MACRO_MAX_PRICE_AGE_SEC, GRADE_MAX_PRICE_AGE_SEC),
     maxOptionAgeSec: numberOr(env.MACRO_MAX_OPTION_AGE_SEC, GRADE_MAX_OPTION_AGE_SEC),
     marketClock: (env.MACRO_CLOCK ?? "").trim().toLowerCase() === "flat" ? "flat" : "measured",
+    minuteSwing: !OFF.includes((env.MACRO_MINUTE_SWING ?? "").trim().toLowerCase()),
     launchUrl: (env.MACRO_LAUNCH_URL ?? "").trim(),
     launchMode: (env.MACRO_LAUNCH_MODE ?? "").trim().toLowerCase() === "open" ? "open" : "send",
     optionSource: optionSourceFromEnv(env),

@@ -194,7 +194,8 @@ export class ResultBook {
 
 /* ---- the stored lines ---- */
 
-type StoredRow = [string, number, number, number, number, number | null, number | null, number | null];
+/** a ninth entry on a ladder priced with the minute swing (minutes.ts): what the option swing gave the row, cents */
+type StoredRow = [string, number, number, number, number, number | null, number | null, number | null, (number | null)?];
 interface StoredLadder {
   e: string;
   s: string;
@@ -202,6 +203,8 @@ interface StoredLadder {
   /** 1 when the reading graded this ladder, 0 when it showed it and did not; absent on lines stored before 30 November 2026 */
   g?: 0 | 1;
   fee?: number;
+  /** "m" when the fair prices are from the minute swing */
+  sw?: string;
 }
 interface StoredMarket {
   id: string;
@@ -293,6 +296,16 @@ export interface GradeCut {
   slope: { beta: number; se: number | null } | null;
   /** the share of rows whose Kalshi middle sat inside the fair band */
   kalshiInsideBand: number | null;
+}
+
+export interface SwingCut {
+  rows: number;
+  ladders: number;
+  brierMinute: number;
+  brierOption: number;
+  brierKalshi: number;
+  minuteLessOption: { mean: number; se: number | null };
+  minuteLessKalshi: { mean: number; se: number | null };
 }
 
 const r4 = (v: number): number => Math.round(v * 10_000) / 10_000;
@@ -407,6 +420,12 @@ export interface IndexGrade {
   /** by the UTC day the ladder settled */
   byDay: Array<{ day: string } & GradeCut>;
   calibration: CalibrationRow[];
+  /**
+   * The two swings on the same rows: the contracts priced with the minute swing (minutes.ts), where
+   * the option swing's price for the row was stored beside it and Kalshi's book was tight. Null
+   * when no such row has settled. Under 0 in `minuteLessOption` the minute swing was the closer one.
+   */
+  swings: SwingCut | null;
   flagged: {
     all: FlaggedCut;
     buy: FlaggedCut;
@@ -587,6 +606,9 @@ export async function gradeIndexes(dir: string, days: number, opts: GradeOptions
   const byTimeLeft = keyed(TIME_LEFT);
   const byDay = new Map<string, CutSum>();
   const calib = FAIR_EDGES.slice(0, -1).map(() => ({ rows: 0, fair: 0, paid: 0, mid: 0, mids: 0, events: new Set<string>() }));
+  // the minute swing against the option swing, and against Kalshi's middle, on the rows that carry both
+  const minuteOption = new CutSum();
+  const minuteKalshi = new CutSum();
   const flagAll = emptyFlag();
   const flagSide = { buy: emptyFlag(), sell: emptyFlag() };
   const flagMarket = new Map<AssetId, FlagSum>(ASSETS.map((a) => [a.id, emptyFlag()] as const));
@@ -659,6 +681,11 @@ export async function gradeIndexes(dir: string, days: number, opts: GradeOptions
             byDay.set(day, dayCut);
           }
           for (const cut of [all, byMarket.get(series.asset) as CutSum, byTenor.get(series.tenor) as CutSum, byTimeLeft.get(left) as CutSum, dayCut]) cut.add(l.e, fair / 100, mid / 100, y, inBand);
+          const option = r[8];
+          if (l.sw === "m" && typeof option === "number") {
+            minuteOption.add(l.e, fair / 100, option / 100, y, false);
+            minuteKalshi.add(l.e, fair / 100, mid / 100, y, false);
+          }
         }
       }
     }
@@ -701,6 +728,9 @@ export async function gradeIndexes(dir: string, days: number, opts: GradeOptions
   if (results.failed) notes.push(`Kalshi's listing did not answer for ${results.failed} ladder${results.failed === 1 ? "" : "s"} (${results.error ?? "no reason given"}); ${results.failed === 1 ? "it is" : "they are"} asked for again on the next read.`);
   if (results.left) notes.push(`${results.left} settled ladder${results.left === 1 ? " is" : "s are"} still to be asked for; each read asks for ${RESULTS_PER_BUILD} at the most.`);
   if (inferred) notes.push(`${inferred} of the ${readings} readings were stored before a line said whether each ladder was graded. For those it is worked out from the ages stored with the line; the check of gold's price against Kalshi's own middle cannot be redone and is not applied to them.`);
+  const mo = cutOf(minuteOption);
+  const mk = cutOf(minuteKalshi);
+  const swings: SwingCut | null = mo.rows && mo.brierDiff && mk.brierDiff ? { rows: mo.rows, ladders: mo.ladders, brierMinute: mo.brierFair as number, brierOption: mo.brierKalshi as number, brierKalshi: mk.brierKalshi as number, minuteLessOption: mo.brierDiff, minuteLessKalshi: mk.brierDiff } : null;
   const cutRows = <T>(m: Map<T, CutSum>): Array<[T, GradeCut]> => [...m].map(([k, c]) => [k, cutOf(c)] as [T, GradeCut]).filter(([, c]) => c.rows > 0);
   return {
     builtAt: new Date(nowMs).toISOString(),
@@ -733,6 +763,7 @@ export async function gradeIndexes(dir: string, days: number, opts: GradeOptions
       paidCents: c.rows ? Math.round((c.paid / c.rows) * 10_000) / 100 : null,
       meanKalshiCents: c.mids ? Math.round((c.mid / c.mids) * 100) / 100 : null,
     })),
+    swings,
     flagged: {
       all: flagOf(flagAll),
       buy: flagOf(flagSide.buy),

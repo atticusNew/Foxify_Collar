@@ -308,7 +308,8 @@ function ladderHtml(d: MacroReport, a: AssetView, l: LadderView, open: boolean, 
   if (withFair && l.band !== null && l.forward !== null) {
     lead.push(`band ±${(l.band * 100).toFixed(2)}% of the price`);
     more.push(`the band is ±${num(l.band * l.forward, a.decimals)} on the price${l.swingBand !== null ? ` and ±${(l.swingBand * 100).toFixed(0)}% on the swing` : ""}`);
-    more.push(`the swing is from the options settling ${et(l.swingFrom as string, d.at)}${l.optionsMorning ? ", which settle on that morning's opening prices and not at the close this contract names" : ""}${l.optionsAsOf ? `, quoted ${et(l.optionsAsOf, d.at)}` : ""}`);
+    if (l.swingKind === "minutes") more.push("the swing is measured from the index's own one-minute moves, today's and the last few sessions', for the time this contract has left; it is not from options");
+    else more.push(`the swing is from the options settling ${et(l.swingFrom as string, d.at)}${l.optionsMorning ? ", which settle on that morning's opening prices and not at the close this contract names" : ""}${l.optionsAsOf ? `, quoted ${et(l.optionsAsOf, d.at)}` : ""}`);
   }
   more.push(`taker fee ${(l.feeTheta * 100).toFixed(1).replace(/\.0$/, "")}% × price × (1 − price)`);
   if (withFair && l.moneyCostCents !== null && l.moneyCostCents >= 0.05) more.push(`cost of money to settlement ${cents(l.moneyCostCents)} in the dollar, in the band`);
