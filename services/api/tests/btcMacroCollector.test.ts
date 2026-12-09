@@ -1335,6 +1335,7 @@ test("page with no option source: ladders and prices only, no fair price, no gap
   assert.ok(d.assets.every((a) => a.options.state === "none"));
   const operator = text(c.page({ operator: true }) ?? "");
   assert.match(operator, /MACRO_OPTIONS_TRADIER_TOKEN/);
+  assert.ok((c.page({ operator: true, base: "/indexes", token: "abc" }) ?? "").includes('<a href="/indexes/desk?k=abc">Operator view</a>'), "the operator's page links to the operator's view");
   assert.ok(!(c.page({ operator: true }) ?? "").includes('data-part="runs"'), "no runs to count without fair prices");
   assert.ok(!/Fair price<\/th>/.test(c.page({ operator: true }) ?? ""), "no fair price column without option quotes");
   // the same reading for a reader who is not the operator: no setting names, no failure detail
@@ -1413,6 +1414,13 @@ test("under a firm's name: the page and two calls under the firm's key, with no 
   assert.equal(outside.status, 200);
   assert.equal(JSON.parse(outside.body).outside[0].ticker, TICKER);
   assert.equal(JSON.parse(get(h, `/cerious/indexes/api/row?k=${KEY}&ticker=${TICKER}`).body).type, "atticus.kalshi_fair");
+  // the operator's view (desk.ts) is not under a firm's name: no screen, no list, no file, and no link to any of them
+  for (const path of ["/cerious/indexes/desk", "/cerious/indexes/desk/now", "/cerious/indexes/desk/record", "/cerious/indexes/desk/taken", "/cerious/indexes/desk/rules", "/cerious/indexes/api/desk/trades", "/cerious/indexes/api/desk/trades.csv"]) {
+    const r = get(h, `${path}?k=${KEY}`);
+    assert.deepEqual([r.served, r.status, r.body], [true, 404, "not found"], path);
+  }
+  assert.ok(!/\/desk|Operator view/.test(page.body));
+  assert.equal(c.replay.peek(), null, "and asking for one starts no read");
   for (const path of ["/cerious/indexes/api/report", "/cerious/indexes/api/episodes", "/cerious/indexes/api", "/cerious/indexes/x"]) {
     const r = get(h, `${path}?k=${KEY}`);
     assert.deepEqual([r.served, r.status, r.body], [true, 404, "not found"], path);

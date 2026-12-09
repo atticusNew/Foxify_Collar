@@ -429,7 +429,7 @@ test("on the curve service: /scorecard and its JSON open under the service's key
     assert.equal(page.status, 200);
     assert.match(page.type, /text\/html/);
     assert.ok(page.text.includes("<h1>Edge scorecard</h1>") && page.text.includes("<td>100.0%</td><td>$0.59</td><td>the same</td>") && page.text.includes("add up to $5.93 at once") && page.text.includes("add up to $5.94 at once"));
-    assert.ok(page.text.includes(`<a href="/?${k}">BTC curve</a> · <a href="/pairs?${k}">BTC pairs</a> · <a href="/sports?${k}">Sports</a> · <a href="/indexes?${k}">Indexes, gold, oil</a> · <b>Scorecard</b>`));
+    assert.ok(page.text.includes(`<a href="/?${k}">BTC curve</a> · <a href="/pairs?${k}">BTC pairs</a> · <a href="/sports?${k}">Sports</a> · <a href="/indexes?${k}">Indexes, gold, oil</a> · <a href="/indexes/desk?${k}">Operator view</a> · <b>Scorecard</b>`));
     assert.ok(!page.text.includes("—"));
     // with no days named it is the default week, which is another card: the page says it is reading and comes back by itself
     const week = await get(`/scorecard?${k}`);

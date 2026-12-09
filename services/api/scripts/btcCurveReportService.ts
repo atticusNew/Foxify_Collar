@@ -148,6 +148,11 @@
  * and the replay then prices off them; /indexes/api/stream-day?day= hands a recorded day out. MACRO_STREAM=off, MACRO_MINUTE_SWING=off,
  * MACRO_SHEET_WITHIN_MIN and MACRO_REPLAY_DAYS are in docs/index-ladders.md.
  *
+ * /indexes/desk (operator's key only) is the operator's view of those contracts as three
+ * screens: Now (what is in its final hour and what the service holds), Record (the replay as
+ * one line for each kind of contract, with every price taken as a list to sort, filter and
+ * download) and Rules (src/btcCurve/macro/desk.ts, deskHtml.ts).
+ *
  * /scorecard is the edge scorecard (src/btcCurve/scorecard.ts): the pairs replay and the sports
  * crossings replay over the day files this process already writes, and the index, gold and oil
  * fair prices graded against Kalshi's settlements (src/btcCurve/macro/grade.ts), on one page,
@@ -240,6 +245,7 @@ const LINKS = pageLinks(TOKEN || undefined, [
   ...(pairs ? [{ label: "BTC pairs", base: PAIRS_BASE }] : []),
   ...(sports ? [{ label: "Sports", base: SPORTS_BASE }] : []),
   ...(indexes ? [{ label: "Indexes, gold, oil", base: INDEXES_BASE }] : []),
+  ...(indexes ? [{ label: "Operator view", base: `${INDEXES_BASE}/desk` }] : []),
   ...(scorecard ? [{ label: "Scorecard", base: SCORECARD_BASE }] : []),
 ]);
 
