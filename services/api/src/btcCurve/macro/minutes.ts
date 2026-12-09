@@ -100,34 +100,83 @@ export interface MinuteRate {
 }
 
 /**
- * The rate the index is moving at as of `nowMs`, from the minutes that had closed by then.
- * Null when the sessions before today hold fewer than PRIOR_MIN_MOVES one-minute moves.
+ * One symbol's bars made ready to be asked many times (the replay asks once for every trade):
+ * the one-minute moves are worked out once, by session day.
  */
-export function minuteRate(bars: MinuteBars, nowMs: number, clock?: AssetId): MinuteRate | null {
-  const byDay = movesByDay(bars, clock);
-  const today = dayKey(nowMs);
-  const before = [...byDay.keys()].filter((d) => d < today).sort().slice(-PRIOR_DAYS);
-  let sum = 0;
-  let n = 0;
-  for (const d of before) {
-    for (const m of byDay.get(d) as Move[]) {
-      sum += m.q;
-      n += 1;
+export class MinuteIndex {
+  private readonly byDay: Map<string, Move[]>;
+  private readonly days: string[];
+  private readonly priors = new Map<string, { prior: number; days: number } | null>();
+
+  constructor(
+    readonly bars: MinuteBars,
+    readonly clock?: AssetId,
+  ) {
+    this.byDay = movesByDay(bars, clock);
+    this.days = [...this.byDay.keys()].sort();
+  }
+
+  /** The average over the sessions before `today`; null with fewer than PRIOR_MIN_MOVES moves in them. */
+  private priorOf(today: string): { prior: number; days: number } | null {
+    const had = this.priors.get(today);
+    if (had !== undefined) return had;
+    const before = this.days.filter((d) => d < today).slice(-PRIOR_DAYS);
+    let sum = 0;
+    let n = 0;
+    for (const d of before) {
+      for (const m of this.byDay.get(d) as Move[]) {
+        sum += m.q;
+        n += 1;
+      }
     }
+    const out = n < PRIOR_MIN_MOVES ? null : { prior: sum / n, days: before.length };
+    this.priors.set(today, out);
+    return out;
   }
-  if (n < PRIOR_MIN_MOVES) return null;
-  const prior = sum / n;
-  const known = (byDay.get(today) ?? []).filter((m) => m.atMs + 60_000 <= nowMs);
-  let a = 0;
-  let b = 0;
-  let newest = 0;
-  for (const m of known) {
-    const k = 0.5 ** ((nowMs - 60_000 - m.atMs) / 60_000 / HALF_LIFE_MIN);
-    a += k * m.q;
-    b += k;
-    newest = Math.max(newest, m.atMs + 60_000);
+
+  /**
+   * The rate the index is moving at as of `nowMs`, from the minutes that had closed by then.
+   * Null when the sessions before today hold fewer than PRIOR_MIN_MOVES one-minute moves.
+   */
+  rate(nowMs: number): MinuteRate | null {
+    const today = dayKey(nowMs);
+    const p = this.priorOf(today);
+    if (!p) return null;
+    let a = 0;
+    let b = 0;
+    let newest = 0;
+    let known = 0;
+    for (const m of this.byDay.get(today) ?? []) {
+      if (m.atMs + 60_000 > nowMs) break;
+      const k = 0.5 ** ((nowMs - 60_000 - m.atMs) / 60_000 / HALF_LIFE_MIN);
+      a += k * m.q;
+      b += k;
+      newest = m.atMs + 60_000;
+      known += 1;
+    }
+    return { perUnit: (a + PRIOR_WEIGHT_MIN * p.prior) / (b + PRIOR_WEIGHT_MIN), priorDays: p.days, todayMoves: known, asOfMs: newest };
   }
-  return { perUnit: (a + PRIOR_WEIGHT_MIN * prior) / (b + PRIOR_WEIGHT_MIN), priorDays: before.length, todayMoves: known.length, asOfMs: newest };
+
+  /** The close of the newest minute that had closed by `ms`, and when it closed; null when there is none. */
+  last(ms: number): { price: number; atMs: number } | null {
+    const t = this.bars.t;
+    let lo = 0;
+    let hi = t.length - 1;
+    let at = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (t[mid] + 60_000 <= ms) {
+        at = mid;
+        lo = mid + 1;
+      } else hi = mid - 1;
+    }
+    return at < 0 ? null : { price: this.bars.c[at], atMs: t[at] + 60_000 };
+  }
+}
+
+/** The rate as of `nowMs` from a set of bars (MinuteIndex.rate), for a caller that asks once. */
+export function minuteRate(bars: MinuteBars, nowMs: number, clock?: AssetId): MinuteRate | null {
+  return new MinuteIndex(bars, clock).rate(nowMs);
 }
 
 /** One standard move of the log price between two instants at a rate. */
