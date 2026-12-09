@@ -2661,7 +2661,8 @@ test("the sheet's counts and stop numbers are settings: the service's own defaul
   const sixHours = only("within=360").body;
   assert.deepEqual([sixHours.asked.withinMin, sixHours.contracts.length > 0, sixHours.contracts.every((x: { secondsLeft: number }) => x.secondsLeft <= 360 * 60)], [360, true, true]);
   assert.deepEqual([only("within=60").body.contracts.length, /settles within 60 minutes of this reading/.test(only("within=60").body.short)], [0, true]);
-  assert.match(only("within=360&markets=gold").body.short, /^0 of the 4 asked for: no contract of the markets and kinds asked for settles within 360 minutes/);
+  // gold has a ladder inside six hours and none of its contracts is scored: that is a different reason, and it is the one given
+  assert.equal(only("within=360&markets=gold").body.short, "0 of the 4 asked for: 0 of the 0 contracts with a score on this reading among the markets, kinds and time left asked for score 40 or more.");
   // the service's own default is the final hour of the S&P 500 and Nasdaq 100 contracts settling in 15 minutes or on the hour
   const pointed = indexSheet(d, (c as unknown as { latestReads: Parameters<typeof indexSheet>[1] }).latestReads, NOW, SHEET_DEFAULT);
   assert.deepEqual([pointed.contracts.length, pointed.scored], [0, 0]);
