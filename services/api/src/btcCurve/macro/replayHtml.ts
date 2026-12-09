@@ -13,7 +13,7 @@ const num = (v: number, digits = 0): string => v.toLocaleString("en-US", { minim
 const signed = (v: number, digits = 2): string => `${v > 0 ? "+" : v < 0 ? "-" : ""}${num(Math.abs(v), digits)}`;
 const dollars = (v: number): string => `${v < 0 ? "-" : ""}$${num(Math.abs(Math.round(v)))}`;
 const NY_TIME = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", second: "2-digit" });
-const when = (iso: string): string => NY_TIME.format(new Date(iso));
+const when = (iso: string): string => NY_TIME.format(new Date(iso)).replace(/\s?[AP]M$/, "");
 const few = (ladders: number): string => (ladders < FEW_LADDERS ? ' <small title="too few ladders to read anything into">count only</small>' : "");
 
 function takeRow(label: string, c: TakeLine | null, strong = false): string {
@@ -42,6 +42,16 @@ export function takeWords(c: TakeLine | null): string {
   return `${said} That is clear of nothing on these days, ${c.centsEach > 0 ? "in favour of taking them" : "against taking them"}.`;
 }
 
+/** What the fair price against the price traded says, in one plain sentence. */
+export function fairWords(c: FairLine | null): string {
+  if (!c) return "";
+  const d = c.difference;
+  if (c.ladders < FEW_LADDERS || d.se === null) return `Under ${FEW_LADDERS} ladders this is a count, not a result.`;
+  if (Math.abs(d.mean) <= 2 * d.se) return "On these days the fair price and the price traded cannot be told apart.";
+  if (d.mean > 0) return "On these days the price traded was closer to the settlement than the fair price. With an index price up to a minute old under the fair price that is what to expect: the next table says what each minute of age costs.";
+  return "On these days the fair price was closer to the settlement than the price traded.";
+}
+
 const leftOutList = (xs: LeftOut[]): string =>
   xs.length ? `<p class="lead"><b>Left out.</b> ${xs.map((x) => `${esc(x.event)}: ${esc(x.why)}${x.settledOn !== null && x.indexThen !== null ? ` (settled on ${num(x.settledOn, 2)}, the index stood at ${num(x.indexThen, 2)})` : ""}`).join("; ")}.</p>` : "";
 
@@ -53,14 +63,14 @@ function tapeSection(t: TapeReplay): string {
 ${takeTable("Prices outside the band", "Taken", [takeRow("All", t.taken.all, true), takeRow("Bought: an offer under the band", t.taken.buy), takeRow("Sold: a bid over the band", t.taken.sell), ...t.taken.byKind.map((c) => takeRow(c.name, c)), ...t.taken.byTimeLeft.map((c) => takeRow(`${c.timeLeft} left`, c))])}
 ${t.lean ? `<p class="lead">How these days leaned: over ${num(t.lean.trades)} trades in contracts that pay above a level, the mean price was ${num(t.lean.meanPriceCents, 1)} cents and ${num(t.lean.paidPct, 1)}% paid. When that share is well under the price the index fell into its settlements more often than it rose, which on its own makes selling look good and buying look bad.</p>` : ""}
 <h2>The fair price against the price traded</h2>
-<p class="lead">On every trade: squared error against the settlement, lower is better. A difference under 0 means the fair price was the closer of the two.</p>
+<p class="lead"><b>${esc(fairWords(t.fair.all))}</b> On every trade: squared error against the settlement, lower is better. A difference under 0 means the fair price was the closer of the two.</p>
 <div class="tbl"><table><thead><tr><th></th><th>Trades</th><th>Ladders</th><th>Fair price</th><th>Price traded</th><th>Difference</th></tr></thead><tbody>
 ${fairRow("All", t.fair.all, true)}
 ${t.fair.byKind.map((c) => fairRow(c.name, c)).join("")}
 ${t.fair.byTimeLeft.map((c) => fairRow(`${c.timeLeft} left`, c)).join("")}
 </tbody></table></div>
 <h2>What an older price costs</h2>
-<p class="lead">The same difference with the index price under the fair price made older. It is the case for a live price: every minute of age moves the fair price further from where the contract settled than the price traded was.</p>
+<p class="lead">The same difference with the index price under the fair price made older. It is the case for a live price: the older the index price, the further the fair price lands from the settlement, measured against the price traded.</p>
 <div class="tbl"><table><thead><tr><th>Index price</th>${kinds.map((k) => `<th>${esc(k)}</th>`).join("")}</tr></thead><tbody>
 ${t.priceAge.map((a) => `<tr><td>${a.olderBySec === 0 ? "up to a minute old" : `${a.olderBySec / 60} to ${a.olderBySec / 60 + 1} minutes old`}</td>${kinds.map((k) => { const c = a.byKind.find((x) => x.name === k); return `<td>${c ? `${signed(c.difference.mean, 4)}${c.difference.se === null ? "" : ` <span class="dim">± ${c.difference.se.toFixed(4)}</span>`}` : ""}</td>`; }).join("")}</tr>`).join("")}
 </tbody></table></div>
@@ -68,8 +78,8 @@ ${leftOutList(t.ladders.leftOut)}
 ${
   t.list.length
     ? `<h2>The newest prices taken <small>${num(Math.min(40, t.list.length))} of ${num(t.taken.all?.taken ?? 0)}</small></h2>
-<div class="tbl"><table><thead><tr><th>Contract</th><th>New York</th><th>Left</th><th>Side</th><th>Price</th><th>Fair, band</th><th>Fee</th><th>Contracts</th><th>Paid</th><th>Cents</th></tr></thead><tbody>
-${t.list.slice(0, 40).map((x) => `<tr><td>${esc(x.ticker)}</td><td>${esc(when(x.at))}</td><td>${num(x.secondsLeft / 60, 1)} min</td><td>${x.side === "buy" ? "bought" : "sold"}</td><td>${num(x.priceCents, 1)}¢</td><td>${num(x.fairCents, 1)}¢, ${num(x.lowCents, 1)} to ${num(x.highCents, 1)}</td><td>${num(x.feeCents, 2)}¢</td><td>${num(x.contracts)}</td><td>${x.paid ? "yes" : "no"}</td><td class="${x.cents > 0 ? "up" : "down"}">${signed(x.cents)}</td></tr>`).join("")}
+<div class="tbl"><table><thead><tr><th>Contract</th><th>New York</th><th>Left</th><th>Side</th><th>Price</th><th>Fair, band</th><th>Contracts</th><th>Paid</th><th>Cents after fee</th></tr></thead><tbody>
+${t.list.slice(0, 40).map((x) => `<tr><td>${esc(x.ticker)}</td><td>${esc(when(x.at))}</td><td>${num(x.secondsLeft / 60, 1)} min</td><td>${x.side === "buy" ? "bought" : "sold"}</td><td>${num(x.priceCents, 1)}¢</td><td>${num(x.fairCents, 1)}¢, ${num(x.lowCents, 1)} to ${num(x.highCents, 1)}</td><td>${num(x.contracts)}</td><td>${x.paid ? "yes" : "no"}</td><td class="${x.cents > 0 ? "up" : "down"}">${signed(x.cents)}</td></tr>`).join("")}
 </tbody></table></div>`
     : ""
 }`;
@@ -91,7 +101,7 @@ ${takeTable("Windows outside the band", "Windows", [takeRow("All", s.taken.all, 
 ${leftOutList(s.ladders.leftOut)}
 ${
   s.list.length
-    ? `<div class="tbl"><table><thead><tr><th>Contract</th><th>New York</th><th>Stood</th><th>Side</th><th>Price</th><th>Fair, band</th><th>Contracts, fewest</th><th>Traded there</th><th>Paid</th><th>Cents</th></tr></thead><tbody>
+    ? `<div class="tbl"><table><thead><tr><th>Contract</th><th>New York</th><th>Stood</th><th>Side</th><th>Price</th><th>Fair, band</th><th>Contracts, fewest</th><th>Traded there</th><th>Paid</th><th>Cents after fee</th></tr></thead><tbody>
 ${s.list.slice(0, 40).map((x) => `<tr><td>${esc(x.ticker)}</td><td>${esc(when(x.from))}</td><td>${x.cutShort ? "at least " : ""}${num(x.seconds, 2)} s</td><td>${x.side === "buy" ? "bought" : "sold"}</td><td>${num(x.priceCents, 1)}¢</td><td>${num(x.fairCents, 1)}¢, ${num(x.lowCents, 1)} to ${num(x.highCents, 1)}</td><td>${num(x.contracts)}, ${num(x.fewest)}</td><td>${num(x.traded)}</td><td>${x.paid ? "yes" : "no"}</td><td class="${x.cents > 0 ? "up" : "down"}">${signed(x.cents)}</td></tr>`).join("")}
 </tbody></table></div>`
     : ""

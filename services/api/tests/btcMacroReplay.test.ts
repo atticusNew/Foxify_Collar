@@ -31,7 +31,7 @@ import {
   type StreamTerms,
   type TapeEvent,
 } from "../src/btcCurve/macro/replay";
-import { renderReplayHtml, takeWords } from "../src/btcCurve/macro/replayHtml";
+import { fairWords, renderReplayHtml, takeWords } from "../src/btcCurve/macro/replayHtml";
 import type { StreamLine } from "../src/btcCurve/macro/stream";
 
 const MIN = 60_000;
@@ -356,6 +356,12 @@ test("replay: the page and the call: built off the first ask, kept, for the oper
   assert.equal(takeWords(null), "No price stood outside the band after the fee.");
   assert.match(takeWords({ taken: 400, ladders: 30, won: 0.4, centsEach: 1.2, centsSe: 1.1, dollarsAtClip: 300, dollarsSe: 280 }), /cannot be told from nothing/);
   assert.match(takeWords({ taken: 400, ladders: 30, won: 0.6, centsEach: 4, centsSe: 1.1, dollarsAtClip: 900, dollarsSe: 280 }), /clear of nothing on these days, in favour of taking them/);
+  const fairLine = { trades: 900, ladders: 40, contracts: 9000, fairError: 0.19, tradedError: 0.18 };
+  assert.match(fairWords({ ...fairLine, difference: { mean: 0.01, se: 0.003 } }), /the price traded was closer to the settlement than the fair price/);
+  assert.match(fairWords({ ...fairLine, difference: { mean: -0.01, se: 0.003 } }), /the fair price was closer to the settlement than the price traded/);
+  assert.match(fairWords({ ...fairLine, difference: { mean: 0.004, se: 0.003 } }), /cannot be told apart/);
+  assert.match(fairWords({ ...fairLine, ladders: 12, difference: { mean: 0.02, se: 0.003 } }), /Under 30 ladders this is a count/);
+  assert.equal(fairWords(null), "");
   // kept an hour, then read again while the old one still shows
   now += 30 * MIN;
   assert.equal((keeper.view() as { ageSec: number }).ageSec, 1800);
