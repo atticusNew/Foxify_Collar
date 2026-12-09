@@ -61,7 +61,7 @@ const at = (f: DeskFrame, path: string, query = ""): string => {
   return `${f.base}${path}${q ? `?${q}` : ""}`;
 };
 
-const DESK_STYLE = `main{max-width:1120px}
+const DESK_STYLE = `main{max-width:1240px}
 .dk-top{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;border-bottom:1px solid var(--line);margin:0 0 16px}
 .dk-top h1{margin:0 0 8px}.dk-tabs{display:flex;gap:2px}
 .dk-tabs a{padding:7px 14px;font-size:13px;color:var(--dim);text-decoration:none;border-bottom:2px solid transparent;margin-bottom:-1px}
@@ -89,7 +89,7 @@ details.fold>.in{padding:2px 12px 6px;border-top:1px solid var(--line)}details.f
 .btn.end{margin-left:auto}.js .nojs{display:none}
 th a{color:inherit;text-decoration:none;border-bottom:1px dotted var(--dim)}th a:hover{color:var(--ink)}th.on a{color:var(--ink);font-weight:600;border-bottom-color:transparent}
 .pager{display:flex;gap:10px;align-items:center;font-size:13px;color:var(--dim);margin:0 0 14px}.pager .btn[aria-disabled]{opacity:.4;pointer-events:none}
-#taken.busy{opacity:.5}#taken table{font-size:12px}#taken th,#taken td{padding:5px 7px}td.l,th.l{text-align:left}
+#taken.busy{opacity:.5}#taken table{font-size:12px}#taken th,#taken td{padding:5px 6px}td.l,th.l{text-align:left}
 dl.kv{display:grid;grid-template-columns:minmax(180px,max-content) 1fr;gap:4px 18px;font-size:13px;margin:6px 0 14px;max-width:860px}dl.kv dt{color:var(--dim)}dl.kv dd{margin:0}
 ol.steps{margin:6px 0 14px;padding-left:20px;font-size:13px;max-width:860px}ol.steps li{margin:0 0 5px}
 code{font:12px ui-monospace,SFMono-Regular,Menlo,monospace;background:#f3f4f6;padding:1px 5px;border-radius:4px}`;
