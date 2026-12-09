@@ -462,7 +462,7 @@ test("the weekly grade: built off the request and kept; the list three ways, the
   // the page: the same figures, each table, and the words that say what they are not
   const html = renderWeeklyHtml(view);
   const text = words(html);
-  assert.ok(text.includes("3 readings") && text.includes("4 ladders seen: 2 settled and graded, 1 waiting on a result, 1 still open."));
+  assert.ok(text.includes("3 readings") && text.includes("4 ladders seen: 2 settled, 1 waiting on a result, 1 still open."));
   assert.ok(text.includes(PAPER_WORDS.replace("'", "&#39;")) && text.includes("The readings graded are 5 minutes apart."));
   for (const head of ["By market", "By time to the close when listed", "By size listed at the price, contracts", "By time to the close when filled", "By size filled, contracts"]) assert.ok(html.includes(`<th>${head}</th>`), head);
   assert.ok(html.includes('<td>Listed to buy <small title="too few ladders to read anything into">count only</small></td><td>1</td><td>1</td><td>100%</td><td class="">+34.39¢</td><td>$3</td>'));
@@ -471,7 +471,7 @@ test("the weekly grade: built off the request and kept; the list three ways, the
   assert.ok(text.includes("Not graded: 1 on ladders that have not settled or whose result is not read yet; 1 on contracts no stored reading of these days holds."));
   assert.ok(text.includes("1 came with no fee and is counted with none, which flatters it by whatever was paid."));
   assert.ok(html.includes('+8.13¢ <span class="dim">± ') && html.includes("<td>$374</td>"), "cents a fill, and the dollars at the size filled");
-  assert.ok(text.includes("Fills are real and the list is paper. They are never added together."));
+  assert.ok(text.includes("Each fill as it was sent, held to settlement, after the fee sent with it.") && text.includes("it is not checked against Kalshi&#39;s own record. The list is paper. The two are never added together."));
   assert.ok(!METHOD.test(text), `the page: ${text.match(METHOD)?.[0]}`);
   assert.ok(!/Lock in|scorecard|replay|guarantee|risk[- ]free|protect/i.test(text) && !/[\u2013\u2014]/.test(html));
 
@@ -509,5 +509,13 @@ test("the weekly grade with nothing to grade or nothing sent: said in words, and
   assert.ok(none.state === "ready");
   const page = renderWeeklyHtml(none);
   assert.ok(words(page).includes("0 readings") && !page.includes("By market"));
+
+  // readings and a settled ladder, and nothing listed or priced on it: said in a line each, with no empty table
+  const bare = new WeeklyGrade(dirWith([{ at: at("14:00"), v: 1, markets, ladders: [ladder(A, at("15:00"), [noFair(T1)])], outside: [] }]), { clock: () => NOW, fetchImpl: kalshi().fetchImpl, pauseMs: 0, log: () => undefined });
+  const thin = renderWeeklyHtml(await viewOf(bare));
+  assert.ok(words(thin).includes("1 ladders seen: 1 settled, 0 waiting on a result, 0 still open."));
+  assert.ok(words(thin).includes("None yet: no contract was listed outside its band on a ladder that has settled in these days."));
+  assert.ok(words(thin).includes("Nothing to grade yet: no settled ladder has a stored reading with a fair price and a Kalshi book tight enough to have a middle."));
+  assert.ok(!thin.includes("<table>"));
   assert.equal((weeklyAnswer(none).body as PartnerGrade).listed.all.trades, 0);
 });

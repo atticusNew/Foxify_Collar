@@ -731,6 +731,7 @@ below, over the last seven days, cut the three ways a trader can act on:
   ladders a line is a count and is given no reading.
 - **The firm's own fills**, when any were sent to the fills address in those days: each held to
   settlement after the fee sent with it, by market, time left when filled and size filled.
+  A fill is graded as it was sent: nothing here checks it against Kalshi's own record.
   Either side of either contract is read (a No fill is the other side of the Yes contract). A
   fill with no fee is counted with none and the page says how many. A fill on a ladder with no
   result yet, or on a contract no stored reading holds, is counted and not graded. Cents a

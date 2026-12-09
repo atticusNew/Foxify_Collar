@@ -12,7 +12,8 @@
  * sizes that stood on the book at one instant, not money that could all have been taken. The
  * errors are worked out over ladders, and ladders that settle on the same day lean on the same
  * move, so the true error is wider than the one given. Under FEW_LADDERS ladders a line is a
- * count and is given no reading. A fill is real and the list is not: they are never added.
+ * count and is given no reading. A fill is taken as it was sent (nothing here checks it against
+ * Kalshi) and the list is paper: the two are never added.
  *
  * It carries results only: nothing of how a fair price is made (feed.ts).
  *
@@ -192,7 +193,7 @@ export const GRADE_NOTES: readonly string[] = [
   "Each error is worked out over ladders, since the contracts of one ladder share one settlement. Ladders that settle on the same day lean on the same move, so the true error is wider than the one given.",
   `Under ${FEW_LADDERS} ladders a line is a count, not a result, and is given no reading.`,
   `The fair price is set against Kalshi's middle price only where Kalshi's book is ${KALSHI_TIGHT_CENTS} cents wide or less: the middle of a wide book is not a price.`,
-  "Fills are real and the list is paper. They are never added together.",
+  "A fill is graded as it was sent to the fills address: it is not checked against Kalshi's own record. The list is paper. The two are never added together.",
 ];
 
 export function partnerGrade(g: IndexGrade): PartnerGrade {
@@ -263,7 +264,7 @@ function fillsSection(f: FillsGrade | null): string {
   const left = [f.waiting ? `${num(f.waiting)} on ladders that have not settled or whose result is not read yet` : "", f.notHere ? `${num(f.notHere)} on contracts no stored reading of these days holds` : ""].filter(Boolean).join("; ");
   const fee = f.feeNotGiven ? ` ${num(f.feeNotGiven)} came with no fee and ${f.feeNotGiven === 1 ? "is" : "are"} counted with none, which flatters ${f.feeNotGiven === 1 ? "it" : "them"} by whatever was paid.` : "";
   return `<h2>Your fills <small>${num(f.graded)} of ${num(f.sent)} graded</small></h2>
-<p class="lead">Each fill held to settlement, after the fee sent with it. Real trades, not paper.${left ? ` Not graded: ${esc(left)}.` : ""}${fee}</p>
+<p class="lead">Each fill as it was sent, held to settlement, after the fee sent with it.${left ? ` Not graded: ${esc(left)}.` : ""}${fee}</p>
 ${tradeTable("All fills", [tradeRow("All", f.all, true)], "Dollars at the size filled")}
 ${tradeTable("By market", f.byMarket.map((c) => tradeRow(c.name, c)), "Dollars at the size filled")}
 ${tradeTable("By time to the close when filled", f.byTimeLeft.map((c) => tradeRow(c.timeLeft, c)), "Dollars at the size filled")}
@@ -299,21 +300,29 @@ export function renderWeeklyHtml(view: WeeklyView): string {
   return shell(
     "Weekly grade",
     `<h1>Weekly grade <small>${esc(g.fromDay)} to ${esc(g.toDay)} UTC</small></h1>
-<p class="lead">How the fair prices did against what Kalshi settled, from this service's own stored readings. ${num(g.readings)} readings from ${esc(when(g.firstAt))} to ${esc(when(g.lastAt))}. ${num(g.ladders.seen)} ladders seen: ${num(g.ladders.settled)} settled and graded, ${num(g.ladders.waiting)} waiting on a result, ${num(g.ladders.open)} still open.${view.refreshing ? " A newer grade is being read." : ""}</p>
+<p class="lead">How the fair prices did against what Kalshi settled, from this service's own stored readings. ${num(g.readings)} readings from ${esc(when(g.firstAt))} to ${esc(when(g.lastAt))}. ${num(g.ladders.seen)} ladders seen: ${num(g.ladders.settled)} settled, ${num(g.ladders.waiting)} waiting on a result, ${num(g.ladders.open)} still open.${view.refreshing ? " A newer grade is being read." : ""}</p>
 ${none ? "" : `<h2>The contracts listed outside their band</h2>
 <p class="lead"><b>${esc(PAPER_WORDS)}</b> ${f.storedEverySec ? `The readings graded are ${num(Math.round(f.storedEverySec / 60))} minutes apart.` : ""}</p>
-${tradeTable("All", [tradeRow("All listed", f.all, true), tradeRow("Listed to buy", f.buy), tradeRow("Listed to sell", f.sell)], size)}
+${
+  f.all.trades
+    ? `${tradeTable("All", [tradeRow("All listed", f.all, true), tradeRow("Listed to buy", f.buy), tradeRow("Listed to sell", f.sell)], size)}
 ${tradeTable("By market", f.byMarket.map((c) => tradeRow(c.name, c)), size)}
 ${tradeTable("By time to the close when listed", f.byTimeLeft.map((c) => tradeRow(c.timeLeft, c)), size)}
-${tradeTable("By size listed at the price, contracts", f.bySize.map((c) => tradeRow(c.size, c)), size)}
+${tradeTable("By size listed at the price, contracts", f.bySize.map((c) => tradeRow(c.size, c)), size)}`
+    : `<p class="lead">None yet: no contract was listed outside its band on a ladder that has settled in these days.</p>`
+}
 <h2>The fair price against Kalshi's own middle price</h2>
-<p class="lead">Squared error against the settlement on the same contracts: lower is better, and a difference under 0 means the fair price was the closer of the two. ${num(g.rowsPriced)} priced contracts on graded readings; ${num(g.rowsWideBook)} of them are left out here because Kalshi's book was too wide to have a middle.</p>
+${
+  g.all.rows
+    ? `<p class="lead">Squared error against the settlement on the same contracts: lower is better, and a difference under 0 means the fair price was the closer of the two. ${num(g.rowsPriced)} priced contracts on graded readings; ${num(g.rowsWideBook)} of them are left out here because Kalshi's book was too wide to have a middle.</p>
 <div class="tbl"><table><thead><tr><th></th><th>Contracts</th><th>Ladders</th><th>Fair price</th><th>Kalshi's middle</th><th>Difference</th></tr></thead><tbody>
 ${fairRow("All", g.all, true)}
 ${g.byMarket.map((c) => fairRow(c.name, c)).join("")}
 ${g.byTenor.map((c) => fairRow(KIND_WORD[c.tenor] ?? c.tenor, c)).join("")}
 ${g.byTimeLeft.map((c) => fairRow(`${c.timeLeft} to the close`, c)).join("")}
-</tbody></table></div>`}
+</tbody></table></div>`
+    : `<p class="lead">Nothing to grade yet: no settled ladder has a stored reading with a fair price and a Kalshi book tight enough to have a middle.</p>`
+}`}
 ${fillsSection(g.fills)}
 <h2>What these figures are not</h2>
 <ul>${[...GRADE_NOTES, ...g.notes].map((n) => `<li>${esc(n)}</li>`).join("")}</ul>`,
