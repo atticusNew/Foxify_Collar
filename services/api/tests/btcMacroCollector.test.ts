@@ -28,7 +28,7 @@ import { OUTSIDE_LISTED, READING_GOOD_FOR_INTERVALS, READING_GOOD_FOR_MIN_SEC, T
 import { Readable } from "node:stream";
 import { seriesOf } from "../src/btcCurve/macro/grade";
 import { KillBook } from "../src/btcCurve/macro/rules";
-import { SHEET_DEFAULT, SHEET_LIMITS, indexSheet, sheetAsk, sheetDefaultsFromEnv, sheetKey, type SheetAsk } from "../src/btcCurve/macro/sheet";
+import { SHEET_DEFAULT, SHEET_EVERYTHING, SHEET_LIMITS, indexSheet, sheetAsk, sheetDefaultsFromEnv, sheetKey, type SheetAsk } from "../src/btcCurve/macro/sheet";
 import { buildSmile, type OptionSource } from "../src/btcCurve/macro/options";
 import type { ChainRow, LadderRow, MacroLadder, MacroSmile, OptionChain, PriceRead, Reference, SettlementGap, Standout } from "../src/btcCurve/macro/types";
 
@@ -1073,6 +1073,8 @@ function collectorOf(w: World, over: { source?: OptionSource | null; clock?: () 
     dataDir: dir,
     intervalSec: 60,
     storeEverySec: 120,
+    // the worlds here are read at 11 AM with hours to go: the sheet is asked for every contract, not only the final hour's
+    sheet: SHEET_EVERYTHING,
     optionSource: over.source === undefined ? spxSource([], over.clock) : over.source,
     fetchImpl: worldFetch(w),
     prices: { base: "https://prices.test" },
@@ -2180,7 +2182,7 @@ test("the feed under a firm's name: the key in a header and refused in the addre
   assert.deepEqual([ladder.status, JSON.parse(ladder.body).table.future.symbol], [200, "ESZ26.CME"]);
   assert.equal(JSON.parse((await brandAsk(h, `/cerious/feed/indexes/contract?ticker=${TICKER}`, { headers: bearer })).body).version, 2);
   const sheetCall = await brandAsk(h, "/cerious/feed/indexes/sheet?rows=7", { headers: bearer });
-  assert.deepEqual([sheetCall.status, JSON.parse(sheetCall.body).type, JSON.parse(sheetCall.body).asked], [200, "atticus.kalshi_sheet", { contracts: 10, rows: 7, perLadder: 3, markets: null, kinds: null }]);
+  assert.deepEqual([sheetCall.status, JSON.parse(sheetCall.body).type, JSON.parse(sheetCall.body).asked], [200, "atticus.kalshi_sheet", { contracts: 10, rows: 7, perLadder: 3, markets: null, kinds: null, withinMin: null }]);
   assert.equal((await brandAsk(h, "/cerious/feed/indexes/sheet?rows=1", { headers: bearer })).status, 400);
   for (const body of [index.body, ladders.body, ladder.body, sheetCall.body]) assert.ok(!METHOD_WORDS.test(body) && !body.includes(FEED_KEY) && !/Lock in|scorecard|replay/i.test(body));
 
@@ -2382,7 +2384,7 @@ test("the manual a partner is sent: every field it names is one the feed sends, 
   same("sheet.contracts", sheet.contracts[0]);
   same("sheet.table", sheet.contracts[0].table);
   same("sheet.rules", sheet.contracts[0].rules);
-  assert.deepEqual(Object.keys(sheet.asked), ["contracts", "rows", "perLadder", "markets", "kinds"]);
+  assert.deepEqual(Object.keys(sheet.asked), ["contracts", "rows", "perLadder", "markets", "kinds", "withinMin"]);
   assert.equal((await brandAsk(hw, "/cerious/feed/indexes/grade", { headers: bearer })).status, 202);
   await wide.weekly.pending;
   const grade = await getWide("/cerious/feed/indexes/grade");
@@ -2498,7 +2500,7 @@ test("the sheet: the cleanest contracts in one answer, a set number of entries e
   const got = feed("/indexes/sheet");
   const sheet = got.body;
   assert.deepEqual([got.status, sheet.type, sheet.version, sheet.at, sheet.computedAt, sheet.everySec], [200, "atticus.kalshi_sheet", 1, d.at, iso(NOW), 60]);
-  assert.deepEqual(sheet.asked, { contracts: 10, rows: 10, perLadder: 3, markets: null, kinds: null });
+  assert.deepEqual(sheet.asked, { contracts: 10, rows: 10, perLadder: 3, markets: null, kinds: null, withinMin: null });
   // two ladders are graded, so three from each is all there is: the sheet is short and says so, and is not padded
   const byLadder = new Map<string, number>();
   for (const x of sheet.contracts) byLadder.set(x.event, (byLadder.get(x.event) ?? 0) + 1);
@@ -2530,7 +2532,7 @@ test("the sheet: the cleanest contracts in one answer, a set number of entries e
 
   // the counts are the caller's: more from one ladder fills the sheet, and every table has the entries asked for
   const full = feed("/indexes/sheet?contracts=8&rows=21&perLadder=8").body;
-  assert.deepEqual([full.asked, full.contracts.length, full.short], [{ contracts: 8, rows: 21, perLadder: 8, markets: null, kinds: null }, 8, null]);
+  assert.deepEqual([full.asked, full.contracts.length, full.short], [{ contracts: 8, rows: 21, perLadder: 8, markets: null, kinds: null, withinMin: null }, 8, null]);
   assert.ok(full.contracts.every((x: { table: { count: number }; fairAt: unknown[] }) => x.table.count === 21 && x.fairAt.length === 21));
   // more entries over the same reach: a straight line between two is nearer the curve, on every contract
   const wide = feed("/indexes/sheet?contracts=8&rows=5&perLadder=8").body;
@@ -2594,12 +2596,19 @@ test("the sheet's reading error is a ceiling: a straight line through ten entrie
 
 test("the sheet's counts and stop numbers are settings: the service's own defaults, a call's own counts over them, and stop numbers carried to each contract", async () => {
   assert.deepEqual(sheetDefaultsFromEnv({}), { ask: SHEET_DEFAULT, problems: [] });
-  assert.deepEqual(sheetDefaultsFromEnv({ MACRO_SHEET_CONTRACTS: "5", MACRO_SHEET_ROWS: "21", MACRO_SHEET_PER_LADDER: "2" }).ask, { contracts: 5, rows: 21, perLadder: 2, markets: null, kinds: null });
+  // with nothing set the sheet is pointed at the final hour of the S&P 500 and Nasdaq 100 contracts that settle in 15 minutes or on the hour
+  assert.deepEqual(SHEET_DEFAULT, { contracts: 10, rows: 10, perLadder: 3, markets: ["sp500", "nasdaq100"], kinds: ["fifteen", "hourly"], withinMin: 60 });
+  assert.deepEqual(sheetDefaultsFromEnv({ MACRO_SHEET_CONTRACTS: "5", MACRO_SHEET_ROWS: "21", MACRO_SHEET_PER_LADDER: "2" }).ask, { ...SHEET_DEFAULT, contracts: 5, rows: 21, perLadder: 2 });
   // which markets and which kinds of contract are ranked: a list in the service's own order, every one when all are named, and a name that is not one refused without being said back
   assert.deepEqual(sheetDefaultsFromEnv({ MACRO_SHEET_MARKETS: "nasdaq100, SP500", MACRO_SHEET_KINDS: "hourly,fifteen,hourly" }).ask, { ...SHEET_DEFAULT, markets: ["sp500", "nasdaq100"], kinds: ["fifteen", "hourly"] });
-  assert.deepEqual(sheetDefaultsFromEnv({ MACRO_SHEET_MARKETS: "all", MACRO_SHEET_KINDS: "fifteen,hourly,daily,weekly,monthly,yearly" }).ask, SHEET_DEFAULT);
+  assert.deepEqual(sheetDefaultsFromEnv({ MACRO_SHEET_MARKETS: "all", MACRO_SHEET_KINDS: "fifteen,hourly,daily,weekly,monthly,yearly", MACRO_SHEET_WITHIN_MIN: "any" }).ask, SHEET_EVERYTHING);
+  // how long a contract may have left: minutes, or any
+  assert.deepEqual([sheetDefaultsFromEnv({ MACRO_SHEET_WITHIN_MIN: "30" }).ask.withinMin, (sheetAsk(new URLSearchParams("within=15")) as SheetAsk).withinMin, (sheetAsk(new URLSearchParams("within=any")) as SheetAsk).withinMin], [30, 15, null]);
+  assert.equal(sheetAsk(new URLSearchParams("within=soon")), "within: a whole number of minutes from 1 to 10080 (contracts settling within that long), or any");
+  assert.deepEqual(sheetDefaultsFromEnv({ MACRO_SHEET_WITHIN_MIN: "0" }).problems, ["MACRO_SHEET_WITHIN_MIN is not a whole number of minutes from 1 to 10080 (contracts settling within that long), or any: 60 is used"]);
+  assert.notEqual(sheetKey(SHEET_DEFAULT), sheetKey({ ...SHEET_DEFAULT, withinMin: 30 }));
   const wrong = sheetDefaultsFromEnv({ MACRO_SHEET_MARKETS: "sp500,<russell>", MACRO_SHEET_KINDS: "," });
-  assert.deepEqual(wrong.problems, ["MACRO_SHEET_MARKETS is not one or more of sp500, nasdaq100, gold, oil, with commas between, or all: every market is used", "MACRO_SHEET_KINDS is not one or more of fifteen, hourly, daily, weekly, monthly, yearly, with commas between, or all: every kind is used"]);
+  assert.deepEqual(wrong.problems, ["MACRO_SHEET_MARKETS is not one or more of sp500, nasdaq100, gold, oil, with commas between, or all: sp500, nasdaq100 is used", "MACRO_SHEET_KINDS is not one or more of fifteen, hourly, daily, weekly, monthly, yearly, with commas between, or all: fifteen, hourly is used"]);
   assert.equal(sheetAsk(new URLSearchParams("kinds=hourly,minutely")), "kinds: one or more of fifteen, hourly, daily, weekly, monthly, yearly, with commas between, or all");
   const narrow = sheetAsk(new URLSearchParams("markets=gold&kinds=all"), { ...SHEET_DEFAULT, kinds: ["hourly"] }) as SheetAsk;
   assert.deepEqual([narrow.markets, narrow.kinds], [["gold"], null], "a call's own list is over the service's, and all is every one");
@@ -2607,7 +2616,7 @@ test("the sheet's counts and stop numbers are settings: the service's own defaul
   const bad = sheetDefaultsFromEnv({ MACRO_SHEET_CONTRACTS: "ten", MACRO_SHEET_ROWS: "500" });
   assert.deepEqual([bad.ask, bad.problems.length], [SHEET_DEFAULT, 2]);
   assert.match(bad.problems[0], /^MACRO_SHEET_CONTRACTS is not a whole number from 1 to 40 \(contracts on the sheet\): 10 is used$/);
-  assert.deepEqual(sheetAsk(new URLSearchParams("rows=21"), { ...SHEET_DEFAULT, contracts: 5, perLadder: 2 }), { contracts: 5, rows: 21, perLadder: 2, markets: null, kinds: null });
+  assert.deepEqual(sheetAsk(new URLSearchParams("rows=21"), { ...SHEET_EVERYTHING, contracts: 5, perLadder: 2 }), { contracts: 5, rows: 21, perLadder: 2, markets: null, kinds: null, withinMin: null });
 
   const w = sheetWorld();
   const dir = mkdtempSync(join(tmpdir(), "macro-sheet-"));
@@ -2619,19 +2628,19 @@ test("the sheet's counts and stop numbers are settings: the service's own defaul
     clock: () => NOW,
     log: () => undefined,
     keeper: { appendImpl: () => undefined },
-    sheet: { contracts: 4, rows: 7, perLadder: 2, markets: null, kinds: null },
+    sheet: { contracts: 4, rows: 7, perLadder: 2, markets: null, kinds: null, withinMin: null },
     killRules: new KillBook(JSON.stringify({ default: { jump: "10 cents", within: "250 us", levels: "2 of 3", pulls: "both" }, "sp500.hourly": { within: "90 ns" }, KXINX: { pulls: "order", note: "no resting orders after 3:50 PM" } })),
   });
   const d = await c.collectOnce();
   const url = new URL("http://localhost/indexes/sheet");
   const sheet = (c.feed(url.pathname, url) as { body: any }).body;
-  assert.deepEqual([sheet.asked, sheet.contracts.length, sheet.short], [{ contracts: 4, rows: 7, perLadder: 2, markets: null, kinds: null }, 4, null]);
+  assert.deepEqual([sheet.asked, sheet.contracts.length, sheet.short], [{ contracts: 4, rows: 7, perLadder: 2, markets: null, kinds: null, withinMin: null }, 4, null]);
   assert.ok(sheet.contracts.every((x: { table: { count: number } }) => x.table.count === 7));
   const hourly = sheet.contracts.find((x: { event: string }) => x.event === HOURLY).rules;
   const daily = sheet.contracts.find((x: { event: string }) => x.event === EVENT).rules;
   assert.deepEqual(hourly, { jump: { value: 10, unit: "cents" }, within: { value: 90, unit: "ns" }, levels: { resting: 3, taken: 2 }, pulls: "both", note: null, set: true });
   assert.deepEqual(daily, { jump: { value: 10, unit: "cents" }, within: { value: 250, unit: "us" }, levels: { resting: 3, taken: 2 }, pulls: "order", note: "no resting orders after 3:50 PM", set: true });
-  assert.deepEqual((c.health() as { sheet: unknown }).sheet, { contracts: 4, rows: 7, perLadder: 2, markets: null, kinds: null, stopNumbers: "set for 3 keys" });
+  assert.deepEqual((c.health() as { sheet: unknown }).sheet, { contracts: 4, rows: 7, perLadder: 2, markets: null, kinds: null, withinMin: null, stopNumbers: "set for 3 keys" });
 
   // asked for by kind: only the hourly ladder's contracts are ranked, and a short sheet says among what
   const only = (query: string): any => {
@@ -2648,8 +2657,20 @@ test("the sheet's counts and stop numbers are settings: the service's own defaul
   assert.match(gold.short, /^0 of the 4 asked for: 0 of the 0 contracts with a score on this reading among the markets and kinds asked for score 40 or more\.$/);
   assert.deepEqual([only("markets=russell").status, only("markets=russell").body.error], [400, "markets: one or more of sp500, nasdaq100, gold, oil, with commas between, or all"]);
 
+  // by time left: the ladders here settle in five hours, so they are on a sheet of the next six and on none of the next hour, which says why
+  const sixHours = only("within=360").body;
+  assert.deepEqual([sixHours.asked.withinMin, sixHours.contracts.length > 0, sixHours.contracts.every((x: { secondsLeft: number }) => x.secondsLeft <= 360 * 60)], [360, true, true]);
+  assert.deepEqual([only("within=60").body.contracts.length, /settles within 60 minutes of this reading/.test(only("within=60").body.short)], [0, true]);
+  assert.match(only("within=360&markets=gold").body.short, /^0 of the 4 asked for: no contract of the markets and kinds asked for settles within 360 minutes/);
+  // the service's own default is the final hour of the S&P 500 and Nasdaq 100 contracts settling in 15 minutes or on the hour
+  const pointed = indexSheet(d, (c as unknown as { latestReads: Parameters<typeof indexSheet>[1] }).latestReads, NOW, SHEET_DEFAULT);
+  assert.deepEqual([pointed.contracts.length, pointed.scored], [0, 0]);
+  assert.equal(pointed.short, "0 of the 10 asked for: no contract of the markets and kinds asked for settles within 60 minutes of this reading. The 15 minute and hourly index contracts settle in the New York session, 9:30 AM to 4 PM on a weekday. For any time left ask with within=any, and for every market and kind with markets=all and kinds=all.");
+  const lastHour = indexSheet(d, (c as unknown as { latestReads: Parameters<typeof indexSheet>[1] }).latestReads, NOW, { ...SHEET_DEFAULT, withinMin: 300 });
+  assert.ok(lastHour.contracts.length > 0 && lastHour.contracts.every((x) => x.tenor === "hourly" && x.marketId === "sp500"), "daily and year-end contracts are not on a sheet pointed at the short ones");
+
   // with the inputs of the reading not held there is no table to work out, and the sheet says so
-  const bare = indexSheet(d, null, NOW);
+  const bare = indexSheet(d, null, NOW, SHEET_EVERYTHING);
   assert.deepEqual([bare.contracts.length, bare.short], [0, "0 of the 10 asked for: the inputs of this reading are not held, so no table can be worked out."]);
 });
 

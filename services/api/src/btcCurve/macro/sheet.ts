@@ -45,7 +45,12 @@ export interface SheetAsk {
   /** the markets to rank among, and the kinds of contract; null is every one */
   markets: AssetId[] | null;
   kinds: Tenor[] | null;
+  /** only contracts settling within this many minutes; null is any time */
+  withinMin: number | null;
 }
+
+/** how far out `within` may reach, minutes: a week */
+export const SHEET_WITHIN_MAX = 7 * 1440;
 
 export const SHEET_LIMITS = {
   contracts: { fallback: 10, min: 1, max: 40 },
@@ -53,7 +58,16 @@ export const SHEET_LIMITS = {
   perLadder: { fallback: 3, min: 1, max: 40 },
 } as const;
 
-export const SHEET_DEFAULT: SheetAsk = { contracts: SHEET_LIMITS.contracts.fallback, rows: SHEET_LIMITS.rows.fallback, perLadder: SHEET_LIMITS.perLadder.fallback, markets: null, kinds: null };
+/**
+ * What the sheet carries when a call does not say: the S&P 500 and Nasdaq 100 contracts that
+ * settle in 15 minutes or on the hour, in their final hour. That is where the contracts trade
+ * and where a fast price matters (most of an hourly ladder's volume is in its last hour); a
+ * year-end contract scores clean because its book is tight, and nothing happens on it for a
+ * fast engine to be first to. Any other set is one call away: markets, kinds and within.
+ */
+export const SHEET_DEFAULT: SheetAsk = { contracts: SHEET_LIMITS.contracts.fallback, rows: SHEET_LIMITS.rows.fallback, perLadder: SHEET_LIMITS.perLadder.fallback, markets: ["sp500", "nasdaq100"], kinds: ["fifteen", "hourly"], withinMin: 60 };
+/** every market, every kind, any time left: the sheet as it was before it was pointed at the final hour */
+export const SHEET_EVERYTHING: SheetAsk = { ...SHEET_DEFAULT, markets: null, kinds: null, withinMin: null };
 
 export const SHEET_KINDS: readonly Tenor[] = ["fifteen", "hourly", "daily", "weekly", "monthly", "yearly"];
 const SHEET_MARKETS: readonly AssetId[] = ASSETS.map((a) => a.id);
@@ -88,6 +102,15 @@ function askList<T extends string>(field: "markets" | "kinds", raw: string | nul
   return picked.size === known.length ? null : known.filter((k) => picked.has(k));
 }
 
+/** Minutes a contract may have left, or null for any time. `raw` null or empty is the fallback given; `any` is no limit. A string is why it cannot be read. */
+function askWithin(raw: string | null | undefined, fallback: number | null): number | null | string {
+  if (raw === null || raw === undefined || raw.trim() === "") return fallback;
+  const text = raw.trim().toLowerCase();
+  if (text === "any" || text === "all") return null;
+  const n = Number(text);
+  return /^[0-9]+$/.test(text) && n >= 1 && n <= SHEET_WITHIN_MAX ? n : `within: a whole number of minutes from 1 to ${SHEET_WITHIN_MAX} (contracts settling within that long), or any`;
+}
+
 /** What a call asks for, read off its address over the service's own defaults. A string is why it cannot be read. */
 export function sheetAsk(params: URLSearchParams, defaults: SheetAsk = SHEET_DEFAULT): SheetAsk | string {
   const out = { ...defaults };
@@ -100,11 +123,23 @@ export function sheetAsk(params: URLSearchParams, defaults: SheetAsk = SHEET_DEF
   if (typeof markets === "string") return markets;
   const kinds = askList("kinds", params.get("kinds"), SHEET_KINDS, defaults.kinds);
   if (typeof kinds === "string") return kinds;
-  return { ...out, markets, kinds };
+  const withinMin = askWithin(params.get("within"), defaults.withinMin);
+  if (typeof withinMin === "string") return withinMin;
+  return { ...out, markets, kinds, withinMin };
+}
+
+const KIND_WORDS: Record<Tenor, string> = { fifteen: "15 minute", hourly: "hourly", daily: "daily", weekly: "weekly", monthly: "monthly", yearly: "year-end" };
+const listWords = (xs: string[]): string => (xs.length <= 1 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
+
+/** What a sheet is pointed at, in words: its markets, its kinds of contract and how long they may have left. */
+export function sheetWords(ask: Pick<SheetAsk, "markets" | "kinds" | "withinMin">): string {
+  const markets = ask.markets ? listWords(ask.markets.map((id) => ASSETS.find((a) => a.id === id)?.name ?? id)) : "every market";
+  const kinds = ask.kinds ? `${listWords(ask.kinds.map((k) => KIND_WORDS[k]))} contracts` : "every kind of contract";
+  return `${markets}, ${kinds}${ask.withinMin === null ? "" : `, settling within ${ask.withinMin} minutes`}`;
 }
 
 /** one sheet's asking as a key: the same asking is the same key */
-export const sheetKey = (ask: SheetAsk): string => `${ask.contracts}|${ask.rows}|${ask.perLadder}|${ask.markets?.join(",") ?? "all"}|${ask.kinds?.join(",") ?? "all"}`;
+export const sheetKey = (ask: SheetAsk): string => `${ask.contracts}|${ask.rows}|${ask.perLadder}|${ask.markets?.join(",") ?? "all"}|${ask.kinds?.join(",") ?? "all"}|${ask.withinMin ?? "any"}`;
 
 /** The service's own defaults as the environment sets them; a setting that cannot be read is named and the fallback stands. */
 export function sheetDefaultsFromEnv(env: NodeJS.ProcessEnv): { ask: SheetAsk; problems: string[] } {
@@ -115,12 +150,15 @@ export function sheetDefaultsFromEnv(env: NodeJS.ProcessEnv): { ask: SheetAsk; p
     if (typeof got === "string") problems.push(`${name} is not ${got.slice(field.length + 2)}: ${SHEET_DEFAULT[field]} is used`);
     else ask[field] = got;
   }
-  const markets = askList("markets", env.MACRO_SHEET_MARKETS, SHEET_MARKETS, null);
-  if (typeof markets === "string") problems.push(`MACRO_SHEET_MARKETS is not ${markets.slice("markets: ".length)}: every market is used`);
+  const markets = askList("markets", env.MACRO_SHEET_MARKETS, SHEET_MARKETS, SHEET_DEFAULT.markets);
+  if (typeof markets === "string") problems.push(`MACRO_SHEET_MARKETS is not ${markets.slice("markets: ".length)}: ${SHEET_DEFAULT.markets?.join(", ") ?? "every market"} is used`);
   else ask.markets = markets;
-  const kinds = askList("kinds", env.MACRO_SHEET_KINDS, SHEET_KINDS, null);
-  if (typeof kinds === "string") problems.push(`MACRO_SHEET_KINDS is not ${kinds.slice("kinds: ".length)}: every kind is used`);
+  const kinds = askList("kinds", env.MACRO_SHEET_KINDS, SHEET_KINDS, SHEET_DEFAULT.kinds);
+  if (typeof kinds === "string") problems.push(`MACRO_SHEET_KINDS is not ${kinds.slice("kinds: ".length)}: ${SHEET_DEFAULT.kinds?.join(", ") ?? "every kind"} is used`);
   else ask.kinds = kinds;
+  const withinMin = askWithin(env.MACRO_SHEET_WITHIN_MIN, SHEET_DEFAULT.withinMin);
+  if (typeof withinMin === "string") problems.push(`MACRO_SHEET_WITHIN_MIN is not ${withinMin.slice("within: ".length)}: ${SHEET_DEFAULT.withinMin ?? "any"} is used`);
+  else ask.withinMin = withinMin;
   return { ask, problems };
 }
 
@@ -186,9 +224,12 @@ const depth = (r: RowView): number => Math.min(r.bidQty, r.askQty);
  */
 export function indexSheet(report: MacroReport, reads: Map<AssetId, AssetRead> | null, nowMs: number, ask: SheetAsk = SHEET_DEFAULT, rules: KillBook = new KillBook(), minScore: number = CLEAN_MIN_PICK): IndexSheet {
   const goodUntilMs = readingGoodUntilMs(report);
-  const wanted = (id: AssetId, l: LadderView): boolean => (!ask.markets || ask.markets.includes(id)) && (!ask.kinds || ask.kinds.includes(l.tenor));
+  const inTime = (l: LadderView): boolean => ask.withinMin === null || (Date.parse(l.settlesAt) > nowMs && Date.parse(l.settlesAt) - nowMs <= ask.withinMin * 60_000);
+  const wanted = (id: AssetId, l: LadderView): boolean => (!ask.markets || ask.markets.includes(id)) && (!ask.kinds || ask.kinds.includes(l.tenor)) && inTime(l);
+  // ladders of the markets and kinds asked for that settle in time, graded or not: none at all means the market is shut, and that is said
+  const listed = report.assets.flatMap((a) => a.ladders.filter((l) => wanted(a.id, l))).length;
   const scored: Candidate[] = report.assets.flatMap((a) => a.ladders.filter((l) => graded(l) && wanted(a.id, l)).flatMap((l) => l.rows.filter((r) => r.clean !== null && r.fair !== null).map((r) => ({ marketId: a.id, l, r }))));
-  const among = ask.markets || ask.kinds ? " among the markets and kinds asked for" : "";
+  const among = ask.withinMin !== null ? " among the markets, kinds and time left asked for" : ask.markets || ask.kinds ? " among the markets and kinds asked for" : "";
   const clean = scored
     .filter((c) => (c.r.clean as number) >= minScore)
     .sort((x, y) => (y.r.clean as number) - (x.r.clean as number) || depth(y.r) - depth(x.r) || Date.parse(x.l.settlesAt) - Date.parse(y.l.settlesAt) || x.r.ticker.localeCompare(y.r.ticker));
@@ -259,6 +300,7 @@ export function indexSheet(report: MacroReport, reads: Map<AssetId, AssetRead> |
   if (missing > 0) {
     if (nowMs > goodUntilMs) why.push("the reading is past its time");
     else if (!reads) why.push("the inputs of this reading are not held, so no table can be worked out");
+    else if (!listed && ask.withinMin !== null) why.push(`no contract of the markets and kinds asked for settles within ${ask.withinMin} minutes of this reading. The 15 minute and hourly index contracts settle in the New York session, 9:30 AM to 4 PM on a weekday. For any time left ask with within=any, and for every market and kind with markets=all and kinds=all`);
     else {
       why.push(`${clean.length} of the ${scored.length} contracts with a score on this reading${among} score ${minScore} or more`);
       if (overLimit) why.push(`${overLimit} more ${overLimit === 1 ? "was" : "were"} left out by the limit of ${ask.perLadder} a ladder`);

@@ -13,7 +13,7 @@
 import { ASSETS, type AssetSpec, type SeriesSpec } from "./contracts";
 import type { MacroReport } from "./report";
 import { KillBook, STANDING_RULES, killWords } from "./rules";
-import type { SheetAsk } from "./sheet";
+import { sheetWords, type SheetAsk } from "./sheet";
 import type { Tenor } from "./types";
 
 const esc = (s: unknown): string => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
@@ -99,7 +99,7 @@ ol{margin:0;padding-left:20px;font-size:13px}li{margin:0 0 4px}ol.kill li{margin
 </style></head><body><main>
 <h1>Rule sheets</h1>
 <p class="lead">One sheet for each kind of contract read here: what it is, what its table is read against, when there is no fair price, and your own stop numbers. A stop number that has not been given is a blank line. Printed, each sheet is its own page.</p>
-<p class="lead noprint">The same stop numbers travel with every contract on ${call} (${opts.sheet.contracts} contracts, ${opts.sheet.rows} entries each, unless the call asks otherwise). Nothing on this page places or pulls an order.</p>
+<p class="lead noprint">The same stop numbers travel with every contract on ${call} (${opts.sheet.contracts} contracts, ${opts.sheet.rows} entries each, from ${esc(sheetWords(opts.sheet))}, unless the call asks otherwise). Nothing on this page places or pulls an order.</p>
 ${sheets.join("\n")}
 </main></body></html>`;
 }
