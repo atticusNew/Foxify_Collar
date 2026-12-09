@@ -40,6 +40,8 @@ import { indexesFeed, ladderFeed, partnerOutside, partnerRow, readingGoodUntilMs
 import { KillBook } from "./rules";
 import { renderRulesHtml } from "./rulesHtml";
 import type { FillToGrade } from "./grade";
+import { REPLAY_DAYS, ReplayKeeper, type ReplayView } from "./replay";
+import { renderReplayHtml } from "./replayHtml";
 import { WeeklyGrade, renderWeeklyHtml, weeklyAnswer, type WeeklyOptions } from "./weekly";
 import { SHEET_DEFAULT, indexSheet, sheetAsk, sheetDefaultsFromEnv, sheetKey, type IndexSheet, type SheetAsk } from "./sheet";
 import { GRADE_MAX_OPTION_AGE_SEC, GRADE_MAX_PRICE_AGE_SEC, buildMacroReport, nearRows, rowPayload, stepRuns, summariseEpisodes, type AssetRead, type MacroReport, type OpenRun, type OptionState } from "./report";
@@ -49,6 +51,8 @@ const LADDERS = "ladders";
 const EPISODES = "episodes";
 /** what the stream records (stream.ts): kept by its own keeper, for fewer days than the readings */
 export const STREAM = "stream";
+/** what a page says where a stream would be, with no key set */
+export const STREAM_OFF_WORDS = "No stream is recorded: no Kalshi key is set (KALSHI_API_KEY_ID and KALSHI_PRIVATE_KEY_PEM). A read-only key is enough.";
 /** the stream watches a ladder from this long before it settles: its final hour and the run-up to it */
 export const STREAM_AHEAD_MS = 75 * 60_000;
 
@@ -125,8 +129,11 @@ export interface MacroCollectorOptions {
   budget?: Budget;
   /** one market may take this long before the cycle goes on without it */
   sourceDeadlineMs?: number;
+  /** New York trading days the replay runs over (replay.ts), 1 to 5 */
+  replayDays?: number;
   /** test seams */
   weekly?: Pick<WeeklyOptions, "keepMs" | "pauseMs">;
+  replay?: { keepMs?: number; pauseMs?: number };
   keeper?: Pick<DayKeeperOptions, "appendImpl" | "graceMs" | "compress">;
   fetchImpl?: typeof fetch;
   prices?: Pick<ReadOptions, "base" | "timeoutMs">;
@@ -192,6 +199,8 @@ export class MacroCollector {
   readonly killRules: KillBook;
   /** the last seven days graded against Kalshi's settlements, built when first asked for and kept (weekly.ts) */
   readonly weekly: WeeklyGrade;
+  /** the final hour of the last few trading days run again (replay.ts), built when first asked for and kept an hour */
+  readonly replay: ReplayKeeper;
   latest: MacroReport | null = null;
   cycles = 0;
   lastError = "";
@@ -226,6 +235,17 @@ export class MacroCollector {
     this.streamWriter = key ? new StreamWriter((atMs, line) => this.streamWrite(atMs, line)) : null;
     this.stream = key ? new KalshiStream({ key, url: this.streamSettings.url, socket: this.streamSettings.socket, clock: this.clock, log: this.log, onEvent: (e) => this.streamWriter?.take(e) }) : null;
     this.weekly = new WeeklyGrade(this.dataDir, { clock: this.clock, fetchImpl: this.fetchImpl, log: this.log, ...(opts.weekly ?? {}) });
+    this.replay = new ReplayKeeper({
+      dataDir: this.dataDir,
+      days: opts.replayDays ?? REPLAY_DAYS,
+      fetchImpl: this.fetchImpl,
+      pricesBase: this.priceOpts.base,
+      timeoutMs: this.priceOpts.timeoutMs,
+      clock: this.clock,
+      log: this.log,
+      streamOff: () => (key ? null : this.streamSettings.problem ? `No stream is recorded: ${this.streamSettings.problem}.` : STREAM_OFF_WORDS),
+      ...(opts.replay ?? {}),
+    });
     for (const asset of ASSETS) if (asset.reference.kind === "measured") this.gaps.set(asset.id, new GapKeeper(asset, { fetchImpl: this.fetchImpl, prices: this.priceOpts }));
   }
 
@@ -579,6 +599,11 @@ export class MacroCollector {
   }
 
   /** The weekly grade as a page (weekly.ts): results only; the operator's also sets the two swings side by side. */
+  /** The replay as it stands: ready, being read (the first ask starts it), or failed. */
+  replayView(): ReplayView {
+    return this.replay.view();
+  }
+
   gradePage(opts: { operator?: boolean } = {}): { status: number; html: string } {
     const view = this.weekly.view();
     return { status: view.state === "ready" ? 200 : view.state === "reading" ? 202 : 500, html: renderWeeklyHtml(view, opts) };
@@ -687,6 +712,17 @@ export class MacroCollector {
       const page = this.gradePage({ operator: opts.operator !== false });
       res.writeHead(page.status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow" });
       res.end(page.html);
+      return true;
+    }
+    if (path === "/replay" || path === "/api/replay") {
+      // worked from Kalshi's trades and books: for the operator, not for a reader shown results
+      if (opts.operator === false) return false;
+      const view = this.replayView();
+      if (path === "/api/replay") json(view.state === "ready" ? 200 : view.state === "reading" ? 202 : 503, view.state === "ready" ? { ok: true, ageSec: view.ageSec, refreshing: view.refreshing, ...view.replay } : { ok: false, ...view });
+      else {
+        res.writeHead(view.state === "failed" ? 503 : 200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow" });
+        res.end(renderReplayHtml(view));
+      }
       return true;
     }
     if (path === "/rules") {
@@ -801,6 +837,7 @@ export function macroCollectorFromEnv(env: NodeJS.ProcessEnv, defaults: { dataDi
     launchMode: (env.MACRO_LAUNCH_MODE ?? "").trim().toLowerCase() === "open" ? "open" : "send",
     optionSource: optionSourceFromEnv(env),
     stream: streamFromEnv(env, numberOr),
+    replayDays: numberOr(env.MACRO_REPLAY_DAYS, REPLAY_DAYS),
     sheet: sheet.ask,
     killRules,
     retention: own || defaults.retainDays === undefined ? parseRetention(env.MACRO_RETAIN_DAYS, "MACRO_RETAIN_DAYS") : parseRetention(defaults.retainDays, defaults.retainSetting ?? "the host service's retention setting"),

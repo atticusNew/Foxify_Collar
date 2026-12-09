@@ -281,7 +281,8 @@ tr.all td{font-weight:600}tr.says td{text-align:left;white-space:normal;color:va
 ul{margin:6px 0 0;padding-left:18px;font-size:12px;color:var(--dim);max-width:820px}li{margin:0 0 4px}
 @media print{html,body{background:#fff!important;color:#000!important}main{max-width:none;padding:0}.bx-top,.bx-rule,.bx-foot{display:none!important}h2{break-after:avoid}.tbl{break-inside:avoid}}`;
 
-const shell = (title: string, body: string, refreshSec?: number): string =>
+/** The page frame the grade and the replay share. */
+export const shell = (title: string, body: string, refreshSec?: number): string =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow">${refreshSec ? `<meta http-equiv="refresh" content="${refreshSec}">` : ""}<title>${esc(title)}</title>
 <style>
 ${STYLE}
