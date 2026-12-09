@@ -139,6 +139,13 @@
  * and the feed has the grade and the sheet of the cleanest contracts (/cerious/feed/indexes/grade,
  * /cerious/feed/indexes/sheet).
  *
+ * /indexes/replay (operator's key only) runs the final hour of the last few trading days of the
+ * S&P 500 and Nasdaq 100 contracts again, against Kalshi's public trade tape and, with a Kalshi
+ * key set (KALSHI_API_KEY_ID and KALSHI_PRIVATE_KEY_PEM, a read-only key is enough), against the
+ * order book stream recorded in those hours (src/btcCurve/macro/stream.ts, replay.ts). Without
+ * a key there is no stream and nothing else changes. MACRO_STREAM=off, MACRO_MINUTE_SWING=off,
+ * MACRO_SHEET_WITHIN_MIN and MACRO_REPLAY_DAYS are in docs/index-ladders.md.
+ *
  * /scorecard is the edge scorecard (src/btcCurve/scorecard.ts): the pairs replay and the sports
  * crossings replay over the day files this process already writes, and the index, gold and oil
  * fair prices graded against Kalshi's settlements (src/btcCurve/macro/grade.ts), on one page,

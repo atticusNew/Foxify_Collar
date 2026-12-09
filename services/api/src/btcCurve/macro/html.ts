@@ -308,7 +308,8 @@ function ladderHtml(d: MacroReport, a: AssetView, l: LadderView, open: boolean, 
   if (withFair && l.band !== null && l.forward !== null) {
     lead.push(`band ±${(l.band * 100).toFixed(2)}% of the price`);
     more.push(`the band is ±${num(l.band * l.forward, a.decimals)} on the price${l.swingBand !== null ? ` and ±${(l.swingBand * 100).toFixed(0)}% on the swing` : ""}`);
-    more.push(`the swing is from the options settling ${et(l.swingFrom as string, d.at)}${l.optionsMorning ? ", which settle on that morning's opening prices and not at the close this contract names" : ""}${l.optionsAsOf ? `, quoted ${et(l.optionsAsOf, d.at)}` : ""}`);
+    if (l.swingKind === "minutes") more.push("the swing is measured from the index's own one-minute moves, today's and the last few sessions', for the time this contract has left; it is not from options");
+    else more.push(`the swing is from the options settling ${et(l.swingFrom as string, d.at)}${l.optionsMorning ? ", which settle on that morning's opening prices and not at the close this contract names" : ""}${l.optionsAsOf ? `, quoted ${et(l.optionsAsOf, d.at)}` : ""}`);
   }
   more.push(`taker fee ${(l.feeTheta * 100).toFixed(1).replace(/\.0$/, "")}% × price × (1 − price)`);
   if (withFair && l.moneyCostCents !== null && l.moneyCostCents >= 0.05) more.push(`cost of money to settlement ${cents(l.moneyCostCents)} in the dollar, in the band`);
@@ -543,6 +544,7 @@ export function renderMacroHtml(d: MacroReport, opts: MacroPageOptions): string 
   const base = (opts.base ?? "").replace(/\/$/, "");
   const q = opts.token ? `?k=${encodeURIComponent(opts.token)}&` : "?";
   const mode = opts.launchMode === "open" ? "open" : "send";
+  const key = opts.token ? `?k=${encodeURIComponent(opts.token)}` : "";
   const api = operator
     ? `<p><code>GET ${esc(base)}/api/outside</code> every contract outside its band, as launch payloads · <code>GET ${esc(base)}/api/row?ticker=&lt;Kalshi ticker&gt;</code> one contract · <code>GET ${esc(base)}/api/report</code> every ladder · <code>GET ${esc(base)}/api/episodes</code> the runs kept${opts.token ? " (add <code>k=</code> the token to each)" : ""}.</p>`
     : `<p><code>GET ${esc(base)}/api/outside</code> every contract outside its band, as launch payloads · <code>GET ${esc(base)}/api/row?ticker=&lt;Kalshi ticker&gt;</code> one contract (add <code>k=</code> this page's key to each).</p>`;
@@ -588,7 +590,7 @@ details.enginebox{margin:10px 0 0;border:1px solid var(--line);border-radius:8px
 @media (min-width:761px){details.market[open]>summary{position:sticky;top:0;z-index:3}}
 </style></head><body><main>
 ${pageLinksHtml(opts.links, "Indexes, gold, oil")}<header><h1>Indexes, gold, oil <small>${sub} · S&amp;P 500, Nasdaq 100, gold, WTI oil · read-only</small></h1><span class="dim" style="font-size:12px">Launch hands the picked contract to your engine; nothing here places an order.</span></header>
-<p class="lead">Each Kalshi contract is a yes or no on where a market will finish. ${lead} A Kalshi price outside the band after the fee is listed first; Room to quote says where a resting bid or offer would still sit outside it. <a href="#how" id="how-link">How to read this</a></p>
+<p class="lead">Each Kalshi contract is a yes or no on where a market will finish. ${lead} A Kalshi price outside the band after the fee is listed first; Room to quote says where a resting bid or offer would still sit outside it. <a href="#how" id="how-link">How to read this</a>${operator ? ` · <a href="${esc(`${base}/grade${key}`)}">Weekly grade</a> · <a href="${esc(`${base}/replay${key}`)}">Final hour replay</a>` : ""}</p>
 <details class="enginebox" id="engine-box"><summary>Engine: <b id="engine-shown">not set</b><i id="engine-hint">set where Launch sends</i></summary>
 <div class="engine"><label for="engine">Engine</label><input id="engine" type="url" placeholder="https://your-engine.example/kalshi-fair" value="${esc(opts.launchUrl ?? "")}"><label class="mode"><input type="radio" name="mode" value="send"${mode === "send" ? " checked" : ""}> send (POST JSON)</label><label class="mode"><input type="radio" name="mode" value="open"${mode === "open" ? " checked" : ""}> open (your page, contract in the URL)</label><button type="button" id="engine-save">Save</button><button type="button" id="engine-test">Test</button><span id="engine-status"></span></div>
 <p>The address is kept in this browser only. Launch sends one contract to it: the Kalshi price and size, the fair price and its band, the room to quote, and the futures offset. The message format is under "How to read this" at the foot of the page.</p>

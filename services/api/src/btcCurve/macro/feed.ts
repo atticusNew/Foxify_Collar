@@ -28,7 +28,7 @@ import { ASSETS, assetSpec, quarterlyFutures, type AssetSpec } from "./contracts
 import { MAX_BAND, fairRow, impliedRate, movementYears, smileFor, swingShare } from "./model";
 import { atmIv } from "./options";
 import { forwardAt, gapRatioAt } from "./prices";
-import { GRADE_MIN_SECONDS, nearRows, type AssetRead, type LadderView, type MacroReport, type QuoteRoom, type RowView } from "./report";
+import { GRADE_MIN_SECONDS, nearRows, smilesOf, type AssetRead, type LadderView, type MacroReport, type QuoteRoom, type RowView } from "./report";
 import { gapAllowance } from "./settlementGap";
 import type { AssetId, MacroSmile, Reference, Standout } from "./types";
 
@@ -376,7 +376,7 @@ export function ladderFeed(report: MacroReport, reads: Map<AssetId, AssetRead> |
   // the table is read with the partner's live price, which is the cure for exactly that.
   const tabled = graded || (l.notGradedFor === "level" && l.noFair === null && l.rows.some((r) => r.fair));
   const goodUntilMs = readingGoodUntilMs(report);
-  const made = tabled && read && nowMs <= goodUntilMs ? ladderTable(assetSpec(a.id), l, read.references.get(l.event) ?? null, read.smiles, nowMs, report.moneyRate?.perYear ?? null) : null;
+  const made = tabled && read && nowMs <= goodUntilMs ? ladderTable(assetSpec(a.id), l, read.references.get(l.event) ?? null, smilesOf(read, l.event), nowMs, report.moneyRate?.perYear ?? null) : null;
   // a table does not outlive the reading it was worked from
   const table = made && Date.parse(made.validUntil) > goodUntilMs ? { ...made, validUntil: new Date(goodUntilMs).toISOString() } : made;
   const priced = l.rows.some((r) => r.fair);
