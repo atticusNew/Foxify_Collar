@@ -19,13 +19,24 @@
  * index price and the swing built for minutes (minutes.ts), with the band the live page gives
  * it (the swing a quarter either way, and one standard move over the age of the price).
  *
- * WHAT THE PRICE UNDER IT IS, AND IS NOT. For the tape it is the close of the last one-minute
- * index bar before the trade, so it is up to a minute old. For the stream it is the index as
- * read every few seconds while recording. Neither is a futures tick. A window shorter than the
- * gap between two prices cannot be told from one that long, and a Kalshi price that moved
- * because the index moved inside that gap reads here as outside the band when it was not.
- * `priceAge` measures how much that costs. A replay on futures ticks needs a tick record that
- * this service does not have.
+ * WHAT THE PRICE UNDER IT IS, AND IS NOT. Best first: a trading firm's own futures ticks for
+ * the day, when a file of them has been sent (ticks.ts); the index as read every few seconds
+ * while the stream recorded; the close of the last one-minute index bar. The last two are
+ * stand-ins. A window shorter than the gap between two prices cannot be told from one that
+ * long, and a Kalshi price that moved because the index moved inside that gap reads here as
+ * outside the band when it was not. `priceAge` measures how much that costs, and every result
+ * says which price it was worked off. Nothing is tuned to a result worked off a stand-in.
+ *
+ * WHAT OPENS A WINDOW. On the stream a window opens either because the price moved and
+ * Kalshi's quote stayed where it was (the stale quote a fast engine is after) or because the
+ * quote itself was put outside the band. The two are counted apart. With ticks the replay can
+ * also be run with the price moving on futures trades alone and not on quotes: a trade is the
+ * public form of the fill a firm hears first.
+ *
+ * HEDGED. Each price taken is also graded with its futures offset on: the contract's move for
+ * one index point at the moment it was taken, times the index's move from then to the
+ * settlement, taken off. A day that went one way then drops out of the result. The offset is
+ * set once and held; no futures cost is counted.
  *
  * Paper throughout: no order was placed. A contract is taken once, at the price that was
  * there, and held to settlement after Kalshi's taker fee.
@@ -36,7 +47,9 @@
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { gunzipSync, gzipSync } from "node:zlib";
+import { Readable, pipeline } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
+import { createGunzip, gunzipSync, gzipSync } from "node:zlib";
 import { kalshiBase } from "../../eventCollar/kalshiPublic";
 import { takerFeeCents } from "../analytics";
 import { listDayFiles, readLines, readablePath } from "../dayFiles";
@@ -46,11 +59,12 @@ import { ASSETS, etParts, etToUtcMs } from "./contracts";
 import { MINUTE_SWING_SHARE, MINUTE_SYMBOLS, MinuteIndex, mergeBars, minuteMove, readMinuteBars, type MinuteBars, type MinuteRate } from "./minutes";
 import { READER_NAME, pricesBase } from "./prices";
 import type { BookTop, StreamLine } from "./stream";
+import { TickBook, TickParser, TickStore, gapCheck, lastAt, type PriceSeries, type TickFile, type TickTrigger } from "./ticks";
 import type { AssetId } from "./types";
 
 /** trading days replayed when a call does not say, and the most it may ask for */
-export const REPLAY_DAYS = 3;
-export const REPLAY_DAYS_MAX = 5;
+export const REPLAY_DAYS = 15;
+export const REPLAY_DAYS_MAX = 20;
 /** minutes after New York midnight from which today is a day to replay: half an hour after the 4 PM close */
 export const REPLAY_DAY_DONE_MIN = 16 * 60 + 30;
 /** the part of a contract's life replayed: its final hour, less the last minute */
@@ -71,7 +85,23 @@ const TICK_MAX_AGE_MS = 60_000;
 const BAR_MAX_AGE_MS = 180_000;
 const FEE_FALLBACK = 0.07;
 const TRADES_LISTED = 200;
-const CACHE_KEEP_MS = 21 * 86_400_000;
+const CACHE_KEEP_MS = 45 * 86_400_000;
+/** the price source keeps one-minute bars this far back and no further */
+const BARS_REACH_MS = 29 * 86_400_000;
+/** a contract counts as near the money while Kalshi's own middle price is between this and its mirror, cents */
+export const NEAR_MONEY_CENTS = 20;
+
+/** Lets the service's own loops run: a long replay must not hold up the readings or the stream. */
+class Pause {
+  private last = Date.now();
+  private n = 0;
+  async take(): Promise<void> {
+    this.n += 1;
+    if (this.n % 64 !== 0 || Date.now() - this.last < 20) return;
+    await new Promise<void>((r) => setImmediate(r));
+    this.last = Date.now();
+  }
+}
 
 export const TIME_LEFT = ["30 to 60 minutes", "15 to 30 minutes", "5 to 15 minutes", "1 to 5 minutes"] as const;
 const timeLeftOf = (ms: number): (typeof TIME_LEFT)[number] => (ms >= 1_800_000 ? TIME_LEFT[0] : ms >= 900_000 ? TIME_LEFT[1] : ms >= 300_000 ? TIME_LEFT[2] : TIME_LEFT[3]);
@@ -164,6 +194,48 @@ export function fairBand(row: Terms, price: number, sd: number, ageMove: number)
   return { p, lo, hi };
 }
 
+/** How far the chance moves for one index point: the size of the futures offset. */
+export function deltaOf(row: Terms, price: number, sd: number): number {
+  if (!(sd > 0) || !(price > 0)) return 0;
+  const h = Math.min(1e-5, sd / 20);
+  return (chanceOf(row, price * Math.exp(h), sd) - chanceOf(row, price * Math.exp(-h), sd)) / (price * (Math.exp(h) - Math.exp(-h)));
+}
+
+/** Where the futures offset goes on: the index price it is put on at, and half the future's spread (a share of the price) paid to get it. */
+interface OffsetEntry {
+  price: number;
+  u: number;
+}
+
+/**
+ * The first price to come after a taking, which is where its offset can be put on: the next
+ * futures tick, else the close of the minute under way. Never the price the taking was judged
+ * on: that one is already past, and on a price a minute old it is the very move that made the
+ * contract look cheap, so an offset booked there would be paid for a move nobody could trade.
+ * Null when the settlement comes first, and the taking then stands with no offset.
+ */
+function offsetEntry(ticks: PriceSeries | null, idx: MinuteIndex | undefined, atMs: number, settleMs: number): OffsetEntry | null {
+  if (ticks) {
+    let i = lastAt(ticks.t, atMs) + 1;
+    while (i < ticks.t.length && ticks.t[i] <= atMs) i += 1;
+    if (i < ticks.t.length && ticks.t[i] < settleMs && ticks.t[i] - atMs <= TICK_MAX_AGE_MS) return { price: ticks.p[i], u: ticks.u[i] };
+  }
+  const bar = idx?.next(atMs) ?? null;
+  return bar && bar.atMs < settleMs && bar.atMs - atMs <= BAR_MAX_AGE_MS ? { price: bar.price, u: 0 } : null;
+}
+
+/**
+ * Cents a contract with the offset on: what the contract made, less what its offset lost as the
+ * index moved from where the offset went on to the settlement, less half the future's spread
+ * where that is known.
+ */
+function hedgedCents(side: "buy" | "sell", cents: number, delta: number, entry: OffsetEntry | null, settledOn: number | null): number | null {
+  if (settledOn === null) return null;
+  if (!entry) return cents;
+  const offset = 100 * delta * (settledOn - entry.price);
+  return (side === "buy" ? cents - offset : cents + offset) - 100 * Math.abs(delta) * entry.u * entry.price;
+}
+
 /** Which side, if either, a price is outside the band on after the fee: buying at an offer under it, selling at a bid over it. */
 function sideOf(band: { p: number; lo: number; hi: number }, theta: number, askCents: number | null, bidCents: number | null): { side: "buy" | "sell"; priceCents: number; feeCents: number } | null {
   if (band.p * 100 < REPLAY_MIN_FAIR_CENTS || band.p * 100 > 100 - REPLAY_MIN_FAIR_CENTS) return null;
@@ -234,10 +306,18 @@ export interface TakeLine {
   /** cents a contract after the fee, held to settlement; `se` is over ladders, null with fewer than two */
   centsEach: number;
   centsSe: number | null;
+  /** the days the ladders fell on, and the same error worked over days: ladders of one day share its market, so this is the wider and the safer of the two; null with fewer than two days */
+  days: number;
+  centsSeByDay: number | null;
   /** dollars at REPLAY_CLIP contracts a price at the most, and how far that sum may be off */
   dollarsAtClip: number;
   dollarsSe: number | null;
+  /** the same with each contract's futures offset on, so the day's direction drops out; null when a settlement value was missing */
+  hedged: { centsEach: number; centsSe: number | null; centsSeByDay: number | null; dollarsAtClip: number; dollarsSe: number | null } | null;
 }
+
+/** The day a ladder settles on, from its name (KXINXU-26DEC08H1100 gives 26DEC08). */
+const dayOfEvent = (event: string): string => (event.split("-")[1] ?? event).slice(0, 7);
 
 class TakeSum {
   n = 0;
@@ -245,8 +325,15 @@ class TakeSum {
   cents = 0;
   dollars = 0;
   readonly events = new Map<string, { n: number; cents: number; dollars: number }>();
+  private readonly byDay = new Map<string, { n: number; cents: number }>();
+  private readonly offset: TakeSum | null;
+  private unhedged = 0;
 
-  add(event: string, cents: number, contracts: number): void {
+  constructor(withHedge = true) {
+    this.offset = withHedge ? new TakeSum(false) : null;
+  }
+
+  add(event: string, cents: number, contracts: number, hedged: number | null = null): void {
     const dollars = (cents * Math.min(contracts, REPLAY_CLIP)) / 100;
     this.n += 1;
     if (cents > 0) this.won += 1;
@@ -258,6 +345,14 @@ class TakeSum {
       e.cents += cents;
       e.dollars += dollars;
     } else this.events.set(event, { n: 1, cents, dollars });
+    const day = dayOfEvent(event);
+    const d = this.byDay.get(day);
+    if (d) {
+      d.n += 1;
+      d.cents += cents;
+    } else this.byDay.set(day, { n: 1, cents });
+    if (hedged === null) this.unhedged += 1;
+    else this.offset?.add(event, hedged, contracts);
   }
 
   line(): TakeLine | null {
@@ -271,7 +366,22 @@ class TakeSum {
       dev += (e.cents - mean * e.n) ** 2;
       devDollars += (e.dollars - per) ** 2;
     }
-    return { taken: this.n, ladders: g, won: r4(this.won / this.n), centsEach: r2(mean), centsSe: g > 1 ? r2(Math.sqrt((g / (g - 1)) * dev) / this.n) : null, dollarsAtClip: Math.round(this.dollars), dollarsSe: g > 1 ? Math.round(Math.sqrt((g / (g - 1)) * devDollars)) : null };
+    const days = this.byDay.size;
+    let devDay = 0;
+    for (const d of this.byDay.values()) devDay += (d.cents - mean * d.n) ** 2;
+    const h = this.offset && !this.unhedged ? this.offset.line() : null;
+    return {
+      taken: this.n,
+      ladders: g,
+      won: r4(this.won / this.n),
+      centsEach: r2(mean),
+      centsSe: g > 1 ? r2(Math.sqrt((g / (g - 1)) * dev) / this.n) : null,
+      days,
+      centsSeByDay: days > 1 ? r2(Math.sqrt((days / (days - 1)) * devDay) / this.n) : null,
+      dollarsAtClip: Math.round(this.dollars),
+      dollarsSe: g > 1 ? Math.round(Math.sqrt((g / (g - 1)) * devDollars)) : null,
+      hedged: h ? { centsEach: h.centsEach, centsSe: h.centsSe, centsSeByDay: h.centsSeByDay, dollarsAtClip: h.dollarsAtClip, dollarsSe: h.dollarsSe } : null,
+    };
   }
 }
 
@@ -343,6 +453,8 @@ export interface TapeTrade {
   paid: 0 | 1;
   /** cents a contract after the fee, held to settlement */
   cents: number;
+  /** the same with the futures offset on */
+  hedgedCents: number | null;
 }
 
 export interface TapeReplay {
@@ -351,8 +463,10 @@ export interface TapeReplay {
   contracts: number;
   /** the fair price against the price traded, on every trade */
   fair: { all: FairLine | null; byKind: Array<{ name: string } & FairLine>; byTimeLeft: Array<{ timeLeft: string } & FairLine> };
-  /** the same comparison with the index price made older: what an older price costs */
-  priceAge: Array<{ olderBySec: number; byKind: Array<{ name: string } & FairLine> }>;
+  /** how often the fair price was worked off a futures tick, and how often off the minute bar */
+  priceFrom: { ticks: number; minuteBar: number };
+  /** the same comparison by the price under the fair price: a futures tick where there is one, then the minute bar made older. What an older price costs */
+  priceAge: Array<{ price: "tick" | "bar"; olderBySec: number; byKind: Array<{ name: string } & FairLine> }>;
   /** the trades where the taker's price was outside the band after the fee: had we been first, that price was ours */
   taken: { all: TakeLine | null; buy: TakeLine | null; sell: TakeLine | null; byKind: Array<{ name: string } & TakeLine>; byTimeLeft: Array<{ timeLeft: string } & TakeLine> };
   /** how the days leaned: over every trade in contracts that pay above a level, the mean price traded and the share that paid */
@@ -365,30 +479,45 @@ export interface ReplayInputs {
   bars: Map<AssetId, MinuteIndex>;
   /** Kalshi's taker fee coefficient by series */
   feeOf?: (series: string) => number;
+  /** a firm's own ticks for these days, as index prices (ticks.ts); without them the stand-ins are used */
+  ticks?: Pick<TickBook, "series">;
+}
+
+interface Priced {
+  band: { p: number; lo: number; hi: number };
+  ageMs: number;
+  /** the index price the band was worked off, and one standard move from then to the settlement */
+  price: number;
+  sd: number;
 }
 
 const PRICE_AGES_SEC = [0, 60, 180, 600] as const;
 
 /** The trade tape replayed: every trade of the final hour against the fair price at that moment. */
-export function replayTape(events: TapeEvent[], inputs: ReplayInputs, asked = events.length): TapeReplay {
+export async function replayTape(events: Iterable<TapeEvent> | AsyncIterable<TapeEvent>, inputs: ReplayInputs, asked?: number): Promise<TapeReplay> {
   const rates = new Rates(inputs.bars);
   const feeOf = inputs.feeOf ?? (() => FEE_FALLBACK);
   const fairAll = new FairSum();
   const fairKind = keyed(() => new FairSum());
   const fairLeft = keyed(() => new FairSum());
-  const aged = PRICE_AGES_SEC.slice(1).map((sec) => ({ sec, byKind: keyed(() => new FairSum()) }));
+  const onTick = keyed(() => new FairSum());
+  const onBar = PRICE_AGES_SEC.map((sec) => ({ sec, byKind: keyed(() => new FairSum()) }));
   const takeAll = new TakeSum();
   const takeSide = { buy: new TakeSum(), sell: new TakeSum() };
   const takeKind = keyed(() => new TakeSum());
   const takeLeft = keyed(() => new TakeSum());
   const leftOut: LeftOut[] = [];
-  const list: TapeTrade[] = [];
+  let list: TapeTrade[] = [];
+  const from = { ticks: 0, minuteBar: 0 };
+  const pause = new Pause();
+  let settled = 0;
   let used = 0;
   let trades = 0;
   let contracts = 0;
   const lean = { n: 0, price: 0, paid: 0 };
 
-  for (const e of events) {
+  for await (const e of events) {
+    settled += 1;
     const idx = inputs.bars.get(e.market);
     const problem = settlementProblem(e, idx);
     if (problem || !idx) {
@@ -398,26 +527,46 @@ export function replayTape(events: TapeEvent[], inputs: ReplayInputs, asked = ev
     used += 1;
     const theta = feeOf(e.event.split("-")[0]);
     const name = cutName(e.market, e.tenor);
+    const day = new Date(e.settleMs).toISOString().slice(0, 10);
+    const ticks: PriceSeries | null = inputs.ticks?.series(e.market, day, "quotes") ?? inputs.ticks?.series(e.market, day, "trades") ?? null;
     /** the fair price of a row at `ms` off the newest bar closed `olderMs` before it; null when there is no such bar */
-    const fairAt = (row: TapeRow, ms: number, olderMs: number): { band: { p: number; lo: number; hi: number }; ageMs: number } | null => {
+    const barAt = (row: TapeRow, ms: number, olderMs: number): Priced | null => {
       const bar = idx.last(ms - olderMs);
       if (!bar || ms - olderMs - bar.atMs > BAR_MAX_AGE_MS) return null;
       const rate = rates.at(e.market, bar.atMs);
       if (!rate) return null;
-      return { band: fairBand(row, bar.price, minuteMove(rate, ms, e.settleMs, e.market), minuteMove(rate, bar.atMs, ms, e.market)), ageMs: ms - bar.atMs };
+      const sd = minuteMove(rate, ms, e.settleMs, e.market);
+      return { band: fairBand(row, bar.price, sd, minuteMove(rate, bar.atMs, ms, e.market)), ageMs: ms - bar.atMs, price: bar.price, sd };
+    };
+    /** the same off the newest futures tick, when the day has ticks */
+    const tickAt = (row: TapeRow, ms: number): Priced | null => {
+      if (!ticks) return null;
+      const at = lastAt(ticks.t, ms);
+      if (at < 0 || ms - ticks.t[at] > TICK_MAX_AGE_MS) return null;
+      const rate = rates.at(e.market, Math.floor(ms / 60_000) * 60_000);
+      if (!rate) return null;
+      const sd = minuteMove(rate, ms, e.settleMs, e.market);
+      // the index is known from a future to half its spread: the band is that much wider either way
+      return { band: fairBand(row, ticks.p[at], sd, minuteMove(rate, ticks.t[at], ms, e.market) + ticks.u[at]), ageMs: ms - ticks.t[at], price: ticks.p[at], sd };
     };
     for (const row of e.rows) {
       for (const [ms, priceCents, qty, taker] of row.trades) {
         const left = e.settleMs - ms;
         if (left < REPLAY_TO_LEFT_MS || left > REPLAY_FROM_LEFT_MS || !(priceCents > 0 && priceCents < 100)) continue;
-        const now = fairAt(row, ms, 0);
+        await pause.take();
+        const live = tickAt(row, ms);
+        const bar = barAt(row, ms, 0);
+        const now = live ?? bar;
         if (!now) continue;
+        if (live) from.ticks += 1;
+        else from.minuteBar += 1;
         trades += 1;
         contracts += qty;
         const bucket = timeLeftOf(left);
         for (const sum of [fairAll, fairKind.of(name), fairLeft.of(bucket)]) sum.add(e.event, now.band.p, priceCents / 100, row.result, qty);
-        for (const a of aged) {
-          const older = fairAt(row, ms, a.sec * 1000);
+        if (live) onTick.of(name).add(e.event, live.band.p, priceCents / 100, row.result, qty);
+        for (const a of onBar) {
+          const older = a.sec === 0 ? bar : barAt(row, ms, a.sec * 1000);
           if (older) a.byKind.of(name).add(e.event, older.band.p, priceCents / 100, row.result, qty);
         }
         if (row.kind === "above") {
@@ -429,8 +578,11 @@ export function replayTape(events: TapeEvent[], inputs: ReplayInputs, asked = ev
         const hit = sideOf(now.band, theta, taker === "yes" ? priceCents : null, taker === "no" ? priceCents : null);
         if (!hit) continue;
         const cents = hit.side === "buy" ? 100 * row.result - hit.priceCents - hit.feeCents : hit.priceCents - hit.feeCents - 100 * row.result;
-        for (const sum of [takeAll, takeSide[hit.side], takeKind.of(name), takeLeft.of(bucket)]) sum.add(e.event, cents, qty);
-        list.push({ at: new Date(ms).toISOString(), ticker: row.ticker, side: hit.side, priceCents: hit.priceCents, fairCents: r2(now.band.p * 100), lowCents: r2(now.band.lo * 100), highCents: r2(now.band.hi * 100), feeCents: r2(hit.feeCents), contracts: qty, secondsLeft: Math.round(left / 1000), priceAgeSec: Math.round(now.ageMs / 1000), paid: row.result, cents: r2(cents) });
+        const hedged = hedgedCents(hit.side, cents, deltaOf(row, now.price, now.sd), offsetEntry(live ? ticks : null, idx, ms, e.settleMs), e.value);
+        for (const sum of [takeAll, takeSide[hit.side], takeKind.of(name), takeLeft.of(bucket)]) sum.add(e.event, cents, qty, hedged);
+        list.push({ at: new Date(ms).toISOString(), ticker: row.ticker, side: hit.side, priceCents: hit.priceCents, fairCents: r2(now.band.p * 100), lowCents: r2(now.band.lo * 100), highCents: r2(now.band.hi * 100), feeCents: r2(hit.feeCents), contracts: qty, secondsLeft: Math.round(left / 1000), priceAgeSec: Math.round(now.ageMs / 100) / 10, paid: row.result, cents: r2(cents), hedgedCents: hedged === null ? null : r2(hedged) });
+        // only the newest are listed: the rest are in the sums
+        if (list.length >= TRADES_LISTED * 4) list = list.sort((a, b) => (a.at < b.at ? 1 : -1)).slice(0, TRADES_LISTED);
       }
     }
   }
@@ -442,11 +594,12 @@ export function replayTape(events: TapeEvent[], inputs: ReplayInputs, asked = ev
         return line ? [{ [label]: key, ...line }] : [];
       });
   return {
-    ladders: { asked, settled: events.length, used, leftOut },
+    ladders: { asked: asked ?? settled, settled, used, leftOut },
     trades,
     contracts: Math.round(contracts),
     fair: { all: fairAll.line(), byKind: lines(fairKind, "name"), byTimeLeft: lines(fairLeft, "timeLeft", TIME_LEFT) },
-    priceAge: [{ olderBySec: 0, byKind: lines(fairKind, "name") }, ...aged.map((a) => ({ olderBySec: a.sec, byKind: lines(a.byKind, "name") }))],
+    priceFrom: from,
+    priceAge: [...(from.ticks ? [{ price: "tick" as const, olderBySec: 0, byKind: lines(onTick, "name") }] : []), ...onBar.map((a) => ({ price: "bar" as const, olderBySec: a.sec, byKind: lines(a.byKind, "name") }))],
     taken: { all: takeAll.line(), buy: takeSide.buy.line(), sell: takeSide.sell.line(), byKind: lines(takeKind, "name"), byTimeLeft: lines(takeLeft, "timeLeft", TIME_LEFT) },
     lean: lean.n ? { trades: lean.n, meanPriceCents: r2(lean.price / lean.n), paidPct: r2((100 * lean.paid) / lean.n) } : null,
     list: list.sort((a, b) => (a.at < b.at ? 1 : -1)).slice(0, TRADES_LISTED),
@@ -462,14 +615,22 @@ export interface StreamTerms extends Terms {
   tenor: ReplayKind;
   settleMs: number;
   result: 0 | 1;
+  /** the value Kalshi settled on, for the offset; hedged figures are left out without it */
+  value?: number | null;
 }
+
+/** What put a price outside the band: the index price moved and the quote stayed, or the quote itself changed. */
+export type OpenedBy = "price" | "book";
 
 export interface StreamWindow {
   from: string;
   ticker: string;
   side: "buy" | "sell";
-  /** how long the price stood outside the band, seconds */
+  openedBy: OpenedBy;
+  /** how long the price stood outside the band, seconds: every spell of it added up, until Kalshi's price changed */
   seconds: number;
+  /** how long Kalshi's price stood from the moment it was first outside the band, seconds */
+  quoteSeconds: number;
   /** true when the record ended before the window did (a hole, or the end of the file): it stood at least this long */
   cutShort: boolean;
   priceCents: number;
@@ -487,6 +648,46 @@ export interface StreamWindow {
   priceAgeSec: number;
   paid: 0 | 1;
   cents: number;
+  hedgedCents: number | null;
+}
+
+/** How long windows stood, over the ones seen to end. */
+export interface StoodLine {
+  ended: number;
+  medianSec: number;
+  p90Sec: number;
+  under1Sec: number;
+  from1To10Sec: number;
+  from10To60Sec: number;
+  over60Sec: number;
+}
+
+/** how long after a window opens it is asked whether the price can still be taken: what an engine's round trip has to beat */
+export const STILL_AFTER_MS = [1, 10, 100, 1000, 10_000] as const;
+
+/** Of the windows whose fate that long after they opened is on the record, the share where the price was still there and still outside the band. */
+export interface StillLine {
+  afterMs: number;
+  known: number;
+  share: number | null;
+}
+
+/** Kalshi's own book in the final hour, on contracts near the money: needs no index price. */
+export interface BookLine {
+  name: string;
+  contracts: number;
+  /** contract-hours of book seen in the final hour, and the share of it two-sided with a middle price near the money */
+  hours: number;
+  nearShare: number;
+  /** over that near-the-money time, weighted by how long each stood */
+  spreadMedianCents: number | null;
+  spreadMeanCents: number | null;
+  bidSizeMedian: number | null;
+  offerSizeMedian: number | null;
+  /** changes of the best bid or offer price, a contract a minute */
+  priceChangesAMinute: number | null;
+  /** how long one pair of best prices stood before either changed, the middle one, seconds */
+  quoteLifeMedianSec: number | null;
 }
 
 export interface StreamReplay {
@@ -497,19 +698,27 @@ export interface StreamReplay {
   holes: number;
   contractsWatched: number;
   ladders: { seen: number; used: number; leftOut: LeftOut[] };
-  /** how often the fair price was worked off an index price recorded with the stream, and how often off the minute bar */
-  priceFrom: { recorded: number; minuteBar: number; medianAgeSec: number | null };
+  /** what moved the price when it came from a firm's ticks: its quotes or its trades; null when no tick was used */
+  trigger: TickTrigger | null;
+  /** how often the fair price was worked off a futures tick, off an index price recorded with the stream, and off the minute bar */
+  priceFrom: { ticks: number; recorded: number; minuteBar: number; medianAgeSec: number | null };
+  book: BookLine[];
   windows: number;
   /** how long a price outside the band stood, seconds, over the windows that were seen to end */
-  stood: { ended: number; medianSec: number; p90Sec: number; under1Sec: number; from1To10Sec: number; from10To60Sec: number; over60Sec: number } | null;
+  stood: StoodLine | null;
+  /** could the price still be taken a given time after the window opened */
+  still: StillLine[];
   medianContracts: number | null;
   taken: { all: TakeLine | null; buy: TakeLine | null; sell: TakeLine | null; byKind: Array<{ name: string } & TakeLine>; byTimeLeft: Array<{ timeLeft: string } & TakeLine> };
+  /** the windows by what opened them */
+  byOpener: Array<{ openedBy: OpenedBy; stood: StoodLine | null; still: StillLine[]; medianContracts: number | null; taken: TakeLine | null }>;
   list: StreamWindow[];
 }
 
 interface OpenWindow {
   startMs: number;
   side: "buy" | "sell";
+  openedBy: OpenedBy;
   priceCents: number;
   feeCents: number;
   band: { p: number; lo: number; hi: number };
@@ -518,6 +727,32 @@ interface OpenWindow {
   traded: number;
   left: number;
   ageMs: number;
+  /** where its offset goes on (the first price after it opened; null when the settlement came first) and the contract's move for one index point */
+  entry: OffsetEntry | null;
+  delta: number;
+  /** outside the band now, since when, and for how long in all before that */
+  outside: boolean;
+  sinceMs: number;
+  outsideMs: number;
+  /** whether it could be taken at each of STILL_AFTER_MS after it opened, as far as those moments have passed */
+  still: Array<0 | 1>;
+}
+
+/** How a window ended: Kalshi's price changed, the contract's replayed life ran out, or the record broke off under it. */
+type Ended = "gone" | "over" | "cut";
+
+class StillSum {
+  private readonly known = STILL_AFTER_MS.map(() => 0);
+  private readonly yes = STILL_AFTER_MS.map(() => 0);
+  add(still: Array<0 | 1>): void {
+    still.forEach((v, i) => {
+      this.known[i] += 1;
+      this.yes[i] += v;
+    });
+  }
+  lines(): StillLine[] {
+    return STILL_AFTER_MS.map((afterMs, i) => ({ afterMs, known: this.known[i], share: this.known[i] ? r4(this.yes[i] / this.known[i]) : null }));
+  }
 }
 
 const median = (xs: number[]): number => {
@@ -525,18 +760,94 @@ const median = (xs: number[]): number => {
   return s[Math.floor((s.length - 1) / 2)];
 };
 
+const stoodOf = (ms: number[]): StoodLine | null => {
+  if (!ms.length) return null;
+  const sorted = [...ms].sort((a, b) => a - b);
+  const share = (lo: number, hi: number): number => r4(ms.filter((x) => x >= lo && x < hi).length / ms.length);
+  return { ended: sorted.length, medianSec: Math.round(median(sorted) / 10) / 100, p90Sec: Math.round(sorted[Math.min(sorted.length - 1, Math.floor(0.9 * sorted.length))] / 10) / 100, under1Sec: share(0, 1000), from1To10Sec: share(1000, 10_000), from10To60Sec: share(10_000, 60_000), over60Sec: share(60_000, Infinity) };
+};
+
+/** Values with weights, kept as a count for each value: the middle one by weight, and the mean. */
+class Weighted {
+  private readonly by = new Map<number, number>();
+  private total = 0;
+  private sum = 0;
+  add(value: number, weight: number): void {
+    this.by.set(value, (this.by.get(value) ?? 0) + weight);
+    this.total += weight;
+    this.sum += value * weight;
+  }
+  median(): number | null {
+    if (!(this.total > 0)) return null;
+    let run = 0;
+    for (const [value, weight] of [...this.by].sort((a, b) => a[0] - b[0])) {
+      run += weight;
+      if (run >= this.total / 2) return value;
+    }
+    return null;
+  }
+  mean(): number | null {
+    return this.total > 0 ? this.sum / this.total : null;
+  }
+}
+
+const twoFigures = (v: number): number => (v > 0 ? Number(v.toPrecision(2)) : 0);
+
+class BookSum {
+  readonly tickers = new Set<string>();
+  seenMs = 0;
+  nearMs = 0;
+  changes = 0;
+  readonly spread = new Weighted();
+  readonly bid = new Weighted();
+  readonly offer = new Weighted();
+  readonly life = new Weighted();
+
+  line(name: string): BookLine {
+    const life = this.life.median();
+    const spread = this.spread.mean();
+    return {
+      name,
+      contracts: this.tickers.size,
+      hours: r2(this.seenMs / 3_600_000),
+      nearShare: this.seenMs > 0 ? r4(this.nearMs / this.seenMs) : 0,
+      spreadMedianCents: this.spread.median(),
+      spreadMeanCents: spread === null ? null : r2(spread),
+      bidSizeMedian: this.bid.median(),
+      offerSizeMedian: this.offer.median(),
+      priceChangesAMinute: this.nearMs > 0 ? r2(this.changes / (this.nearMs / 60_000)) : null,
+      quoteLifeMedianSec: life === null ? null : twoFigures(life / 1000),
+    };
+  }
+}
+
+const nearMoney = (top: BookTop): boolean => {
+  if (!(top.bidQty >= 1 && top.askQty >= 1 && top.bidCents > 0 && top.askCents < 100 && top.askCents >= top.bidCents)) return false;
+  const middle = (top.bidCents + top.askCents) / 2;
+  return middle >= NEAR_MONEY_CENTS && middle <= 100 - NEAR_MONEY_CENTS;
+};
+
 /**
  * The recorded stream replayed: each time a book or the index price changes, the contract is
  * priced again. A window opens when its best offer is under the band after the fee (or its
- * best bid over it) and closes when it no longer is. Each window is taken once, at the price it
- * opened at. `terms` holds the contracts to replay: the caller leaves out a ladder that Kalshi
+ * best bid over it) and lasts until Kalshi's price on that side changes. A resting price is
+ * taken once, when it is first outside the band: the index crossing back and out again is the
+ * same price, not a second one. For each window: how long in all the price was outside the
+ * band, and whether it could still be taken 1 ms, 10 ms, 100 ms, 1 s and 10 s after it
+ * opened. `terms` holds the contracts to replay: the caller leaves out a ladder that Kalshi
  * settled away from the index.
+ *
+ * The index price is, best first: the firm's ticks in `inputs.ticks` (its quotes, or with
+ * `trigger: "trades"` its trades alone), the index recorded with the stream, the minute bar.
+ * Kalshi's own book near the money (spread, size, how often its prices change) is measured
+ * beside the windows and needs no index price at all.
  */
-export async function replayStream(lines: Iterable<StreamLine> | AsyncIterable<StreamLine>, terms: Map<string, StreamTerms>, inputs: ReplayInputs): Promise<StreamReplay> {
+export async function replayStream(lines: Iterable<StreamLine> | AsyncIterable<StreamLine>, terms: Map<string, StreamTerms>, inputs: ReplayInputs, opts: { trigger?: TickTrigger } = {}): Promise<StreamReplay> {
+  const trigger = opts.trigger ?? "quotes";
   const rates = new Rates(inputs.bars);
   const feeOf = inputs.feeOf ?? (() => FEE_FALLBACK);
   const tops = new Map<string, BookTop>();
-  const prices = new Map<string, { price: number; atMs: number }>();
+  const prices = new Map<string, { price: number; atMs: number; tick: boolean; u: number }>();
   const open = new Map<string, OpenWindow>();
   const byMarket = new Map<string, Set<string>>();
   const watched = new Set<string>();
@@ -545,48 +856,82 @@ export async function replayStream(lines: Iterable<StreamLine> | AsyncIterable<S
   const takeSide = { buy: new TakeSum(), sell: new TakeSum() };
   const takeKind = keyed(() => new TakeSum());
   const takeLeft = keyed(() => new TakeSum());
+  const opener = { price: { take: new TakeSum(), stood: [] as number[], sizes: [] as number[], still: new StillSum() }, book: { take: new TakeSum(), stood: [] as number[], sizes: [] as number[], still: new StillSum() } };
+  const stillAll = new StillSum();
+  /** a price taken whose window ended with the price still there: not taken again until it changes */
+  const spent = new Map<string, number>();
+  const book = keyed(() => new BookSum());
+  const quote = new Map<string, { top: BookTop; atMs: number; pricesSinceMs: number }>();
   const list: StreamWindow[] = [];
   const stoodMs: number[] = [];
   const sizes: number[] = [];
   const ages: number[] = [];
-  const counts = { lines: 0, books: 0, trades: 0, holes: 0, recorded: 0, bar: 0 };
+  const counts = { lines: 0, books: 0, trades: 0, holes: 0, ticks: 0, recorded: 0, bar: 0 };
+  const pause = new Pause();
+  const markets = new Set([...terms.values()].map((t) => t.market));
   let windows = 0;
+  let tickDay = "";
+  let cursors: Array<{ market: string; s: PriceSeries; i: number }> = [];
 
-  const finish = (ticker: string, w: OpenWindow, endMs: number, cutShort: boolean): void => {
-    open.delete(`${ticker}|${w.side}`);
+  /** The moments after the open that have passed by `atMs`, each answered with how the window stood until now. */
+  const mark = (w: OpenWindow, atMs: number): void => {
+    while (w.still.length < STILL_AFTER_MS.length && w.startMs + STILL_AFTER_MS[w.still.length] < atMs) w.still.push(w.outside ? 1 : 0);
+  };
+
+  const finish = (ticker: string, w: OpenWindow, endMs: number, how: Ended): void => {
+    const key = `${ticker}|${w.side}`;
+    open.delete(key);
+    mark(w, endMs);
+    if (w.outside) w.outsideMs += endMs - w.sinceMs;
+    // the price went: at every moment not yet reached it was no longer there. Otherwise those moments are not on the record
+    if (how === "gone") while (w.still.length < STILL_AFTER_MS.length) w.still.push(0);
+    else spent.set(key, w.priceCents);
+    const cutShort = how === "cut";
     const t = terms.get(ticker) as StreamTerms;
     const cents = w.side === "buy" ? 100 * t.result - w.priceCents - w.feeCents : w.priceCents - w.feeCents - 100 * t.result;
+    const hedged = hedgedCents(w.side, cents, w.delta, w.entry, t.value ?? null);
     const name = cutName(t.market, t.tenor);
-    for (const sum of [takeAll, takeSide[w.side], takeKind.of(name), takeLeft.of(timeLeftOf(w.left))]) sum.add(t.event, cents, w.contracts);
-    if (!cutShort) stoodMs.push(endMs - w.startMs);
+    for (const sum of [takeAll, takeSide[w.side], takeKind.of(name), takeLeft.of(timeLeftOf(w.left)), opener[w.openedBy].take]) sum.add(t.event, cents, w.contracts, hedged);
+    if (!cutShort) {
+      stoodMs.push(w.outsideMs);
+      opener[w.openedBy].stood.push(w.outsideMs);
+    }
+    stillAll.add(w.still);
+    opener[w.openedBy].still.add(w.still);
     sizes.push(w.contracts);
+    opener[w.openedBy].sizes.push(w.contracts);
     if (list.length >= TRADES_LISTED * 2) list.splice(0, list.length - TRADES_LISTED);
     windows += 1;
-    list.push({ from: new Date(w.startMs).toISOString(), ticker, side: w.side, seconds: Math.round((endMs - w.startMs) / 10) / 100, cutShort, priceCents: w.priceCents, fairCents: r2(w.band.p * 100), lowCents: r2(w.band.lo * 100), highCents: r2(w.band.hi * 100), feeCents: r2(w.feeCents), contracts: w.contracts, fewest: w.fewest, traded: r2(w.traded), secondsLeft: Math.round(w.left / 1000), priceAgeSec: Math.round(w.ageMs / 1000), paid: t.result, cents: r2(cents) });
+    list.push({ from: new Date(w.startMs).toISOString(), ticker, side: w.side, openedBy: w.openedBy, seconds: Math.round(w.outsideMs / 10) / 100, quoteSeconds: Math.round((endMs - w.startMs) / 10) / 100, cutShort, priceCents: w.priceCents, fairCents: r2(w.band.p * 100), lowCents: r2(w.band.lo * 100), highCents: r2(w.band.hi * 100), feeCents: r2(w.feeCents), contracts: w.contracts, fewest: w.fewest, traded: Math.round(w.traded), secondsLeft: Math.round(w.left / 1000), priceAgeSec: Math.round(w.ageMs / 100) / 10, paid: t.result, cents: r2(cents), hedgedCents: hedged === null ? null : r2(hedged) });
   };
-  const closeBoth = (ticker: string, atMs: number, cutShort: boolean): void => {
+  const closeBoth = (ticker: string, atMs: number, how: Ended): void => {
     for (const side of ["buy", "sell"] as const) {
       const w = open.get(`${ticker}|${side}`);
-      if (w) finish(ticker, w, atMs, cutShort);
+      if (w) finish(ticker, w, atMs, how);
     }
   };
 
-  const look = (ticker: string, atMs: number): void => {
+  const look = (ticker: string, atMs: number, by: OpenedBy): void => {
     const t = terms.get(ticker);
     const top = tops.get(ticker);
     if (!t || !top) return;
     const left = t.settleMs - atMs;
-    if (left < REPLAY_TO_LEFT_MS || left > REPLAY_FROM_LEFT_MS) return closeBoth(ticker, atMs, false);
+    if (left < REPLAY_TO_LEFT_MS) {
+      // its replayed life is over: a price change no longer has to visit it
+      byMarket.get(t.market)?.delete(ticker);
+      return closeBoth(ticker, atMs, "over");
+    }
+    if (left > REPLAY_FROM_LEFT_MS) return closeBoth(ticker, atMs, "over");
     const idx = inputs.bars.get(t.market);
     const tick = prices.get(t.market);
     const bar = idx?.last(atMs) ?? null;
-    const useTick = tick !== undefined && atMs - tick.atMs <= TICK_MAX_AGE_MS && atMs >= tick.atMs && (!bar || tick.atMs >= bar.atMs);
+    const useTick = tick !== undefined && atMs - tick.atMs <= TICK_MAX_AGE_MS && atMs >= tick.atMs && (tick.tick || !bar || tick.atMs >= bar.atMs);
     const px = useTick ? tick : bar && atMs - bar.atMs <= BAR_MAX_AGE_MS ? bar : null;
     const rate = px ? rates.at(t.market, Math.floor(atMs / 60_000) * 60_000) : null;
-    if (!px || !rate) return closeBoth(ticker, atMs, true);
-    if (useTick) counts.recorded += 1;
-    else counts.bar += 1;
-    const band = fairBand(t, px.price, minuteMove(rate, atMs, t.settleMs, t.market), minuteMove(rate, px.atMs, atMs, t.market));
+    if (!px || !rate) return closeBoth(ticker, atMs, "cut");
+    const sd = minuteMove(rate, atMs, t.settleMs, t.market);
+    // the index is known from a future to half its spread: the band is that much wider either way
+    const band = fairBand(t, px.price, sd, minuteMove(rate, px.atMs, atMs, t.market) + (useTick ? tick.u : 0));
     const theta = feeOf(t.event.split("-")[0]);
     const buy = top.askQty >= 1 ? sideOf(band, theta, top.askCents, null) : null;
     const sell = top.bidQty >= 1 ? sideOf(band, theta, null, top.bidCents) : null;
@@ -594,10 +939,70 @@ export async function replayStream(lines: Iterable<StreamLine> | AsyncIterable<S
       const key = `${ticker}|${side}`;
       const w = open.get(key);
       if (hit && !w) {
-        open.set(key, { startMs: atMs, side, priceCents: hit.priceCents, feeCents: hit.feeCents, band, contracts: qty, fewest: qty, traded: 0, left, ageMs: atMs - px.atMs });
+        // a price already taken is not taken again while it stands
+        if (spent.get(key) === hit.priceCents) continue;
+        open.set(key, { startMs: atMs, side, openedBy: by, priceCents: hit.priceCents, feeCents: hit.feeCents, band, contracts: qty, fewest: qty, traded: 0, left, ageMs: atMs - px.atMs, entry: offsetEntry(useTick && tick.tick ? (cursors.find((c) => c.market === t.market)?.s ?? null) : null, idx, atMs, t.settleMs), delta: deltaOf(t, px.price, sd), outside: true, sinceMs: atMs, outsideMs: 0, still: [] });
         ages.push(atMs - px.atMs);
-      } else if (hit && w) w.fewest = Math.min(w.fewest, qty);
-      else if (!hit && w) finish(ticker, w, atMs, false);
+        if (useTick && tick.tick) counts.ticks += 1;
+        else if (useTick) counts.recorded += 1;
+        else counts.bar += 1;
+      } else if (hit && w) {
+        if (!w.outside) {
+          mark(w, atMs);
+          w.outside = true;
+          w.sinceMs = atMs;
+        }
+        w.fewest = Math.min(w.fewest, qty);
+      } else if (w?.outside) {
+        // back inside the band with Kalshi's price unchanged: the window waits for the price to move
+        mark(w, atMs);
+        w.outsideMs += atMs - w.sinceMs;
+        w.outside = false;
+      }
+    }
+  };
+
+  /** Kalshi's book between two of its changes, counted for as long as it stood inside the final hour. */
+  const account = (ticker: string, untilMs: number): void => {
+    const q = quote.get(ticker);
+    const t = terms.get(ticker);
+    if (!q || !t) return;
+    const from = Math.max(q.atMs, t.settleMs - REPLAY_FROM_LEFT_MS);
+    const to = Math.min(untilMs, t.settleMs - REPLAY_TO_LEFT_MS);
+    if (!(to > from)) return;
+    const sum = book.of(cutName(t.market, t.tenor));
+    sum.tickers.add(ticker);
+    sum.seenMs += to - from;
+    if (!nearMoney(q.top)) return;
+    sum.nearMs += to - from;
+    sum.spread.add(Math.round((q.top.askCents - q.top.bidCents) * 10) / 10, to - from);
+    sum.bid.add(twoFigures(q.top.bidQty), to - from);
+    sum.offer.add(twoFigures(q.top.askQty), to - from);
+  };
+
+  /** The firm's ticks up to `atMs`, in time order across the markets: each one moves the price and every open contract is priced again. */
+  const feed = async (atMs: number): Promise<void> => {
+    if (!inputs.ticks) return;
+    const day = new Date(atMs).toISOString().slice(0, 10);
+    if (day !== tickDay) {
+      tickDay = day;
+      cursors = [];
+      for (const market of markets) {
+        // a day whose file holds trades alone is priced off them
+        const s = inputs.ticks.series(market, day, trigger) ?? (trigger === "quotes" ? inputs.ticks.series(market, day, "trades") : null);
+        if (s) cursors.push({ market, s, i: 0 });
+      }
+    }
+    for (;;) {
+      let next: (typeof cursors)[number] | null = null;
+      for (const c of cursors) if (c.i < c.s.t.length && c.s.t[c.i] <= atMs && (!next || c.s.t[c.i] < next.s.t[next.i])) next = c;
+      if (!next) return;
+      const ms = next.s.t[next.i];
+      prices.set(next.market, { price: next.s.p[next.i], atMs: ms, tick: true, u: next.s.u[next.i] });
+      next.i += 1;
+      const set = byMarket.get(next.market);
+      if (set?.size) for (const ticker of [...set]) look(ticker, ms, "price");
+      await pause.take();
     }
   };
 
@@ -606,41 +1011,72 @@ export async function replayStream(lines: Iterable<StreamLine> | AsyncIterable<S
     counts.lines += 1;
     const atMs = Number(line[1]);
     if (!(atMs > 0)) continue;
+    await feed(atMs);
+    await pause.take();
     lastMs = Math.max(lastMs, atMs);
     if (line[0] === "b") {
       const ticker = line[2];
       counts.books += 1;
       watched.add(ticker);
-      tops.set(ticker, { bidCents: line[3], bidQty: line[4], askCents: line[5], askQty: line[6] });
+      const top: BookTop = { bidCents: line[3], bidQty: line[4], askCents: line[5], askQty: line[6] };
+      // a window is one resting price: when Kalshi's price on that side changes or goes, it has ended
+      const before = tops.get(ticker);
+      for (const [side, moved] of [["buy", !before || before.askCents !== top.askCents || top.askQty < 1], ["sell", !before || before.bidCents !== top.bidCents || top.bidQty < 1]] as const) {
+        const key = `${ticker}|${side}`;
+        const w = moved ? open.get(key) : undefined;
+        if (w) finish(ticker, w, atMs, "gone");
+        // a price taken before a hole and still there after it is the same price
+        const had = spent.get(key);
+        if (had !== undefined && (had !== (side === "buy" ? top.askCents : top.bidCents) || (side === "buy" ? top.askQty : top.bidQty) < 1)) spent.delete(key);
+      }
+      tops.set(ticker, top);
       const t = terms.get(ticker);
       if (!t) continue;
       seen.add(t.event);
-      let set = byMarket.get(t.market);
-      if (!set) {
-        set = new Set();
-        byMarket.set(t.market, set);
+      // Kalshi's own book: what stood since its last change, and whether a price changed
+      const was = quote.get(ticker);
+      account(ticker, atMs);
+      const samePrices = was !== undefined && was.top.bidCents === top.bidCents && was.top.askCents === top.askCents;
+      if (was && !samePrices && nearMoney(was.top) && t.settleMs - atMs >= REPLAY_TO_LEFT_MS && t.settleMs - atMs <= REPLAY_FROM_LEFT_MS) {
+        const sum = book.of(cutName(t.market, t.tenor));
+        sum.changes += 1;
+        sum.life.add(twoFigures(atMs - was.pricesSinceMs), 1);
       }
-      set.add(ticker);
-      look(ticker, atMs);
+      quote.set(ticker, { top, atMs, pricesSinceMs: samePrices ? (was as { pricesSinceMs: number }).pricesSinceMs : atMs });
+      if (t.settleMs - atMs >= REPLAY_TO_LEFT_MS) {
+        let set = byMarket.get(t.market);
+        if (!set) {
+          set = new Set();
+          byMarket.set(t.market, set);
+        }
+        set.add(ticker);
+      }
+      look(ticker, atMs, "book");
     } else if (line[0] === "p") {
-      prices.set(line[2], { price: line[3], atMs: line[4] > 0 ? Math.min(line[4], atMs) : atMs });
-      for (const ticker of byMarket.get(line[2]) ?? []) look(ticker, atMs);
+      // the index recorded with the stream is a stand-in: a fresh tick of the firm's is not replaced by it
+      const had = prices.get(line[2]);
+      if (had?.tick && atMs - had.atMs <= TICK_MAX_AGE_MS) continue;
+      prices.set(line[2], { price: line[3], atMs: line[4] > 0 ? Math.min(line[4], atMs) : atMs, tick: false, u: 0 });
+      for (const ticker of [...(byMarket.get(line[2]) ?? [])]) look(ticker, atMs, "price");
     } else if (line[0] === "t") {
       counts.trades += 1;
       const w = open.get(`${line[2]}|${line[5] === "yes" ? "buy" : "sell"}`);
       if (w && Math.abs(line[3] - w.priceCents) < 0.005) w.traded += line[4];
     } else if (line[0] === "h") {
       counts.holes += 1;
-      for (const [key, w] of [...open]) finish(key.slice(0, key.lastIndexOf("|")), w, atMs, true);
+      for (const [key, w] of [...open]) finish(key.slice(0, key.lastIndexOf("|")), w, atMs, "cut");
+      // what the books were between the last change and the hole is not known
       tops.clear();
+      quote.clear();
     }
   }
+  for (const ticker of quote.keys()) account(ticker, lastMs);
   for (const [key, w] of [...open]) {
     const ticker = key.slice(0, key.lastIndexOf("|"));
     const t = terms.get(ticker) as StreamTerms;
     // the record ran to the end of the contract's replayed life: the window ended there
     const end = t.settleMs - REPLAY_TO_LEFT_MS;
-    finish(ticker, w, Math.min(Math.max(lastMs, w.startMs), end), lastMs < end);
+    finish(ticker, w, Math.min(Math.max(lastMs, w.startMs), end), lastMs < end ? "cut" : "over");
   }
 
   const lines2 = (k: { map: Map<string, TakeSum> }, label: "name" | "timeLeft", order?: readonly string[]): any[] =>
@@ -650,8 +1086,6 @@ export async function replayStream(lines: Iterable<StreamLine> | AsyncIterable<S
         const line = sum.line();
         return line ? [{ [label]: key, ...line }] : [];
       });
-  const sorted = [...stoodMs].sort((a, b) => a - b);
-  const share = (lo: number, hi: number): number => r4(stoodMs.filter((x) => x >= lo && x < hi).length / stoodMs.length);
   return {
     lines: counts.lines,
     bookChanges: counts.books,
@@ -659,11 +1093,15 @@ export async function replayStream(lines: Iterable<StreamLine> | AsyncIterable<S
     holes: counts.holes,
     contractsWatched: watched.size,
     ladders: { seen: seen.size, used: seen.size, leftOut: [] },
-    priceFrom: { recorded: counts.recorded, minuteBar: counts.bar, medianAgeSec: ages.length ? Math.round(median(ages) / 100) / 10 : null },
+    trigger: counts.ticks ? trigger : null,
+    priceFrom: { ticks: counts.ticks, recorded: counts.recorded, minuteBar: counts.bar, medianAgeSec: ages.length ? Math.round(median(ages) / 100) / 10 : null },
+    book: [...book.map].sort(([a], [b]) => a.localeCompare(b)).map(([name, sum]) => sum.line(name)),
     windows,
-    stood: sorted.length ? { ended: sorted.length, medianSec: Math.round(median(sorted) / 10) / 100, p90Sec: Math.round(sorted[Math.min(sorted.length - 1, Math.floor(0.9 * sorted.length))] / 10) / 100, under1Sec: share(0, 1000), from1To10Sec: share(1000, 10_000), from10To60Sec: share(10_000, 60_000), over60Sec: share(60_000, Infinity) } : null,
+    stood: stoodOf(stoodMs),
+    still: stillAll.lines(),
     medianContracts: sizes.length ? Math.round(median(sizes)) : null,
     taken: { all: takeAll.line(), buy: takeSide.buy.line(), sell: takeSide.sell.line(), byKind: lines2(takeKind, "name"), byTimeLeft: lines2(takeLeft, "timeLeft", TIME_LEFT) },
+    byOpener: (["price", "book"] as const).map((openedBy) => ({ openedBy, stood: stoodOf(opener[openedBy].stood), still: opener[openedBy].still.lines(), medianContracts: opener[openedBy].sizes.length ? Math.round(median(opener[openedBy].sizes)) : null, taken: opener[openedBy].take.line() })),
     list: list.sort((a, b) => (a.from < b.from ? 1 : -1)).slice(0, TRADES_LISTED),
   };
 }
@@ -767,7 +1205,7 @@ export async function readTapeEvent(spec: { event: string; market: AssetId; teno
   return { ...spec, settleMs, value, rows };
 }
 
-/** Settled ladders kept on disk once read: a settled ladder's tape does not change. */
+/** Settled ladders kept on disk once read: a settled ladder's tape does not change. Kept 45 days. */
 export class TapeCache {
   constructor(private readonly dir: string | null) {}
 
@@ -785,17 +1223,23 @@ export class TapeCache {
     }
   }
 
-  put(e: TapeEvent, trades: boolean): void {
-    if (!this.dir) return;
+  has(event: string, trades: boolean): boolean {
+    return this.dir !== null && existsSync(this.path(event, trades));
+  }
+
+  /** False when it could not be written: a full disk costs the next replay a re-read, nothing else. */
+  put(e: TapeEvent, trades: boolean): boolean {
+    if (!this.dir) return false;
     try {
       mkdirSync(this.dir, { recursive: true });
       writeFileSync(this.path(e.event, trades), gzipSync(JSON.stringify(e)));
+      return true;
     } catch {
-      // a full disk costs the next replay a re-read, nothing else
+      return false;
     }
   }
 
-  /** Files older than three weeks are removed. */
+  /** Files older than 45 days are removed. */
   prune(nowMs: number): void {
     if (!this.dir) return;
     try {
@@ -809,18 +1253,134 @@ export class TapeCache {
   }
 }
 
-/** One-minute bars of both indexes from a few sessions before `fromMs` to `toMs`, a week a read. */
-export async function readReplayBars(fromMs: number, toMs: number, opts: { fetchImpl?: typeof fetch; base?: string } = {}): Promise<Map<AssetId, MinuteIndex>> {
+/**
+ * One-minute bars of both indexes from a few sessions before `fromMs` to `toMs`, a week a read.
+ * The price source keeps a month of them and no more, so every bar read is also kept under
+ * `cacheDir`: a day replayed once can be replayed again after the source has let it go. A week
+ * that cannot be read is passed over, and what was kept stands in.
+ */
+export async function readReplayBars(fromMs: number, toMs: number, opts: { fetchImpl?: typeof fetch; base?: string; cacheDir?: string | null; nowMs?: number } = {}): Promise<Map<AssetId, MinuteIndex>> {
   const out = new Map<AssetId, MinuteIndex>();
+  const nowMs = opts.nowMs ?? Date.now();
   for (const [market, symbol] of Object.entries(MINUTE_SYMBOLS) as Array<[AssetId, string]>) {
+    const path = opts.cacheDir ? join(opts.cacheDir, `bars-${market}.json.gz`) : null;
     let bars: MinuteBars | undefined;
-    // the swing's starting figure wants five sessions before the first day replayed: nine calendar days covers them
-    for (let from = fromMs - 9 * 86_400_000; from < toMs; from += 7 * 86_400_000) {
-      bars = mergeBars(bars, await readMinuteBars(symbol, from, Math.min(toMs, from + 7 * 86_400_000), { fetchImpl: opts.fetchImpl, base: opts.base ?? pricesBase(), userAgent: READER_NAME, timeoutMs: 15_000 }));
+    if (path && existsSync(path)) {
+      try {
+        const kept = JSON.parse(gunzipSync(readFileSync(path)).toString("utf8")) as MinuteBars;
+        if (Array.isArray(kept.t) && Array.isArray(kept.c) && kept.t.length === kept.c.length) bars = { symbol, t: kept.t, c: kept.c };
+      } catch {
+        // a kept file that cannot be read is read again from the source
+      }
     }
-    if (bars) out.set(market, new MinuteIndex(bars, market));
+    const had = bars?.t.length ?? 0;
+    // the swing's starting figure wants five sessions before the first day replayed: nine calendar days covers them
+    for (let from = Math.max(fromMs - 9 * 86_400_000, nowMs - BARS_REACH_MS); from < toMs; from += 7 * 86_400_000) {
+      try {
+        bars = mergeBars(bars, await readMinuteBars(symbol, from, Math.min(toMs, from + 7 * 86_400_000), { fetchImpl: opts.fetchImpl, base: opts.base ?? pricesBase(), userAgent: READER_NAME, timeoutMs: 15_000 }));
+      } catch {
+        // this week stays as it was kept, or missing: its ladders are then left out and named
+      }
+    }
+    if (!bars?.t.length) continue;
+    if (path && bars.t.length !== had) {
+      try {
+        mkdirSync(opts.cacheDir as string, { recursive: true });
+        const keepFrom = nowMs - CACHE_KEEP_MS;
+        const at = bars.t.findIndex((t) => t >= keepFrom);
+        writeFileSync(path, gzipSync(JSON.stringify({ symbol, t: at > 0 ? bars.t.slice(at) : bars.t, c: at > 0 ? bars.c.slice(at) : bars.c })));
+      } catch {
+        // a full disk costs a later replay its oldest days, nothing else
+      }
+    }
+    out.set(market, new MinuteIndex(bars, market));
   }
   return out;
+}
+
+/* ---- taking in a firm's tick file ---- */
+
+/** a future sits within a percent or so of its index: a file further off than this is not what it was taken for */
+const TICK_GAP_MAX_PCT = 5;
+/** the ticks' minute moves against the index's own, as a correlation: under this the clock of the file is not the index's */
+const TICK_MATCH_MIN = 0.5;
+export const TICKS_HOW =
+  "Send the file as the body of a POST (plain or gzip): CSV with a first line naming the columns, or one JSON object a line. Columns are found by name: a time (ts_event, timestamp, time), a symbol (ES or NQ with its month, or SPX, NDX), bid and ask for a quote, price for a trade, and size and side where there are any. Add market=sp500|nasdaq100 and source=future|index when the file has no symbol column, and assume=utc|newyork when its times are written without a zone. One day and one market a file is best.";
+
+/**
+ * A firm's tick file (ticks.ts) read a line at a time, checked against the index's own
+ * one-minute bars, and kept under the data folder for the replay. Nothing is kept from a file
+ * the reader could not make sense of, or from a day whose prices or clock do not match the
+ * index (`force` keeps it all the same). `kept` is the number of day files written.
+ */
+export async function keepTickFile(
+  body: AsyncIterable<Buffer | string>,
+  ask: { market?: string | null; source?: string | null; assume?: string | null; force?: boolean },
+  opts: { dataDir: string; fetchImpl?: typeof fetch; pricesBase?: string; nowMs?: number },
+): Promise<{ status: number; kept: number; body: Record<string, unknown> }> {
+  const refuse = (error: string, more: Record<string, unknown> = {}) => ({ status: 400, kept: 0, body: { ok: false, error, ...more, how: TICKS_HOW } });
+  const { market, source, assume } = ask;
+  if (market != null && market !== "sp500" && market !== "nasdaq100") return refuse("market is sp500 or nasdaq100");
+  if (source != null && source !== "future" && source !== "index") return refuse("source is future or index");
+  if (assume != null && assume !== "utc" && assume !== "newyork") return refuse("assume is utc or newyork");
+  const parser = new TickParser({ market: market ?? undefined, source: source ?? undefined, assume: assume ?? undefined });
+  const chunks = body[Symbol.asyncIterator]();
+  const first = await chunks.next();
+  if (first.done) return refuse("the file is empty");
+  const head = Buffer.from(first.value as Buffer);
+  const raw = Readable.from(
+    (async function* () {
+      yield head;
+      for (;;) {
+        const next = await chunks.next();
+        if (next.done) return;
+        yield Buffer.from(next.value as Buffer);
+      }
+    })(),
+  );
+  // gzip is known by its first two bytes, whatever the sender called it
+  const text = head[0] === 0x1f && head[1] === 0x8b ? pipeline(raw, createGunzip(), () => undefined) : raw;
+  const decoder = new StringDecoder("utf8");
+  let rest = "";
+  try {
+    for await (const chunk of text) {
+      const lines = (rest + decoder.write(chunk as Buffer)).split("\n");
+      rest = lines.pop() ?? "";
+      for (const line of lines) parser.line(line);
+      if (parser.stopped) break;
+    }
+  } catch (err) {
+    return refuse(`the file could not be read: ${String((err as Error).message ?? err).slice(0, 120)}`);
+  } finally {
+    raw.destroy();
+  }
+  if (!parser.stopped && rest) parser.line(rest);
+  const { days, ...read } = parser.finish();
+  if (read.problem) return refuse(read.problem, read);
+  // against the index's own minute bars: the gap between the two, and whether they moved together
+  const from = Math.min(...days.map((d) => Date.parse(`${d.day}T00:00:00Z`)));
+  const to = Math.max(...days.map((d) => Date.parse(`${d.day}T23:59:59Z`)));
+  const bars = await readReplayBars(from, to, { fetchImpl: opts.fetchImpl, base: opts.pricesBase, cacheDir: join(opts.dataDir, "replay"), nowMs: opts.nowMs }).catch(() => new Map<AssetId, MinuteIndex>());
+  const store = new TickStore(ticksDir(opts.dataDir));
+  const kept: Array<Record<string, unknown>> = [];
+  const refused: Array<Record<string, unknown>> = [];
+  for (const d of days) {
+    const check = gapCheck(d, bars.get(d.market));
+    const line = { day: d.day, market: d.market, source: d.source, symbol: d.symbol, quotes: d.qt.length, trades: d.tt.length, againstTheIndex: check.bars ? check : "not checked: the index's one-minute bars for that day could not be read" };
+    const farOff = check.bars >= 30 && check.medianPct !== null && Math.abs(check.medianPct) > TICK_GAP_MAX_PCT;
+    const otherClock = check.bars >= 30 && check.moveMatch !== null && check.moveMatch < TICK_MATCH_MIN;
+    if ((farOff || otherClock) && !ask.force) {
+      refused.push({ ...line, why: farOff ? `its prices sit ${check.medianPct}% from the index: not this market's future, or prices in another unit` : `its minute moves do not follow the index's (${check.moveMatch} where 1 is the same): the times are in another zone, or it is another market` });
+      continue;
+    }
+    try {
+      store.put(d);
+      kept.push(line);
+    } catch (err) {
+      refused.push({ ...line, why: `it could not be written: ${String((err as Error).message ?? err).slice(0, 120)}` });
+    }
+  }
+  return { status: kept.length ? 200 : 400, kept: kept.length, body: { ok: kept.length > 0, ...read, kept, refused, ...(kept.length ? { next: "The replay is built again with these the next time it is asked for." } : { error: "nothing was kept", how: TICKS_HOW }) } };
 }
 
 /* ---- the replay as a whole, built off the request and kept ---- */
@@ -835,18 +1395,27 @@ export interface IndexReplay {
   /** null when no stream was recorded on those days */
   stream: StreamReplay | null;
   streamOff: string | null;
+  /** the stream replayed again with the price moving on the firm's futures trades alone; null without both quotes and trades */
+  streamOnTrades: StreamReplay | null;
+  /** the firm's tick files held for those days; empty when none was sent */
+  ticks: TickFile[];
+  ticksOff: string | null;
   notes: string[];
 }
 
 export const REPLAY_PAPER = "Paper: no order was placed. Each price is taken once, where it stood, and held to settlement after Kalshi's taker fee.";
 
+export const TICKS_OFF_WORDS = "No futures tick file is held for these days, so the price under each fair price is a stand-in: the index as read every few seconds while the stream recorded, or the close of the last one-minute bar. Nothing is tuned to a result worked off a stand-in.";
+
 export const REPLAY_NOTES: readonly string[] = [
-  "The fair price under the trade tape is worked off the close of the last one-minute index bar, so the price is up to a minute old. A Kalshi price that moved because the index moved inside that minute reads here as outside the band when it was not. That is why the result on the tape is not a forecast of what a fast engine makes.",
+  "Where no futures tick is held, the fair price under the trade tape is worked off the close of the last one-minute index bar, so the price is up to a minute old. A Kalshi price that moved because the index moved inside that minute reads here as outside the band when it was not. That is why the result on the tape is not a forecast of what a fast engine makes.",
   `Dollars are at ${REPLAY_CLIP} contracts a price at the most. They are a sum over prices that stood at different moments, not money that could all have been taken.`,
-  "Each error is worked out over ladders. Ladders of one day lean on the same market move, so the true error is wider than the one given, and a few days that all went one way make buying look bad and selling look good, or the reverse. The lean line says which way these days went.",
+  "Each error is worked out twice, over ladders and over days, and the wider of the two is the one shown and judged on. Ladders of one day lean on the same market move, and a few days that all went one way make buying look bad and selling look good, or the reverse. The lean line says which way these days went, and the offset column takes part of the day's direction out.",
+  "With the futures offset on is each contract with its offset: put on at the first price to come after the taking (the next futures tick, or the close of the minute under way where no tick is held), never at the price the taking was judged on, and held to the settlement. Half the future's spread is paid where it is known. No futures fee or margin is counted, an offset set once does not follow the contract as the index moves, and a taking the settlement reached first has none.",
   `Only contracts with a fair price between ${REPLAY_MIN_FAIR_CENTS} and ${100 - REPLAY_MIN_FAIR_CENTS} cents are taken: nearer an end the flat curve prices thinner than it should.`,
   "A trade on the tape says a price was there and how many contracts went. It does not say how long the price stood or how many more were behind it. The stream does.",
-  "On the stream, a resting price near the edge of the band can open more than one window as the fair price moves across it, and each window counts. The index price recorded with the stream is the cash index read every few seconds, not a futures tick.",
+  "On the stream a window is one resting Kalshi price: it is taken once, however often the fair price crosses it, and it ends when Kalshi's price on that side changes. Kalshi stamps its book in milliseconds, so a window shorter than a millisecond cannot be seen, and the two clocks (Kalshi's and the futures feed's) are taken as they are.",
+  "A future's tick is brought to the index by the gap measured at the close of each one-minute index bar. The index prints a second or two behind the future, which that gap cannot see; a live index feed beside the ticks would remove it.",
 ];
 
 export interface ReplayBuildOptions extends ReadOptions {
@@ -859,11 +1428,15 @@ export interface ReplayBuildOptions extends ReadOptions {
   progress?: (words: string) => void;
 }
 
+/** Where a firm's tick files are kept, under the index data folder. */
+export const ticksDir = (dataDir: string): string => join(dataDir, "ticks");
+
 /** Build the replay over the last `days` New York trading days before today. */
 export async function buildReplay(opts: ReplayBuildOptions): Promise<IndexReplay> {
   const t0 = Date.now();
   const days = daysBefore(opts.nowMs, Math.min(REPLAY_DAYS_MAX, Math.max(1, Math.floor(opts.days ?? REPLAY_DAYS))));
-  const cache = new TapeCache(join(opts.dataDir, "replay"));
+  const cacheDir = join(opts.dataDir, "replay");
+  const cache = new TapeCache(cacheDir);
   cache.prune(opts.nowMs);
   const specs = days.flatMap((d) => eventsOfDay(d.y, d.m, d.d));
   const say = opts.progress ?? (() => undefined);
@@ -872,7 +1445,7 @@ export async function buildReplay(opts: ReplayBuildOptions): Promise<IndexReplay
   say("Reading the index's one-minute bars.");
   const first = etToUtcMs(days[0].y, days[0].m, days[0].d, 0, 0);
   const lastDay = days[days.length - 1];
-  const bars = await readReplayBars(first, etToUtcMs(lastDay.y, lastDay.m, lastDay.d, 23, 59), { fetchImpl: opts.fetchImpl, base: opts.pricesBase });
+  const bars = await readReplayBars(first, etToUtcMs(lastDay.y, lastDay.m, lastDay.d, 23, 59), { fetchImpl: opts.fetchImpl, base: opts.pricesBase, cacheDir, nowMs: opts.nowMs });
 
   const fees = new Map<string, number>();
   for (const series of new Set(specs.map((s) => s.event.split("-")[0]))) {
@@ -883,23 +1456,28 @@ export async function buildReplay(opts: ReplayBuildOptions): Promise<IndexReplay
       notes.push(`Kalshi's fee for ${series} could not be read; its standard ${FEE_FALLBACK * 100}% × price × (1 − price) is used.`);
     }
   }
-  const inputs: ReplayInputs = { bars, feeOf: (series) => fees.get(series) ?? FEE_FALLBACK };
+  const store = new TickStore(ticksDir(opts.dataDir));
+  store.prune(opts.nowMs);
+  const dayNames = new Set(days.map((d) => d.day));
+  const tickFiles = store.list().filter((f) => dayNames.has(f.day));
+  const inputs: ReplayInputs = { bars, feeOf: (series) => fees.get(series) ?? FEE_FALLBACK, ticks: tickFiles.length ? new TickBook(store, bars) : undefined };
 
-  const events: TapeEvent[] = [];
+  // settled ladders are read once and kept on disk; the replay then takes them one at a time
+  const have: string[] = [];
+  const inHand = new Map<string, TapeEvent>();
   let failed = 0;
   let failure = "";
   for (let i = 0; i < specs.length; i += 1) {
-    const had = cache.get(specs[i].event, true);
-    if (had) {
-      events.push(had);
+    if (cache.has(specs[i].event, true)) {
+      have.push(specs[i].event);
       continue;
     }
     say(`Reading Kalshi's trades: ladder ${i + 1} of ${specs.length} (${specs[i].event}).`);
     try {
       const e = await readTapeEvent(specs[i], opts);
       if (e) {
-        events.push(e);
-        cache.put(e, true);
+        have.push(e.event);
+        if (!cache.put(e, true)) inHand.set(e.event, e);
       }
     } catch (err) {
       failed += 1;
@@ -907,15 +1485,26 @@ export async function buildReplay(opts: ReplayBuildOptions): Promise<IndexReplay
     }
   }
   if (failed) notes.push(`Kalshi's listing did not answer for ${failed} ladder${failed === 1 ? "" : "s"} (${failure}); ${failed === 1 ? "it is" : "they are"} read again on the next replay.`);
-  const tape = replayTape(events, inputs, specs.length);
+  const taped = (event: string): TapeEvent | null => inHand.get(event) ?? cache.get(event, true);
+  say("Replaying the trade tape.");
+  const tape = await replayTape(
+    (function* () {
+      for (const event of have) {
+        const e = taped(event);
+        if (e) yield e;
+      }
+    })(),
+    inputs,
+    specs.length,
+  );
 
   // the stream, where one was recorded on those days
   let stream: StreamReplay | null = null;
-  const dayNames = new Set(days.map((d) => d.day));
+  let streamOnTrades: StreamReplay | null = null;
   const files = listDayFiles(opts.dataDir, ["stream"]).filter((f) => dayNames.has(new Date(f.dayMs).toISOString().slice(0, 10)));
   if (files.length) {
     say("Reading the recorded stream.");
-    // read twice, a line at a time: once for the ladders on the record, once to replay it
+    // read a line at a time, more than once: for the ladders on the record, then to replay it
     const recorded = async function* (): AsyncGenerator<StreamLine> {
       for (const f of files) {
         for await (const text of readLines(readablePath(f))) {
@@ -929,13 +1518,17 @@ export async function buildReplay(opts: ReplayBuildOptions): Promise<IndexReplay
       }
     };
     const eventsSeen = new Set<string>();
-    for await (const l of recorded()) if (l[0] === "b") eventsSeen.add(l[2].slice(0, l[2].lastIndexOf("-")));
+    const pause = new Pause();
+    for await (const l of recorded()) {
+      if (l[0] === "b") eventsSeen.add(l[2].slice(0, l[2].lastIndexOf("-")));
+      await pause.take();
+    }
     const known = new Map(specs.map((s) => [s.event, s] as const));
     const terms = new Map<string, StreamTerms>();
     for (const event of eventsSeen) {
       const spec = known.get(event);
       if (!spec) continue;
-      let e = events.find((x) => x.event === event) ?? cache.get(event, false);
+      let e = taped(event) ?? cache.get(event, false);
       if (!e) {
         try {
           e = await readTapeEvent(spec, { ...opts, trades: false });
@@ -944,13 +1537,22 @@ export async function buildReplay(opts: ReplayBuildOptions): Promise<IndexReplay
           e = null;
         }
       }
-      for (const row of e?.rows ?? []) terms.set(row.ticker, { event, market: spec.market, tenor: spec.tenor, settleMs: (e as TapeEvent).settleMs, kind: row.kind, lower: row.lower, upper: row.upper, result: row.result });
+      for (const row of e?.rows ?? []) terms.set(row.ticker, { event, market: spec.market, tenor: spec.tenor, settleMs: (e as TapeEvent).settleMs, kind: row.kind, lower: row.lower, upper: row.upper, result: row.result, value: (e as TapeEvent).value });
     }
     const out = new Set(tape.ladders.leftOut.map((x) => x.event));
     for (const [ticker, t] of [...terms]) if (out.has(t.event)) terms.delete(ticker);
-    stream = await replayStream(recorded(), terms, inputs);
     // a ladder settled away from the index is left out of the stream's replay as it is of the tape's
-    stream.ladders.leftOut.push(...tape.ladders.leftOut.filter((x) => eventsSeen.has(x.event)));
+    const leftOut = tape.ladders.leftOut.filter((x) => eventsSeen.has(x.event));
+    const quotes = tickFiles.some((f) => f.quotes > 0);
+    const trades = tickFiles.some((f) => f.trades > 0);
+    say("Replaying the recorded stream.");
+    stream = await replayStream(recorded(), terms, inputs, { trigger: quotes || !trades ? "quotes" : "trades" });
+    stream.ladders.leftOut.push(...leftOut);
+    if (quotes && trades) {
+      say("Replaying the recorded stream on futures trades alone.");
+      streamOnTrades = await replayStream(recorded(), terms, inputs, { trigger: "trades" });
+      streamOnTrades.ladders.leftOut.push(...leftOut);
+    }
   }
 
   return {
@@ -961,6 +1563,9 @@ export async function buildReplay(opts: ReplayBuildOptions): Promise<IndexReplay
     tape,
     stream,
     streamOff: stream ? null : (opts.streamOff ?? "No stream was recorded on these days."),
+    streamOnTrades,
+    ticks: tickFiles,
+    ticksOff: tickFiles.length ? null : TICKS_OFF_WORDS,
     notes: [...REPLAY_NOTES, ...notes],
   };
 }
@@ -976,6 +1581,15 @@ export class ReplayKeeper {
   private running: { sinceMs: number; progress: string } | null = null;
   private failed: { error: string; atMs: number } | null = null;
   pending: Promise<void> | null = null;
+
+  /** What is kept is let go: the next ask builds it again (a tick file has arrived). */
+  forget(): void {
+    this.kept = null;
+    this.failed = null;
+    // one being built now started without the file: it is shown when it ends and built again at once
+    this.forgotten = this.running !== null;
+  }
+  private forgotten = false;
 
   constructor(private readonly opts: Omit<ReplayBuildOptions, "nowMs" | "progress" | "streamOff"> & { clock?: () => number; log?: (line: string) => void; keepMs?: number; streamOff?: () => string | null }) {}
 
@@ -997,7 +1611,8 @@ export class ReplayKeeper {
       })
         .then(
           (replay) => {
-            this.kept = { replay, atMs: clock() };
+            this.kept = { replay, atMs: this.forgotten ? 0 : clock() };
+            this.forgotten = false;
             this.failed = null;
             log(`[indexes] replay built over ${replay.days.length} days in ${Math.round(replay.tookMs / 1000)}s: ${replay.tape.trades} trades on ${replay.tape.ladders.used} ladders${replay.stream ? `, ${replay.stream.windows} windows on the stream` : ""}`);
           },
