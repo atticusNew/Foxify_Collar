@@ -51,6 +51,8 @@ const clock = (iso: string): string => NY_CLOCK.format(new Date(iso));
 const dayClock = (iso: string): string => NY_DAY.format(new Date(iso));
 const age = (sec: number): string => (sec < 90 ? `${num(sec)} s` : sec < 5400 ? `${num(sec / 60)} min` : `${num(sec / 3600, 1)} h`);
 const left = (sec: number): string => (sec < 120 ? `${num(sec)} s` : `${num(sec / 60)} min`);
+/** A count of contracts: Kalshi fills parts of one, and a part is not shown as none. */
+const size = (v: number): string => num(v, Number.isInteger(v) || v >= 100 ? 0 : 2);
 const plural = (n: number, one: string, many = `${one}s`): string => `${num(n)} ${n === 1 ? one : many}`;
 
 /** An address under the mount, with the key and whatever else is asked. */
@@ -72,7 +74,7 @@ const DESK_STYLE = `main{max-width:1120px}
 .say{font-size:15px;line-height:1.45;margin:0 0 10px;max-width:860px}.say b{font-weight:600}
 .note{border-left:3px solid #d97706;background:#fffbeb;padding:8px 12px;font-size:13px;margin:0 0 14px;max-width:860px;border-radius:0 6px 6px 0}.note b{font-weight:600}
 .note.good{border-left-color:var(--ok);background:#ecfdf5}
-.chips{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 6px}.chip{font-size:12px;border:1px solid var(--line);border-radius:999px;padding:2px 10px;color:var(--dim);white-space:nowrap}.chip b{color:var(--ink);font-weight:600}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 6px}.chip{font-size:12px;border:1px solid var(--line);border-radius:12px;padding:2px 10px;color:var(--dim)}.chip b{color:var(--ink);font-weight:600}
 .tag{display:inline-block;font-size:11px;font-weight:600;border-radius:4px;padding:1px 7px;white-space:nowrap}
 .tag.gain{background:#ecfdf5;color:var(--ok)}.tag.loss{background:#fef2f2;color:var(--hot)}.tag.unclear,.tag.few{background:#f3f4f6;color:var(--dim)}.tag.flag{background:#fffbeb;color:#92400e}
 details.fold{border:1px solid var(--line);border-radius:8px;margin:0 0 8px}
@@ -87,7 +89,7 @@ details.fold>.in{padding:2px 12px 6px;border-top:1px solid var(--line)}details.f
 .btn.end{margin-left:auto}.js .nojs{display:none}
 th a{color:inherit;text-decoration:none;border-bottom:1px dotted var(--dim)}th a:hover{color:var(--ink)}th.on a{color:var(--ink);font-weight:600;border-bottom-color:transparent}
 .pager{display:flex;gap:10px;align-items:center;font-size:13px;color:var(--dim);margin:0 0 14px}.pager .btn[aria-disabled]{opacity:.4;pointer-events:none}
-#taken.busy{opacity:.5}td.l,th.l{text-align:left}
+#taken.busy{opacity:.5}#taken table{font-size:12px}#taken th,#taken td{padding:5px 7px}td.l,th.l{text-align:left}
 dl.kv{display:grid;grid-template-columns:minmax(180px,max-content) 1fr;gap:4px 18px;font-size:13px;margin:6px 0 14px;max-width:860px}dl.kv dt{color:var(--dim)}dl.kv dd{margin:0}
 ol.steps{margin:6px 0 14px;padding-left:20px;font-size:13px;max-width:860px}ol.steps li{margin:0 0 5px}
 code{font:12px ui-monospace,SFMono-Regular,Menlo,monospace;background:#f3f4f6;padding:1px 5px;border-radius:4px}`;
@@ -217,7 +219,7 @@ const SORT_HEAD: Array<[TakenSort | null, string, boolean]> = [
   [null, "Fair price, band", false],
   ["contracts", "Contracts", false],
   ["secondsLeft", "Left", false],
-  [null, "Paid", false],
+  [null, "Settled yes", false],
   ["cents", "Cents after fee", false],
   ["hedgedCents", "With the offset", false],
 ];
@@ -228,7 +230,7 @@ const STREAM_HEAD: Array<[TakenSort | null, string, boolean]> = [
 ];
 
 function takenRow(r: TakenRow, stream: boolean): string {
-  return `<tr><td>${esc(newYorkStamp(r.at))}</td><td class="l">${esc(r.ticker)}</td><td class="l">${esc(r.kind)}</td><td class="l">${r.side === "buy" ? "bought" : "sold"}</td><td>${num(r.priceCents, 1)}¢</td><td>${num(r.fairCents, 1)}¢, ${num(r.lowCents, 1)} to ${num(r.highCents, 1)}</td><td>${num(r.contracts)}</td><td>${num(r.secondsLeft / 60, 1)} min</td><td>${r.paid ? "yes" : "no"}</td><td class="${r.cents > 0 ? "up" : "down"}">${signed(r.cents)}</td><td>${r.hedgedCents === null ? "" : signed(r.hedgedCents)}</td>${stream ? `<td>${r.cutShort ? "at least " : ""}${r.seconds === null ? "" : `${num(r.seconds, 2)} s`}</td><td class="l">${r.openedBy === "price" ? "the index" : "the quote"}</td><td>${r.traded === null ? "" : num(r.traded)}</td>` : ""}</tr>`;
+  return `<tr><td>${esc(newYorkStamp(r.at))}</td><td class="l">${esc(r.ticker)}</td><td class="l">${esc(r.kind)}</td><td class="l">${r.side === "buy" ? "bought" : "sold"}</td><td>${num(r.priceCents, 1)}¢</td><td>${num(r.fairCents, 1)}¢, ${num(r.lowCents, 1)} to ${num(r.highCents, 1)}</td><td>${size(r.contracts)}</td><td>${num(r.secondsLeft / 60, 1)} min</td><td>${r.paid ? "yes" : "no"}</td><td class="${r.cents > 0 ? "up" : "down"}">${signed(r.cents)}</td><td>${r.hedgedCents === null ? "" : signed(r.hedgedCents)}</td>${stream ? `<td>${r.cutShort ? "at least " : ""}${r.seconds === null ? "" : `${num(r.seconds, 2)} s`}</td><td class="l">${r.openedBy === "price" ? "the index" : "the quote"}</td><td>${r.traded === null ? "" : size(r.traded)}</td>` : ""}</tr>`;
 }
 
 /** The list of prices taken with its filters, its sort and its pages: served on its own when any of them changes. */
@@ -264,16 +266,16 @@ ${select("side", "Side", [option("", "Bought and sold", !a.side), option("buy", 
 ${
   p.rows.length
     ? `<div class="tbl"><table><thead><tr>${[...SORT_HEAD, ...(stream ? STREAM_HEAD : [])].map(th).join("")}</tr></thead><tbody>${p.rows.map((r) => takenRow(r, stream)).join("")}</tbody></table></div>
-<div class="pager"><span>${num(a.offset + 1)} to ${num(last)} of ${num(p.matched)}</span><a class="btn" href="${esc(prev.href)}" data-q="${esc(prev.q)}"${a.offset > 0 ? "" : ' aria-disabled="true" tabindex="-1"'}>Previous page</a><a class="btn" href="${esc(next.href)}" data-q="${esc(next.q)}"${last < p.matched ? "" : ' aria-disabled="true" tabindex="-1"'}>Next page</a></div>`
+<div class="pager"><span>${num(a.offset + 1)} to ${num(last)} of ${num(p.matched)}</span><a class="btn" href="${esc(prev.href)}" data-q="${esc(prev.q)}" data-top${a.offset > 0 ? "" : ' aria-disabled="true" tabindex="-1"'}>Previous page</a><a class="btn" href="${esc(next.href)}" data-q="${esc(next.q)}" data-top${last < p.matched ? "" : ' aria-disabled="true" tabindex="-1"'}>Next page</a></div>`
     : `<p class="lead">No row matches.</p>`
 }`;
 }
 
 const TAKEN_SCRIPT = `(function(){var b=document.getElementById("taken");if(!b||!window.fetch||!window.URLSearchParams)return;document.documentElement.className+=" js";
 function join(u,q){return q?u+(u.indexOf("?")<0?"?":"&")+q:u}
-function load(q){b.className="busy";fetch(join(b.getAttribute("data-frag"),q),{cache:"no-store"}).then(function(r){if(!r.ok)throw 0;return r.text()}).then(function(h){b.innerHTML=h;b.className="";try{history.replaceState(null,"",join(b.getAttribute("data-page"),q)+"#taken")}catch(e){}}).catch(function(){location.href=join(b.getAttribute("data-page"),q)+"#taken"})}
+function load(q,top){b.className="busy";fetch(join(b.getAttribute("data-frag"),q),{cache:"no-store"}).then(function(r){if(!r.ok)throw 0;return r.text()}).then(function(h){b.innerHTML=h;b.className="";var t=document.getElementById("taken-head");if(top&&t&&t.scrollIntoView)t.scrollIntoView();try{history.replaceState(null,"",join(b.getAttribute("data-page"),q)+"#taken")}catch(e){}}).catch(function(){location.href=join(b.getAttribute("data-page"),q)+"#taken"})}
 function asked(f){var p=new URLSearchParams(),e=f.elements;for(var i=0;i<e.length;i++){var x=e[i];if(!x.name||x.name==="k"||!x.value)continue;if((x.name==="sort"&&x.value==="at")||(x.name==="dir"&&x.value==="desc")||(x.name==="source"&&x.value==="tape"))continue;p.set(x.name,x.value)}return p.toString()}
-b.addEventListener("click",function(e){var a=e.target.closest?e.target.closest("a[data-q]"):null;if(!a||a.getAttribute("aria-disabled"))return;e.preventDefault();load(a.getAttribute("data-q"))});
+b.addEventListener("click",function(e){var a=e.target.closest?e.target.closest("a[data-q]"):null;if(!a||a.getAttribute("aria-disabled"))return;e.preventDefault();load(a.getAttribute("data-q"),a.hasAttribute("data-top"))});
 b.addEventListener("change",function(e){if(e.target.form)load(asked(e.target.form))});
 b.addEventListener("submit",function(e){e.preventDefault();load(asked(e.target))})})();`;
 
@@ -317,6 +319,7 @@ ${t.taken.byKind.map((c) => kindRow(c.name, c, stoodOf(c.name), s !== null)).joi
 <h2>The detail <small>open what you need</small></h2>
 ${folds.join("")}
 <h2 id="taken-head">Every price taken <small>sort by a column, filter, download</small></h2>
+<p class="lead">One row for each price taken. Left is the time to the settlement when it was taken. Settled yes says whether the contract paid its dollar: good for a contract bought, bad for one sold. Cents after fee is what the row made a contract, held to the settlement.</p>
 <div id="taken" data-frag="${esc(at(f, "/desk/taken"))}" data-page="${esc(at(f, "/desk/record"))}">${renderTaken(page, f)}</div>
 <h2>What these figures are not</h2>
 <ul>${r.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>`;
@@ -373,7 +376,7 @@ ${settled}
 <li>Everything on Record is paper: no order was placed. Until the price under the fair price is a futures tick, it checks the method and does not forecast what a fast engine makes.</li>
 </ol>
 <h2>Stop numbers <small>when resting orders are pulled</small></h2>
-<div class="tbl"><table><thead><tr><th>Kind of contract</th><th class="l">As set</th><th>State</th></tr></thead><tbody>${d.watched.map((w) => `<tr><td>${esc(w.kind)}</td><td class="l" style="white-space:normal">${w.stops.lines.map(esc).join("<br>")}</td><td>${w.stops.set ? '<span class="tag gain">set</span>' : '<span class="tag few">not all set</span>'}</td></tr>`).join("")}</tbody></table></div>
+<div class="tbl"><table><thead><tr><th>Kind of contract</th><th class="l">As set</th><th>State</th></tr></thead><tbody>${d.watched.map((w) => `<tr><td>${esc(w.kind)}</td><td class="l" style="white-space:normal">${w.stops.given ? w.stops.lines.map(esc).join("<br>") : '<span class="dim">None given yet.</span>'}</td><td>${w.stops.set ? '<span class="tag gain">set</span>' : `<span class="tag few">${w.stops.given ? "not all set" : "blank"}</span>`}</td></tr>`).join("")}</tbody></table></div>
 <p class="lead">These are the trading firm's numbers, given through the <code>MACRO_KILL_RULES</code> setting. A blank is left blank, never guessed. The printable sheet for each kind of contract is on <a href="${esc(at(f, "/rules"))}">Rule sheets</a>.</p>
 <h2>Settings in force</h2>
 <dl class="kv">

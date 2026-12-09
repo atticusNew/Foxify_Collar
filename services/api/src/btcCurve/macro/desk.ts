@@ -28,7 +28,7 @@ import { MINUTE_SYMBOLS, MINUTE_TENORS } from "./minutes";
 import { nextSession, sessionOpen } from "./model";
 import { cutName, widerError, type IndexReplay, type ReplayKind, type SettleLine, type StreamWindow, type TakeLine, type TapeTrade } from "./replay";
 import { nearRows, type LadderView, type MacroReport, type RowView } from "./report";
-import { killWords, type KillBook } from "./rules";
+import { KILL_FIELDS, killWords, type KillBook } from "./rules";
 import type { AssetId, Side } from "./types";
 
 /** the markets and kinds of contract on the view, and how long before settling a ladder is in play */
@@ -342,7 +342,7 @@ const NY_STAMP = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York"
 /** A time as New York writes it, to the second: 2026-12-08 15:56:59. */
 export const newYorkStamp = (iso: string): string => NY_STAMP.format(new Date(iso)).replace(",", "");
 
-const CSV_HEAD = ["time_utc", "time_new_york", "contract", "kind", "side", "price_cents", "fair_cents", "band_low_cents", "band_high_cents", "fee_cents", "contracts", "minutes_left", "index_price_age_sec", "paid", "cents_after_fee", "cents_with_offset"];
+const CSV_HEAD = ["time_utc", "time_new_york", "contract", "kind", "side", "price_cents", "fair_cents", "band_low_cents", "band_high_cents", "fee_cents", "contracts", "minutes_left", "index_price_age_sec", "settled_yes", "cents_after_fee", "cents_with_offset"];
 const CSV_STREAM = ["opened_by", "outside_band_sec", "record_ended_first", "traded_there"];
 
 /** Every row the filters leave, in the order asked for, as a file a spreadsheet opens. */
@@ -392,7 +392,7 @@ export interface DeskSettings {
 }
 
 export interface DeskRules {
-  watched: Array<{ kind: string; series: string; settlesOn: string; stops: { set: boolean; lines: string[] } }>;
+  watched: Array<{ kind: string; series: string; settlesOn: string; stops: { set: boolean; given: boolean; lines: string[] } }>;
   /** how Kalshi settled these contracts on the days replayed; null while no replay is held */
   settlement: { days: string[]; lines: SettleLine[] } | null;
   settings: DeskSettings;
@@ -406,7 +406,7 @@ export function deskRules(book: KillBook, replay: IndexReplay | null, settings: 
       .map((x) => {
         const { kill, set } = book.of(a.id, x.tenor, x.ticker);
         const w = killWords(kill);
-        return { kind: cutName(a.id, x.tenor as ReplayKind), series: x.ticker, settlesOn: a.settlesOn, stops: { set, lines: [w.jump, w.levels, w.pulls, ...(w.note ? [w.note] : [])] } };
+        return { kind: cutName(a.id, x.tenor as ReplayKind), series: x.ticker, settlesOn: a.settlesOn, stops: { set, given: KILL_FIELDS.some((field) => kill[field] !== null), lines: [w.jump, w.levels, w.pulls, ...(w.note ? [w.note] : [])] } };
       }),
   );
   return { watched: watched.sort((x, y) => x.kind.localeCompare(y.kind)), settlement: replay ? { days: replay.days, lines: replay.tape.settlement } : null, settings };

@@ -208,7 +208,7 @@ test("desk: the list of prices taken: asked for, sorted, filtered, paged and dow
 
   // the file carries every row the filters leave, not a page of them
   const csv = takenCsv(r, ask("sort=contracts&limit=2") as typeof TAKEN_DEFAULT).trimEnd().split("\n");
-  assert.equal(csv[0], "time_utc,time_new_york,contract,kind,side,price_cents,fair_cents,band_low_cents,band_high_cents,fee_cents,contracts,minutes_left,index_price_age_sec,paid,cents_after_fee,cents_with_offset");
+  assert.equal(csv[0], "time_utc,time_new_york,contract,kind,side,price_cents,fair_cents,band_low_cents,band_high_cents,fee_cents,contracts,minutes_left,index_price_age_sec,settled_yes,cents_after_fee,cents_with_offset");
   assert.equal(csv.length, 7);
   const first = all.rows.find((x) => x.contracts === 300) as (typeof all.rows)[number];
   assert.equal(csv[1], [first.at, "2026-12-07 10:30:21", first.ticker, '"S&P 500, hourly"', "bought", 22, first.fairCents, first.lowCents, first.highCents, first.feeCents, 300, 29.7, first.priceAgeSec, "yes", first.cents, first.hedgedCents].join(","));
@@ -274,7 +274,10 @@ test("desk: the three screens: one frame, the key on every link, each figure sai
   assert.match(ru, /A firm's futures tick no more than 60 seconds old.*no more than 180 seconds old\. This is the stand-in/);
   assert.match(ru, /Under 30 ladders a line is a count, not a result\./);
   assert.match(ru, /S&P 500, hourly Pull when the price moves 10 cents of the Kalshi price inside 250 microseconds\. .*What is pulled: the resting order and the offsetting future\. set/);
-  assert.match(ru, /S&P 500, 15 minute Pull when the price moves not set inside not set\. .* not all set/);
+  assert.match(ru, /S&P 500, 15 minute None given yet\. blank/);
+  // a part of a contract is shown as a part, not as none
+  const part = renderTaken({ ...takenPage(r, TAKEN_DEFAULT), rows: takenPage(r, TAKEN_DEFAULT).rows.slice(0, 1).map((x) => ({ ...x, contracts: 0.22 })) }, FRAME);
+  assert.match(part, /<td>0\.22<\/td>/);
   assert.match(ru, /Kalshi book stream off: no Kalshi key is set/);
   assert.match(text(renderDeskRules(deskRules(new KillBook(), null, { readingEverySec: 60, minPastBandCents: 0.5, replayDays: 15, stream: { on: true, why: null, aheadMin: 75, rowsEachSide: 6, priceEverySec: 10, retainDays: 30, maxMbADay: 100 }, sheet: "" }), FRAME)), /Measured when the record is read\. Open Record once, then come back\. .*Kalshi book stream on: 6 contracts either side of the money on each ladder, from 75 minutes before it settles/);
 });
