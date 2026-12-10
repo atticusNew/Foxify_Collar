@@ -270,6 +270,24 @@ nothing computed twice. The first is Cerious Systems, at `/cerious`.
 | `/cerious/feed`, `/cerious/feed/indexes...`, `/cerious/feed/pairs` | What the firm's own platform reads, as JSON, with the key in a header and not in the address ([index-ladders.md](index-ladders.md), "The feed for a partner's platform") |
 | `/cerious/fills` | The firm's own fills, sent after the fact, under a key of their own (`CERIOUS_FILLS_KEY`) |
 
+### The focused view
+
+As deployed, a reader under the firm's name sees one page: `/cerious/indexes`, cut down to the
+S&P 500 and the Nasdaq 100 and to the contracts that settle on the hour or in 15 minutes
+([index-ladders.md](index-ladders.md), "The short page"). The overview and the three other tabs
+(`/cerious`, `/cerious/pairs`, `/cerious/curve`, `/cerious/sports`) answer with a redirect to
+it, keeping the key and `embed=1`, and the shell carries that one tab. The feed, the fills, the
+manual, the rule sheets and the grade are the same in both views.
+
+| `CERIOUS_PAGE_VIEW` | What the pages show |
+|---|---|
+| unset, or anything but `full` | The focused view |
+| `full` | Every tab in the table above, and the long index page |
+
+The setting is read when the service starts, so changing it is one redeploy. `/healthz` says
+which is on as `brandView` (`focus` or `full`). A service running without the index part has
+no page to focus on, so there the view is the full one whatever the setting says.
+
 Every page needs `?k=<CERIOUS_PAGE_KEY>`. The key follows the rules of the pages made for one
 reader: 16 characters or more, equal to no other key of this service, and it opens nothing else;
 `BTC_CURVE_TOKEN` does not open `/cerious`. Unset, the addresses read like ones that do not
