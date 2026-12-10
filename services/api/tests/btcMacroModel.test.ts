@@ -18,7 +18,7 @@ import { black76Call, normCdf } from "../src/btcCurve/model";
 import { takerFeeCents } from "../src/btcCurve/analytics";
 import { ASSETS, assetSpec, etParts, etToUtcMs, quarterlyFutures, ruleMonth, ruleMonthSymbol, thirdFridayMs } from "../src/btcCurve/macro/contracts";
 import { FeedSource, MAX_QUOTE_SHARE, MAX_RATE, SLOPE_TOLERANCE, TradierSource, MIN_SIZED_SHARE, lastClose, quoteShareOf, quotedAt, WINDOW_MAX, WINDOW_MIN, atmIv, buildSmile, impliedForward, impliedVol, ivAt, optionSourceFromEnv, parseFeed, pickExpiries, smileYears, smoothSmile, smoothSwings, soundSwings, UNSOUND } from "../src/btcCurve/macro/options";
-import { DAY_UNITS, dayUnits, sessionShare, MAX_BAND, MAX_LIFE_RATIO, MAX_LIFE_STRETCH, MAX_SWING_SHARE, MIN_QTY, SWING_BASE, SWING_PER_DAY_OLD, SWING_PER_DOUBLING, bandShare, clockUnits, fairRow, impliedRate, movementYears, nextSession, nextTrading, probAbove, sessionOpen, smileFor, standoutOf, swingShare } from "../src/btcCurve/macro/model";
+import { CLOSE_LAST_TEN_SHARE, DAY_UNITS, dayUnits, sessionShare, MAX_BAND, MAX_LIFE_RATIO, MAX_LIFE_STRETCH, MAX_SWING_SHARE, MIN_QTY, SWING_BASE, SWING_PER_DAY_OLD, SWING_PER_DOUBLING, bandShare, clockUnits, fairRow, impliedRate, movementYears, nextSession, nextTrading, probAbove, sessionOpen, smileFor, standoutOf, swingShare } from "../src/btcCurve/macro/model";
 import type { ChainRow, LadderRow, MacroSmile, OptionChain } from "../src/btcCurve/macro/types";
 
 const YEAR_MS = 365 * 86_400_000;
@@ -950,4 +950,29 @@ test("measured clock: each market's own day; the flat clock stays for a curve wi
   const goldDay = { ...day, clock: "gold" as const };
   assert.equal(smileFor([goldDay], early, et(2026, 11, 30, 8)), goldDay);
   assert.equal(smileFor([goldDay], early, early), null);
+});
+
+test("measured clock: an index's last half hour puts half its movement in its last ten minutes, and its total stays as measured", () => {
+  const near = (got: number, want: number, what: string) => assert.ok(Math.abs(got - want) < 1e-9, `${what}: ${got} against ${want}`);
+  const at = (hh: number, mm: number) => et(2026, 11, 30, hh, mm);
+  assert.equal(CLOSE_LAST_TEN_SHARE, 0.5);
+  for (const [m, halfHour] of [["sp500", 5.57], ["nasdaq100", 4.01]] as const) {
+    const whole = clockUnits(at(15, 30), at(16, 0), m);
+    near(whole, halfHour / 2, `${m}: 3:30 to 4 PM in all`);
+    near(clockUnits(at(15, 50), at(16, 0), m) / whole, CLOSE_LAST_TEN_SHARE, `${m}: the last ten minutes`);
+    near(clockUnits(at(15, 30), at(15, 50), m) / whole, 1 - CLOSE_LAST_TEN_SHARE, `${m}: the twenty before them`);
+    // even inside each part, and it adds up from any minute
+    near(clockUnits(at(15, 55), at(16, 0), m), clockUnits(at(15, 50), at(15, 55), m), `${m}: the last five against the five before`);
+    near(clockUnits(at(15, 30), at(15, 40), m), clockUnits(at(15, 40), at(15, 50), m), `${m}: 3:30 to 3:40 against 3:40 to 3:50`);
+    near(clockUnits(at(15, 43), at(15, 57), m), ((7 / 20) * (1 - CLOSE_LAST_TEN_SHARE) + (7 / 10) * CLOSE_LAST_TEN_SHARE) * whole, `${m}: across 3:50`);
+    // a minute inside the last ten counts one and a half times what an even half hour gave it, and one in the twenty before three quarters
+    near(clockUnits(at(15, 59), at(16, 0), m), (1.5 * whole) / 30, `${m}: the last minute`);
+    near(clockUnits(at(15, 30), at(15, 31), m), (0.75 * whole) / 30, `${m}: the first minute`);
+    // no other half hour is split, and the day is the day it was
+    near(clockUnits(at(14, 50), at(15, 0), m) / clockUnits(at(14, 30), at(15, 0), m), 1 / 3, `${m}: 2:50 to 3 PM`);
+    near(clockUnits(at(15, 20), at(15, 30), m) / clockUnits(at(15, 0), at(15, 30), m), 1 / 3, `${m}: 3:20 to 3:30 PM`);
+    near(clockUnits(at(16, 0), at(16, 10), m) / clockUnits(at(16, 0), at(16, 30), m), 1 / 3, `${m}: after the close`);
+  }
+  // measured on the two indexes only: gold, oil and the flat clock are left even
+  for (const m of ["gold", "oil", undefined] as const) near(clockUnits(at(15, 50), at(16, 0), m) / clockUnits(at(15, 30), at(16, 0), m), 1 / 3, `${m ?? "flat"}: left even`);
 });
