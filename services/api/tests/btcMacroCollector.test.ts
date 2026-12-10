@@ -21,7 +21,7 @@ import { GAP_MAX_AGE_MS, GAP_MIN, GAP_WANT, GapKeeper, gapAllowance, gapFrom, pr
 import { CLEAN_MIN_PICK, GRADE_MAX_OPTION_AGE_SEC, GRADE_MAX_PRICE_AGE_SEC, LEVEL_CHECK_AGE_SEC, ROOM_MIN_CENTS, cleanScore, gradeLadder, kalshiMiddle, moneyRateOf, nearRows, quoteRoom, rowPayload, standoutsOf, stepRuns, summariseEpisodes, type AssetView, type LadderView, type MacroReport, type OpenRun, type RowView } from "../src/btcCurve/macro/report";
 import { MacroCollector, macroCollectorFromEnv, storedReading } from "../src/btcCurve/macro/collector";
 import { et as etWords, offsetWords, openMarkets, rankLadders, renderMacroBody, sizeWords, span, ungraded } from "../src/btcCurve/macro/html";
-import { FOCUS_ASSETS, FOCUS_STEPS, focusLadders, focusReport, renderFocusBody } from "../src/btcCurve/macro/focusHtml";
+import { FOCUS_ASSETS, FOCUS_MIN_DOLLARS, FOCUS_STEPS, focusLadders, focusReport, renderFocusBody } from "../src/btcCurve/macro/focusHtml";
 import { CERIOUS, brandState, type BrandState } from "../src/btcCurve/brand";
 import { serveBrand, type BrandHost } from "../src/btcCurve/brandRoutes";
 import { BrandFeed, FEED_MAX_PER_MINUTE, FILLS_MAX_PER_MINUTE, FILLS_MAX_PER_REQUEST, brandFeedFromEnv, checkFill, headerKey, type StoredFill } from "../src/btcCurve/brandFeed";
@@ -1067,7 +1067,7 @@ function spxSource(seen: Array<{ symbol: string; settles: string[] }> = [], cloc
   };
 }
 
-function collectorOf(w: World, over: { source?: OptionSource | null; clock?: () => number; written?: Array<{ path: string; data: string }>; log?: string[] } = {}): MacroCollector {
+function collectorOf(w: World, over: { source?: OptionSource | null; clock?: () => number; written?: Array<{ path: string; data: string }>; log?: string[]; focusMinDollars?: number } = {}): MacroCollector {
   const dir = mkdtempSync(join(tmpdir(), "macro-collector-"));
   const written = over.written ?? [];
   return new MacroCollector({
@@ -1080,6 +1080,7 @@ function collectorOf(w: World, over: { source?: OptionSource | null; clock?: () 
     fetchImpl: worldFetch(w),
     prices: { base: "https://prices.test" },
     clock: over.clock ?? (() => NOW),
+    focusMinDollars: over.focusMinDollars,
     log: (line) => over.log?.push(line),
     keeper: { appendImpl: (path, data) => written.push({ path, data }) },
   });
@@ -3058,9 +3059,34 @@ test("the short page under a firm's name: the S&P 500 and the Nasdaq 100, the ho
   assert.ok(!/gold|\boil\b|Daily ·|Weekly|Monthly|Yearly|BTC|Bitcoin|Sports|Overview/i.test(t), "no gold, no oil, no later contract, no other tab");
   assert.ok(!/Launch|Cleanest|clean score|Room to quote|\bruns\b|data-ticker=|class="go/i.test(page.body), "no engine box, no score, no room to quote, no count of runs");
   // step four on the row: the one level offered under its band is called cheap, with how far and how much, after the fee
-  assert.match(t, /7,330 or above 6 \/ 8 200 × 200 \d+\.\d¢ band \d+\.\d¢ to \d+\.\d¢ Cheap the offer is \d+\.\d¢ under the band after the fee · 200 at that price Sell \d+\.\d MES/);
-  assert.match(t, /Outside the band 1 1 cheap, after Kalshi's fee/);
+  // step four on the row. The one level offered under its band is 6.3 cents past it on 200 contracts, $13: under the floor the page marks by, so it is named as too small, with no figure to act on, and counted apart at the top
+  const gap = f.standouts.find((x) => x.ticker === CHEAP)!;
+  assert.ok(gap.side === "buy" && gap.qty === 200 && Math.abs(gap.dollarsAtSize - (gap.pastBandCents * 200) / 100) < 1e-9 && gap.dollarsAtSize > 12 && gap.dollarsAtSize < FOCUS_MIN_DOLLARS);
+  assert.match(t, /7,330 or above 6 \/ 8 200 × 200 \d+\.\d¢ band \d+\.\d¢ to \d+\.\d¢ outside the band, too small under \$25 at the size there 7,340 or above/);
+  assert.match(t, /Worth \$25 or more 0 1 smaller gap not marked, \$13 together/);
+  assert.match(t, /Hourly · settles Mon, Nov 30, 4:00 PM ET in 5\.0 hours nothing worth \$25 at the size there/);
+  assert.ok(!/Cheap,|Dear,/.test(t));
   assert.match(t, /inside the band/);
+  assert.match(t, /4 Cheap or dear A Kalshi price outside the whole band after Kalshi&#39;s fee, marked when the gap is worth \$25 or more at the size there\. Smaller ones are left unmarked\./);
+  assert.match(t, /A price outside its band is marked when the gap times the size there is \$25 or more after that fee: the floor is a placeholder until you give us yours\./);
+  // with the floor under it the same level is marked, and the mark leads with the dollars: the gap times the size, after the fee
+  const low = text(renderFocusBody(d, { minDollars: 10 }));
+  assert.match(low, /7,330 or above 6 \/ 8 200 × 200 \d+\.\d¢ band \d+\.\d¢ to \d+\.\d¢ Cheap, \$13 the offer is 6\.3¢ under the band after the fee, on 200 contracts 7,340 or above/);
+  assert.match(low, /Worth \$10 or more 1 1 cheap, \$13 at the sizes there after Kalshi's fee S&P 500/);
+  assert.match(low, /in 5\.0 hours 1 cheap · \$13 Each row asks/);
+  // the floor is the collector's to set, on the page and on the part of it that is refreshed
+  const set = collectorOf(w, { focusMinDollars: 10 });
+  await set.collectOnce();
+  const setPage = get(hostOf({ indexes: set }), `/cerious/indexes?k=${KEY}`).body;
+  assert.ok(/Cheap, \$13/.test(text(setPage)) && /marked when the gap is worth \$10 or more/.test(text(setPage)) && setPage.includes(get(hostOf({ indexes: set }), `/cerious/indexes/fragment?k=${KEY}`).body));
+  // step five: no row carries a hedge. A ladder says how many contracts one future covers, from the row that moves most, and the hedge itself is one position for the book
+  assert.ok(!/futures per 1,000|Sell \d|Buy \d/.test(t) && !page.body.includes("<th>Hedge"));
+  const atm = f.assets[0].ladders[0].rows.find((r) => r.label.startsWith("7,310"))!;
+  const covers = 5 / atm.fair!.deltaPerUnit;
+  assert.ok(covers > 250 && covers < 350, `one MES against the row nearest the index: ${covers}`);
+  assert.match(t, /Hedge\. One MES sold covers about 300 contracts bought at the row nearest the index, and more at any other row\. 15 minutes/);
+  assert.match(t, /Hedge\. One MES sold covers about \d+ contracts bought at the row nearest the index\. Nasdaq 100/);
+  assert.match(t, /5 The hedge One futures position for the whole book, not one for each row, since a single future covers many contracts\./);
   assert.match(t, /Hedge with MES Micro E-mini S&P 500 future \(MES\) · \$5 an index point/);
   // one tab, the firm's shell, and the logo leads to this page
   assert.equal((page.body.match(/class="bx-tabs"[\s\S]*?<\/nav>/)?.[0].match(/<a /g) ?? []).length, 1);
@@ -3068,7 +3094,10 @@ test("the short page under a firm's name: the S&P 500 and the Nasdaq 100, the ho
   assert.ok(page.body.includes("Analytics by") && !page.body.includes(`/cerious/pairs?k=`) && !page.body.includes(`/cerious/sports?k=`) && !page.body.includes(`/cerious/curve?k=`) && !page.body.includes(`href="/cerious?k=`));
   // how it reaches an engine: the feed, the fills, the manual; and what the page is not
   assert.ok(page.body.includes("<code>GET /cerious/feed/indexes/ladder?event=&lt;Kalshi event&gt;</code>") && page.body.includes("<code>POST /cerious/fills</code>") && page.body.includes(`<a href="/cerious/manual?k=${KEY}">The manual</a>`));
-  assert.match(t, /delayed about ten minutes and it reads once a minute, so it shows the method and not a price to trade on\./);
+  assert.ok(page.body.includes("<code>GET /cerious/feed/indexes/hedge</code>, your positions in the header <code>x-positions</code>"));
+  // what its own price is, said as it is: the index in New York hours, a delayed future at others, and each market's own print time beside it
+  assert.match(t, /This page reads once a minute\. In New York trading hours its price is the index itself; at other hours it is a future delayed about ten minutes\. Each market says when its price printed\. So the page shows the method and not a price to trade on\./);
+  assert.match(t, /S&P 500 7,310\.00 the S&P 500 index itself · printed Mon, Nov 30, 10:59 AM ET, 60 seconds ago/);
   assert.match(t, /Nothing here places an order or recommends one\./);
   // results only: no setting, no supplier, no input to a fair price, and no dash of either length
   assert.ok(!/MACRO_|BTC_CURVE_|CERIOUS_PAGE|CERIOUS_FILLS/.test(page.body), "no setting names");
@@ -3081,9 +3110,10 @@ test("the short page under a firm's name: the S&P 500 and the Nasdaq 100, the ho
   const fragment = get(h, `/cerious/indexes/fragment?k=${KEY}`);
   assert.equal(fragment.status, 200);
   assert.equal(fragment.body, renderFocusBody(d));
+  assert.equal(fragment.body, renderFocusBody(d, { minDollars: FOCUS_MIN_DOLLARS }));
   assert.ok(fragment.body.startsWith('<div class="strip">') && page.body.includes(fragment.body));
   assert.ok(page.body.includes(`var BASE="/cerious/indexes",Q="?k=${KEY}&"`));
-  // the ladder with the cheap level is open, and so is the first; what a reader opened stays open through the refresh
+  // the first ladder is open, and so is any other with a price marked; what a reader opened stays open through the refresh
   assert.ok(fragment.body.includes(`<details class="ladder" data-keep="l:${HOURLY}" open>`));
   assert.ok(page.body.includes("if(kept.hasOwnProperty(k))x.open=kept[k];else if(was[k])x.open=true"));
 
@@ -3135,7 +3165,7 @@ test("the short page with the markets shut: one notice at the top with when trad
   const t = text(body);
   assert.equal(count(body, 'data-part="shut"'), 1);
   assert.match(t, /The markets are shut, so nothing is marked right now\. Fair prices below are as of the last price read\. Futures trade again Sun, Nov 29, 6:00 PM ET , and marking starts on the first reading with a fresh price after that\./);
-  assert.match(t, /Outside the band not marked nothing is marked on this reading/);
+  assert.match(t, /Worth \$25 or more not marked nothing is marked on this reading/);
   assert.ok(!/Cheap|Dear/.test(t) && /not marked/.test(t));
   assert.equal(count(body, 'class="warn"'), 0, "the reason is said once, not under every ladder");
   assert.ok(!/[\u2013\u2014]/.test(body));
