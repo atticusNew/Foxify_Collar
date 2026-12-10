@@ -7,7 +7,7 @@
  *
  * The five steps at the top are the order the page is read in, and the order the columns are
  * in: the question, where the index is now, what yes is worth there, whether Kalshi's price is
- * outside the band after the fee, and the futures that offset it.
+ * outside the band after the fee, and the futures that hedge it.
  *
  * Results only, as on every page under a firm's name (feed.ts says why): no input to a fair
  * price, no supplier, no setting name. "Cheap" and "dear" are against the fair band after
@@ -117,7 +117,7 @@ function ladderHtml(d: MacroReport, a: AssetView, l: LadderView, open: boolean, 
   const expected = l.forward !== null ? ` The index expected then: <b>${num(l.forward, a.decimals)}</b>.` : "";
   const reason = (l.noFair || (withFair && l.notGraded && !sharedReason) || !withFair ? partnerReason(l, withFair) : null) ?? "";
   const head = withFair
-    ? `<th>Yes if the index is<br><small>at ${esc(et(l.settlesAt, d.at, false))}</small></th><th>Kalshi<br><small>yes bid / offer · size</small></th><th>Fair price<br><small>and its band</small></th><th>Kalshi against the band<br><small>after Kalshi's fee</small></th><th>Offset<br><small>futures per 1,000 bought</small></th>`
+    ? `<th>Yes if the index is<br><small>at ${esc(et(l.settlesAt, d.at, false))}</small></th><th>Kalshi<br><small>yes bid / offer · size</small></th><th>Fair price<br><small>and its band</small></th><th>Kalshi against the band<br><small>after Kalshi's fee</small></th><th>Hedge<br><small>futures per 1,000 bought</small></th>`
     : `<th>Yes if the index is<br><small>at ${esc(et(l.settlesAt, d.at, false))}</small></th><th>Kalshi<br><small>yes bid / offer · size</small></th>`;
   const body = withFair ? rows.map((r) => rowHtml(a, l, r, r === atm, d.minPastBandCents)).join("") : rows.map((r) => `<tr${r === atm ? ' class="atm"' : ""}><td class="lbl"><b>${esc(levelWords(a, r))}</b></td>${kalshiCell(r)}</tr>`).join("");
   return `<details class="ladder" data-keep="l:${esc(l.event)}"${open ? " open" : ""}><summary><h3>${esc(TENOR_WORD[l.tenor] ?? l.tenor)} · settles ${when}</h3><span class="meta">in ${span(l.secondsLeft)}</span><span class="sum">${ladderSummary(l, d.minPastBandCents, sharedReason)}</span></summary>
@@ -130,7 +130,7 @@ function marketHtml(d: MacroReport, a: AssetView, sharedReason: boolean): string
   const now = ref
     ? `<b class="now">${num(ref.read.price, a.decimals)}</b><span class="dim">${esc(ref.what)} · printed ${et(ref.read.atMs, d.at)}, ${span(a.referenceAgeSec ?? 0)} ago</span>`
     : `<b class="now bad">price not read</b><span class="dim">no trade price on this reading</span>`;
-  const hedge = `<span class="hedge">Offset with <b>${esc(a.offset.short)}</b> <span class="dim">${esc(a.offset.name)} · ${esc(a.offset.per)}</span></span>`;
+  const hedge = `<span class="hedge">Hedge with <b>${esc(a.offset.short)}</b> <span class="dim">${esc(a.offset.name)} · ${esc(a.offset.per)}</span></span>`;
   const min = d.minPastBandCents;
   const outside = (l: LadderView): boolean => l.notGraded === null && l.rows.some((r) => marked(r.buy, min) || marked(r.sell, min));
   // the soonest hourly ladder is open, and so is any other with a price outside its band
@@ -195,7 +195,7 @@ export const FOCUS_STEPS: ReadonlyArray<{ title: string; text: string }> = [
   { title: "Where the index is now", text: "The price beside each market. Your futures feed sees it tick by tick." },
   { title: "What yes is worth", text: "The fair price: the chance of yes at that price, in cents, with a band for what cannot be known exactly." },
   { title: "Cheap or dear", text: "A Kalshi price outside the whole band after Kalshi's fee is marked. Inside the band there is nothing to do." },
-  { title: "The offset", text: "The futures that cancel the first move of 1,000 contracts, so what is held is the gap and not the market." },
+  { title: "The hedge", text: "The futures that cancel the first move of 1,000 contracts, so what is held is the gap and not the market." },
 ];
 
 /** How the same results reach a firm's own engine: four lines, and the manual for the rest. */

@@ -170,11 +170,11 @@ worked out for it that the reading did not already hold.
 | Markets | The S&P 500 and the Nasdaq 100. No gold, no oil |
 | Contracts | The next two hourly ladders and the next 15 minute contract of each market. Kalshi lists the 15 minute contract on the S&P 500 only |
 | Rows | Four levels either side of the money |
-| Columns | The level, Kalshi's bid and offer with size, the fair price with its band, Kalshi against the band after the fee, the offsetting futures per 1,000 contracts |
+| Columns | The level, Kalshi's bid and offer with size, the fair price with its band, Kalshi against the band after the fee, the hedge in futures per 1,000 contracts |
 | Left off | Clean score, room to quote, Launch and the engine box, the count of runs, every later contract |
 
 Five numbered steps at the top give the order the columns are read in: the question, where the
-index is now, what yes is worth, cheap or dear, the offset. A contract offered under its whole
+index is now, what yes is worth, cheap or dear, the hedge. A contract offered under its whole
 band after Kalshi's taker fee reads "Cheap", one bid over it reads "Dear", each with how far and
 how many contracts at that price; the rest read "inside the band". A ladder that is not graded
 is shown and reads "not marked" with why in a few words on its line (within five minutes of

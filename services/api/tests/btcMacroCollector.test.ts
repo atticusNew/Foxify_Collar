@@ -2923,7 +2923,7 @@ test("the short page under a firm's name: the S&P 500 and the Nasdaq 100, the ho
   assert.match(page.body, /<h1>S&amp;P 500 and Nasdaq 100 on Kalshi <small>the contracts that settle on the hour or in 15 minutes/);
   assert.ok(page.body.includes("<title>Cerious Systems · S&amp;P 500 and Nasdaq 100</title>") || page.body.includes("<title>Cerious Systems · S&P 500 and Nasdaq 100</title>"));
   // the five steps, in order, once
-  assert.deepEqual(FOCUS_STEPS.map((s) => s.title), ["The question", "Where the index is now", "What yes is worth", "Cheap or dear", "The offset"]);
+  assert.deepEqual(FOCUS_STEPS.map((s) => s.title), ["The question", "Where the index is now", "What yes is worth", "Cheap or dear", "The hedge"]);
   let at = -1;
   for (const [i, s] of FOCUS_STEPS.entries()) {
     const here = page.body.indexOf(`<i>${i + 1}</i>${s.title}</b>`);
@@ -2946,7 +2946,7 @@ test("the short page under a firm's name: the S&P 500 and the Nasdaq 100, the ho
   assert.match(t, /7,330 or above 6 \/ 8 200 × 200 \d+\.\d¢ band \d+\.\d¢ to \d+\.\d¢ Cheap the offer is \d+\.\d¢ under the band after the fee · 200 at that price Sell \d+\.\d MES/);
   assert.match(t, /Outside the band 1 1 cheap, after Kalshi's fee/);
   assert.match(t, /inside the band/);
-  assert.match(t, /Offset with MES Micro E-mini S&P 500 future \(MES\) · \$5 an index point/);
+  assert.match(t, /Hedge with MES Micro E-mini S&P 500 future \(MES\) · \$5 an index point/);
   // one tab, the firm's shell, and the logo leads to this page
   assert.equal((page.body.match(/class="bx-tabs"[\s\S]*?<\/nav>/)?.[0].match(/<a /g) ?? []).length, 1);
   assert.ok(page.body.includes(`<a href="/cerious/indexes?k=${KEY}" aria-current="page">S&amp;P 500 and Nasdaq 100</a>`));
