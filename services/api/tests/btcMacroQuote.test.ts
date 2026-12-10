@@ -353,7 +353,7 @@ const hashOf = (v: unknown): string =>
     .slice(0, 16);
 
 /** The hash of the small day below, for each way a day has been replayed. */
-const DAY_PINNED: Record<number, string> = { 2: "44f72f109c511a07" };
+const DAY_PINNED: Record<number, string> = { 3: "9ab241400a18f15e" };
 
 test("replay: a recorded day is replayed once into a form that can be kept, and days summed give the replay of the whole record", async () => {
   const A = ladder(7);
