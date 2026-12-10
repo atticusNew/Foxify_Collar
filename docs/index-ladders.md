@@ -1209,6 +1209,30 @@ over days exists and every error below is too narrow.
 It needs whole days and more of them. Until `MACRO_STREAM_MAX_MB_A_DAY` is raised the record
 stops in the early afternoon of every busy day, before the hours the contracts trade most.
 
+**The same day as one book** (operator only; run on 10 December 2026 at commit `3b627654`,
+priced off the index a second old). Paper, one part day, 21 ladders: a count, not a result.
+
+| Book | Orders filled | Kalshi's contracts | The futures | Cost of the futures | Net | A ladder with its own hedge |
+|---|---|---|---|---|---|---|
+| Moved at once | 1,846 | -$720 | +$1,580 | $1,234 | -$375 | +$47.67, give or take 34.98 |
+| Moved 100 ms late | 1,799 | -$896 | +$1,417 | $1,078 | -$558 | +$34.47 (37.04) |
+| Moved 1 s late | 1,059 | -$764 | +$863 | $559 | -$460 | +$16.46 (40.62) |
+| 100 ms late, joining only | 722 | -$527 | +$419 | $728 | -$837 | -$0.41 (13.75) |
+
+- With limits and a lean the fills fall from 11,610 to 1,846 and the gain of the orders
+  judged alone goes with them: no book made money on the day after its futures and their
+  cost, and no ladder figure is clear of nothing.
+- The futures were traded 500 to 1,000 times for 21 ladders, at $1.10 to $1.23 each, which is
+  more than the book made before cost. How often the hedge is moved is the first thing to
+  look at, and it is not tuned here off one part day.
+- The bids still lose and the offers still gain on every book, as the orders alone did: the
+  day went one way.
+- Joining only is filled 722 times, none of them at a better price than Kalshi's best, and
+  does worst.
+- Checked against the code before it (`3e24830a`) on the same record: windows, takings, the
+  orders judged alone, Kalshi's own book and the trade tape are the same to the last place.
+  The day took 16 seconds to replay and 1.5 seconds once kept.
+
 ### The operator's view (`src/btcCurve/macro/desk.ts`, `deskHtml.ts`)
 
 `/indexes/desk`, operator's key only. Three screens over the S&P 500 and Nasdaq 100 contracts
