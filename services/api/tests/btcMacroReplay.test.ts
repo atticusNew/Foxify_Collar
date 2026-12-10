@@ -18,6 +18,8 @@ import { MinuteIndex, minuteMove, type MinuteBars } from "../src/btcCurve/macro/
 import { clockUnits } from "../src/btcCurve/macro/model";
 import {
   REPLAY_CLIP,
+  REST_DELAYS_MS,
+  REST_QUEUE_GRACE_MS,
   ReplayKeeper,
   TapeCache,
   buildReplay,
@@ -29,6 +31,7 @@ import {
   readTapeEvent,
   replayStream,
   replayTape,
+  restPrices,
   type StreamTerms,
   type TapeEvent,
 } from "../src/btcCurve/macro/replay";
@@ -286,6 +289,116 @@ test("replay: the recorded stream: how long a price outside the band stood, how 
   assert.deepEqual(moved.byOpener.map((o) => [o.openedBy, o.taken?.taken ?? 0, o.stood?.medianSec ?? null]), [["price", 1, 6], ["book", 0, null]]);
   assert.ok(moved.priceFrom.recorded >= 1);
   assert.equal(moved.priceFrom.medianAgeSec, 1);
+});
+
+test("replay: orders left resting at the edges of the band: filled only by what the record shows, first in line or behind Kalshi's size, and what a slow engine is filled on", async () => {
+  const level = Math.round(LAST * 0.99995 * 100) / 100;
+  const ticker = `${EVENT}-T${level}`;
+  const term = (result: 0 | 1): Map<string, StreamTerms> => new Map([[ticker, { event: EVENT, market: "sp500", tenor: "hourly", settleMs: SETTLE, kind: "above", lower: level, upper: null, result }]]);
+  const t0 = SETTLE - 30 * MIN + 20_000;
+  const band = bandAt(level, t0);
+  const wide = { bidCents: 1, bidQty: 80, askCents: 99, askQty: 90 };
+  const { bid, offer } = restPrices(band, wide) as { bid: number; offer: number };
+  assert.ok(bid <= band.lo * 100 - 0.5 && bid > band.lo * 100 - 1.5 && offer >= band.hi * 100 + 0.5 && offer < band.hi * 100 + 1.5, "a whole cent, at least half a cent outside the band");
+  assert.deepEqual(REST_DELAYS_MS, [0, 100, 1000]);
+  // an order that would trade at once is a taking, not a resting order; far from the money there is none
+  assert.deepEqual(restPrices(band, { ...wide, askCents: bid }), { bid: null, offer });
+  assert.deepEqual(restPrices(band, { ...wide, bidCents: offer }), { bid, offer: null });
+  assert.deepEqual(restPrices({ p: 0.04, lo: 0.03, hi: 0.05 }, wide), { bid: null, offer: null });
+
+  // Kalshi's book is wider than the band: both orders improve its best price and are first in line
+  const first = await replayStream(
+    [
+      ["b", t0, ticker, bid - 3, 80, offer + 3, 90],
+      ["t", t0 + 500, ticker, bid - 3, 30, "no"], // a taker sells 30 at Kalshi's bid, under ours: ours is hit first
+      ["t", t0 + 2000, ticker, offer + 3, 250, "yes"], // a taker buys 250 at Kalshi's offer, over ours: ours is lifted first, 100 at the most
+      ["t", t0 + 3000, ticker, offer + 3, 50, "yes"], // the offer was filled in full: it is not there again at the same price
+      ["o", t0 + 4000],
+    ],
+    term(1),
+    INPUTS,
+  );
+  const [fast, tenth, slow] = first.resting;
+  assert.deepEqual([fast.delayMs, fast.placed, fast.filled, fast.contracts, fast.improvedShare, fast.throughShare, fast.waitMedianSec], [0, 2, 2, 130, 1, 1, 0.5]);
+  // held to settlement with no fee: the bid paid `bid` for a dollar, the offer sold a dollar for `offer`
+  assert.deepEqual(fast.all, { taken: 2, ladders: 1, won: 0.5, centsEach: (100 - bid + offer - 100) / 2, centsSe: null, days: 1, centsSeByDay: null, dollarsAtClip: Math.round(((100 - bid) * 30 + (offer - 100) * 100) / 100), dollarsSe: null, hedged: null });
+  assert.deepEqual([fast.buy?.taken, fast.buy?.centsEach, fast.sell?.taken, fast.sell?.centsEach, fast.byKind.map((k) => k.name)], [1, 100 - bid, 1, offer - 100, ["S&P 500, hourly"]]);
+  // a tenth of a second to place: there by the first trade. A second: not there until after it
+  assert.deepEqual([tenth.placed, tenth.filled, tenth.contracts, tenth.waitMedianSec], [2, 2, 130, 0.4]);
+  assert.deepEqual([slow.placed, slow.filled, slow.contracts, slow.buy, slow.sell?.taken], [2, 1, 100, null, 1]);
+
+  // joining Kalshi's best bid: its 80 contracts are ahead, and nobody ahead is assumed to cancel
+  const joined = await replayStream(
+    [
+      ["b", t0, ticker, bid, 80, offer + 3, 90],
+      ["t", t0 + 500, ticker, bid, 50, "no"], // 50 of the 80 ahead
+      ["b", t0 + 600, ticker, bid, 10, offer + 3, 90], // the size shown falls to 10: not taken as 20 cancelling
+      ["t", t0 + 700, ticker, bid, 50, "no"], // the other 30 ahead, then 20 of ours
+      ["o", t0 + 4000],
+    ],
+    term(0),
+    INPUTS,
+  );
+  assert.deepEqual(restPrices(bandAt(level, t0 + 600), wide), { bid, offer }, "the band has not moved a cent in the test");
+  assert.deepEqual([joined.resting[0].placed, joined.resting[0].filled, joined.resting[0].contracts, joined.resting[0].improvedShare, joined.resting[0].throughShare, joined.resting[0].buy?.centsEach], [2, 1, 20, 0, 0, -bid]);
+
+  // Kalshi's bid falls away and the trade that emptied the level is written just after: still the contracts ahead, not ours
+  const emptied = (afterMs: number) =>
+    replayStream(
+      [
+        ["b", t0, ticker, bid, 80, offer + 3, 90],
+        ["b", t0 + 500, ticker, bid - 2, 40, offer + 3, 90],
+        ["t", t0 + 500 + afterMs, ticker, bid, 80, "no"],
+        ["t", t0 + 500 + afterMs + 10, ticker, bid, 10, "no"],
+        ["o", t0 + 4000],
+      ],
+      term(0),
+      INPUTS,
+    );
+  assert.equal((await emptied(200)).resting[0].contracts, 10, "the 80 were the ones ahead; the next 10 are ours");
+  assert.equal((await emptied(REST_QUEUE_GRACE_MS + 1)).resting[0].contracts, 90, "long after the level emptied nothing is ahead");
+
+  // under Kalshi's best bid the queue is not on the record: only a trade past the order fills it
+  const under = await replayStream(
+    [
+      ["b", t0, ticker, bid + 1, 80, offer + 3, 90],
+      ["t", t0 + 500, ticker, bid + 1, 500, "no"],
+      ["t", t0 + 600, ticker, bid, 500, "no"],
+      ["t", t0 + 700, ticker, bid - 1, 7, "no"],
+      ["o", t0 + 4000],
+    ],
+    term(0),
+    INPUTS,
+  );
+  assert.deepEqual([under.resting[0].contracts, under.resting[0].throughShare], [7, 1]);
+
+  // Kalshi's offer arrives at our bid: whoever put it there trades with us first, up to its size
+  const crossed = await replayStream(
+    [
+      ["b", t0, ticker, bid - 3, 80, offer + 3, 90],
+      ["b", t0 + 500, ticker, bid - 3, 80, bid - 1, 40],
+      ["b", t0 + 900, ticker, bid - 3, 80, bid - 1, 60], // the same offer with another size is not a second arrival
+      ["o", t0 + 4000],
+    ],
+    term(0),
+    INPUTS,
+  );
+  assert.deepEqual([crossed.resting[0].contracts, crossed.resting[0].throughShare, crossed.resting[0].all?.centsEach], [40, 1, -bid]);
+
+  // the index falls and the band with it. An engine that moves at once has pulled its bid; one a second behind is hit on it
+  const drop = (INDEX.last(t0) as { price: number }).price * 0.999;
+  const late = await replayStream(
+    [
+      ["b", t0, ticker, bid - 3, 80, offer + 3, 90],
+      ["p", t0 + 3000, "sp500", drop, t0 + 2990],
+      ["t", t0 + 3500, ticker, bid - 3, 25, "no"],
+      ["h", t0 + 9000, "the stream went quiet"],
+    ],
+    term(0),
+    INPUTS,
+  );
+  assert.deepEqual(late.resting.map((r) => [r.delayMs, r.buy?.taken ?? 0, r.contracts]), [[0, 0, 0], [100, 0, 0], [1000, 1, 25]]);
+  assert.equal(late.resting[2].buy?.centsEach, -bid);
 });
 
 test("replay: Kalshi's own book near the money, measured with no index price: spread, size, how often its prices change and how long a quote lives", async () => {

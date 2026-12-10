@@ -20,7 +20,8 @@ import { clockUnits } from "../src/btcCurve/macro/model";
 import { buildReplay, deltaOf, fairBand, keepTickFile, replayStream, replayTape, ticksDir, type StreamTerms, type TapeEvent } from "../src/btcCurve/macro/replay";
 import { renderReplayHtml } from "../src/btcCurve/macro/replayHtml";
 import type { StreamLine } from "../src/btcCurve/macro/stream";
-import { TickBook, TickStore, gapCheck, indexSeries, lastAt, marketOfSymbol, parseTickTime, parseTicks } from "../src/btcCurve/macro/ticks";
+import { ETF_PRINT_MAX, ETF_PRINT_OVER, GAP_TICKS, TICK_SOURCES, TickBook, TickStore, gapCheck, indexSeries, lastAt, marketOfSymbol, parseTickTime, parseTicks } from "../src/btcCurve/macro/ticks";
+import { readTradierTicks } from "../src/btcCurve/macro/tradierTicks";
 
 const MIN = 60_000;
 const RATE = 5e-7;
@@ -104,8 +105,10 @@ test("ticks: which market a symbol is, and a time read by its form", () => {
   for (const s of ["NQZ6", "MNQH7", "NQ.FUT"]) assert.deepEqual(marketOfSymbol(s), { market: "nasdaq100", source: "future" }, s);
   for (const s of ["SPX", "^GSPC", "$SPX", "I:SPX", "INX"]) assert.deepEqual(marketOfSymbol(s), { market: "sp500", source: "index" }, s);
   for (const s of ["NDX", "^NDX"]) assert.deepEqual(marketOfSymbol(s), { market: "nasdaq100", source: "index" }, s);
+  // the fund that tracks each index is its own kind of price
+  assert.deepEqual([marketOfSymbol("SPY"), marketOfSymbol("qqq")], [{ market: "sp500", source: "etf" }, { market: "nasdaq100", source: "etf" }]);
   // near names that are something else: not guessed at
-  for (const s of ["ESTC", "SPY", "QQQ", "RTYZ6", "VIX", ""]) assert.equal(marketOfSymbol(s), null, s);
+  for (const s of ["ESTC", "SPYG", "IVV", "RTYZ6", "VIX", ""]) assert.equal(marketOfSymbol(s), null, s);
 
   const at = Date.UTC(2026, 11, 8, 15, 31, 20);
   assert.equal(parseTickTime(String(at / 1000)), at);
@@ -137,14 +140,14 @@ test("ticks: a file read: quotes and trades, what repeats dropped, the front mon
       `${t + 9},${t + 4},A,A,,,26000.00,26000.50,NQZ6`,
       `${t + 9},${et(8, 8, 59)},A,A,,,6990.00,6990.25,ESZ6`, // before 9 AM New York: never looked at
       `${t + 9},${t + 5},A,A,,,7001.00,7000.00,ESZ6`, // crossed
-      `${t + 9},${t + 5},A,A,,,450.00,450.01,SPY`,
+      `${t + 9},${t + 5},A,A,,,450.00,450.01,IWM`,
       `${t + 9},yesterday,A,A,,,7000.00,7000.25,ESZ6`,
       "",
     ].join("\r\n"),
   );
   assert.equal(read.problem, null);
   assert.deepEqual([read.rows, read.quotes, read.trades, read.unchanged, read.outside, read.skipped], [11, 4, 2, 1, 1, 3]);
-  assert.deepEqual(read.reasons.map((r) => r.slice(0, 34)), ["a quote's offer is under its bid", "a symbol is neither index nor its ", "a time could not be read (yesterda"]);
+  assert.deepEqual(read.reasons.map((r) => r.slice(0, 34)), ["a quote's offer is under its bid", "a symbol is not the index, its fut", "a time could not be read (yesterda"]);
   assert.deepEqual(read.days.map((d) => [d.day, d.market, d.source, d.symbol, d.qt.length, d.tt.length]), [["2026-12-08", "nasdaq100", "future", "NQZ6", 1, 0], ["2026-12-08", "sp500", "future", "ESZ6", 2, 2]]);
   const es = read.days[1];
   // the exchange's own time is the one kept, not the time it was received
@@ -158,7 +161,7 @@ test("ticks: a file read: quotes and trades, what repeats dropped, the front mon
 
   // a file with no symbol column says what it holds, or is refused; so is one with no zone
   const bare = `time,bid,ask\n${t},7000.25,7000.50\n`;
-  assert.match(parseTicks(bare).problem ?? "", /no symbol column: say what it holds with market=sp500\|nasdaq100 and source=future\|index/);
+  assert.match(parseTicks(bare).problem ?? "", /no symbol column: say what it holds with market=sp500\|nasdaq100 and source=future\|etf\|index/);
   assert.deepEqual(parseTicks(bare, { market: "sp500", source: "index" }).days.map((d) => [d.market, d.source, d.symbol, d.qt.length]), [["sp500", "index", "", 1]]);
   assert.match(parseTicks("when,bid,ask\n1,2,3\n").problem ?? "", /the first line must name the columns/);
   assert.match(parseTicks("time,symbol,size\n1,ESZ6,3\n").problem ?? "", /no price column was found/);
@@ -225,6 +228,95 @@ test("ticks: a future brought to the index by the gap at each bar's close, and a
   assert.ok((late.moveMatch ?? 1) < 0, `the minutes do not match: ${late.moveMatch}`);
   assert.ok(Math.abs((gapCheck(parseTicks(tickFile([], { scale: 10 })).days[0], INDEX).medianPct ?? 0) - 904) < 0.1);
   assert.deepEqual(gapCheck(day, undefined), { bars: 0, medianPct: null, moveMatch: null });
+});
+
+test("ticks: the index's own ticks beside a future or a fund: the gap is measured against them, a fund's stray print is left out, and the index's tick is the price of choice", () => {
+  const from = et(8, 10);
+  // the index prints once a second for five minutes, a tenth of a point up each second
+  const index = (i: number): number => 7000 + i * 0.1;
+  const seconds = Array.from({ length: 300 }, (_, i) => i);
+  const own = parseTicks(["timestamp,symbol,price,size", ...seconds.map((i) => `${from + i * 1000 + 30},SPX,${index(i).toFixed(2)},0`)].join("\n")).days[0];
+  assert.deepEqual([own.source, own.tt.length, own.qt.length], ["index", 300, 0]);
+  // the fund trades four times a second at a tenth of the index, less a little that the minute bars know nothing of
+  const share = (i: number): number => index(i) * 0.1 * 0.9995;
+  const rows: string[] = [];
+  for (const i of seconds) for (let k = 0; k < 4; k += 1) rows.push(`${from + i * 1000 + k * 250},SPY,${share(i).toFixed(4)},100`);
+  // one print far from the price of its moment, as a late report is
+  const strayAt = from + 200_000 + 100;
+  rows.splice(rows.findIndex((r) => r.startsWith(String(from + 200_000 + 250))), 0, `${strayAt},SPY,${(share(200) * (1 + 3 * ETF_PRINT_MAX)).toFixed(4)},5`);
+  const fund = parseTicks(["timestamp,symbol,price,size", ...rows].join("\n")).days[0];
+  assert.deepEqual([fund.source, fund.symbol, fund.tt.length], ["etf", "SPY", 1201]);
+
+  const s = indexSeries(fund, "trades", INDEX, own);
+  assert.ok(s);
+  assert.equal(s.source, "etf");
+  // the first gap is known at the index's first tick: the fund's one print before it is left out, and so is the stray one
+  assert.deepEqual([s.t[0], s.t.length, lastAt(s.t, strayAt) >= 0 && s.t[lastAt(s.t, strayAt)] === strayAt], [from + 250, 1199, false]);
+  assert.ok(ETF_PRINT_OVER === 9 && GAP_TICKS === 60);
+  // brought to the index by the gap to the index's own ticks: within a hundredth of a point of it
+  for (const i of [5, 120, 200, 299]) {
+    const at = lastAt(s.t, from + i * 1000 + 800);
+    assert.ok(Math.abs(s.p[at] - index(i)) < 0.011, `second ${i}: ${s.p[at]} against ${index(i)}`);
+  }
+  // known to half a cent of the fund at the least
+  assert.ok(Math.abs(s.u[10] - 0.005 / share(2)) < 1e-9);
+  // without the index's ticks the gap comes from the minute bars, which stand somewhere else on this made-up day
+  const byBars = indexSeries(fund, "trades", INDEX);
+  assert.ok(byBars && Math.abs(byBars.p[byBars.p.length - 1] - index(299)) > 1);
+  // the index's own ticks do not help measure themselves, nor another day's or market's fund
+  assert.deepEqual([indexSeries(own, "trades", INDEX, own)?.p[0], indexSeries(fund, "trades", undefined, { ...own, market: "nasdaq100" })], [7000, null]);
+
+  // kept side by side: a future first, then the index's own ticks, then the fund's; or the one kind asked for
+  const dir = mkdtempSync(join(tmpdir(), "ticks-kinds-"));
+  const store = new TickStore(dir);
+  store.put(fund);
+  assert.deepEqual([TICK_SOURCES, store.load("2026-12-08", "sp500")?.source, store.has("2026-12-08")], [["future", "index", "etf"], "etf", true]);
+  store.put(own);
+  assert.deepEqual([store.load("2026-12-08", "sp500")?.source, store.load("2026-12-08", "sp500", "etf")?.source, store.load("2026-12-08", "sp500", "future")], ["index", "etf", null]);
+  assert.deepEqual(store.list().map((f) => [f.source, f.symbol, f.trades]), [["etf", "SPY", 1201], ["index", "SPX", 300]]);
+  const bars = new Map([["sp500", INDEX]]);
+  assert.equal(new TickBook(store, bars).series("sp500", "2026-12-08", "trades")?.source, "index");
+  // asked for the fund, the book prices off it and measures its gap against the index ticks held beside it
+  const asked = new TickBook(store, bars, "etf").series("sp500", "2026-12-08", "trades");
+  assert.deepEqual([asked?.source, asked?.t.length], ["etf", 1199]);
+  assert.equal(new TickBook(store, bars, "future").series("sp500", "2026-12-08", "trades"), null);
+});
+
+test("ticks: a day read from Tradier: the session in pieces, one request at a time, a tick on the line counted once, a refusal said", async () => {
+  const asked: string[] = [];
+  const day = "2026-12-08";
+  const at = (hh: number, mm: number, ms = 0): number => et(8, hh, mm) + ms;
+  let busy = 1;
+  const fetchImpl = (async (input: string, init?: { headers?: Record<string, string> }) => {
+    const url = new URL(String(input));
+    asked.push(`${url.pathname}?${url.searchParams.get("symbol")}&${url.searchParams.get("interval")}&${url.searchParams.get("start")}&${url.searchParams.get("end")}`);
+    assert.equal(init?.headers?.authorization, "Bearer made-up-token");
+    if (url.searchParams.get("symbol") === "NDX") return new Response("Invalid parameter, start: must be on or after 2026-12-09 00:00:00.", { status: 400 });
+    // a busy server is asked again
+    if (busy > 0) {
+      busy -= 1;
+      return new Response("slow down", { status: 429 });
+    }
+    const start = url.searchParams.get("start") as string;
+    // one tick a request comes back as an object, not a list; an empty stretch as no series at all
+    if (start.endsWith("09:30")) return new Response(JSON.stringify({ series: { data: { time: "x", timestamp: at(9, 30, 139), price: 7000.5, volume: 0 } } }), { status: 200 });
+    if (start.endsWith("10:30")) return new Response(JSON.stringify({ series: { data: [{ timestamp: at(10, 30, 5), price: 7001.25, volume: 0 }, { timestamp: at(11, 30), price: 7002, volume: 0 }] } }), { status: 200 });
+    if (start.endsWith("11:30")) return new Response(JSON.stringify({ series: { data: [{ timestamp: at(11, 30), price: 7002, volume: 0 }, { timestamp: at(11, 30, 999), price: 0, volume: 0 }] } }), { status: 200 });
+    return new Response(JSON.stringify({ series: null }), { status: 200 });
+  }) as unknown as typeof fetch;
+  const read = await readTradierTicks("SPX", day, { token: "made-up-token", base: "https://tradier.test/v1/", fetchImpl, pauseMs: 0, retryMs: 0 });
+  // 9:30 AM to 4:15 PM New York, an hour a request for an index, and the first one asked twice
+  assert.deepEqual([read.rows, read.requests, asked.length, asked[0], asked[asked.length - 1]], [3, 8, 8, "/v1/markets/timesales?SPX&tick&2026-12-08 09:30&2026-12-08 10:30", "/v1/markets/timesales?SPX&tick&2026-12-08 15:30&2026-12-08 16:15"]);
+  assert.equal(read.csv, `timestamp,symbol,price,size\n${at(9, 30, 139)},SPX,7000.5,0\n${at(10, 30, 5)},SPX,7001.25,0\n${at(11, 30)},SPX,7002,0\n`);
+  // what it hands over is what the tick reader takes
+  assert.deepEqual(parseTicks(read.csv).days.map((d) => [d.day, d.market, d.source, d.tt.length]), [[day, "sp500", "index", 3]]);
+  // a fund is asked for a quarter of an hour at a time
+  asked.length = 0;
+  await readTradierTicks("SPY", day, { token: "made-up-token", base: "https://tradier.test/v1", fetchImpl, pauseMs: 0 });
+  assert.deepEqual([asked.length, asked[1]], [27, "/v1/markets/timesales?SPY&tick&2026-12-08 09:45&2026-12-08 10:00"]);
+  // a day Tradier no longer keeps is refused in its own words, and the token is not in them
+  await assert.rejects(readTradierTicks("NDX", day, { token: "made-up-token", base: "https://tradier.test/v1", fetchImpl, pauseMs: 0 }), (err: Error) => /Tradier answered 400 for NDX 2026-12-08 09:30: Invalid parameter, start: must be on or after/.test(err.message) && !err.message.includes("made-up-token"));
+  await assert.rejects(readTradierTicks("SPX", "8 Dec", { token: "t", fetchImpl }), /YYYY-MM-DD/);
 });
 
 /** A tick book over one stored day, as the replay is handed it. */
@@ -367,7 +459,7 @@ test("ticks: a file taken in: checked against the index, kept or refused with th
     ["", {}, /the file is empty/],
     ["time,bid,ask\n1,2,3\n", {}, /no symbol column/],
     [file, { market: "gold" }, /market is sp500 or nasdaq100/],
-    [file, { source: "etf" }, /source is future or index/],
+    [file, { source: "fund" }, /source is future, etf or index/],
     [file, { assume: "london" }, /assume is utc or newyork/],
     [gz.subarray(0, 400), {}, /the file could not be read/],
   ] as const) {
@@ -389,7 +481,13 @@ test("ticks: a file taken in: checked against the index, kept or refused with th
   assert.deepEqual([r.streamOnTrades.trigger, r.streamOnTrades.windows, r.streamOnTrades.list[0].seconds], ["trades", 1, 5]);
   assert.equal(r.stream.book[0].name, "S&P 500, hourly");
   const html = renderReplayHtml({ state: "ready", replay: r, ageSec: 0, refreshing: false });
-  for (const want of ["1 tick file", "Every day replayed has one.", "ESZ6", "The trade trigger", "The future&#39;s quotes, windows the index opened", "The future&#39;s trades, windows the index opened", "Kalshi's own book near the money", "The index price moved and Kalshi&#39;s quote stayed", "off a futures tick 1 times"]) assert.ok(html.includes(want), want);
+  for (const want of ["1 tick file", "Every day replayed has one.", "ESZ6", "The trade trigger", "The future&#39;s quotes, windows the index opened", "The future&#39;s trades, windows the index opened", "Kalshi's own book near the money", "The index price moved and Kalshi&#39;s quote stayed", "off a tick 1 times", "a future's where one is held, then the index's own (once a second)", "Orders left resting", "Orders moved at once", "Orders moved 100 ms late", "Orders moved 1 s late", "nobody else reacts to our orders", "No fee is counted on a resting order"]) assert.ok(html.includes(want), want);
+  // the orders left resting are worked on the same record, for each speed, and the rules are carried with the result
+  assert.deepEqual([r.stream.resting.map((x) => x.delayMs), r.resting.length, r.tickSource], [[0, 100, 1000], 5, null]);
+  assert.ok(r.stream.resting[0].placed > 0, "orders were placed at the edges of the band");
+  // asked to price off one kind of tick that is not held, the replay says the stand-ins were used
+  const noFund = await buildReplay({ nowMs: et(8, 18), days: 1, dataDir: dir, fetchImpl: recordFetch(), pricesBase: "https://prices.test", tickSource: "etf" });
+  assert.deepEqual([noFund.tickSource, noFund.ticks.length, noFund.ticksOff !== null, noFund.tape.priceFrom.ticks, noFund.stream?.trigger ?? null], ["etf", 1, true, 0, null]);
   assert.ok(!html.includes("Waiting on"), "nothing is waited on");
   assert.ok(!/[\u2013\u2014]/.test(html), "no em or en dash on the page");
   assert.ok(!/guarantee|risk-free/i.test(html));

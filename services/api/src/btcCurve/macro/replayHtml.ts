@@ -2,11 +2,12 @@
  * The replay as one page (replay.ts): what taking every price outside the band made in the
  * final hour, with and without the futures offset, the fair price against the price traded,
  * what an older price costs, Kalshi's own book near the money, and, where a stream was
- * recorded, how long those prices stood and what put them there. For the operator.
+ * recorded, how long those prices stood, what put them there, and what orders left resting at
+ * the edges of the same band were filled on. For the operator.
  */
 
 import { FEW_LADDERS } from "./grade";
-import { NEAR_MONEY_CENTS, REPLAY_CLIP, type BookLine, type FairLine, type IndexReplay, type LeftOut, type ReplayView, STILL_AFTER_MS, type StillLine, type StoodLine, type StreamReplay, type TakeLine, type TapeReplay, widerError } from "./replay";
+import { NEAR_MONEY_CENTS, REPLAY_CLIP, type BookLine, type FairLine, type IndexReplay, type LeftOut, type ReplayView, type RestLine, STILL_AFTER_MS, type StillLine, type StoodLine, type StreamReplay, type TakeLine, type TapeReplay, widerError } from "./replay";
 import type { TickFile } from "./ticks";
 import { shell } from "./weekly";
 
@@ -85,14 +86,16 @@ export const leftOutList = (xs: LeftOut[]): string => {
 
 const MARKET_WORD: Record<string, string> = { sp500: "S&P 500", nasdaq100: "Nasdaq 100" };
 
-/** The price under the fair price: the firm's tick files where they are held, the stand-ins said plainly where they are not. */
+const SOURCE_WORD: Record<TickFile["source"], string> = { future: "future", index: "index", etf: "fund" };
+
+/** The price under the fair price: the tick files where they are held, the stand-ins said plainly where they are not. */
 export function priceSection(r: IndexReplay): string {
   if (!r.ticks.length) return `<h2>The price under the fair price <small>stand-in</small></h2><p class="lead"><b>Waiting on the futures tick file.</b> ${esc(r.ticksOff ?? "")}</p>`;
-  const row = (f: TickFile): string => `<tr><td>${esc(f.day)}</td><td>${esc(MARKET_WORD[f.market] ?? f.market)}</td><td>${f.source === "future" ? "future" : "index"}${f.symbol ? ` ${esc(f.symbol)}` : ""}</td><td>${num(f.quotes)}</td><td>${num(f.trades)}</td><td>${f.from && f.to ? `${esc(when(f.from))} to ${esc(when(f.to))}` : ""}</td></tr>`;
+  const row = (f: TickFile): string => `<tr><td>${esc(f.day)}</td><td>${esc(MARKET_WORD[f.market] ?? f.market)}</td><td>${SOURCE_WORD[f.source] ?? esc(f.source)}${f.symbol ? ` ${esc(f.symbol)}` : ""}</td><td>${num(f.quotes)}</td><td>${num(f.trades)}</td><td>${f.from && f.to ? `${esc(when(f.from))} to ${esc(when(f.to))}` : ""}</td></tr>`;
   const held = new Set(r.ticks.map((f) => f.day));
   const without = r.days.filter((d) => !held.has(d));
   return `<h2>The price under the fair price <small>${num(r.ticks.length)} tick file${r.ticks.length === 1 ? "" : "s"}</small></h2>
-<p class="lead">On the days below the fair price is worked off the firm's own ticks, each brought to the index by the gap measured at the close of every one-minute index bar. ${without.length ? `No tick file is held for ${esc(without.join(", "))}: on those days the stand-ins are used, and every table says how often.` : "Every day replayed has one."}</p>
+<p class="lead">On the days below the fair price is worked off ticks: ${r.tickSource ? `the ${SOURCE_WORD[r.tickSource]}'s alone, as asked` : "a future's where one is held, then the index's own (once a second), then the trades of the fund that tracks it"}. The index's own ticks are used as they are. A future's or a fund's are brought to the index by the gap between the two, measured against the index's own ticks where they are held for the day and at the close of every one-minute index bar where they are not. ${without.length ? `No tick file is held for ${esc(without.join(", "))}: on those days the stand-ins are used, and every table says how often.` : "Every day replayed has one."}</p>
 <div class="tbl"><table><thead><tr><th>Day</th><th>Market</th><th>Price</th><th>Quotes kept</th><th>Trades</th><th>New York</th></tr></thead><tbody>${r.ticks.map(row).join("")}</tbody></table></div>`;
 }
 
@@ -174,7 +177,7 @@ const stillTable = (rows: Array<[string, StillLine[], number]>): string =>
 const OPENER_WORD = { price: "The index price moved and Kalshi's quote stayed", book: "Kalshi's quote itself was put outside the band" } as const;
 
 const priceFromWords = (s: StreamReplay): string => {
-  const parts = [s.priceFrom.ticks ? `off a futures tick ${num(s.priceFrom.ticks)} times` : "", s.priceFrom.recorded ? `off the index recorded with the stream ${num(s.priceFrom.recorded)} times` : "", s.priceFrom.minuteBar ? `off the minute bar ${num(s.priceFrom.minuteBar)} times` : ""].filter(Boolean);
+  const parts = [s.priceFrom.ticks ? `off a tick ${num(s.priceFrom.ticks)} times` : "", s.priceFrom.recorded ? `off the index recorded with the stream ${num(s.priceFrom.recorded)} times` : "", s.priceFrom.minuteBar ? `off the minute bar ${num(s.priceFrom.minuteBar)} times` : ""].filter(Boolean);
   if (!parts.length) return "";
   return `The fair price was worked ${parts.join(", ")}${s.priceFrom.medianAgeSec === null ? "" : `; at the middle window that price was ${num(s.priceFrom.medianAgeSec, 1)} seconds old`}.`;
 };
@@ -184,7 +187,7 @@ export function streamSection(s: StreamReplay | null, off: string | null): strin
   return `<h2>Kalshi's order book by stream <small>${num(s.bookChanges)} changes of a best bid or offer, ${num(s.contractsWatched)} contracts, ${num(s.ladders.seen)} ladders</small></h2>
 ${bookTable(s.book)}
 <h3>Prices outside the band</h3>
-<p class="lead"><b>${esc(takeWords(s.taken.all))}</b> ${esc(hedgedWords(s.taken.all))} A window opens when a contract's best offer is under the band after the fee, or its best bid over it, and lasts until Kalshi's price on that side changes. A resting price is taken once, at the price it opened at. How long it stood is every spell outside the band added up. ${priceFromWords(s)} ${s.priceFrom.ticks ? "" : "<b>Until the price is a futures tick these windows are a count of the method, not a result:</b> a stand-in price seconds old calls a quote that has already moved a window. "}${s.holes ? `The record has ${num(s.holes)} hole${s.holes === 1 ? "" : "s"} where the connection was lost: a window open at one is counted as standing at least that long.` : "The record has no holes."}</p>
+<p class="lead"><b>${esc(takeWords(s.taken.all))}</b> ${esc(hedgedWords(s.taken.all))} A window opens when a contract's best offer is under the band after the fee, or its best bid over it, and lasts until Kalshi's price on that side changes. A resting price is taken once, at the price it opened at. How long it stood is every spell outside the band added up. ${priceFromWords(s)} ${s.priceFrom.ticks ? "" : "<b>Until the price is a tick these windows are a count of the method, not a result:</b> a stand-in price seconds old calls a quote that has already moved a window. "}${s.holes ? `The record has ${num(s.holes)} hole${s.holes === 1 ? "" : "s"} where the connection was lost: a window open at one is counted as standing at least that long.` : "The record has no holes."}</p>
 ${
   s.windows
     ? `<div class="tbl"><table><thead><tr><th>How long a price outside the band stood</th><th>Windows seen to end</th><th>Middle</th><th>Nine in ten under</th><th>Under 1 s</th><th>1 to 10 s</th><th>10 to 60 s</th><th>Over a minute</th><th>Contracts at the price, middle</th></tr></thead><tbody>
@@ -204,6 +207,27 @@ ${s.list.slice(0, 40).map((x) => `<tr><td>${esc(x.ticker)}</td><td>${esc(when(x.
 </tbody></table></div>`
     : ""
 }`;
+}
+
+const restRow = (x: RestLine): string => {
+  const c = x.all;
+  const moved = x.delayMs === 0 ? "at once" : `${delay(x.delayMs)} late`;
+  const share = (v: number | null): string => (v === null ? "" : `${Math.round(v * 100)}%`);
+  return `<tr><td>Orders moved ${moved}${c ? few(c.ladders) : ""}</td><td>${num(x.placed)}</td><td>${num(x.filled)}</td><td>${num(x.contracts)}</td><td>${share(x.improvedShare)}</td><td>${share(x.throughShare)}</td><td>${x.waitMedianSec === null ? "" : `${seconds(x.waitMedianSec)} s`}</td>${centsCell(c, c?.ladders ?? 0)}${centsCell(c?.hedged ?? null, c?.ladders ?? 0)}<td>${c ? `${dollars(c.dollarsAtClip)}${c.dollarsSe === null ? "" : ` <span class="dim">± ${num(c.dollarsSe)}</span>`}` : ""}</td></tr>`;
+};
+
+/** Orders left resting at the edges of the band, on the same record and the same index price as the takings. */
+export function restingSection(r: IndexReplay): string {
+  const s = r.stream;
+  if (!s) return "";
+  const fast = s.resting.find((x) => x.delayMs === 0);
+  return `<h2>Orders left resting <small>the same record, the same fair price, no taker fee</small></h2>
+<p class="lead">Taking pays Kalshi's fee and needs a price that is wrong. The other way to trade the same fair price is to leave a bid just under the band and an offer just over it on every contract, and be taken. Each row is the same orders for an engine that moves them at a different speed when the band moves. <b>Paper, and kinder than a market would be in one way: nobody else reacts to our orders.</b> ${s.priceFrom.ticks ? "" : "Until the price is a tick, the orders here are placed off a price seconds old and are filled on it."}</p>
+<div class="tbl"><table><thead><tr><th>Speed</th><th>Orders placed</th><th>Filled</th><th>Contracts filled</th><th>A better price than Kalshi's best</th><th>Filled by a price that came through</th><th>Placed to first fill, middle</th><th>Cents a contract</th><th>With the futures offset</th><th>Dollars at the contracts filled</th></tr></thead><tbody>
+${s.resting.map(restRow).join("")}
+</tbody></table></div>
+${fast?.all ? takeTable("Orders moved at once", "Orders filled", [takeRow("All", fast.all, true), takeRow("Bids: bought under the band", fast.buy), takeRow("Offers: sold over the band", fast.sell), ...fast.byKind.map((c) => takeRow(c.name, c))]) : ""}
+<ul>${r.resting.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>`;
 }
 
 /** The trade trigger: the same record with the price moving only when the future trades, beside the run on its quotes. */
@@ -241,6 +265,7 @@ export function renderReplayHtml(view: ReplayView): string {
 ${priceSection(r)}
 ${tapeSection(r.tape)}
 ${streamSection(r.stream, r.streamOff)}
+${restingSection(r)}
 ${triggerSection(r)}
 <h2>What these figures are not</h2>
 <ul>${r.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>`,
