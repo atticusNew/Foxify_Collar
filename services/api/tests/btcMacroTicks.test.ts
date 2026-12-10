@@ -314,6 +314,10 @@ test("ticks: a day read from Tradier: the session in pieces, one request at a ti
   asked.length = 0;
   await readTradierTicks("SPY", day, { token: "made-up-token", base: "https://tradier.test/v1", fetchImpl, pauseMs: 0 });
   assert.deepEqual([asked.length, asked[1]], [27, "/v1/markets/timesales?SPY&tick&2026-12-08 09:45&2026-12-08 10:00"]);
+  // a day still trading is read as far as it has got: a stretch that has not begun is not asked for
+  asked.length = 0;
+  const part = await readTradierTicks("SPX", day, { token: "made-up-token", base: "https://tradier.test/v1", fetchImpl, pauseMs: 0, nowMs: at(11, 0) });
+  assert.deepEqual([part.rows, asked.length, asked[1]], [2, 2, "/v1/markets/timesales?SPX&tick&2026-12-08 10:30&2026-12-08 11:30"]);
   // a day Tradier no longer keeps is refused in its own words, and the token is not in them
   await assert.rejects(readTradierTicks("NDX", day, { token: "made-up-token", base: "https://tradier.test/v1", fetchImpl, pauseMs: 0 }), (err: Error) => /Tradier answered 400 for NDX 2026-12-08 09:30: Invalid parameter, start: must be on or after/.test(err.message) && !err.message.includes("made-up-token"));
   await assert.rejects(readTradierTicks("SPX", "8 Dec", { token: "t", fetchImpl }), /YYYY-MM-DD/);
@@ -423,6 +427,24 @@ test("ticks under the stream: a window the index opened, how long Kalshi's quote
   const fresh = await replayStream([lines[0], lines[1], ["h", T0 + 3600, "the stream went quiet"], ["o", T0 + 5000], ["b", T0 + 5000, TICKER, fair - 3, 80, fair + 2, 90], ["b", T0 + 9000, TICKER, 1, 80, 99, 90]], TERMS, inputs);
   assert.deepEqual([fresh.windows, fresh.list.map((x) => [x.priceCents, x.cutShort, x.openedBy])], [2, [[fresh.list[0].priceCents, false, "book"], [fair - 2, true, "price"]]]);
   assert.equal(fresh.list[0].priceCents, fair - 3);
+
+  // A change of size alone is written up to a second late with its own time, so the record can step back in time.
+  // Here Kalshi has followed the drop, the index has ticked again, and then a held size is written with a time before
+  // that tick. It is replayed when it was written, off the tick: off its own time it would find no tick it may use,
+  // fall back on the minute bar, and call Kalshi's new offer cheap.
+  const fairDropped = Math.round(bandOff(DROPPED, T0 + 4500, T0 + 5000).p * 100);
+  assert.ok(fairDropped >= 8 && fairDropped <= fair - 20, `the drop moves the fair price well away: ${fair} to ${fairDropped}`);
+  const { book: stepping } = bookOf([quoteAt(T0 + 1000, BAR_PRICE), quoteAt(T0 + 4500, DROPPED), quoteAt(T0 + 6500, DROPPED * 1.000001)]);
+  const steppedBack: StreamLine[] = [
+    ["o", T0 - 5000],
+    ["b", T0 - 4000, TICKER, fair - 2, 80, fair + 2, 90],
+    ["b", T0 + 5000, TICKER, fairDropped - 2, 80, fairDropped + 2, 90],
+    ["p", T0 + 7000, "sp500", BAR_PRICE, T0 + 6900],
+    ["b", T0 + 6000, TICKER, fairDropped - 2, 70, fairDropped + 2, 90],
+    ["b", T0 + 9000, TICKER, 1, 80, 99, 90],
+  ];
+  const stepped = await replayStream(steppedBack, TERMS, { ...inputs, ticks: stepping });
+  assert.deepEqual([stepped.windows, stepped.priceFrom, stepped.list.map((x) => [x.side, x.openedBy, x.seconds])], [1, { ticks: 1, recorded: 0, minuteBar: 0, medianAgeSec: 0 }, [["sell", "price", 0.5]]]);
 
   // a future's own spread is in the band: the same drop quoted two points wide does not put the bid outside it
   const wideQuote = `${T0 + 3000},ESZ6,${(DROPPED * CARRY - 12).toFixed(6)},${(DROPPED * CARRY + 12).toFixed(6)},,,`;

@@ -549,6 +549,18 @@ test("replay: built end to end over a day, with a recorded stream when one is on
   const said: string[] = [];
   await build((words) => said.push(words));
   assert.ok(!said.some((w) => /^Replaying the recorded stream/.test(w)), said.join(" | "));
+  // the day after, with the next session's bars read: nothing in this day is worked from them, so it is still read back
+  const withNextDay = (async (input: string) => {
+    const url = String(input);
+    if (!url.includes("/v8/finance/chart/")) return recordFetch([], LISTING)(input);
+    const from = Number(/period1=(\d+)/.exec(url)?.[1]) * 1000;
+    const to = Number(/period2=(\d+)/.exec(url)?.[1]) * 1000;
+    const bars = decodeURIComponent(/chart\/([^?]+)/.exec(url)?.[1] ?? "") === "^GSPC" ? sessions([...DAYS, 9]) : sessions([...DAYS, 9], "^NDX", 26_000);
+    const keep = bars.t.map((t, i) => [t, bars.c[i]]).filter(([t]) => t >= from && t <= to);
+    return new Response(JSON.stringify({ chart: { result: [{ timestamp: keep.map(([t]) => t / 1000), indicators: { quote: [{ close: keep.map(([, c]) => c) }] } }] } }), { status: 200 });
+  }) as unknown as typeof fetch;
+  const dayAfter = await buildReplay({ nowMs: et(9, 18), days: 2, dataDir: dir, pricesBase: "https://prices.test", fetchImpl: withNextDay, pauseMs: 0 });
+  assert.deepEqual([dayAfter.days, dayAfter.streamDays.map((d) => [d.day, d.kept])], [["2026-12-08", "2026-12-09"], [["2026-12-08", true]]]);
   // the day's file compressed, as the service does once the day is over: the same lines, so the same day, and still kept
   const plainFile = join(dir, "stream-2026-12-08.jsonl");
   writeFileSync(`${plainFile}.gz`, gzipSync(readFileSync(plainFile)));

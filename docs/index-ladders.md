@@ -1033,12 +1033,20 @@ engine's own language and held to this one by a shared file of inputs and expect
 **A day is replayed once and kept.** The stream is replayed a day at a time. A day's replay
 is kept under `<data dir>/replay` with a hash of everything it was worked from: the way a day
 is replayed (`STREAM_DAY_VERSION`, its figures and the market clock), the recorded lines themselves, each
-contract's terms and result, Kalshi's fees, the index's one-minute bars the day can reach,
-and the tick files held for it. The next replay reads the day back when that hash is the
+contract's terms and result, Kalshi's fees, the index's one-minute bars up to the end of that
+day (a later day's bars change nothing in it), and the tick files held for it. The next replay reads the day back when that hash is the
 same and replays it again when it is not, so a new tick file or a new price source replays
 only the days it touches. A test holds a small day's replay to the version: changing how a
 day is replayed without raising it fails there. A day's record is taken to end at its last
 line.
+
+**A line is replayed when it was written.** The record is in the order it was written, and
+that is not always the order of its times: a change of size alone is held back up to a
+second and then written with its own, older time. Nothing could have been done with a line
+before it was written, so a line timed before the one ahead of it is replayed at that line's
+time and priced off the price known then. Read at its own time it found no tick it was
+allowed to use and fell back on the one-minute bar, up to a minute old: until version 3 of
+the day's replay, such lines were priced that way.
 
 **With the futures offset.** Every result is also given hedged: against a contract bought the
 future is sold, against one sold it is bought, in the size that cancels the contract's move
@@ -1140,6 +1148,8 @@ The index and the fund can be read without a firm's feed, from the option source
 connected:
 
     MACRO_OPTIONS_TRADIER_TOKEN=... npx tsx scripts/indexTradierTicks.ts <YYYY-MM-DD> [data dir] [--symbols=SPX,NDX,SPY,QQQ] [--force]
+
+A day still trading is read as far as it has got.
 
 | Measured on 10 December 2026 | |
 |---|---|

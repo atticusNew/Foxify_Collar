@@ -1390,7 +1390,7 @@ class QuoteSum {
  * changes, so a day kept on disk under the old way is replayed again. The tests hold a small
  * day's result to this number: a change to one without the other fails there.
  */
-export const STREAM_DAY_VERSION = 2;
+export const STREAM_DAY_VERSION = 3;
 
 /** A price that stood outside the band, as a day keeps it. */
 interface RawWindow {
@@ -1749,8 +1749,14 @@ export async function replayStreamDay(lines: Iterable<StreamLine> | AsyncIterabl
   let lastMs = 0;
   for await (const line of lines) {
     counts.lines += 1;
-    const atMs = Number(line[1]);
-    if (!(atMs > 0)) continue;
+    const stamp = Number(line[1]);
+    if (!(stamp > 0)) continue;
+    // The record is in the order it was written, and a line can carry a time before the line
+    // ahead of it: a change of size alone is held back up to a second and written with its own
+    // time. Nothing could have been done with a line before it was written, so it is replayed
+    // no earlier than what is already replayed: priced off the price known then, not off an
+    // older one.
+    const atMs = Math.max(lastMs, stamp);
     await feed(atMs);
     settleTo(atMs);
     await pause.take();
@@ -2394,10 +2400,11 @@ function streamDayKey(k: { trigger: TickTrigger; tickSource: TickSource | null; 
   for (const market of [...k.bars.keys()].sort()) {
     const idx = k.bars.get(market) as MinuteIndex;
     const { t, c } = idx.bars;
-    // back to the first of the sessions the day's swing starts from, forward past the day's last settlement
+    // back to the first of the sessions the day's swing starts from, forward to the end of the day: a
+    // bar of a later day changes nothing in this one, and must not make a kept day look like another
     const since = idx.reach(k.dayMs + 18 * 3_600_000);
     const from = t.findIndex((ms) => ms >= Math.min(since, k.dayMs));
-    let to = t.findIndex((ms) => ms >= k.dayMs + 2 * 86_400_000);
+    let to = t.findIndex((ms) => ms >= k.dayMs + 86_400_000);
     if (to < 0) to = t.length;
     hash.update(JSON.stringify([market, from < 0 ? [] : t.slice(from, to), from < 0 ? [] : c.slice(from, to)]));
   }

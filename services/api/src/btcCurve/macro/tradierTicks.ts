@@ -42,6 +42,8 @@ export interface TradierTickOptions {
   /** ms between requests, and before the first retry of one that failed (doubled each time after) */
   pauseMs?: number;
   retryMs?: number;
+  /** the moment of the read, the clock's when not given: a part of the day that has not begun is not asked for */
+  nowMs?: number;
   say?: (words: string) => void;
 }
 
@@ -58,8 +60,8 @@ const wait = (ms: number): Promise<void> => new Promise((done) => setTimeout(don
 /**
  * One symbol's ticks for one New York day (YYYY-MM-DD) as the lines of a CSV the tick reader
  * takes: time in milliseconds, symbol, price, size. Rows are in time order and none is counted
- * twice where two requests meet. Throws when Tradier refuses (a day it no longer keeps, a token
- * it does not know) or does not answer.
+ * twice where two requests meet. A day still trading is read as far as it has got. Throws when
+ * Tradier refuses (a day it no longer keeps, a token it does not know) or does not answer.
  */
 export async function readTradierTicks(symbol: TradierTickSymbol, day: string, opts: TradierTickOptions): Promise<{ rows: number; requests: number; csv: string }> {
   if (!/^\d{4}-\d\d-\d\d$/.test(day)) throw new Error("the day is written YYYY-MM-DD");
@@ -72,6 +74,8 @@ export async function readTradierTicks(symbol: TradierTickSymbol, day: string, o
     const to = Math.min(TO_MIN, from + CHUNK_MIN[symbol]);
     const fromMs = etToUtcMs(y, m, d, Math.floor(from / 60), from % 60);
     const toMs = etToUtcMs(y, m, d, Math.floor(to / 60), to % 60);
+    // Tradier refuses a stretch that starts in the future, and a refusal would lose the hours already read
+    if (fromMs >= (opts.nowMs ?? Date.now())) break;
     const url = `${base}/markets/timesales?symbol=${symbol}&interval=tick&start=${encodeURIComponent(wall(day, from))}&end=${encodeURIComponent(wall(day, to))}&session_filter=all`;
     let data: Tick | Tick[] | undefined;
     for (let attempt = 1; ; attempt += 1) {
