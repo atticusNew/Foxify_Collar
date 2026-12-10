@@ -25,10 +25,28 @@
  * is measured each minute as the future at the close of the index's one-minute bar over that
  * bar's close, and the middle of the last GAP_BARS of them is taken off every tick. The gap is
  * carry, which moves by nothing in an hour; what is left is the index printing a second or two
- * behind the future, which the middle of fifteen minutes is not moved by. A live index feed
- * would remove that estimate and is asked for beside the ticks.
+ * behind the future, which the middle of fifteen minutes is not moved by.
  *
- * Nothing here is public market data of ours to pass on: the ticks are the firm's.
+ * WITH THE INDEX'S OWN TICKS BESIDE IT. Where the index's own ticks are held for the same day
+ * (it prints once a second), the gap is measured against each of them and not against the
+ * minute bars: the middle of the last GAP_TICKS, a minute's worth. The estimate is then a
+ * minute old and not a quarter of an hour, and owes nothing to how a minute bar was closed.
+ *
+ * A FUND BESIDE THE INDEX. The trades of the fund that tracks the index (SPY for the S&P 500,
+ * QQQ for the Nasdaq 100) can be read the same way in New York hours: they print trade by
+ * trade, to the millisecond, and are brought to the index as a future's are. The public tape
+ * also carries prints that are not the price of that moment (a trade reported late, one done
+ * at an average price), so a print further than ETF_PRINT_MAX from the middle of the
+ * ETF_PRINT_OVER prints before it is left out. Nothing after it is looked at to decide.
+ *
+ * A fund's trade is a check, not the price of choice. Measured on 9 Dec 2026 against the
+ * index's own ticks, the fund's price brought to the index sat a middle 0.22 points from the
+ * S&P 500's tick of the same moment and 1.3 from the Nasdaq 100's: about what each index moves
+ * in two seconds, and no nearer to the index a second or two later. So the index's own tick,
+ * a second old at the most, is the better price, and it is the one used when both are held.
+ *
+ * Nothing here is public market data of ours to pass on: the ticks are the firm's, or a data
+ * vendor's under its own terms.
  */
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
@@ -38,11 +56,22 @@ import { etToUtcMs } from "./contracts";
 import type { MinuteIndex } from "./minutes";
 
 export type TickMarket = "sp500" | "nasdaq100";
-export type TickSource = "future" | "index";
+export type TickSource = "future" | "etf" | "index";
+/** best first: what a replay is priced off when more than one kind is held for a day */
+export const TICK_SOURCES: readonly TickSource[] = ["future", "index", "etf"];
 export const TICK_MARKETS: readonly TickMarket[] = ["sp500", "nasdaq100"];
 
 /** one-minute bars whose gap to the future is averaged, by the middle one */
 export const GAP_BARS = 15;
+/** the same against the index's own ticks, where they are held: a minute of them at one a second */
+export const GAP_TICKS = 60;
+/** a future's or a fund's price older than this at an index tick gives no gap for that tick */
+const GAP_TICK_MAX_AGE_MS = 5_000;
+/** a fund's print this far, as a share of the price, from the middle of the ETF_PRINT_OVER before it is not the price of that moment */
+export const ETF_PRINT_MAX = 0.0002;
+export const ETF_PRINT_OVER = 9;
+/** the least a fund's price is known to: half a cent, half the narrowest spread its market quotes */
+const ETF_HALF_SPREAD = 0.005;
 /** a future's quote older than this at the close of a bar gives no gap for that bar */
 const GAP_MAX_AGE_MS = 60_000;
 /** rows kept from one file at the most: a day of both futures is well under it */
@@ -51,7 +80,7 @@ const KEEP_MS = 45 * 86_400_000;
 
 /* ---- reading a file ---- */
 
-/** Which market and what kind of price a symbol is; null when it is neither index nor its future. */
+/** Which market and what kind of price a symbol is; null when it is not the index, its future or the fund that tracks it. */
 export function marketOfSymbol(raw: string): { market: TickMarket; source: TickSource } | null {
   const s = raw
     .trim()
@@ -63,6 +92,8 @@ export function marketOfSymbol(raw: string): { market: TickMarket; source: TickS
   const month = "(?:[FGHJKMNQUVXZ]\\d{1,4})?(?:[._ -][A-Z0-9._ -]*)?";
   if (new RegExp(`^M?ES${month}$`).test(s)) return { market: "sp500", source: "future" };
   if (new RegExp(`^M?NQ${month}$`).test(s)) return { market: "nasdaq100", source: "future" };
+  if (s === "SPY") return { market: "sp500", source: "etf" };
+  if (s === "QQQ") return { market: "nasdaq100", source: "etf" };
   return null;
 }
 
@@ -208,7 +239,7 @@ export class TickParser {
     }
     if (cols.time === undefined) this.out.problem = "the first line must name the columns, and one of them must be the time (time, timestamp, ts_event, ...)";
     else if (cols.price === undefined && (cols.bid === undefined || cols.ask === undefined)) this.out.problem = "no price column was found: a quote needs bid and ask, a trade needs price";
-    else if (cols.symbol === undefined && !(this.opts.market && this.opts.source)) this.out.problem = "the file has no symbol column: say what it holds with market=sp500|nasdaq100 and source=future|index";
+    else if (cols.symbol === undefined && !(this.opts.market && this.opts.source)) this.out.problem = "the file has no symbol column: say what it holds with market=sp500|nasdaq100 and source=future|etf|index";
     this.cols = cols;
   }
 
@@ -253,7 +284,7 @@ export class TickParser {
     if (ms === null || !(ms > 946_684_800_000)) return this.skip(`a time could not be read (${rawTime.slice(0, 40)}): epoch seconds, milliseconds, microseconds or nanoseconds, or a written time with its zone; for times with no zone say assume=utc or assume=newyork`, "time");
     const symbol = get("symbol");
     const what = symbol !== undefined ? marketOfSymbol(symbol) : this.opts.market && this.opts.source ? { market: this.opts.market, source: this.opts.source } : null;
-    if (!what) return this.skip(symbol !== undefined ? `a symbol is neither index nor its future (${symbol.slice(0, 20)})` : "a row has no symbol", "symbol");
+    if (!what) return this.skip(symbol !== undefined ? `a symbol is not the index, its future or its fund (${symbol.slice(0, 20)})` : "a row has no symbol", "symbol");
     const day = new Date(ms).toISOString().slice(0, 10);
     let hours = this.hours.get(day);
     if (!hours) {
@@ -377,7 +408,7 @@ export interface TickFile {
   bytes: number;
 }
 
-const FILE = /^ticks-(sp500|nasdaq100)-(future|index)-(\d{4}-\d\d-\d\d)\.(bin\.gz|json)$/;
+const FILE = /^ticks-(sp500|nasdaq100)-(future|etf|index)-(\d{4}-\d\d-\d\d)\.(bin\.gz|json)$/;
 
 /**
  * Tick days on disk, one file per day, market and kind of price, with a few lines beside each
@@ -435,9 +466,9 @@ export class TickStore {
     }
   }
 
-  /** One day of one market: the future's ticks when they are there, the index's own otherwise. */
-  load(day: string, market: TickMarket): TickDay | null {
-    for (const source of ["future", "index"] as const) {
+  /** One day of one market: the future's ticks when they are there, then the index's own, then the fund's; or the one kind asked for. */
+  load(day: string, market: TickMarket, only?: TickSource): TickDay | null {
+    for (const source of only ? [only] : TICK_SOURCES) {
       const path = this.path(day, market, source);
       if (existsSync(path)) return this.read(path, false)?.day ?? null;
     }
@@ -446,7 +477,7 @@ export class TickStore {
 
   /** Whether any tick file is held for a day. */
   has(day: string): boolean {
-    return TICK_MARKETS.some((m) => existsSync(this.path(day, m, "future")) || existsSync(this.path(day, m, "index")));
+    return TICK_MARKETS.some((m) => TICK_SOURCES.some((source) => existsSync(this.path(day, m, source))));
   }
 
   list(): TickFile[] {
@@ -520,14 +551,29 @@ export function lastAt(t: Float64Array, ms: number): number {
   return at;
 }
 
-/** The future over the index at the close of each one-minute index bar of the day, as a log ratio. */
-function gapsOf(d: TickDay, bars: MinuteIndex | undefined): { closes: number[]; gaps: number[] } {
+/**
+ * The future (or the fund) over the index, as a log ratio: at each of the index's own ticks when
+ * `own` holds them for the day, otherwise at the close of each one-minute index bar. `over` is
+ * how many of them the middle is taken of.
+ */
+function gapsOf(d: TickDay, bars: MinuteIndex | undefined, own?: TickDay | null): { closes: number[]; gaps: number[]; over: number } {
   const closes: number[] = [];
   const gaps: number[] = [];
-  if (!bars) return { closes, gaps };
-  // the future at each bar's close: its quote when the file has quotes, its last trade otherwise
+  // the future at that moment: its quote when the file has quotes, its last trade otherwise
   const ft = d.qt.length ? d.qt : d.tt;
   const fp = (i: number): number => (d.qt.length ? (d.bid[i] + d.ask[i]) / 2 : d.price[i]);
+  if (own && own.source === "index" && own.day === d.day && own.market === d.market && (own.qt.length || own.tt.length)) {
+    const it = own.qt.length ? own.qt : own.tt;
+    const ip = (i: number): number => (own.qt.length ? (own.bid[i] + own.ask[i]) / 2 : own.price[i]);
+    for (let i = 0; i < it.length; i += 1) {
+      const at = lastAt(ft, it[i]);
+      if (at < 0 || it[i] - ft[at] > GAP_TICK_MAX_AGE_MS || !(ip(i) > 0)) continue;
+      closes.push(it[i]);
+      gaps.push(Math.log(fp(at) / ip(i)));
+    }
+    if (closes.length) return { closes, gaps, over: GAP_TICKS };
+  }
+  if (!bars) return { closes, gaps, over: GAP_BARS };
   const from = Date.parse(`${d.day}T00:00:00Z`);
   for (let i = 0; i < bars.bars.t.length; i += 1) {
     const close = bars.bars.t[i] + 60_000;
@@ -538,7 +584,7 @@ function gapsOf(d: TickDay, bars: MinuteIndex | undefined): { closes: number[]; 
     closes.push(close);
     gaps.push(Math.log(fp(at) / bars.bars.c[i]));
   }
-  return { closes, gaps };
+  return { closes, gaps, over: GAP_BARS };
 }
 
 /**
@@ -582,16 +628,18 @@ export function gapCheck(d: TickDay, bars: MinuteIndex | undefined): { bars: num
 }
 
 /**
- * A day's ticks as index prices. An index's own ticks are used as they are. A future's are
- * brought to the index by the gap measured at the close of each one-minute index bar, the
- * middle of the last GAP_BARS of them, known at the tick's own time. A tick before the first
- * gap is known is left out. Null when the day has no tick of the kind asked for.
+ * A day's ticks as index prices. An index's own ticks are used as they are. A future's or a
+ * fund's are brought to the index by the gap measured at each of the index's own ticks when
+ * `own` holds them (the middle of the last GAP_TICKS), otherwise at the close of each
+ * one-minute index bar (the middle of the last GAP_BARS), known at the tick's own time. A tick
+ * before the first gap is known is left out, and so is a fund's print that is not the price of
+ * its moment (ETF_PRINT_MAX). Null when the day has no tick of the kind asked for.
  *
  * A quote is its middle, and the index is known from it to half its spread either way. A trade
  * prints at the bid or the offer, so it is known to half the spread quoted at that moment; in
  * a file of trades alone, to half the smallest step between two of its prices.
  */
-export function indexSeries(d: TickDay, trigger: TickTrigger, bars: MinuteIndex | undefined): PriceSeries | null {
+export function indexSeries(d: TickDay, trigger: TickTrigger, bars: MinuteIndex | undefined, own?: TickDay | null): PriceSeries | null {
   const t = trigger === "quotes" ? d.qt : d.tt;
   if (!t.length) return null;
   const raw = (i: number): number => (trigger === "quotes" ? (d.bid[i] + d.ask[i]) / 2 : d.price[i]);
@@ -605,7 +653,8 @@ export function indexSeries(d: TickDay, trigger: TickTrigger, bars: MinuteIndex 
   const halfSpread = (i: number): number => {
     if (trigger === "quotes") return (d.ask[i] - d.bid[i]) / 2;
     const at = lastAt(d.qt, t[i]);
-    return at >= 0 ? (d.ask[at] - d.bid[at]) / 2 : Number.isFinite(step) ? step / 2 : 0;
+    const half = at >= 0 ? (d.ask[at] - d.bid[at]) / 2 : Number.isFinite(step) ? step / 2 : 0;
+    return d.source === "etf" ? Math.max(half, ETF_HALF_SPREAD) : half;
   };
   if (d.source === "index") {
     const p = new Float64Array(t.length);
@@ -616,14 +665,24 @@ export function indexSeries(d: TickDay, trigger: TickTrigger, bars: MinuteIndex 
     }
     return { t, p, u, source: d.source, symbol: d.symbol };
   }
-  const { closes, gaps } = gapsOf(d, bars);
+  const { closes, gaps, over } = gapsOf(d, bars, own);
   if (!closes.length) return null;
   const outT: number[] = [];
   const outP: number[] = [];
   const outU: number[] = [];
   let known = -1;
   let gap = 0;
+  // a fund's trades: the last few prints, to tell one that is not the price of its moment
+  const sift = d.source === "etf" && trigger === "trades";
+  const recent: number[] = [];
   for (let i = 0; i < t.length; i += 1) {
+    if (sift) {
+      const full = recent.length >= ETF_PRINT_OVER;
+      const middle = full ? [...recent].sort((a, b) => a - b)[(ETF_PRINT_OVER - 1) >> 1] : 0;
+      recent.push(raw(i));
+      if (recent.length > ETF_PRINT_OVER) recent.shift();
+      if (full && Math.abs(Math.log(raw(i) / middle)) > ETF_PRINT_MAX) continue;
+    }
     let moved = false;
     while (known + 1 < closes.length && closes[known + 1] <= t[i]) {
       known += 1;
@@ -631,7 +690,7 @@ export function indexSeries(d: TickDay, trigger: TickTrigger, bars: MinuteIndex 
     }
     if (known < 0) continue;
     if (moved) {
-      const window = gaps.slice(Math.max(0, known - GAP_BARS + 1), known + 1).sort((a, b) => a - b);
+      const window = gaps.slice(Math.max(0, known - over + 1), known + 1).sort((a, b) => a - b);
       gap = window[Math.floor((window.length - 1) / 2)];
     }
     outT.push(t[i]);
@@ -648,14 +707,17 @@ export class TickBook {
   constructor(
     readonly store: TickStore,
     private readonly bars: Map<TickMarket | string, MinuteIndex>,
+    /** the one kind of tick to price off; the best one held when not said */
+    private readonly only?: TickSource,
   ) {}
 
   series(market: string, day: string, trigger: TickTrigger): PriceSeries | null {
     if (market !== "sp500" && market !== "nasdaq100") return null;
     const key = `${market}|${day}|${trigger}`;
     if (this.held.has(key)) return this.held.get(key) ?? null;
-    const d = this.store.load(day, market);
-    const s = d ? indexSeries(d, trigger, this.bars.get(market)) : null;
+    const d = this.store.load(day, market, this.only);
+    // the index's own ticks, where they are held beside a future's or a fund's, are what its gap is measured against
+    const s = d ? indexSeries(d, trigger, this.bars.get(market), d.source === "index" ? null : this.store.load(day, market, "index")) : null;
     if (this.held.size >= 4) this.held.delete(this.held.keys().next().value as string);
     this.held.set(key, s);
     return s;

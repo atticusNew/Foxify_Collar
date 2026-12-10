@@ -937,6 +937,25 @@ reach Kalshi finds the price or does not. Kalshi stamps its book in milliseconds
 the finest that can be read, and a window cut by a hole before one of those moments is not
 counted for it.
 
+**Orders left resting** (since 10 December 2026). Taking a price pays Kalshi's taker fee and
+needs the price to be wrong by more than the band. The other way to trade the same fair price
+is to leave orders at the band's edges and be taken. The stream is replayed that way too,
+beside the takings, so the two can be compared on the same days:
+
+| | |
+|---|---|
+| Where | A bid at the highest whole cent at least half a cent under the band, an offer at the lowest whole cent that far over it, 100 contracts each, on contracts with a fair price between 5 and 95 cents. None where it would cross Kalshi's own best price |
+| When it fills | Only on something the record shows. A trade through the order's price fills it. A trade at its price fills it after the contracts ahead of it: none if the order improved Kalshi's best price, Kalshi's size at that price if it joined it. An order under Kalshi's best fills only when a trade goes through it. Kalshi's other side arriving at or through the order fills it up to that size |
+| Moving it | The order follows the band, a whole cent at a time, and is moved at once, 100 ms late and 1 second late: three engines side by side. An order filled in full is not put back until its price changes |
+| Held | To settlement, with and without the futures offset, as a taking is |
+| What it reports | Orders placed, filled, contracts, the share that improved Kalshi's best price, the share filled by a trade going through, the middle wait to a fill, and cents a contract, all, bids and offers apart, and by kind |
+
+What it assumes, and says on the page: no fee on a resting order (Kalshi's public listing
+gives these series its plain fee type, which charges the side that takes; that is read off
+the listing and not confirmed with Kalshi), nobody reacts to the order being there, nobody
+ahead of it cancels, and the position is not capped. The first two flatter it. A slow engine's orders are the ones that get taken when the index has
+moved and the order has not: that is what the three speeds are there to show.
+
 **With the futures offset.** Every result is also given hedged: against a contract bought the
 future is sold, against one sold it is bought, in the size that cancels the contract's move
 for one index point at the moment the price is taken, and held to the settlement. A few days
@@ -1020,11 +1039,39 @@ The answer lists what was kept and what was refused, and `GET /indexes/api/ticks
 is held. Files are kept 45 days under `<data dir>/ticks`.
 
 **From a future to the index.** Kalshi settles on the index, not the future. The gap between
-them is measured at the close of each one-minute index bar and the middle of the last fifteen
-is taken off every tick. That gap is carry, which moves by nothing in an hour. What it cannot
-see is the index printing a second or two behind the future; a live index feed beside the
-ticks would remove that. The index is known from a future only to half the future's own
+them is carry, which moves by nothing in an hour, and its middle over a short stretch is taken
+off every tick. Where the index's own ticks are held for the day it is measured against them
+(the last 60, each no more than 5 seconds old); where they are not, at the close of each
+one-minute index bar (the last fifteen). What neither can see is the index printing a second
+or two behind the future. The index is known from a future only to half the future's own
 spread, so the band is that much wider either way.
+
+**Three kinds of tick, best first** (since 10 December 2026). A file is a `future` (a firm's
+ES or NQ), an `index` (SPX or NDX itself) or an `etf` (trades of SPY or QQQ, the funds that
+track them). The replay uses the best kind held for a day, in that order, and
+`--ticks=future|index|etf` on the script holds it to one. The page and the script say which
+was under every result.
+
+The index and the fund can be read without a firm's feed, from the option source already
+connected:
+
+    MACRO_OPTIONS_TRADIER_TOKEN=... npx tsx scripts/indexTradierTicks.ts <YYYY-MM-DD> [data dir] [--symbols=SPX,NDX,SPY,QQQ] [--force]
+
+| Measured on 10 December 2026 | |
+|---|---|
+| The index | SPX and NDX once a second, stamped in milliseconds, 24,299 and 24,285 prices a day from 9:30 AM to 4:15 PM New York |
+| The funds | Every trade: 200,000 to 340,000 a day each for SPY and QQQ |
+| How far back | About the last five or six trading days. On 10 December the earliest day given was 2 December. A day not read in that time is gone, so the files read are kept apart |
+| Cost | 68 requests and about a minute for a day of all four; about 2 MB kept |
+| Not confirmed | Whether the time on an index price is when the index was published or when the source received it. Whether the source's terms allow showing its prices to anyone else: here they are an input on the operator's side only |
+
+**The fund is a check, not the price of choice.** Measured on 9 December 2026: the fund's
+trades brought to the index sat a middle 0.22 points from the S&P 500 tick of the same moment
+(1.28 for the Nasdaq 100), and no nearer to the index 1 to 5 seconds later, so no lead was
+seen. The index itself moves a middle 0.11 points a second (0.47 for the Nasdaq 100). A fund
+print more than 0.02% from the middle of the nine before it is left out (1,667 of 291,108 SPY
+prints that day, 5,329 of 261,327 QQQ). So the one-second index is the better of the two, and
+a better price than that needs the future.
 
 **What changes with a file.** On the days it covers, the trade tape and the stream are priced
 off the newest tick no more than a minute old; every result says how often a tick, the
@@ -1070,6 +1117,59 @@ second old is worth cannot be read off the tape. It needs the recorded stream an
 ticks of the same days, and neither is held yet. The five days from 2 to 8 December, read
 first on their own, gave +2.15 cents a contract (give or take 2.36) and +0.78 with the offset
 (1.76): the same answer.
+
+**Measured on 10 December 2026, with the index a second old** (operator only, like every
+figure here). The six New York days from 2 to 9 December 2026, off the trade tape, every fair
+price off the index's own one-second tick: 130,016 trades, 13.7 million contracts, in the
+final hour of 233 ladders (234 of 240 had settled, one left out).
+
+- **The fair price is now as close to the settlement as the price traded.** Squared error
+  0.1767 against 0.1760, a difference of +0.0007, give or take 0.0018: not told apart. By
+  kind: Nasdaq 100 hourly -0.0060 (give or take 0.0022), where the fair price was closer;
+  S&P 500 hourly -0.0019 (0.0027) and S&P 500 15 minute +0.0031 (0.0027), not told apart.
+- **What the age of the price costs, on the same trades.** A second old: -0.0060, -0.0019,
+  +0.0031 (Nasdaq 100 hourly, S&P 500 hourly, S&P 500 15 minute). Up to a minute old:
+  +0.0018, +0.0059, +0.0146. Ten minutes old: +0.0533, +0.0768, +0.1030. A minute-old price
+  is clearly worse than the market's; a second-old one is level with it.
+- **Taking every trade outside the band still shows nothing.** 12,382 takings on 216 ladders
+  made +1.15 cents a contract, give or take 4.29; with the futures offset +1.65, give or take
+  2.37. Bought -10.08 (5.77) and sold +8.80 (5.87), with the offset -5.71 (3.43) and +6.67
+  (3.95): the days leaned down (mean price 52.3 cents, 45.8% paid). By kind with the offset:
+  Nasdaq 100 hourly +7.51 (3.85) on 565 takings, S&P 500 hourly +4.98 (3.64), S&P 500 15
+  minute -0.45 (3.63).
+- **One day is not a result.** 9 December alone read +5.24 cents (give or take 7.76) and
+  +8.60 with the offset (2.72). Over the six days that is +1.65, give or take 2.37.
+
+So a price a second old removes the handicap the minute bar had, and on the public tape that
+buys parity, not an edge. The tape cannot say more: it does not show how long a price stood
+or what a resting order would have been filled at. The recorded stream does, and a future's
+ticks would price it finer than a second.
+
+**The first recorded stream, taking against resting** (operator only). 9 December 2026, priced
+off the index a second old, run on 10 December. The record holds 13:46 to 17:58 UTC only: the
+day's limit of 100 MB (`MACRO_STREAM_MAX_MB_A_DAY`) was reached at 1:58 PM New York, so 23 of
+the day's 39 ladders are in it and nothing from 2 PM to the close. One part day, so no error
+over days exists and every error below is too narrow.
+
+| | Filled or taken | Cents a contract | With the futures offset |
+|---|---|---|---|
+| Taking, every window | 5,990 | -1.82, give or take 4.30 | -0.88, give or take 3.31 |
+| Taking, windows the index opened | 1,126 | +0.49 (4.45) | +0.79 (2.17) |
+| Resting, moved at once | 11,610 | +18.25 (7.68) | +8.69 (5.33) |
+| Resting, moved 100 ms late | 8,717 | +20.82 (5.63) | +11.18 (4.27) |
+| Resting, moved 1 s late | 2,830 | +17.60 (6.65) | +9.68 (4.99) |
+
+- Taking shows nothing. The windows the index opened held 40 contracts at the middle one and
+  stood 0.36 seconds; 73% were still there after 100 ms and 28% after a second.
+- Resting reads positive and is not a result. The gain is all on the offers (+12.73 with the
+  offset) and the bids lose (-4.58), and a slower engine did as well as a fast one, which is
+  not what a gain earned by speed looks like. The assumptions (no fee, nobody reacts, no cap
+  on position) all flatter it.
+- The price's age decides the sign. The same day and orders priced off the index as recorded
+  every ten seconds: taking -10.98 with the offset, resting moved at once -8.64.
+
+It needs whole days and more of them. Until `MACRO_STREAM_MAX_MB_A_DAY` is raised the record
+stops in the early afternoon of every busy day, before the hours the contracts trade most.
 
 ### The operator's view (`src/btcCurve/macro/desk.ts`, `deskHtml.ts`)
 
