@@ -16,7 +16,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { LOCKUP_SVG } from "../src/btcCurve/accessPage";
-import { BRAND_CREDIT, BRAND_EXPIRED_HTML, BRAND_TABS, CERIOUS, brandExpired, brandFromEnv, brandHealth, brandHref, brandOpens, brandState, brandSub, brandWrap, expiryMs, type BrandState } from "../src/btcCurve/brand";
+import { BRAND_CREDIT, BRAND_EXPIRED_HTML, BRAND_TABS, CERIOUS, FOCUS_LABELS, FOCUS_TABS, brandExpired, brandFromEnv, brandHealth, brandHref, brandOpens, brandState, brandSub, brandViewFromEnv, brandWrap, expiryMs, type BrandState } from "../src/btcCurve/brand";
 import { cheaperThanKalshi, furthestFromOptions, notAnswering, overviewPair, renderBrandNote, renderBrandOverview, type OverviewInput } from "../src/btcCurve/brandOverview";
 import { serveBrand, type BrandHost } from "../src/btcCurve/brandRoutes";
 import type { PairsReport } from "../src/btcCurve/pairs";
@@ -120,6 +120,30 @@ test("brand shell in a frame: no bar with the mark, the tabs and the credit stay
   // the links from the overview into the pages keep the frame mark too
   const inFrame = renderBrandOverview(overviewInput({ href: { pairs: brandHref(ON, "pairs", true), curve: brandHref(ON, "curve", true), sports: brandHref(ON, "sports", true) } }));
   assert.ok(inFrame.includes(`<a href="/cerious/pairs?k=${KEY}&amp;embed=1">Open BTC pairs</a>`));
+});
+
+test("the focused view: on unless the setting says full, and its shell carries one tab under its own name", () => {
+  assert.equal(brandViewFromEnv(CERIOUS, {}), "focus");
+  for (const v of ["full", " FULL ", "Full"]) assert.equal(brandViewFromEnv(CERIOUS, { CERIOUS_PAGE_VIEW: v }), "full", v);
+  for (const v of ["", "focus", "all", "1", "off"]) assert.equal(brandViewFromEnv(CERIOUS, { CERIOUS_PAGE_VIEW: v }), "focus", v);
+  // the setting is named after the brand's own key
+  assert.equal(brandViewFromEnv({ keyEnv: "OTHER_PAGE_KEY" }, { CERIOUS_PAGE_VIEW: "full", OTHER_PAGE_VIEW: "" }), "focus");
+  assert.equal(brandViewFromEnv({ keyEnv: "OTHER_PAGE_KEY" }, { OTHER_PAGE_VIEW: "full" }), "full");
+
+  assert.deepEqual([...FOCUS_TABS], ["indexes"]);
+  const raw = "<html><head><title>x</title></head><body><main>the page</main></body></html>";
+  const html = brandWrap(raw, ON, "indexes", { only: FOCUS_TABS, labels: FOCUS_LABELS });
+  assert.ok(html.includes("<title>Cerious Systems · S&amp;P 500 and Nasdaq 100</title>") || html.includes("<title>Cerious Systems · S&P 500 and Nasdaq 100</title>"));
+  const tabs = html.match(/class="bx-tabs"[\s\S]*?<\/nav>/)?.[0] ?? "";
+  assert.deepEqual(tabs.match(/<a [^>]*>[^<]*<\/a>/g), [`<a href="/cerious/indexes?k=${KEY}" aria-current="page">S&amp;P 500 and Nasdaq 100</a>`]);
+  for (const t of BRAND_TABS) if (t.id !== "indexes") assert.ok(!html.includes(`href="${brandHref(ON, t.id)}"`), `${t.id} is not linked, by a tab or by the mark`);
+  assert.ok(html.includes(CREDIT) && html.includes("<main>the page</main>"));
+  const framed = brandWrap(raw, ON, "indexes", { embed: true, only: FOCUS_TABS, labels: FOCUS_LABELS });
+  assert.ok(framed.includes(`href="/cerious/indexes?k=${KEY}&amp;embed=1"`) && !framed.includes("<img"));
+  // with nothing asked the shell is the one it was: every tab under its own name
+  const full = brandWrap(raw, ON, "indexes");
+  for (const t of BRAND_TABS) assert.ok(full.includes(`href="${brandHref(ON, t.id)}"`), t.id);
+  assert.ok(!full.includes("S&amp;P 500 and Nasdaq 100</a>"));
 });
 
 test("brand shell: a page without one head and one body is refused, not served without its shell", () => {
@@ -468,7 +492,7 @@ test("brand addresses on a host: past the key's end the right key gets one line 
   assert.ok(renderPairsHtml(FIX.pairs, { token: KEY, base: "/cerious/pairs" }).includes("if(r.status===410){location.reload();return null}"));
 });
 
-test("on the curve service: /cerious opens with its own key only, that key opens nothing else, and /healthz says the page is on without naming it", async () => {
+test("on the curve service: /cerious opens with its own key only, that key opens nothing else, and /healthz says the page is on, and which view, without naming it", async () => {
   const before = { ...process.env };
   const CURVE = "the-curve-key-0123456789";
   Object.assign(process.env, { NODE_ENV: "test", BTC_CURVE_DATA_DIR: mkdtempSync(join(tmpdir(), "curve-brand-")), BTC_CURVE_TOKEN: CURVE, BTC_CURVE_COLLAR: "0", CERIOUS_PAGE_KEY: KEY, PROSPECT_PAGE_KEY: "a-prospect-key-0123456789" });
@@ -479,11 +503,14 @@ test("on the curve service: /cerious opens with its own key only, that key opens
       await handle({ url: path, method: "GET", headers: {} } as IncomingMessage, res);
       return out;
     };
-    const page = await ask(`/cerious?k=${KEY}`);
-    assert.equal(page.status, 200);
-    assert.ok(page.body.includes("<title>Cerious Systems · Overview</title>") && page.body.includes(CREDIT));
-    assert.equal((await ask(`/cerious/curve?k=${KEY}`)).status, 503, "no snapshot yet");
-    assert.equal((await ask(`/cerious/pairs?k=${KEY}`)).status, 503);
+    // as deployed the view is the focused one: the overview and the other tabs lead to the one page, which waits for its first reading
+    for (const path of ["/cerious", "/cerious/curve", "/cerious/pairs", "/cerious/sports"]) {
+      const led = await ask(`${path}?k=${KEY}`);
+      assert.deepEqual([led.status, led.headers.location], [302, `/cerious/indexes?k=${KEY}`], path);
+    }
+    const page = await ask(`/cerious/indexes?k=${KEY}`);
+    assert.equal(page.status, 503, "no reading yet");
+    assert.ok(/<title>Cerious Systems · S&(amp;)?P 500 and Nasdaq 100<\/title>/.test(page.body) && page.body.includes(CREDIT) && !page.body.includes(`/cerious/pairs?k=`));
     for (const path of ["/cerious", "/cerious?k=wrong", `/cerious?k=${CURVE}`, "/cerious?k=a-prospect-key-0123456789", `/cerious/pairs/api/pairs?k=${KEY}`]) {
       const r = await ask(path);
       assert.deepEqual([r.status, r.body], [404, "not found"], path);
@@ -509,6 +536,7 @@ test("on the curve service: /cerious opens with its own key only, that key opens
     assert.equal((await ask(`/api/partner-fills?k=${KEY}`)).status, 401);
     const health = await ask("/healthz");
     assert.equal(JSON.parse(health.body).brandPage, "on");
+    assert.equal(JSON.parse(health.body).brandView, "focus");
     assert.deepEqual([JSON.parse(health.body).partner.feed.calls, JSON.parse(health.body).partner.feed.keySentInAddress, JSON.parse(health.body).partner.fills], [2, 1, "off: its key is not set"]);
     assert.ok(!/cerious/i.test(health.body) && !health.body.includes(KEY), "/healthz needs no key, so it names no one");
   } finally {

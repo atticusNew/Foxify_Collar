@@ -21,6 +21,11 @@
  *   <base>/fills      the one address that takes anything in, under a key of its own
  *                     (brandFeed.ts)
  *
+ * In the focused view (brand.ts) there is one page: <base>/indexes is the short page for the
+ * S&P 500 and the Nasdaq 100 (macro/focusHtml.ts), and the overview and the three other tabs
+ * answer with a redirect to it. The rule sheets, the grade, the manual, the feed and the fills
+ * are where they were.
+ *
  * Every page needs the brand's key (?k=). Without it, with a wrong one, or with the brand off,
  * the answer is the plain 404 an address that does not exist gets. The right key after its end
  * (brand.ts) gets 410 and one line saying the link has expired, on every address here. `embed=1` is the page for a
@@ -39,7 +44,7 @@ import { renderPairsHtml } from "./pairsHtml";
 import type { SportsMount } from "../sportsVenues/collector";
 import type { ReportData as SportsReport } from "../sportsVenues/report";
 import { renderReportHtml as renderSportsHtml } from "../sportsVenues/reportHtml";
-import { BRAND_EXPIRED_HTML, brandExpired, brandHref, brandOpens, brandSub, brandWrap, type BrandState, type BrandTab } from "./brand";
+import { BRAND_EXPIRED_HTML, FOCUS_LABELS, FOCUS_TABS, brandExpired, brandHref, brandOpens, brandSub, brandWrap, type BrandState, type BrandTab, type BrandView } from "./brand";
 import type { BrandFeed } from "./brandFeed";
 import { MANUAL_HEADERS, partnerManual } from "./brandManual";
 import { renderBrandNote, renderBrandOverview } from "./brandOverview";
@@ -57,7 +62,12 @@ export interface BrandHost {
   refreshSec: number;
   /** the clock the key's end is checked against; the machine's own when not given */
   now?: () => number;
+  /** what the pages show (brand.ts); every tab when not given. The focused view needs the index part, and is the full one without it */
+  view?: BrandView;
 }
+
+/** the pages the focused view sends to its one page: the overview and the three other tabs */
+const FOCUS_LEADS_FROM = new Set(["/", "/pairs", "/curve", "/sports"]);
 
 const HEADERS = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow" };
 /** the calls the pairs page's own script makes; the rest of the pairs API stays under the service's own key */
@@ -103,11 +113,17 @@ export function serveBrand(req: IncomingMessage, res: ServerResponse, url: URL, 
     return true;
   }
   const embed = url.searchParams.get("embed") === "1";
+  const focus = host.view === "focus" && Boolean(host.indexes);
   const page = (status: number, html: string, tab: BrandTab): true => {
     res.writeHead(status, HEADERS);
-    res.end(brandWrap(html, brand, tab, { embed }));
+    res.end(brandWrap(html, brand, tab, focus ? { embed, only: FOCUS_TABS, labels: FOCUS_LABELS } : { embed }));
     return true;
   };
+  if (focus && FOCUS_LEADS_FROM.has(sub)) {
+    res.writeHead(302, { location: brandHref(brand, "indexes", embed), "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow" });
+    res.end();
+    return true;
+  }
   const waiting = (tab: BrandTab, text: string): true => page(503, renderBrandNote(text, 10), tab);
 
   if (sub === "/") {
@@ -150,7 +166,10 @@ export function serveBrand(req: IncomingMessage, res: ServerResponse, url: URL, 
   if (sub === "/indexes") {
     if (!host.indexes) return notFound(res);
     // under another firm's name the page names no setting of this service
-    const html = host.indexes.page({ operator: false, base: `${brand.base}/indexes`, token: brand.key, feedBase: host.feed ? `${brand.base}/feed` : undefined });
+    const feedBase = host.feed ? `${brand.base}/feed` : undefined;
+    const html = focus
+      ? host.indexes.page({ operator: false, focus: true, base: `${brand.base}/indexes`, token: brand.key, feedBase, fillsPath: host.feed && host.feed.fillsOff === null ? `${brand.base}/fills` : undefined, manualHref: host.feed ? `${brand.base}/manual?k=${encodeURIComponent(brand.key ?? "")}` : undefined })
+      : host.indexes.page({ operator: false, base: `${brand.base}/indexes`, token: brand.key, feedBase });
     if (!html) return waiting("indexes", "First reading in progress. This page refreshes itself.");
     return page(200, html, "indexes");
   }
@@ -166,7 +185,7 @@ export function serveBrand(req: IncomingMessage, res: ServerResponse, url: URL, 
   if (sub.startsWith("/indexes/")) {
     const call = sub.slice("/indexes".length);
     if (!host.indexes || !INDEXES_CALLS.includes(call)) return notFound(res);
-    return host.indexes.handle(req, res, call, url, { api: INDEXES_API, operator: false }) || notFound(res);
+    return host.indexes.handle(req, res, call, url, { api: INDEXES_API, operator: false, focus }) || notFound(res);
   }
   return notFound(res);
 }

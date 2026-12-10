@@ -21,6 +21,7 @@ import { GAP_MAX_AGE_MS, GAP_MIN, GAP_WANT, GapKeeper, gapAllowance, gapFrom, pr
 import { CLEAN_MIN_PICK, GRADE_MAX_OPTION_AGE_SEC, GRADE_MAX_PRICE_AGE_SEC, LEVEL_CHECK_AGE_SEC, ROOM_MIN_CENTS, cleanScore, gradeLadder, kalshiMiddle, moneyRateOf, nearRows, quoteRoom, rowPayload, standoutsOf, stepRuns, summariseEpisodes, type AssetView, type LadderView, type MacroReport, type OpenRun, type RowView } from "../src/btcCurve/macro/report";
 import { MacroCollector, macroCollectorFromEnv, storedReading } from "../src/btcCurve/macro/collector";
 import { et as etWords, offsetWords, openMarkets, rankLadders, renderMacroBody, sizeWords, span, ungraded } from "../src/btcCurve/macro/html";
+import { FOCUS_ASSETS, FOCUS_STEPS, focusLadders, focusReport, renderFocusBody } from "../src/btcCurve/macro/focusHtml";
 import { CERIOUS, brandState, type BrandState } from "../src/btcCurve/brand";
 import { serveBrand, type BrandHost } from "../src/btcCurve/brandRoutes";
 import { BrandFeed, FEED_MAX_PER_MINUTE, FILLS_MAX_PER_MINUTE, FILLS_MAX_PER_REQUEST, brandFeedFromEnv, checkFill, headerKey, type StoredFill } from "../src/btcCurve/brandFeed";
@@ -2884,4 +2885,143 @@ test("the sheet gives a picked contract its table wherever it stands on the ladd
   assert.ok(picked.fairAt.length === 10 && picked.fairAt.some((v: number | null) => v !== null));
   // every clean contract of the ladder with a fair price somewhere in the table is on the sheet: none is short of a table for where it stands
   assert.ok(sheet.short === null || !/no table/.test(sheet.short), sheet.short);
+});
+
+test("the short page under a firm's name: the S&P 500 and the Nasdaq 100, the hourly and 15 minute contracts, five steps, and nothing else; the long page comes back when the view is full", async () => {
+  const KEY = "a-cerious-key-0123456789";
+  const brand = brandState(CERIOUS, KEY, []) as BrandState;
+  const w = world(false);
+  // an hourly ladder with one level offered well under its fair price, a 15 minute contract, and the daily ladder and gold the world already holds
+  const CHEAP = `${HOURLY}-T7329.99`;
+  w.markets.KXINXU = levelMarkets(FWD, { 7330: [6, 8] });
+  w.books[CHEAP] = { yes: [["0.0600", "200.00"]], no: [["0.9200", "200.00"]] };
+  w.markets.KXINX15M = [quarterMarket(FWD - 2, "0.5400", "0.5600", NOW + 12 * 60_000)];
+  const c = collectorOf(w);
+  const feed = new BrandFeed({ fillsKey: "a-fills-key-0123456789", dataDir: mkdtempSync(join(tmpdir(), "focus-fills-")), log: () => undefined });
+  const hostOf = (over: Partial<BrandHost> = {}): BrandHost => ({ brand, pairs: null, sports: null, indexes: c, feed, curve: () => null, refreshSec: 60, view: "focus", ...over });
+  const get = (h: BrandHost, path: string, method = "GET"): { served: boolean } & Answer => {
+    const { res, out } = respond();
+    const served = serveBrand({ url: path, method, headers: {} } as IncomingMessage, res, new URL(path, "http://localhost"), h);
+    return { served, ...out };
+  };
+  const h = hostOf();
+  assert.equal(get(h, `/cerious/indexes?k=${KEY}`).status, 503, "before the first reading the page says so");
+  const d = await c.collectOnce();
+  assert.ok(d.assets.some((a) => a.id === "gold") && d.assets.find((a) => a.id === "sp500")!.ladders.some((l) => l.tenor === "daily"), "the reading holds more than the page shows");
+
+  // what the page is cut from: two markets, and of each only what settles on the hour or in 15 minutes
+  const f = focusReport(d);
+  assert.deepEqual(f.assets.map((a) => a.id), [...FOCUS_ASSETS]);
+  assert.deepEqual(f.assets[0].ladders.map((l) => [l.event, l.tenor]), [[HOURLY, "hourly"], [QUARTER, "fifteen"]]);
+  assert.deepEqual(focusLadders(d.assets.find((a) => a.id === "sp500")!).map((l) => l.event), [HOURLY, QUARTER]);
+  assert.ok(f.standouts.length >= 1 && f.standouts.every((s) => s.event === HOURLY || s.event === QUARTER));
+  assert.equal(d.assets.find((a) => a.id === "sp500")!.ladders.length, 3, "and the reading itself is left whole");
+
+  const page = get(h, `/cerious/indexes?k=${KEY}`);
+  assert.deepEqual([page.served, page.status], [true, 200]);
+  const t = text(page.body);
+  assert.match(page.body, /<h1>S&amp;P 500 and Nasdaq 100 on Kalshi <small>the contracts that settle on the hour or in 15 minutes/);
+  assert.ok(page.body.includes("<title>Cerious Systems · S&amp;P 500 and Nasdaq 100</title>") || page.body.includes("<title>Cerious Systems · S&P 500 and Nasdaq 100</title>"));
+  // the five steps, in order, once
+  assert.deepEqual(FOCUS_STEPS.map((s) => s.title), ["The question", "Where the index is now", "What yes is worth", "Cheap or dear", "The offset"]);
+  let at = -1;
+  for (const [i, s] of FOCUS_STEPS.entries()) {
+    const here = page.body.indexOf(`<i>${i + 1}</i>${s.title}</b>`);
+    assert.ok(here > at, s.title);
+    at = here;
+  }
+  // the two markets and no other; the two kinds of contract and no other
+  assert.deepEqual([...page.body.matchAll(/data-market="([^"]+)"/g)].map((m) => m[1]), ["sp500", "nasdaq100"]);
+  assert.deepEqual([...page.body.matchAll(/data-keep="l:([^"]+)"/g)].map((m) => m[1]), [HOURLY, QUARTER]);
+  assert.match(t, /Hourly · settles Mon, Nov 30, 4:00 PM ET/);
+  assert.match(t, /15 minutes · settles Mon, Nov 30, 11:12 AM ET in 12 minutes/);
+  // Kalshi words that contract's level as a target price: the page says it as it says every other level
+  assert.match(t, /7,308\.00 or above nearest the index 54 \/ 56 800 × 900 \d+\.\d¢ band/);
+  assert.ok(!/Target price/.test(t));
+  assert.match(t, /Kalshi lists no hourly or 15 minute contract on the Nasdaq 100 right now\./);
+  assert.ok(!page.body.includes(EVENT), "the daily ladder is not on it");
+  assert.ok(!/gold|\boil\b|Daily ·|Weekly|Monthly|Yearly|BTC|Bitcoin|Sports|Overview/i.test(t), "no gold, no oil, no later contract, no other tab");
+  assert.ok(!/Launch|Cleanest|clean score|Room to quote|\bruns\b|data-ticker=|class="go/i.test(page.body), "no engine box, no score, no room to quote, no count of runs");
+  // step four on the row: the one level offered under its band is called cheap, with how far and how much, after the fee
+  assert.match(t, /7,330 or above 6 \/ 8 200 × 200 \d+\.\d¢ band \d+\.\d¢ to \d+\.\d¢ Cheap the offer is \d+\.\d¢ under the band after the fee · 200 at that price Sell \d+\.\d MES/);
+  assert.match(t, /Outside the band 1 1 cheap, after Kalshi's fee/);
+  assert.match(t, /inside the band/);
+  assert.match(t, /Offset with MES Micro E-mini S&P 500 future \(MES\) · \$5 an index point/);
+  // one tab, the firm's shell, and the logo leads to this page
+  assert.equal((page.body.match(/class="bx-tabs"[\s\S]*?<\/nav>/)?.[0].match(/<a /g) ?? []).length, 1);
+  assert.ok(page.body.includes(`<a href="/cerious/indexes?k=${KEY}" aria-current="page">S&amp;P 500 and Nasdaq 100</a>`));
+  assert.ok(page.body.includes("Analytics by") && !page.body.includes(`/cerious/pairs?k=`) && !page.body.includes(`/cerious/sports?k=`) && !page.body.includes(`/cerious/curve?k=`) && !page.body.includes(`href="/cerious?k=`));
+  // how it reaches an engine: the feed, the fills, the manual; and what the page is not
+  assert.ok(page.body.includes("<code>GET /cerious/feed/indexes/ladder?event=&lt;Kalshi event&gt;</code>") && page.body.includes("<code>POST /cerious/fills</code>") && page.body.includes(`<a href="/cerious/manual?k=${KEY}">The manual</a>`));
+  assert.match(t, /delayed about ten minutes and it reads once a minute, so it shows the method and not a price to trade on\./);
+  assert.match(t, /Nothing here places an order or recommends one\./);
+  // results only: no setting, no supplier, no input to a fair price, and no dash of either length
+  assert.ok(!/MACRO_|BTC_CURVE_|CERIOUS_PAGE|CERIOUS_FILLS/.test(page.body), "no setting names");
+  assert.ok(!/option|implied|volatil|swing|carry|Tradier|Yahoo|a test feed/i.test(t), "nothing of how a fair price is made");
+  assert.ok(!/[\u2013\u2014]/.test(page.body), "no em dash and no en dash");
+  assert.ok(!/guarantee|risk.free|profit/i.test(t));
+  assert.ok(!("x-frame-options" in page.headers) && !("content-security-policy" in page.headers), "made to sit in a frame");
+
+  // the part that is refreshed is the part between the steps and the engine lines
+  const fragment = get(h, `/cerious/indexes/fragment?k=${KEY}`);
+  assert.equal(fragment.status, 200);
+  assert.equal(fragment.body, renderFocusBody(d));
+  assert.ok(fragment.body.startsWith('<div class="strip">') && page.body.includes(fragment.body));
+  assert.ok(page.body.includes(`var BASE="/cerious/indexes",Q="?k=${KEY}&"`));
+  // the ladder with the cheap level is open, and so is the first; what a reader opened stays open through the refresh
+  assert.ok(fragment.body.includes(`<details class="ladder" data-keep="l:${HOURLY}" open>`));
+  assert.ok(page.body.includes("if(kept.hasOwnProperty(k))x.open=kept[k];else if(was[k])x.open=true"));
+
+  // the overview and the three other tabs lead here, keeping the frame mark; nothing is opened without the key
+  for (const path of ["/cerious", "/cerious/", "/cerious/pairs", "/cerious/curve", "/cerious/sports"]) {
+    const r = get(h, `${path}?k=${KEY}`);
+    assert.deepEqual([r.served, r.status, r.headers.location, r.body], [true, 302, `/cerious/indexes?k=${KEY}`, ""], path);
+    assert.equal(get(h, `${path}?k=${KEY}&embed=1`).headers.location, `/cerious/indexes?k=${KEY}&embed=1`, path);
+    assert.deepEqual([get(h, path).status, get(h, `${path}?k=wrong`).status], [404, 404], path);
+  }
+  const framed = get(h, `/cerious/indexes?k=${KEY}&embed=1`);
+  assert.ok(framed.status === 200 && !framed.body.includes("<img") && framed.body.includes(`/cerious/indexes?k=${KEY}&amp;embed=1`));
+  // what an engine asks is the same in both views
+  assert.equal(JSON.parse(get(h, `/cerious/indexes/api/outside?k=${KEY}`).body).outside[0].ticker, CHEAP);
+  assert.equal(get(h, `/cerious/indexes/rules?k=${KEY}`).status, 200);
+  assert.equal(get(h, `/cerious/manual?k=${KEY}`).status, 200);
+  assert.equal(get(h, `/cerious/indexes/desk?k=${KEY}`).status, 404);
+
+  // without a key for the fills that line is not there, and without the feed none of the engine lines are
+  const noFills = get(hostOf({ feed: new BrandFeed({ dataDir: mkdtempSync(join(tmpdir(), "focus-nofills-")), log: () => undefined }) }), `/cerious/indexes?k=${KEY}`).body;
+  assert.ok(noFills.includes("/cerious/feed/indexes/ladder") && !noFills.includes("/cerious/fills"));
+  assert.ok(!get(hostOf({ feed: null }), `/cerious/indexes?k=${KEY}`).body.includes("With your engine"));
+
+  // the full view, and a host that names no view: the long page and every tab, as before
+  for (const over of [{ view: "full" as const }, { view: undefined }]) {
+    const full = get(hostOf(over), `/cerious/indexes?k=${KEY}`);
+    assert.equal(full.status, 200);
+    assert.match(full.body, /<h1>Indexes, gold, oil <small>Kalshi against fair prices/);
+    assert.ok(full.body.includes(`href="/cerious/pairs?k=${KEY}"`) && full.body.includes(EVENT) && !full.body.includes('class="steps"'));
+    assert.ok(get(hostOf(over), `/cerious/indexes/fragment?k=${KEY}`).body.includes(EVENT));
+    assert.notEqual(get(hostOf(over), `/cerious?k=${KEY}`).status, 302);
+  }
+  // the focused view with no index part is the full one: the other tabs are not sent to a page that does not exist
+  assert.notEqual(get(hostOf({ indexes: null }), `/cerious?k=${KEY}`).status, 302);
+  assert.equal(get(hostOf({ indexes: null }), `/cerious/indexes?k=${KEY}`).status, 404);
+
+  // the operator's own page is never the short one, whatever it is asked
+  const own = ask(c, "/", { focus: true });
+  assert.match(own.body, /<h1>Indexes, gold, oil/);
+  assert.ok(c.page({ operator: true, focus: true })!.includes(EVENT));
+});
+
+test("the short page with the markets shut: one notice at the top with when trading starts again, and nothing marked", async () => {
+  const SUNDAY = et(2026, 11, 29, 15);
+  const w = shutWorld();
+  w.markets.KXINXU = levelMarkets(FWD, { 7330: [6, 8] });
+  const d = await collectorOf(w, { clock: () => SUNDAY }).collectOnce();
+  const body = renderFocusBody(d);
+  const t = text(body);
+  assert.equal(count(body, 'data-part="shut"'), 1);
+  assert.match(t, /The markets are shut, so nothing is marked right now\. Fair prices below are as of the last price read\. Futures trade again Sun, Nov 29, 6:00 PM ET , and marking starts on the first reading with a fresh price after that\./);
+  assert.match(t, /Outside the band not marked nothing is marked on this reading/);
+  assert.ok(!/Cheap|Dear/.test(t) && /not marked/.test(t));
+  assert.equal(count(body, 'class="warn"'), 0, "the reason is said once, not under every ladder");
+  assert.ok(!/[\u2013\u2014]/.test(body));
 });

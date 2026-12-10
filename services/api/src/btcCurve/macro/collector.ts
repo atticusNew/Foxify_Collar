@@ -31,6 +31,7 @@ import { fetchOpenMarkets, readTopOnce } from "../kalshiLadders";
 import type { PageLink } from "../pageLinks";
 import { ASSETS, NOT_LISTED, type AssetSpec } from "./contracts";
 import { renderMacroBody, renderMacroHtml } from "./html";
+import { renderFocusBody, renderFocusHtml } from "./focusHtml";
 import { FeeCache, readAssetLadders } from "./kalshi";
 import { atmIv, buildSmile, optionSourceFromEnv, type OptionSource } from "./options";
 import { MINUTE_SYMBOLS, MINUTE_TENORS, MinuteBook, minuteSmile, minuteSwingFor } from "./minutes";
@@ -591,13 +592,17 @@ export class MacroCollector {
    * The page for a reading, rendered once per reading, kind of reader and mount. `base` and
    * `token` are where the page sits and the key its own calls carry (the refresh and Launch).
    */
-  page(opts: { links?: PageLink[]; operator: boolean; base?: string; token?: string; feedBase?: string }): string | null {
+  page(opts: { links?: PageLink[]; operator: boolean; base?: string; token?: string; feedBase?: string; focus?: boolean; fillsPath?: string; manualHref?: string }): string | null {
     const d = this.latest;
     if (!d) return null;
+    // the short page is for a reader shown results only: the operator's page is never cut down
+    const focus = opts.focus === true && !opts.operator;
     const render = (links?: PageLink[]): string =>
-      renderMacroHtml(d, { refreshSec: this.intervalSec, links, operator: opts.operator, base: opts.base, token: opts.token, launchUrl: this.launchUrl, launchMode: this.launchMode, feedBase: opts.feedBase });
+      focus
+        ? renderFocusHtml(d, { refreshSec: this.intervalSec, base: opts.base, token: opts.token, feedBase: opts.feedBase, fillsPath: opts.fillsPath, manualHref: opts.manualHref })
+        : renderMacroHtml(d, { refreshSec: this.intervalSec, links, operator: opts.operator, base: opts.base, token: opts.token, launchUrl: this.launchUrl, launchMode: this.launchMode, feedBase: opts.feedBase });
     if (opts.links) return render(opts.links);
-    const key = `${d.at}|${opts.operator}|${opts.base ?? ""}|${opts.token ?? ""}|${opts.feedBase ?? ""}`;
+    const key = `${d.at}|${opts.operator}|${opts.base ?? ""}|${opts.token ?? ""}|${opts.feedBase ?? ""}|${focus ? `focus|${opts.fillsPath ?? ""}|${opts.manualHref ?? ""}` : ""}`;
     if (!this.html || this.html.key !== key) this.html = { key, body: render() };
     return this.html.body;
   }
@@ -733,7 +738,7 @@ export class MacroCollector {
    * recorded stream, to keep a copy of or to replay elsewhere). False when the path is not one
    * of ours.
    */
-  handle(req: IncomingMessage, res: ServerResponse, path: string, url: URL, opts: { links?: PageLink[]; operator?: boolean; api?: readonly string[]; base?: string; token?: string } = {}): boolean {
+  handle(req: IncomingMessage, res: ServerResponse, path: string, url: URL, opts: { links?: PageLink[]; operator?: boolean; api?: readonly string[]; base?: string; token?: string; focus?: boolean } = {}): boolean {
     const json = (status: number, body: unknown) => {
       res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "access-control-allow-origin": "*" });
       res.end(JSON.stringify(body));
@@ -853,7 +858,7 @@ export class MacroCollector {
     }
     if (path === "/fragment") {
       res.writeHead(d ? 200 : 503, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex, nofollow" });
-      res.end(d ? renderMacroBody(d, { operator: opts.operator !== false }) : "");
+      res.end(d ? (opts.focus === true && opts.operator === false ? renderFocusBody(d) : renderMacroBody(d, { operator: opts.operator !== false })) : "");
       return true;
     }
     if (path === "/") {
