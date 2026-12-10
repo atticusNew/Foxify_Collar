@@ -116,6 +116,35 @@ const DAY_SHAPE: Record<AssetId, number[]> = {
   oil: [0.54, 0.54, 0.72, 0.72, 1.15, 1.15, 1.85, 1.85, 1.97, 1.97, 1.54, 1.54, 1.38, 1.38, 1.5, 1.5, 3.27, 3.48, 2.25, 2.2, 2.42, 2.07, 2.37, 2.83, 3.47, 1.53, 2.08, 1.67, 1.65, 1.6, 0.81, 0.78, 0.56, 0.56, 0, 0, 0.35, 0.35, 0.48, 0.48, 0.91, 0.91, 0.74, 0.74, 0.49, 0.49, 0.38, 0.38],
 };
 
+/**
+ * The last half hour of the New York session is not even: its last ten minutes carry this
+ * share of its movement, where an even spread would give them a third. The half hour's total
+ * stays as DAY_SHAPE has it. Only the two indexes are split: the others were not measured.
+ *
+ * MEASURED on the indexes' own five-minute bars (public chart data), 16 September to
+ * 9 December 2026, 59 full sessions: of the squared moves of 3:30 to 4 PM, 0.53 fell in 3:50
+ * to 4 PM on the S&P 500 and 0.54 on the Nasdaq 100, each give or take 0.07 over days. On the
+ * first 39 sessions it was 0.62 and 0.57, on the last 20 it was 0.48 and 0.52. 3:50 PM is when
+ * the exchanges publish the orders waiting for the close. A half is the round figure inside
+ * that error; it is not fitted closer than it was measured.
+ *
+ * No other half hour is split. The last ten minutes of the half hours ending 11 AM to 3 PM
+ * carried 0.35, give or take 0.02: the third an even spread gives. The half hours that start
+ * on the hour are front-loaded (0.25 in their last ten minutes, 0.26 for 9:30 to 10 AM): that
+ * is measured and left as it is, since no hourly contract settles on the half hour.
+ * `npx tsx scripts/indexSwingCheck.ts` reads the bars again and prints all of these.
+ */
+export const CLOSE_LAST_TEN_SHARE = 0.5;
+const CLOSE_FROM_MIN = 15 * 60 + 30;
+const CLOSE_LAST_TEN_MIN = 15 * 60 + 50;
+const CLOSE_SPLIT: ReadonlySet<AssetId> = new Set<AssetId>(["sp500", "nasdaq100"]);
+
+/** How much of its half hour's average rate a minute of the New York day runs at: 1 everywhere but an index's last half hour. */
+function insideHalfHour(min: number, market: AssetId): number {
+  if (!CLOSE_SPLIT.has(market) || min < CLOSE_FROM_MIN || min >= 16 * 60) return 1;
+  return min >= CLOSE_LAST_TEN_MIN ? CLOSE_LAST_TEN_SHARE * 3 : (1 - CLOSE_LAST_TEN_SHARE) * 1.5;
+}
+
 /** True with the futures shut at a minute of the New York week (0 is Sunday midnight): the weekend and the daily break. */
 function shutAt(minuteOfWeek: number): boolean {
   const day = Math.floor(minuteOfWeek / 1440);
@@ -130,7 +159,7 @@ function shutAt(minuteOfWeek: number): boolean {
 function weightAt(minuteOfWeek: number, market?: AssetId): number {
   if (shutAt(minuteOfWeek)) return W_SHUT;
   const min = minuteOfWeek % 1440;
-  if (market) return DAY_SHAPE[market][Math.floor(min / 30)] || W_SHUT;
+  if (market) return (DAY_SHAPE[market][Math.floor(min / 30)] || W_SHUT) * insideHalfHour(min, market);
   if (min >= 9 * 60 + 30 && min < 16 * 60) return W_SESSION;
   return W_ELECTRONIC;
 }

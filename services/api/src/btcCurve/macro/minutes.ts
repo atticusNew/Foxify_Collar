@@ -16,14 +16,30 @@
  *      sessions, by the afternoon it is mostly today;
  *   4. the move expected from now to settlement is that rate times the market clock left.
  *
- * MEASURED, 11 November to 8 December 2026, 19 sessions, 260 hourly settlements of the two
- * indexes on Kalshi against the one-minute index bars of the public chart data: the actual move
- * to settlement divided by the move expected had a spread of 0.87 with an hour left, 0.81 with
- * 30 minutes, 0.96 with 15, 1.10 with 10 and 1.24 with 5, where 1 is exactly right. So it is
- * within about a quarter either way, which is what MINUTE_SWING_SHARE allows for. It has not
- * been shown to beat the option swing: the weekly grade sets the two side by side as readings
- * come in. The curve is flat: no lean and no fat ends, so a contract far from the money is
- * priced thinner than it should be.
+ * MEASURED, 12 November to 9 December 2026, 19 sessions of the two indexes' one-minute bars
+ * (public chart data): the index's move from one minute to a later one, divided by the move
+ * expected, where a spread of 1 is exactly right (`npx tsx scripts/indexSwingCheck.ts`).
+ *   - An end at every minute of the session, 14,272 moves for each time left: 1.01 with 1 minute
+ *     left, 0.98 with 5, 1.00 with 10, 1.01 with 15, 1.00 with 30, 0.92 with 60, each give or
+ *     take 0.05 to 0.08 over days. The swing is right from 1 to 30 minutes and a little wide at 60.
+ *   - Ends on the hour only, which is where the hourly contracts settle, 260 moves: 1.12 with 5
+ *     minutes left, 1.03 with 10, 0.92 with 15, 0.83 with 30, 0.87 with 60, give or take 0.07 to
+ *     0.10. An earlier reading of these same 260 (1.24 with 5 left, 1.10 with 10) was taken to
+ *     mean the swing is too narrow inside ten minutes. Fifty times the sample does not bear that
+ *     out: inside ten minutes the 260 are within one and a half of their own errors of 1.
+ *     With 30 and 45 minutes left they are under 1 by more than twice their error, which points
+ *     at the clock's half hours (DAY_SHAPE) and is open: see docs/index-ladders.md.
+ *   - What was off was the close. With the session's last half hour spread evenly, ends from
+ *     3:51 to 4 PM read 1.13 with 1 minute left and 1.08 with 5, and ends from 3:31 to 3:50 PM
+ *     read 0.73 and 0.71: too narrow in the last ten minutes, too wide in the twenty before.
+ *     The market clock now puts half of that half hour in its last ten minutes
+ *     (CLOSE_LAST_TEN_SHARE, model.ts, measured on 59 sessions), and they read 0.92 and 0.93
+ *     against 0.84 and 0.80. Both are still under 1 on these 19 sessions: the half hour as a
+ *     whole ran quieter than the clock has it, which is left as measured.
+ * So it is within about a quarter either way, which is what MINUTE_SWING_SHARE allows for. It
+ * has not been shown to beat the option swing: the weekly grade sets the two side by side as
+ * readings come in. The curve is flat: no lean and no fat ends, so a contract far from the
+ * money is priced thinner than it should be.
  */
 
 import { etParts } from "./contracts";

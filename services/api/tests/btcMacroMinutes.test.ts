@@ -72,6 +72,9 @@ test("the move to settlement follows the market clock, and the curve prices a co
   assert.ok(Math.abs(sd - Math.sqrt(5e-7 * clockUnits(now, settle, "sp500"))) < 1e-12);
   // the last half hour is busier than the one before it on the S&P's clock
   assert.ok(sd > minuteMove(rate, now - 30 * MIN, now, "sp500"));
+  // and its last ten minutes carry half of it: with ten minutes left, the move still to come is the half hour's over the root of 2, not of 3
+  assert.ok(Math.abs(minuteMove(rate, settle - 10 * MIN, settle, "sp500") / sd - Math.sqrt(0.5)) < 1e-9);
+  assert.ok(Math.abs(minuteMove(rate, settle - 5 * MIN, settle, "sp500") / sd - Math.sqrt(0.25)) < 1e-9);
 
   const smile = minuteSmile("^GSPC", rate, 7250, now, settle, "sp500") as MacroSmile;
   assert.equal(smileFor([smile], now, settle), smile);

@@ -533,6 +533,9 @@ the day's options were out of reach and they had no fair price. An hour with the
 still counts a tenth of an average overnight hour, which is a judgment. The measured clock is
 one sample of sixty days and an average day: it does not know holidays, early closes, or
 whether figures are due at 8:30 this morning. `MACRO_CLOCK=flat` goes back to the old clock.
+Inside a half hour the clock runs evenly, with one exception since 10 December 2026: for the
+two indexes the last ten minutes of the session carry half of its last half hour, as measured
+(see "A swing built for minutes").
 The swing is taken from the option
 expiry whose life is nearest the contract's own. Options may run up to 128 times longer than
 the contract, and up to 4 times shorter; past that no fair price is given.
@@ -875,12 +878,55 @@ The curve is flat, so there is no lean in it, and the band takes a quarter of th
 way. The bars must be fresh within five minutes or the option swing is used as before.
 `MACRO_MINUTE_SWING=off` puts every contract back on the option swing.
 
-Measured on 19 sessions of one-minute bars read on 9 December 2026: the index's move to the
-end of each window, divided by the standard move this gives, had a spread of 0.87 at 60
-minutes to go, 0.81 at 30, 0.96 at 15, 1.10 at 10 and 1.24 at 5 (1.00 is exact). So it is
-about right from 15 to 60 minutes and too narrow inside 10. It is not shown to be better than
-the option swing: each stored row carries both chances, and the weekly grade, for the operator
-only, gives the squared error of each beside Kalshi's middle price.
+**Measured again on 10 December 2026**, on the indexes' own bars (public chart data), with
+`npx tsx scripts/indexSwingCheck.ts`. The index's move from one minute to a later one is
+divided by the standard move this gave at the time; a spread of 1.00 is exact. Errors are over
+days. One-minute bars, 12 November to 9 December 2026, 19 sessions, both indexes:
+
+| Minutes left | 1 | 5 | 10 | 15 | 30 | 60 |
+|---|---|---|---|---|---|---|
+| An end at every minute (14,272 moves each) | 1.01 ± 0.05 | 0.98 ± 0.05 | 1.00 ± 0.06 | 1.01 ± 0.07 | 1.00 ± 0.08 | 0.92 ± 0.08 |
+| Ends on the hour only (260 moves each) | 0.96 ± 0.11 | 1.12 ± 0.10 | 1.03 ± 0.08 | 0.92 ± 0.07 | 0.83 ± 0.07 | 0.87 ± 0.08 |
+
+- **The swing is right inside the last ten minutes.** The reading of 9 December (0.87 at 60
+  minutes, 0.81 at 30, 0.96 at 15, 1.10 at 10, 1.24 at 5) was taken on 260 ends on the hour
+  and read as "too narrow inside 10". With an end at every minute, fifty times the sample, it
+  is 0.98 to 1.01 from 1 to 30 minutes left. Inside ten minutes the 260 are within one and a
+  half of their own errors of 1.00. Nothing was changed for it.
+- **The close was off, and is changed.** With the session's last half hour spread evenly, as
+  it was, ends from 3:51 to 4 PM read 1.13 ± 0.09 with 1 minute left and 1.08 ± 0.10 with 5,
+  and ends from 3:31 to 3:50 PM read 0.73 and 0.71: too narrow in the last ten minutes and too
+  wide in the twenty before. On five-minute bars over 59 sessions (16 September to 9 December
+  2026), 0.53 ± 0.07 of the squared moves of 3:30 to 4 PM fell in 3:50 to 4 PM on the S&P 500
+  and 0.54 ± 0.07 on the Nasdaq 100, where an even spread gives 0.33. It held in both parts of
+  the sample: 0.62 and 0.57 on the first 39 sessions, 0.48 and 0.52 on the last 20. 3:50 PM is
+  when the exchanges publish the orders waiting for the close. The market clock now puts a
+  half of that half hour in its last ten minutes (`CLOSE_LAST_TEN_SHARE` in `model.ts`); the
+  half hour's total is not changed. With it, ends from 3:51 to 4 PM read 0.92 ± 0.07 and 0.93
+  ± 0.09, and ends from 3:31 to 3:50 PM read 0.84 and 0.80. Both are under 1.00 on these 19
+  sessions: the half hour as a whole ran quieter than the clock has it. That is not changed.
+- **What it changes.** A contract settling at 4 PM is priced with a swing 1.22 times as wide
+  with ten minutes or less to go (the square root of 0.5 over 0.33), 1.06 times with twenty,
+  and the same with thirty or more. The 15-minute contract for 3:30 to 3:45 PM is priced 0.87
+  times as wide, and the one for 3:45 to 4 PM 1.12 times at its start. Nothing that settles
+  by 3:30 PM changes, and nothing for gold or oil, which were not measured.
+- **Measured and left alone.** No other half hour is split: the last ten minutes of the half
+  hours ending 11 AM to 3 PM carried 0.35 ± 0.02. The half hours that start on the hour are
+  front-loaded (0.25 ± 0.03 in their last ten minutes), which matters only to a 15-minute
+  contract.
+- **Open: the half hours themselves.** With 30 and 45 minutes left, ends on the hour read
+  0.83 ± 0.07 and 0.81 ± 0.05, more than twice their error under 1.00 (0.87 ± 0.08 at 60),
+  where an end at every minute reads 1.00 at 30 and 0.95 at 45. So the swing is too wide for an hourly contract in the
+  first half of its hour. The likely cause is the clock's own half hours (`DAY_SHAPE`, read
+  off futures over 61 days to 30 November): over the 59 sessions to 9 December both the index
+  and its future put 7% of the session's movement in 11:30 AM to noon and 4% in 1:30 to
+  2 PM, where the clock has 10% and 5%, and 19% in 9:30 to 10 AM where the clock has 15.5%
+  (S&P 500). That is a change to every price, not to the last ten minutes, and it is not made
+  here.
+
+It is not shown to be better than the option swing: each stored row carries both chances, and
+the weekly grade, for the operator only, gives the squared error of each beside Kalshi's
+middle price.
 
 ### The sheet
 
