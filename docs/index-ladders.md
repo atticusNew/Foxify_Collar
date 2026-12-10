@@ -1237,7 +1237,9 @@ how the line reads. That word is "clear gain" or "clear loss" only when the figu
 than twice the wider error from nothing on 30 ladders or more **and** the figure with the
 offset agrees; otherwise "not clear", or "too few ladders". The rest is folded away: by day,
 by time left, bought and sold, the fair price against the price traded, what an older price
-costs, ladders left out, the tick files, the stream, the trade trigger.
+costs, ladders left out, the tick files, the stream, the orders left resting, the same orders
+quoted as one book, the trade trigger. The two folds on our own orders need the stream, and
+each one's line says what it found: orders filled, or what the book made or lost a day.
 
 Under that, every price taken as a list: New York time, contract, kind, side, price, fair
 price and band, contracts, time left, whether it paid, cents after the fee, and the same with

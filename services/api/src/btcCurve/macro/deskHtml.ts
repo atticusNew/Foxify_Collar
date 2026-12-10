@@ -24,7 +24,7 @@ import {
   type StoodLine,
   type TakeLine,
 } from "./replay";
-import { OFFSET_WORDS, centsCell, fairTable, fairWords, hedgedWords, leanWords, leftOutList, priceAgeTable, priceSection, streamSection, takeRow, takeTable, takeWords, triggerSection } from "./replayHtml";
+import { OFFSET_WORDS, bookWords, centsCell, fairTable, fairWords, hedgedWords, leanWords, leftOutList, priceAgeTable, priceSection, quotingSection, restingSection, streamSection, takeRow, takeTable, takeWords, triggerSection } from "./replayHtml";
 import { STANDING_RULES } from "./rules";
 import { STYLE } from "./weekly";
 
@@ -291,6 +291,9 @@ function recordBody(r: IndexReplay, view: Extract<ReplayView, { state: "ready" }
     : `<p class="note"><b>Stand-in price: read this as a check of the method, not as what a fast engine makes.</b> ${t.priceFrom.ticks ? `A futures tick was under the fair price on ${num(t.priceFrom.ticks)} of ${num(priced)} trades only.` : "No futures tick file is held."} The fair price is worked off the close of the last one-minute index bar, so the price under it is up to a minute old, and a Kalshi price that had already moved with the index can read as outside the band when it was not.</p>`;
   const up = t.taken.byDay.filter((d) => d.centsEach > 0).length;
   const stoodOf = (name: string): StoodLine | null | undefined => s?.stoodByKind.find((k) => k.name === name)?.stood;
+  const restedFast = s?.resting.find((x) => x.delayMs === 0);
+  const book = s?.quoting.find((x) => x.delayMs === 100 && x.improve) ?? s?.quoting[0];
+  const needsStream = `<p class="lead">Orders of our own can only be replayed against Kalshi's book stream, which has recorded none of these days yet.</p>`;
   const folds = [
     fold("By day", t.taken.byDay.length ? `${plural(t.taken.byDay.length, "day")}: ${num(up)} above nothing, ${num(t.taken.byDay.length - up)} below` : "none", `${takeTable("Day the contract settled", "Taken", t.taken.byDay.map((d) => takeRow(d.day, d)))}<p class="lead">One day is a handful of ladders that share one market move: a single day's line is a count, not a result.</p>`),
     fold("By time left to settle", t.taken.byTimeLeft.map((c) => `${c.timeLeft}: ${signed(c.centsEach)}¢`).join(", ") || "none", takeTable("Time left when taken", "Taken", t.taken.byTimeLeft.map((c) => takeRow(`${c.timeLeft} left`, c)))),
@@ -304,6 +307,8 @@ function recordBody(r: IndexReplay, view: Extract<ReplayView, { state: "ready" }
     ...(t.ladders.leftOut.length ? [fold("Ladders left out", plural(t.ladders.leftOut.length, "ladder"), leftOutList(t.ladders.leftOut))] : []),
     fold("The price under the fair price", r.ticks.length ? `${plural(r.ticks.length, "tick file")} held` : "waiting on the futures tick file", headless(priceSection(r))),
     fold("Kalshi's order book by stream", s ? `${plural(s.windows, "window")} outside the band on ${plural(s.ladders.seen, "ladder")}` : "not recorded on these days", headless(streamSection(s, r.streamOff))),
+    fold("Orders left resting", !s ? "needs the stream" : restedFast?.filled ? `${plural(restedFast.filled, "order")} filled when moved at once: ${each(restedFast.all)}` : "nothing filled", s ? headless(restingSection(r)) : needsStream),
+    fold("Quoting both sides as one book", !s ? "needs the stream" : book?.filled ? bookWords(book.book) : "nothing filled", s ? headless(quotingSection(r)) : needsStream),
     fold("The trade trigger", r.streamOnTrades ? "the record run on the future's quotes, and again on its trades" : "waiting on a tick file with the future's quotes and trades", headless(triggerSection(r))),
   ];
   const page = takenPage(r, ask);

@@ -236,7 +236,7 @@ const bookName = (x: { delayMs: number; improve: boolean }): string => `Orders m
 /** What a book made, in one plain sentence, held to the days the stop rule asks for. */
 export function bookWords(b: QuoteBookLine | null): string {
   if (!b) return "Nothing was filled.";
-  const said = `Over ${num(b.days)} day${b.days === 1 ? "" : "s"} the book made ${money(b.aDay.mean)} a day after the futures and their cost${b.aDay.se === null ? "" : `, give or take ${money(b.aDay.se)}`}.`;
+  const said = `Over ${num(b.days)} day${b.days === 1 ? "" : "s"} the book ${b.aDay.mean < 0 ? "lost" : "made"} ${money(Math.abs(b.aDay.mean))} a day after the futures and their cost${b.aDay.se === null ? "" : `, give or take ${money(b.aDay.se)}`}.`;
   if (b.days < QUOTE_FEW_DAYS || b.aDay.se === null) return `${said} Under ${QUOTE_FEW_DAYS} days that is a count, not a result.`;
   if (Math.abs(b.aDay.mean) <= 2 * b.aDay.se) return `${said} That cannot be told from nothing.`;
   return `${said} That is clear of nothing on these days, ${b.aDay.mean > 0 ? "in favour of quoting" : "against quoting"}.`;

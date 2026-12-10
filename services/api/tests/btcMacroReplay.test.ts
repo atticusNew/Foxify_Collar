@@ -33,10 +33,13 @@ import {
   replayStream,
   replayTape,
   restPrices,
+  type QuoteBookLine,
   type StreamTerms,
   type TapeEvent,
 } from "../src/btcCurve/macro/replay";
-import { fairWords, hedgedWords, renderReplayHtml, takeWords } from "../src/btcCurve/macro/replayHtml";
+import { TAKEN_DEFAULT } from "../src/btcCurve/macro/desk";
+import { renderDeskRecord } from "../src/btcCurve/macro/deskHtml";
+import { bookWords, fairWords, hedgedWords, renderReplayHtml, takeWords } from "../src/btcCurve/macro/replayHtml";
 import type { StreamLine } from "../src/btcCurve/macro/stream";
 
 const MIN = 60_000;
@@ -569,6 +572,14 @@ test("replay: built end to end over a day, with a recorded stream when one is on
   const page = renderReplayHtml({ state: "ready", replay: second, ageSec: 0, refreshing: false });
   for (const want of ["Orders left resting", "Quoting both sides as one book", "Paper: no order was placed, and these are not earnings.", "only ever joining Kalshi&#39;s best price", "One futures position is held for each market against the whole book"]) assert.ok(page.includes(want), want);
   assert.ok(!/[\u2013\u2014]/.test(page) && !/guarantee|risk-free/i.test(page));
+  // the operator's Record screen carries the same two sections, each folded under a line that says what it found
+  const desk = renderDeskRecord({ state: "ready", replay: second, ageSec: 0, refreshing: false }, TAKEN_DEFAULT, { base: "/indexes" });
+  const deskText = desk.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  assert.deepEqual([second.stream.resting[0].filled, second.stream.quoting[1].filled], [0, 0]);
+  for (const want of ["Orders left resting nothing filled", "Quoting both sides as one book nothing filled", "Paper: no order was placed, and these are not earnings.", "One futures position is held for each market against the whole book"]) assert.ok(deskText.includes(want), want);
+  assert.equal((desk.match(/<h2>Quoting both sides as one book/g) ?? []).length, 0, "a fold's title stands in for the section's own heading");
+  assert.ok(!/[\u2013\u2014]/.test(desk) && !/guarantee|risk-free/i.test(desk));
+  assert.equal(bookWords({ days: 3, aDay: { mean: -12.5, se: 4 } } as QuoteBookLine), "Over 3 days the book lost $12.50 a day after the futures and their cost, give or take $4.00. Under 10 days that is a count, not a result.");
   assert.deepEqual([second.resting.length, second.quoting.length, second.stream.quoting.map((q) => [q.delayMs, q.improve])], [5, 6, [[0, true], [100, true], [1000, true], [100, false]]]);
 
   // Kalshi down: the replay says so and carries what it has
