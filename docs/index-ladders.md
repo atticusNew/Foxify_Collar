@@ -35,6 +35,7 @@ Modules: `services/api/src/btcCurve/macro/**` · mounted by
 | `/cerious/indexes/api/outside`, `/cerious/indexes/api/row?ticker=` | `CERIOUS_PAGE_KEY` | The two calls an engine may make; the rest of the API is not opened to the brand's key |
 | `/cerious/feed/indexes`, `/cerious/feed/indexes/ladder?event=`, `/cerious/feed/indexes/contract?ticker=` | `CERIOUS_PAGE_KEY`, in a header | What the firm's own platform reads: results only, with each ladder's table against the futures price. See "The feed for a partner's platform" |
 | `/cerious/feed/indexes/sheet` | `CERIOUS_PAGE_KEY`, in a header | The cleanest contracts on this reading, a fixed number of them, each with a short table, the offset at every entry and the firm's own stop numbers. See "The sheet, the rule sheets and the weekly grade" |
+| `/cerious/feed/indexes/hedge` | `CERIOUS_PAGE_KEY`, in a header | The futures to hold against a whole book of contracts, one number a market. The positions go in the header `x-positions` (or `?positions=`). See "The hedge for a whole book" |
 | `/cerious/feed/indexes/grade` | `CERIOUS_PAGE_KEY`, in a header | The last seven days against what Kalshi settled, with the firm's own fills beside them |
 | `/indexes/rules`, `/cerious/indexes/rules` | `BTC_CURVE_TOKEN`, `CERIOUS_PAGE_KEY` | One sheet to print for each kind of contract, with a blank line for every stop number not given |
 | `/indexes/grade`, `/cerious/indexes/grade` | `BTC_CURVE_TOKEN`, `CERIOUS_PAGE_KEY` | The weekly grade as a page |
@@ -170,23 +171,38 @@ worked out for it that the reading did not already hold.
 | Markets | The S&P 500 and the Nasdaq 100. No gold, no oil |
 | Contracts | The next two hourly ladders and the next 15 minute contract of each market. Kalshi lists the 15 minute contract on the S&P 500 only |
 | Rows | Four levels either side of the money |
-| Columns | The level, Kalshi's bid and offer with size, the fair price with its band, Kalshi against the band after the fee, the hedge in futures per 1,000 contracts |
+| Columns | The level, Kalshi's bid and offer with size, the fair price with its band, Kalshi against the band after the fee at the size there |
+| Under each ladder | One line for the hedge: how many contracts one micro future covers |
 | Left off | Clean score, room to quote, Launch and the engine box, the count of runs, every later contract |
 
-Five numbered steps at the top give the order the columns are read in: the question, where the
-index is now, what yes is worth, cheap or dear, the hedge. A contract offered under its whole
-band after Kalshi's taker fee reads "Cheap", one bid over it reads "Dear", each with how far and
-how many contracts at that price; the rest read "inside the band". A ladder that is not graded
-is shown and reads "not marked" with why in a few words on its line (within five minutes of
-settling, a price too old, our delayed price behind Kalshi's own prices), and a reading with
-nothing graded says why once at the top.
+Five numbered steps at the top give the order the page is read in: the question, where the
+index is now, what yes is worth, cheap or dear, the hedge. A ladder that is not graded is shown
+and reads "not marked" with why in a few words on its line (within five minutes of settling, a
+price too old, our delayed price behind Kalshi's own prices), and a reading with nothing graded
+says why once at the top.
 Kalshi words a 15 minute contract's level as a target price; the page says it as "or above"
 like every other level.
 
-Under the ladders, "With your engine" names the three addresses a platform uses: the table for a
-ladder on the feed, the fills address when it has a key, and the manual. The page says of
-itself that its futures prices are delayed and it reads once a minute, so it shows the method
-and is not a price to trade on. It names no input to a fair price, no supplier and no setting.
+**No number that means nothing** (since 10 December 2026). Two figures the page used to carry
+read as something to do when they were not, and both are gone.
+
+| Was | Why it meant nothing | Now |
+|---|---|---|
+| "Cheap" or "Dear" on any price past its band, with the cents and the contracts | The money is the gap times the size there. On the hourly and 15 minute ladders that size is often a few dozen contracts, so the mark was worth a few dollars at any speed | A price is marked only when the gap times the size there, after Kalshi's fee, is `MACRO_FOCUS_MIN_DOLLARS` or more (25 unless set), and the mark leads with those dollars: "Cheap, $42". A smaller one reads "outside the band, too small" with no figure. The strip at the top counts the marked ones with their dollars, and says how many smaller ones there are and what they come to together |
+| A hedge on every row, in futures per 1,000 contracts bought | Against the sizes a row shows it is a fraction of one micro future, which cannot be traded | One line under each ladder: "One MES sold covers about 300 contracts bought at the row nearest the index, and more at any other row". The hedge itself is one position for the whole book, on the feed ("The hedge for a whole book") |
+
+The floor of $25 is a placeholder and the page says so in its small print: no figure of ours
+says where a firm's floor is. The feed is unchanged: `outside` still lists every price past the
+band with its `dollarsAtSize`, for an engine to apply its own floor to.
+
+Under the ladders, "With your engine" names the addresses a platform uses: the table for a
+ladder on the feed, the hedge for a whole book, the fills address when it has a key, and the
+manual. The page says of itself what its price is: it reads once a minute, off the index
+itself in New York trading hours and off a future delayed about ten minutes at other hours,
+with each market's own print time beside its price, so it shows the method and is not a price
+to trade on. Before 10 December 2026 it said its futures prices were delayed about ten
+minutes, which in New York hours was not what the reading used. It names no input to a fair
+price, no supplier and no setting.
 
 `CERIOUS_PAGE_VIEW=full` brings the long page and every other tab back
 ([btc-curve-report.md](btc-curve-report.md), "The focused view"). The operator's own page at
@@ -744,6 +760,29 @@ contracts on this reading, ranked, each one whole in itself.
 A table asked for with a fixed count is kept three seconds like any other, and sixteen
 different askings are held at once at the most.
 
+### The hedge for a whole book (`bookHedge` in `src/btcCurve/macro/feed.ts`)
+
+`GET <base>/feed/indexes/hedge` answers `atticus.kalshi_book_hedge`, version 1, since
+10 December 2026: the futures to hold against everything a platform holds, one number for each
+market. A row's own offset is a fraction of a future at most sizes; the sum over a book is
+what can be traded, and a book of contracts bought and sold nets most of it out.
+
+| | |
+|---|---|
+| What is sent | `TICKER:QTY` with commas between, up to 200, in the header `x-positions` or as `?positions=`. `QTY` is contracts of Yes: above 0 bought, under 0 sold, a No bought is a Yes sold. A ticker named twice is added up. A list that cannot be read is a 400 that says how to write it |
+| Kept | Nothing. The positions are read, answered and dropped: not stored, not logged, not cached. The header keeps them out of the address, which every log a request passes through writes down |
+| `markets[].futures` | Micro futures (MES, MNQ) against every hedged position on that market, with the future where our reading has it (`table.center`). Under 0 is sold |
+| `markets[].futuresAt` | The same at 21 futures prices, `table.from + i * table.step`, so the platform reads its own live price into it as it does into a ladder's table. One grid covers every ladder held on the market: from the lowest futures price any of their own tables reaches to the highest |
+| `markets[].ladders` | The hedge split by ladder |
+| Good until | `table.validUntil`: the soonest of the ladders in it, and never past the reading's own end |
+| `unpriced` | Every position that is in no figure, with the reason: a contract not on the reading, a ladder with no fair price, one that is not graded (the delayed-price case keeps its hedge, as it keeps its table), one within five minutes of settling, a contract too far from the index for a fair price |
+
+It is the sum of what each contract's own row of a table says (`offsetAt` on the sheet), so it
+carries the same limits: it cancels the first move only, and it changes fastest near a
+contract's level and near its settlement. Costs on the futures side are not counted. A test
+holds it to the sum: two contracts of one ladder give, at every entry, the two single hedges
+added.
+
 ### Stop numbers (`src/btcCurve/macro/rules.ts`)
 
 The numbers at which a platform pulls its own order or its offsetting future. They are the
@@ -1231,6 +1270,7 @@ public data and its script is not in the repository; these figures are its recor
 | `MACRO_LAUNCH_URL` | unset | The engine address the page's Launch starts with. The reader can change it on the page |
 | `MACRO_LAUNCH_MODE` | `send` | `send` posts the contract to the engine; `open` opens the reader's page with it in the address |
 | `MACRO_MIN_PAST_BAND_CENTS` | 0.5 | How far outside the band, after the fee, a price must be to be listed |
+| `MACRO_FOCUS_MIN_DOLLARS` | 25 | On the short page, what a price outside its band must be worth at the size there, after the fee, to be marked. A placeholder until a firm gives its own |
 | `MACRO_STORE_EVERY_SEC` | 300 | Seconds between stored ladder lines |
 | `MACRO_DATA_DIR`, `MACRO_RETAIN_DAYS`, `MACRO_DISK_BUDGET_MB` | under the curve data dir | Where the record sits and how long it is kept |
 | `MACRO_PRICES_BASE` | Yahoo's chart host | Another host answering the same price question |

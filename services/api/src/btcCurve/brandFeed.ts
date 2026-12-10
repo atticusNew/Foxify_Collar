@@ -11,6 +11,10 @@
  *   GET  <base>/feed/indexes/sheet      the cleanest contracts on the reading, ten unless asked
  *                                       otherwise, each with a short table, the offset at each
  *                                       entry and the platform's own stop numbers (macro/sheet.ts)
+ *   GET  <base>/feed/indexes/hedge      ?positions= the futures to hold against a whole book of
+ *                                       contracts, one number a market (macro/feed.ts); the
+ *                                       positions may come in the header x-positions instead,
+ *                                       which keeps them out of the address
  *   GET  <base>/feed/indexes/grade      the last seven days of fair prices and listed contracts
  *                                       against what Kalshi settled, by market, time to the
  *                                       close and size, and the firm's own fills held to
@@ -348,6 +352,9 @@ export class BrandFeed {
       const d = host.pairs.latest;
       return d ? json(200, pairsFeed(d, nowMs)) : json(503, { ok: false, error: "warming up: the first reading is in progress" });
     }
+    // a book of positions may come in a header, for the reason the key does: an address is written to every log it passes through
+    const sent = req.headers["x-positions"];
+    if (path === "/indexes/hedge" && typeof sent === "string" && sent.trim()) url.searchParams.set("positions", sent);
     const got = host.indexes?.feed(path, url) ?? null;
     if (!got) return notFound();
     count();
@@ -368,6 +375,7 @@ export class BrandFeed {
               { get: at("/feed/indexes/ladder?event=<Kalshi event ticker>"), what: "One ladder: each contract's Kalshi book, fair price, band and room to quote, and the table of fair prices against the futures price. Good until table.validUntil." },
               { get: at("/feed/indexes/contract?ticker=<Kalshi ticker>"), what: "One contract, with its own row of the table." },
               { get: at("/feed/indexes/grade"), what: "The last seven days against what Kalshi settled: the contracts listed outside their band held to settlement on paper, and the fair price against Kalshi's own middle price, by market, by time to the close and by size; and your own fills, once sent, held to settlement the same way. 202 while the first one is read. Read once an hour at the most." },
+              { get: at("/feed/indexes/hedge?positions=<Kalshi ticker>:<contracts of Yes held>,..."), what: "The futures to hold against a whole book of contracts: one number for each market, at our reading's futures price and at a row of futures prices around it, with the positions that could not be hedged listed apart. Under 0 is sold; a No bought is a Yes sold. The positions may be sent in the header x-positions instead of the address. They are answered and not kept. Good until each table.validUntil." },
               { get: at("/feed/indexes/sheet"), what: "The cleanest contracts on the reading in one answer, ten unless asked otherwise, each with its own short table of fair price, band and offset against the futures price, and your own stop numbers once they are given. contracts=, rows= and perLadder= change the counts. Good until each table.validUntil." },
             ]
           : []),
@@ -376,7 +384,7 @@ export class BrandFeed {
       fills: this.fillsKey
         ? { post: at("/fills"), key: "A separate key, for this address only, sent the same way.", what: `Your own fills, after the fact: {"fills":[{"id","ticker","side":"buy"|"sell","contract":"yes"|"no","priceCents","qty","at","feeCents","quoteAt"}]}. Up to ${FILLS_MAX_PER_REQUEST} a call. An id sent twice is kept once.` }
         : null,
-      notes: ["Prices are in cents of one dollar. Times are UTC.", "Nothing here places an order or holds a key to a trading account.", "A ladder that is not graded is shown and nothing on it is marked: its fair prices are not to be traded on as they stand. It carries no table, with one exception: where the reason given is that our own price is delayed, the table is still there and is read with your live price.", "Our own futures prices print about ten minutes late; reference.printedAt on a ladder or a contract says when. The fair price in a message is as of that print. The table read with your live price is as of now.", "The list of ladders is current until its goodUntil, and a table until its validUntil. Past either, or on any answer other than 200, show nothing as current.", `No more than ${FEED_MAX_PER_MINUTE} calls a minute. Past that the answer is 429 with a retry-after header.`],
+      notes: ["Prices are in cents of one dollar. Times are UTC.", "Nothing here places an order or holds a key to a trading account.", "A ladder that is not graded is shown and nothing on it is marked: its fair prices are not to be traded on as they stand. It carries no table, with one exception: where the reason given is that our own price is delayed, the table is still there and is read with your live price.", "How late our own price is depends on the hour: for the S&P 500 and the Nasdaq 100 in New York trading hours it is the index itself, a few seconds old; at other hours, and for gold and oil, it is a futures price that prints about ten minutes late. reference.printedAt on a ladder or a contract says when. The fair price in a message is as of that print. The table read with your live price is as of now.", "The list of ladders is current until its goodUntil, and a table until its validUntil. Past either, or on any answer other than 200, show nothing as current.", `No more than ${FEED_MAX_PER_MINUTE} calls a minute. Past that the answer is 429 with a retry-after header.`],
     };
   }
 

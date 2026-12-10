@@ -126,6 +126,7 @@ x-api-key: <span class="k k-feed">&lt;feed key&gt;</span></code></pre>
   <tr><td>On a schedule</td><td>Pull the list of ladders into your staging area. For example at 6:00 AM New York, then every hour. Replace the previous list whole.</td><td><code>GET /cerious/feed/indexes</code></td></tr>
   <tr><td>A ladder is opened</td><td>Pull that ladder with its table. Pull it again each time <code>table.validUntil</code> passes, for as long as the ladder is on screen.</td><td><code>GET /cerious/feed/indexes/ladder?event=</code></td></tr>
   <tr><td>Each tick of your futures price</td><td>Read the fair price and band off the table you hold. No call to us.</td><td>none</td></tr>
+  <tr><td>Your positions change, or the hedge's table runs out</td><td>Ask for the futures to hold against your whole book: one number for each market, with a row of futures prices to read your live price into.</td><td><code>GET /cerious/feed/indexes/hedge</code></td></tr>
   <tr><td>After a fill</td><td>Send it to us, at once or in a batch at the end of the day.</td><td><code>POST /cerious/fills</code></td></tr>
 </table>
 
@@ -391,6 +392,53 @@ sell Yes at the bid B:     B - fee(B) - high  is at least minPastBandCents</code
 </table>
 <p class="note">The stop numbers are yours. We set none and guess none: each one is <code>null</code> until you give it to us, and the sheets to print at <code>/cerious/indexes/rules</code> have a blank line for each. We hand them back to you beside each contract. Nothing on our side acts on them.</p>
 
+<h3>GET /cerious/feed/indexes/hedge</h3>
+<p>The futures to hold against a whole book of contracts: one number for each market, in place of one for each row. A row's own figure (<code>offset.per1000IfBought</code>) is a fraction of a future at most sizes; what can be traded is the sum over everything you hold.</p>
+<p>Send what you hold as <code>ticker:contracts</code> with commas between, up to 200 of them. Contracts are of Yes: above 0 is bought, under 0 is sold, and a No bought is a Yes sold. Put the list in the header <code>x-positions</code>. It can also go in the address as <code>?positions=</code>, but an address is written to every log it passes through, which is why the key goes in a header too. The positions are answered and not kept: nothing on our side stores them.</p>
+<pre><code>curl --compressed -H "Authorization: Bearer <span class="k k-feed">&lt;feed key&gt;</span>" \
+  -H "x-positions: &lt;Kalshi ticker&gt;:1500,&lt;Kalshi ticker&gt;:-400" \
+  https://atticus-btc-curve.onrender.com/cerious/feed/indexes/hedge</code></pre>
+<p>The arithmetic is a sum. Say you bought 2,000 of a contract whose figure is -3 for each 1,000, and sold 1,000 of one whose figure is -1: that is 2 * -3 + -1 * -1 = -5, sell 5 futures. The answer does that sum for you at our reading's futures price (<code>futures</code>) and at each futures price of a table (<code>futuresAt</code>), which you read with your own live price as you read a ladder's table in section 3.</p>
+<table class="fields" data-msg="hedge">
+  <tr><th>Field</th><th>Meaning</th></tr>
+  <tr><td><code>type</code>, <code>version</code></td><td><code>atticus.kalshi_book_hedge</code>, 1</td></tr>
+  <tr><td><code>at</code></td><td>The reading it was worked from</td></tr>
+  <tr><td><code>computedAt</code></td><td>When it was worked out</td></tr>
+  <tr><td><code>use</code></td><td>How to read it, in words</td></tr>
+  <tr><td><code>positions</code></td><td><code>sent</code>: positions read from the call, a ticker named twice counted once. <code>hedged</code>: how many are in the figures. <code>contracts</code>: their sizes added up</td></tr>
+  <tr><td><code>markets</code></td><td>One entry for each market you hold a hedged position on</td></tr>
+  <tr><td><code>unpriced</code></td><td>The positions that are in no figure, each with the reason</td></tr>
+</table>
+<table class="fields" data-msg="hedge.markets">
+  <tr><th>Each of <code>markets</code></th><th>Meaning</th></tr>
+  <tr><td><code>marketId</code>, <code>market</code></td><td>The market, for example <code>sp500</code>, S&amp;P 500</td></tr>
+  <tr><td><code>contract</code>, <code>dollarsPerUnit</code></td><td>The futures contract the hedge is counted in, and what one point of it is worth</td></tr>
+  <tr><td><code>positions</code>, <code>contracts</code></td><td>Positions hedged on this market, and their sizes added up</td></tr>
+  <tr><td><code>futures</code></td><td>Futures to hold against all of them, with the future at <code>table.center</code>. Under 0 is sold. It is a fraction: round it as your own rules say</td></tr>
+  <tr><td><code>table</code></td><td>The grid <code>futuresAt</code> is laid on</td></tr>
+  <tr><td><code>futuresAt</code></td><td>The same hedge at each futures price of <code>table</code>. <code>null</code> at an entry where one of the contracts has no fair price</td></tr>
+  <tr><td><code>ladders</code></td><td>The hedge split by ladder, at <code>table.center</code></td></tr>
+</table>
+<table class="fields" data-msg="hedge.table">
+  <tr><th><code>table</code></th><th>Meaning</th></tr>
+  <tr><td><code>future</code></td><td>The future the table is against</td></tr>
+  <tr><td><code>from</code>, <code>step</code>, <code>count</code></td><td>Entry <code>i</code> is at the futures price <code>from + i * step</code>, for <code>i</code> from 0 to <code>count - 1</code></td></tr>
+  <tr><td><code>center</code></td><td>Where we had the future when it was worked out</td></tr>
+  <tr><td><code>computedAt</code>, <code>validUntil</code></td><td>When it was made, and when it stops being good: the soonest of the ladders in it</td></tr>
+</table>
+<table class="fields" data-msg="hedge.ladders">
+  <tr><th>Each of <code>ladders</code></th><th>Meaning</th></tr>
+  <tr><td><code>event</code>, <code>settlesAt</code></td><td>The ladder, and when it settles</td></tr>
+  <tr><td><code>positions</code>, <code>contracts</code></td><td>Positions hedged on it, and their sizes added up</td></tr>
+  <tr><td><code>futures</code></td><td>Its share of the market's <code>futures</code></td></tr>
+</table>
+<table class="fields" data-msg="hedge.unpriced">
+  <tr><th>Each of <code>unpriced</code></th><th>Meaning</th></tr>
+  <tr><td><code>ticker</code>, <code>qty</code></td><td>The position as you sent it</td></tr>
+  <tr><td><code>why</code></td><td>Why it has no hedge on this reading, in words: for example the ladder is within five minutes of settling, or the contract is not on this reading</td></tr>
+</table>
+<p class="note">The hedge cancels the first move and no more. It changes as the index moves, as time passes and as you trade, fastest near a contract's level and near its settlement. Ask again when your positions change and when <code>table.validUntil</code> passes. A position under <code>unpriced</code> is not hedged by the figures: treat it as open. Costs on the futures side are yours and are not counted.</p>
+
 <h3>GET /cerious/feed/indexes/grade</h3>
 <p>The last seven days against what Kalshi settled. Read it once an hour at the most. The first call after a restart answers 202 while the grade is read: ask again in a minute. The same grade is a page at <code>/cerious/indexes/grade</code>.</p>
 <table class="fields" data-msg="grade">
@@ -462,7 +510,7 @@ sell Yes at the bid B:     B - fee(B) - high  is at least minPastBandCents</code
 <h2>7. Answers other than 200</h2>
 <table>
   <tr><th>Answer</th><th>Meaning</th><th>What to do</th></tr>
-  <tr><td>400</td><td>The key was sent in the address</td><td>Send it in a header</td></tr>
+  <tr><td>400</td><td>The key was sent in the address, or what was asked could not be read. The answer says which</td><td>Send the key in a header; correct the call as the answer says</td></tr>
   <tr><td>404, plain text</td><td>No key or a wrong key</td><td>Check the header</td></tr>
   <tr><td>404, JSON</td><td>That ladder or contract is not on this reading. It has most likely settled</td><td>Pull the list again</td></tr>
   <tr><td>405</td><td>The feed is read with GET</td><td></td></tr>
@@ -531,7 +579,7 @@ sell Yes at the bid B:     B - fee(B) - high  is at least minPastBandCents</code
   <li>A field is not removed, renamed or changed in meaning without a new <code>version</code> and a note to you first.</li>
   <li>The feed runs around the clock. After a restart, calls answer 503 until the first reading is made.</li>
 </ul>
-<p class="note">Message versions at the time of writing: <code>atticus.feed</code> 1, <code>atticus.kalshi_ladders</code> 1, <code>atticus.kalshi_ladder</code> 1, <code>atticus.kalshi_fair</code> 2, <code>atticus.kalshi_sheet</code> 1, <code>atticus.kalshi_grade</code> 1. Questions and requests for a field: Michael William, Atticus Trade.</p>
+<p class="note">Message versions at the time of writing: <code>atticus.feed</code> 1, <code>atticus.kalshi_ladders</code> 1, <code>atticus.kalshi_ladder</code> 1, <code>atticus.kalshi_fair</code> 2, <code>atticus.kalshi_sheet</code> 1, <code>atticus.kalshi_book_hedge</code> 1, <code>atticus.kalshi_grade</code> 1. Questions and requests for a field: Michael William, Atticus Trade.</p>
 
 </main>
 

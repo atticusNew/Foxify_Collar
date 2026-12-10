@@ -31,14 +31,14 @@ import { fetchOpenMarkets, readTopOnce } from "../kalshiLadders";
 import type { PageLink } from "../pageLinks";
 import { ASSETS, NOT_LISTED, type AssetSpec } from "./contracts";
 import { renderMacroBody, renderMacroHtml } from "./html";
-import { renderFocusBody, renderFocusHtml } from "./focusHtml";
+import { FOCUS_MIN_DOLLARS, renderFocusBody, renderFocusHtml } from "./focusHtml";
 import { FeeCache, readAssetLadders } from "./kalshi";
 import { atmIv, buildSmile, optionSourceFromEnv, type OptionSource } from "./options";
 import { MINUTE_SYMBOLS, MINUTE_TENORS, MinuteBook, minuteSmile, minuteSwingFor } from "./minutes";
 import { PriceBook, READER_NAME, pricesBase, readPrice, referenceFor, type ReadOptions } from "./prices";
 import { GapKeeper } from "./settlementGap";
 import { KalshiStream, StreamWriter, streamKeyFromEnv, type StreamKey, type StreamLine, type StreamOptions } from "./stream";
-import { indexesFeed, ladderFeed, partnerOutside, partnerRow, readingGoodUntilMs, type LadderFeed } from "./feed";
+import { indexesFeed, ladderFeed, partnerOutside, partnerRow, readingGoodUntilMs, type LadderFeed, bookHedge, parsePositions } from "./feed";
 import { KillBook } from "./rules";
 import { renderRulesHtml } from "./rulesHtml";
 import type { FillToGrade } from "./grade";
@@ -113,6 +113,8 @@ export interface MacroCollectorOptions {
   confirmTop?: number;
   /** a price must be this many cents outside its band, after the fee, to be listed */
   minPastBandCents?: number;
+  /** on the short page (focusHtml.ts) a price outside its band is marked when it is worth this many dollars at the size there */
+  focusMinDollars?: number;
   /** a market price older than this many seconds is shown and not graded against */
   maxPriceAgeSec?: number;
   /** in New York trading hours, option quotes older than this many seconds are shown and not graded against */
@@ -158,6 +160,7 @@ export class MacroCollector {
   readonly intervalSec: number;
   readonly dataDir: string;
   readonly minPastBandCents: number;
+  readonly focusMinDollars: number;
   readonly maxPriceAgeSec: number;
   readonly maxOptionAgeSec: number;
   readonly launchUrl: string;
@@ -220,6 +223,7 @@ export class MacroCollector {
     this.optionsMaxAgeMs = Math.max(1, opts.optionsMaxAgeHours ?? 96) * 3_600_000;
     this.confirmTop = Math.max(0, opts.confirmTop ?? 8);
     this.minPastBandCents = Math.max(0, opts.minPastBandCents ?? 0.5);
+    this.focusMinDollars = Math.max(0, opts.focusMinDollars ?? FOCUS_MIN_DOLLARS);
     this.maxPriceAgeSec = Math.max(60, opts.maxPriceAgeSec ?? GRADE_MAX_PRICE_AGE_SEC);
     this.maxOptionAgeSec = Math.max(300, opts.maxOptionAgeSec ?? GRADE_MAX_OPTION_AGE_SEC);
     this.marketClock = opts.marketClock === "flat" ? "flat" : "measured";
@@ -599,7 +603,7 @@ export class MacroCollector {
     const focus = opts.focus === true && !opts.operator;
     const render = (links?: PageLink[]): string =>
       focus
-        ? renderFocusHtml(d, { refreshSec: this.intervalSec, base: opts.base, token: opts.token, feedBase: opts.feedBase, fillsPath: opts.fillsPath, manualHref: opts.manualHref })
+        ? renderFocusHtml(d, { refreshSec: this.intervalSec, base: opts.base, token: opts.token, feedBase: opts.feedBase, fillsPath: opts.fillsPath, manualHref: opts.manualHref, minDollars: this.focusMinDollars })
         : renderMacroHtml(d, { refreshSec: this.intervalSec, links, operator: opts.operator, base: opts.base, token: opts.token, launchUrl: this.launchUrl, launchMode: this.launchMode, feedBase: opts.feedBase });
     if (opts.links) return render(opts.links);
     const key = `${d.at}|${opts.operator}|${opts.base ?? ""}|${opts.token ?? ""}|${opts.feedBase ?? ""}|${focus ? `focus|${opts.fillsPath ?? ""}|${opts.manualHref ?? ""}` : ""}`;
@@ -689,13 +693,19 @@ export class MacroCollector {
   feed(path: string, url: URL): { status: number; body: unknown } | null {
     // the grade is of days that have settled: it does not wait on a reading, or stop with one
     if (path === "/indexes/grade") return weeklyAnswer(this.weekly.view());
-    if (path !== "/indexes" && path !== "/indexes/ladder" && path !== "/indexes/contract" && path !== "/indexes/sheet") return null;
+    if (path !== "/indexes" && path !== "/indexes/ladder" && path !== "/indexes/contract" && path !== "/indexes/sheet" && path !== "/indexes/hedge") return null;
     const d = this.latest;
     if (!d) return { status: 503, body: { ok: false, error: "warming up: the first reading is in progress" } };
     const nowMs = this.clock();
     // a reading that has stopped being renewed is not handed on as if it were current (feed.ts, readingGoodUntilMs)
     if (nowMs > readingGoodUntilMs(d)) return { status: 503, body: { ok: false, error: `no new reading since ${d.at}: nothing here is current. Ask again in a minute.`, lastReadingAt: d.at } };
     if (path === "/indexes") return { status: 200, body: indexesFeed(d) };
+    if (path === "/indexes/hedge") {
+      // answered and not kept: a firm's positions are its own, and nothing here stores or logs them
+      const positions = parsePositions(url.searchParams.get("positions"));
+      if (typeof positions === "string") return { status: 400, body: { ok: false, error: positions } };
+      return { status: 200, body: bookHedge(d, this.latestReads, positions, nowMs) };
+    }
     if (path === "/indexes/sheet") {
       const ask = sheetAsk(url.searchParams, this.sheetAsk);
       if (typeof ask === "string") return { status: 400, body: { ok: false, error: ask } };
@@ -858,7 +868,7 @@ export class MacroCollector {
     }
     if (path === "/fragment") {
       res.writeHead(d ? 200 : 503, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex, nofollow" });
-      res.end(d ? (opts.focus === true && opts.operator === false ? renderFocusBody(d) : renderMacroBody(d, { operator: opts.operator !== false })) : "");
+      res.end(d ? (opts.focus === true && opts.operator === false ? renderFocusBody(d, { minDollars: this.focusMinDollars }) : renderMacroBody(d, { operator: opts.operator !== false })) : "");
       return true;
     }
     if (path === "/") {
@@ -961,6 +971,7 @@ export function macroCollectorFromEnv(env: NodeJS.ProcessEnv, defaults: { dataDi
     optionsEverySec: numberOr(env.MACRO_OPTIONS_EVERY_SEC, 300),
     optionsMaxAgeHours: numberOr(env.MACRO_OPTIONS_MAX_AGE_HOURS, 96),
     minPastBandCents: numberOr(env.MACRO_MIN_PAST_BAND_CENTS, 0.5),
+    focusMinDollars: numberOr(env.MACRO_FOCUS_MIN_DOLLARS, FOCUS_MIN_DOLLARS),
     maxPriceAgeSec: numberOr(env.MACRO_MAX_PRICE_AGE_SEC, GRADE_MAX_PRICE_AGE_SEC),
     maxOptionAgeSec: numberOr(env.MACRO_MAX_OPTION_AGE_SEC, GRADE_MAX_OPTION_AGE_SEC),
     marketClock: (env.MACRO_CLOCK ?? "").trim().toLowerCase() === "flat" ? "flat" : "measured",
