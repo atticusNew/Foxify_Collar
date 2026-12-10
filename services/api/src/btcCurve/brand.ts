@@ -8,6 +8,10 @@
  * overview drawn from the first three reports. Nothing is computed for it
  * that the service did not already compute, and it reads nothing more.
  *
+ * Two views (BrandView). The full one is every tab. The focused one is a single short page,
+ * the S&P 500 and the Nasdaq 100 contracts that settle on the hour or in 15 minutes, for a
+ * reader being walked through one thing at a time; the other tabs' addresses lead to it.
+ *
  * What it leaves out, always: the Lock in sections (the curve's §6, the sports page's §5), the
  * replay and the lock pages, and every page made for another reader. A page under another
  * firm's name carries the market reads only.
@@ -43,6 +47,22 @@ export const BRAND_TABS: ReadonlyArray<{ id: BrandTab; label: string; path: stri
 ];
 
 export const BRAND_CREDIT = "Analytics by Atticus";
+
+/**
+ * What a brand's pages show. "full": every tab, each page whole. "focus": one page, the S&P 500
+ * and the Nasdaq 100 contracts that settle on the hour or in 15 minutes (macro/focusHtml.ts),
+ * with the other tabs' addresses sent to it. Nothing is deleted by the focused view: the
+ * setting is what hides the rest and what brings it back.
+ */
+export type BrandView = "focus" | "full";
+/** the one tab the focused view has, and what it is called there */
+export const FOCUS_TABS: readonly BrandTab[] = ["indexes"];
+export const FOCUS_LABELS: Partial<Record<BrandTab, string>> = { indexes: "S&P 500 and Nasdaq 100" };
+
+/** The view as the environment sets it (CERIOUS_PAGE_VIEW for the key CERIOUS_PAGE_KEY): focused unless it says full. */
+export function brandViewFromEnv(brand: Pick<Brand, "keyEnv">, env: NodeJS.ProcessEnv = process.env): BrandView {
+  return (env[brand.keyEnv.replace(/_KEY$/, "_VIEW")] ?? "").trim().toLowerCase() === "full" ? "full" : "focus";
+}
 
 export interface Brand {
   id: string;
@@ -195,21 +215,24 @@ const BODY_END = "</body>";
  * The page must have one head and one body. A renderer that stops having them fails here, in
  * the open, and not as a page that silently lost its shell.
  */
-export function brandWrap(html: string, brand: BrandState, here: BrandTab, opts: { embed?: boolean } = {}): string {
+export function brandWrap(html: string, brand: BrandState, here: BrandTab, opts: { embed?: boolean; only?: readonly BrandTab[]; labels?: Partial<Record<BrandTab, string>> } = {}): string {
   for (const mark of [HEAD_END, BODY_OPEN, BODY_END]) {
     if (html.split(mark).length !== 2) throw new Error(`brandWrap: the page does not have exactly one ${mark}`);
   }
   const embed = opts.embed === true;
   const tab = BRAND_TABS.find((x) => x.id === here) ?? BRAND_TABS[0];
-  const tabs = BRAND_TABS.map((t) => `<a href="${esc(brandHref(brand, t.id, embed))}"${t.id === here ? ' aria-current="page"' : ""}>${esc(t.label)}</a>`).join("");
+  const label = (t: { id: BrandTab; label: string }): string => opts.labels?.[t.id] ?? t.label;
+  const tabs = BRAND_TABS.filter((t) => !opts.only || opts.only.includes(t.id))
+    .map((t) => `<a href="${esc(brandHref(brand, t.id, embed))}"${t.id === here ? ' aria-current="page"' : ""}>${esc(label(t))}</a>`)
+    .join("");
   const top = embed
     ? ""
-    : `<div class="bx-top" role="banner"><a class="bx-logo" href="${esc(brandHref(brand, "overview"))}"><img src="${brand.logo.dataUri}" width="${brand.logo.width}" height="${brand.logo.height}" alt="${esc(brand.name)}"></a><span class="bx-sec">${esc(brand.section)}</span><span class="bx-read">Live public market data. Read-only.</span></div>`;
+    : `<div class="bx-top" role="banner"><a class="bx-logo" href="${esc(brandHref(brand, opts.only?.[0] ?? "overview"))}"><img src="${brand.logo.dataUri}" width="${brand.logo.width}" height="${brand.logo.height}" alt="${esc(brand.name)}"></a><span class="bx-sec">${esc(brand.section)}</span><span class="bx-read">Live public market data. Read-only.</span></div>`;
   const shell = `${top}<div class="bx-rule"><nav class="bx-tabs" aria-label="${esc(brand.section)}">${tabs}<span class="bx-by">Analytics by ${LOCKUP_SVG}</span></nav></div>`;
   const foot = `<div class="bx-foot" role="contentinfo"><span>${esc(brand.name)} · ${esc(brand.section)} · <b>${BRAND_CREDIT}</b></span><span>Arithmetic over public order books. Nothing here places an order or recommends one.</span></div>`;
   const style = `<meta name="referrer" content="no-referrer"><style>:root{--bx-w:${tab.widthPx}px}\n${brand.theme}${SHELL_STYLE}</style>`;
   return html
-    .replace(/<title>[\s\S]*?<\/title>/, () => `<title>${esc(brand.name)} · ${esc(tab.label)}</title>`)
+    .replace(/<title>[\s\S]*?<\/title>/, () => `<title>${esc(brand.name)} · ${esc(label(tab))}</title>`)
     .replace(HEAD_END, () => `${style}${HEAD_END}`)
     .replace(BODY_OPEN, () => `<body class="bx bx-${esc(brand.id)}${embed ? " bx-embed" : ""}">${shell}`)
     .replace(BODY_END, () => `${foot}${BODY_END}`);

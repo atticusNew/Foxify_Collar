@@ -30,7 +30,7 @@ Modules: `services/api/src/btcCurve/macro/**` · mounted by
 | `/indexes/api/outside` | `BTC_CURVE_TOKEN` | The rows outside their fair band after the fee |
 | `/indexes/api/row?ticker=` | `BTC_CURVE_TOKEN` | One contract: Kalshi price and size, fair price and band, the offset |
 | `/indexes/api/episodes` | `BTC_CURVE_TOKEN` | Every run outside the band that has ended, and the ones still going |
-| `/cerious/indexes` | `CERIOUS_PAGE_KEY` | The same page under the Cerious name, with no setting names |
+| `/cerious/indexes` | `CERIOUS_PAGE_KEY` | Under the Cerious name. As deployed, the short page: the S&P 500 and the Nasdaq 100, the hourly and 15 minute contracts only. See "The short page". With `CERIOUS_PAGE_VIEW=full`, the same long page as `/indexes`, with no setting names |
 | `/cerious/indexes/fragment` | `CERIOUS_PAGE_KEY` | The same refresh for the branded page |
 | `/cerious/indexes/api/outside`, `/cerious/indexes/api/row?ticker=` | `CERIOUS_PAGE_KEY` | The two calls an engine may make; the rest of the API is not opened to the brand's key |
 | `/cerious/feed/indexes`, `/cerious/feed/indexes/ladder?event=`, `/cerious/feed/indexes/contract?ticker=` | `CERIOUS_PAGE_KEY`, in a header | What the firm's own platform reads: results only, with each ladder's table against the futures price. See "The feed for a partner's platform" |
@@ -158,6 +158,39 @@ POST. `open` opens the reader's own page with
 `atticus=kalshi_fair&ticker=&event=&settlesAt=&market=&src=`, where `src` is the row call for
 that contract. Test sends `{ "type": "atticus.kalshi_fair.ping" }`. Nothing on the page places
 an order.
+
+### The short page
+
+Under a firm's name the page is, as deployed, a short one (`macro/focusHtml.ts`), made to be
+read in one pass. It is the same reading as the long page with the rest left off; nothing is
+worked out for it that the reading did not already hold.
+
+| What it carries | |
+|---|---|
+| Markets | The S&P 500 and the Nasdaq 100. No gold, no oil |
+| Contracts | The next two hourly ladders and the next 15 minute contract of each market. Kalshi lists the 15 minute contract on the S&P 500 only |
+| Rows | Four levels either side of the money |
+| Columns | The level, Kalshi's bid and offer with size, the fair price with its band, Kalshi against the band after the fee, the hedge in futures per 1,000 contracts |
+| Left off | Clean score, room to quote, Launch and the engine box, the count of runs, every later contract |
+
+Five numbered steps at the top give the order the columns are read in: the question, where the
+index is now, what yes is worth, cheap or dear, the hedge. A contract offered under its whole
+band after Kalshi's taker fee reads "Cheap", one bid over it reads "Dear", each with how far and
+how many contracts at that price; the rest read "inside the band". A ladder that is not graded
+is shown and reads "not marked" with why in a few words on its line (within five minutes of
+settling, a price too old, our delayed price behind Kalshi's own prices), and a reading with
+nothing graded says why once at the top.
+Kalshi words a 15 minute contract's level as a target price; the page says it as "or above"
+like every other level.
+
+Under the ladders, "With your engine" names the three addresses a platform uses: the table for a
+ladder on the feed, the fills address when it has a key, and the manual. The page says of
+itself that its futures prices are delayed and it reads once a minute, so it shows the method
+and is not a price to trade on. It names no input to a fair price, no supplier and no setting.
+
+`CERIOUS_PAGE_VIEW=full` brings the long page and every other tab back
+([btc-curve-report.md](btc-curve-report.md), "The focused view"). The operator's own page at
+`/indexes` is never the short one.
 
 ## What the contracts settle on
 
@@ -1212,6 +1245,7 @@ public data and its script is not in the repository; these figures are its recor
 | `MACRO_REPLAY_DAYS` | 15 | New York trading days the replay runs over (1 to 20) |
 | `MACRO_KILL_RULES` | unset | A platform's own stop numbers, as JSON. See "Stop numbers". Unset, every one is blank |
 | `CERIOUS_PAGE_KEY_EXPIRES` | unset | When the key of the pages under the Cerious name stops, as a time with its zone (`2026-11-30T21:00:00Z` or `2026-11-30T16:00:00-05:00`). See [btc-curve-report.md](btc-curve-report.md) |
+| `CERIOUS_PAGE_VIEW` | unset (the short page) | What a reader under the Cerious name sees. Unset, or anything but `full`: the short page for the S&P 500 and the Nasdaq 100, and the other tabs lead to it. `full`: every tab and the long page. See "The short page" |
 | `CERIOUS_FILLS_KEY` | unset | The key of `POST /cerious/fills`, the one address that takes anything in. Unset, that address does not exist. See [btc-curve-report.md](btc-curve-report.md) |
 
 Load on the service: about fifteen Kalshi requests and ten price requests a minute, up to eight

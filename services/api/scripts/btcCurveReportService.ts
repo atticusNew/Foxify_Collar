@@ -100,6 +100,13 @@
  *                               the key gets one line saying the link has expired. It can only
  *                               take away: a time that cannot be read turns the pages off.
  *                               /healthz says "on until <time>", then "off: its key expired".)
+ *       CERIOUS_PAGE_VIEW       (optional; what those pages show. Unset, or anything but
+ *                               "full": the focused view, one page at /cerious/indexes with
+ *                               the S&P 500 and the Nasdaq 100 only, the hourly and 15 minute
+ *                               contracts, and the overview and the other tabs lead to it.
+ *                               "full": every tab and the long index page. The feed, the
+ *                               fills, the manual, the rule sheets and the grade are the same
+ *                               in both. /healthz says which as brandView.)
  *                               The same key, sent in a header, opens the feed the firm's own
  *                               platform reads at /cerious/feed (src/btcCurve/brandFeed.ts).
  *       CERIOUS_FILLS_KEY       (optional; the key of the one address that takes anything in,
@@ -179,7 +186,7 @@ import { renderReportHtml } from "../src/btcCurve/reportHtml";
 import { pairsCollectorFromEnv, type PairsCollector } from "../src/btcCurve/pairsCollector";
 import { pageLinks } from "../src/btcCurve/pageLinks";
 import { accessAnswer } from "../src/btcCurve/accessPage";
-import { CERIOUS, brandFromEnv, brandHealth } from "../src/btcCurve/brand";
+import { CERIOUS, brandFromEnv, brandHealth, brandViewFromEnv } from "../src/btcCurve/brand";
 import { brandFeedFromEnv } from "../src/btcCurve/brandFeed";
 import { serveBrand } from "../src/btcCurve/brandRoutes";
 import { Scorecard, daysProblem, routingFrom } from "../src/btcCurve/scorecard";
@@ -211,6 +218,7 @@ export const sports: SportsMount | null = ["off", "0", "false", "no"].includes((
     );
 // the market pages under another firm's name, with a key of their own: on only when that key is set, long enough and no other key of this service
 const BRAND = brandFromEnv(CERIOUS);
+const BRAND_VIEW = brandViewFromEnv(CERIOUS);
 // what that firm's own platform reads, with the key in a header, and the one address that takes its fills in under a key of its own
 const PARTNER_FEED = brandFeedFromEnv(BRAND, process.env, join(DATA_DIR, "partner"));
 const SCORECARD_BASE = "/scorecard";
@@ -447,13 +455,15 @@ export async function handle(req: IncomingMessage, res: ServerResponse): Promise
       scorecard: scorecard ? "on" : "off",
       // without a name: /healthz needs no key
       brandPage: brandHealth(BRAND, Date.now()),
+      // the focused view needs the index part: without it every tab is shown
+      brandView: BRAND_VIEW === "focus" && !indexes ? "full" : BRAND_VIEW,
       partner: PARTNER_FEED.health(),
     });
   }
   // a page made for one reader has its own key, checked there; this service's key does not open it
   if (sports?.audience(req, res, url)) return;
   // the pages under another firm's name: their own key again, and neither this service's key nor a reader's opens them
-  if (serveBrand(req, res, url, { brand: BRAND, pairs, sports, indexes, feed: PARTNER_FEED, curve: buildReportData, refreshSec: INTERVAL_SEC })) return;
+  if (serveBrand(req, res, url, { brand: BRAND, pairs, sports, indexes, feed: PARTNER_FEED, curve: buildReportData, refreshSec: INTERVAL_SEC, view: BRAND_VIEW })) return;
   if (!authorized(url)) {
     // the key was changed: on this service's own pages the holder of an old link is told so and who to write to, and is shown nothing else
     const answer = accessAnswer(url.pathname, url.searchParams.has("k"), ["/", "/api", PAIRS_BASE, SPORTS_BASE, SCORECARD_BASE, INDEXES_BASE]);
