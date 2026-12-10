@@ -1106,6 +1106,32 @@ buys parity, not an edge. The tape cannot say more: it does not show how long a 
 or what a resting order would have been filled at. The recorded stream does, and a future's
 ticks would price it finer than a second.
 
+**The first recorded stream, taking against resting** (operator only). 9 December 2026, priced
+off the index a second old, run on 10 December. The record holds 13:46 to 17:58 UTC only: the
+day's limit of 100 MB (`MACRO_STREAM_MAX_MB_A_DAY`) was reached at 1:58 PM New York, so 23 of
+the day's 39 ladders are in it and nothing from 2 PM to the close. One part day, so no error
+over days exists and every error below is too narrow.
+
+| | Filled or taken | Cents a contract | With the futures offset |
+|---|---|---|---|
+| Taking, every window | 5,990 | -1.82, give or take 4.30 | -0.88, give or take 3.31 |
+| Taking, windows the index opened | 1,126 | +0.49 (4.45) | +0.79 (2.17) |
+| Resting, moved at once | 11,610 | +18.25 (7.68) | +8.69 (5.33) |
+| Resting, moved 100 ms late | 8,717 | +20.82 (5.63) | +11.18 (4.27) |
+| Resting, moved 1 s late | 2,830 | +17.60 (6.65) | +9.68 (4.99) |
+
+- Taking shows nothing. The windows the index opened held 40 contracts at the middle one and
+  stood 0.36 seconds; 73% were still there after 100 ms and 28% after a second.
+- Resting reads positive and is not a result. The gain is all on the offers (+12.73 with the
+  offset) and the bids lose (-4.58), and a slower engine did as well as a fast one, which is
+  not what a gain earned by speed looks like. The assumptions (no fee, nobody reacts, no cap
+  on position) all flatter it.
+- The price's age decides the sign. The same day and orders priced off the index as recorded
+  every ten seconds: taking -10.98 with the offset, resting moved at once -8.64.
+
+It needs whole days and more of them. Until `MACRO_STREAM_MAX_MB_A_DAY` is raised the record
+stops in the early afternoon of every busy day, before the hours the contracts trade most.
+
 ### The operator's view (`src/btcCurve/macro/desk.ts`, `deskHtml.ts`)
 
 `/indexes/desk`, operator's key only. Three screens over the S&P 500 and Nasdaq 100 contracts
