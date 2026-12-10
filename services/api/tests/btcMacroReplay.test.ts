@@ -6,11 +6,12 @@
  */
 
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, mkdtempSync, readdirSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { gzipSync } from "node:zlib";
 import { takerFeeCents } from "../src/btcCurve/analytics";
 import { MacroCollector } from "../src/btcCurve/macro/collector";
 import { etToUtcMs } from "../src/btcCurve/macro/contracts";
@@ -535,6 +536,40 @@ test("replay: built end to end over a day, with a recorded stream when one is on
   assert.deepEqual(third.tape.taken, first.tape.taken);
   assert.ok(second.stream);
   assert.deepEqual([second.streamOff, second.stream.lines, second.stream.windows, second.stream.stood?.medianSec, second.stream.list[0].contracts, second.stream.taken.buy?.taken], [null, 3, 1, 2.5, 50, 1]);
+
+  // a recorded day is replayed once and kept: the next build reads it back, and gets the same replay
+  const keptFiles = ["stream-2026-12-08-file.json", "stream-2026-12-08-quotes-best.json.gz"];
+  assert.deepEqual(readdirSync(join(dir, "replay")).filter((n) => n.startsWith("stream-")).sort(), keptFiles);
+  assert.deepEqual([second.streamDays.map((d) => [d.day, d.lines, d.kept]), third.streamDays.map((d) => [d.day, d.lines, d.kept, d.tookMs])], [[["2026-12-08", 3, false]], [["2026-12-08", 3, true, 0]]]);
+  assert.deepEqual(third.stream, second.stream);
+  const build = (progress?: (words: string) => void) => buildReplay({ nowMs, days: 1, dataDir: dir, pricesBase: "https://prices.test", fetchImpl: recordFetch([], LISTING), pauseMs: 0, progress });
+  const said: string[] = [];
+  await build((words) => said.push(words));
+  assert.ok(!said.some((w) => /^Replaying the recorded stream/.test(w)), said.join(" | "));
+  // the day's file compressed, as the service does once the day is over: the same lines, so the same day, and still kept
+  const plainFile = join(dir, "stream-2026-12-08.jsonl");
+  writeFileSync(`${plainFile}.gz`, gzipSync(readFileSync(plainFile)));
+  renameSync(plainFile, join(dir, "was.txt"));
+  assert.deepEqual((await build()).streamDays.map((d) => [d.lines, d.kept]), [[3, true]]);
+  // one more line on the record: it is not the same day any more, and is replayed again
+  writeFileSync(`${plainFile}.gz`, gzipSync(`${recorded.map((l) => JSON.stringify(l)).join("\n")}\n${JSON.stringify(["o", T0 + 5000])}\n`));
+  const longer = await build((words) => said.push(words));
+  assert.deepEqual([longer.streamDays.map((d) => [d.lines, d.kept]), longer.stream?.lines, longer.stream?.windows], [[[4, false]], 4, 1]);
+  assert.ok(said.includes("Replaying the recorded stream: 2026-12-08, day 1 of 1."), said.join(" | "));
+  // a different result for the ladder (Kalshi's own record changed under it): not the same day either
+  const flipped = { ...LISTING, markets: { [EVENT]: LISTING.markets[EVENT].map((m) => (m.ticker === TICKER ? { ...m, result: "no" } : m)) } };
+  const otherDir = mkdtempSync(join(tmpdir(), "replay-flip-"));
+  writeFileSync(join(otherDir, "stream-2026-12-08.jsonl"), `${recorded.map((l) => JSON.stringify(l)).join("\n")}\n`);
+  const flip = (listing: typeof LISTING) => buildReplay({ nowMs, days: 1, dataDir: otherDir, pricesBase: "https://prices.test", fetchImpl: recordFetch([], listing), pauseMs: 0 });
+  assert.deepEqual([(await flip(LISTING)).streamDays[0].kept, (await flip(LISTING)).streamDays[0].kept], [false, true]);
+  for (const name of readdirSync(join(otherDir, "replay"))) if (/^(tape|terms)-/.test(name)) renameSync(join(otherDir, "replay", name), join(otherDir, `${name}.was`));
+  const other = await flip(flipped);
+  assert.deepEqual([other.streamDays[0].kept, other.stream?.list[0].paid], [false, 0]);
+  // the page shows the books beside the orders, and says what they are
+  const page = renderReplayHtml({ state: "ready", replay: second, ageSec: 0, refreshing: false });
+  for (const want of ["Orders left resting", "Quoting both sides as one book", "Paper: no order was placed, and these are not earnings.", "only ever joining Kalshi&#39;s best price", "One futures position is held for each market against the whole book"]) assert.ok(page.includes(want), want);
+  assert.ok(!/[\u2013\u2014]/.test(page) && !/guarantee|risk-free/i.test(page));
+  assert.deepEqual([second.resting.length, second.quoting.length, second.stream.quoting.map((q) => [q.delayMs, q.improve])], [5, 6, [[0, true], [100, true], [1000, true], [100, false]]]);
 
   // Kalshi down: the replay says so and carries what it has
   const down = await buildReplay({ nowMs, days: 1, dataDir: mkdtempSync(join(tmpdir(), "replay-down-")), pricesBase: "https://prices.test", fetchImpl: recordFetch([], { down: true }), pauseMs: 0 });

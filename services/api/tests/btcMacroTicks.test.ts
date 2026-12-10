@@ -430,6 +430,36 @@ test("ticks under the stream: a window the index opened, how long Kalshi's quote
   assert.equal((await replayStream(lines, TERMS, { ...inputs, ticks: wide })).windows, 0);
 });
 
+test("ticks under the book: the futures hedge pays a future's own spread off a future's ticks, and half a tick off the index's or a fund's", async () => {
+  // sellers come through our bid three times, then the price ticks: the book holds 300 and puts its hedge on
+  const lines: StreamLine[] = [["o", T0 - 5000], ["b", T0 - 4000, TICKER, 1, 80, 99, 90]];
+  for (let i = 1; i <= 3; i += 1) lines.push(["t", T0 + i * 500, TICKER, 2, 100, "no"]);
+  lines.push(["o", T0 + 50_000]);
+  const base = { bars: new Map([["sp500" as const, INDEX]]), feeOf: () => THETA };
+  const each = async (ticks: TickBook) => {
+    const r = await replayStream(lines, TERMS, { ...base, ticks });
+    const b = r.quoting[0].book;
+    assert.ok(b && b.futuresTraded > 0, `filled and hedged: ${JSON.stringify([r.quoting[0].filled, r.quoting[0].contracts, b])}`);
+    return b.costDollars / b.futuresTraded;
+  };
+  // a future quoted a point wide: half a point is paid on each future moved, $2.50 at $5 a point, and the fee
+  const wide = (ms: number, index: number): string => `${ms},ESZ6,${(index * CARRY - 0.5).toFixed(6)},${(index * CARRY + 0.5).toFixed(6)},,,`;
+  const { book: future } = bookOf([wide(T0 + 3000, BAR_PRICE), wide(T0 + 3200, BAR_PRICE)]);
+  assert.equal(future.series("sp500", "2026-12-08", "quotes")?.source, "future");
+  const onFuture = await each(future);
+  assert.ok(onFuture > 0.62 + 0.125 * 5 + 0.5 && onFuture <= 0.62 + 0.5 * 5 + 0.01, `the future's own spread: ${onFuture}`);
+  // the index's own prints step a cent at a time, which is not a spread anybody trades at: half a tick of the future, and the fee
+  const dir = mkdtempSync(join(tmpdir(), "ticks-index-"));
+  const store = new TickStore(dir);
+  const rows = BARS.t.map((t, i) => [t + MIN, BARS.c[i]] as const).filter(([close]) => close >= et(8, 9, 30) && close <= et(8, 16));
+  const prints = [...rows, [T0 + 3000, BAR_PRICE + 0.01] as const, [T0 + 3200, BAR_PRICE] as const].sort((a, b) => a[0] - b[0]);
+  for (const d of parseTicks(`timestamp,symbol,price,size\n${prints.map(([ms, px]) => `${ms},SPX,${px.toFixed(2)},0`).join("\n")}\n`).days) store.put(d);
+  const own = new TickBook(store, base.bars);
+  const series = own.series("sp500", "2026-12-08", "trades");
+  assert.ok(series && series.source === "index" && series.u[0] * series.p[0] < 0.01, "a cent between prints reads as half a cent of spread");
+  assert.ok(Math.abs((await each(own)) - (0.62 + 0.125 * 5)) < 0.011, "half a tick, not half a cent");
+});
+
 test("ticks: a file taken in: checked against the index, kept or refused with the reason, and the replay built on it", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ticks-keep-"));
   const opts = { dataDir: dir, fetchImpl: recordFetch(), pricesBase: "https://prices.test", nowMs: et(8, 18) };

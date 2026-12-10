@@ -7,7 +7,7 @@
  */
 
 import { FEW_LADDERS } from "./grade";
-import { NEAR_MONEY_CENTS, REPLAY_CLIP, type BookLine, type FairLine, type IndexReplay, type LeftOut, type ReplayView, type RestLine, STILL_AFTER_MS, type StillLine, type StoodLine, type StreamReplay, type TakeLine, type TapeReplay, widerError } from "./replay";
+import { NEAR_MONEY_CENTS, QUOTE_FEW_DAYS, REPLAY_CLIP, type BookLine, type FairLine, type IndexReplay, type LeftOut, type QuoteBookLine, type QuoteLine, type ReplayView, type RestLine, STILL_AFTER_MS, type StillLine, type StoodLine, type StreamReplay, type TakeLine, type TapeReplay, widerError } from "./replay";
 import type { TickFile } from "./ticks";
 import { shell } from "./weekly";
 
@@ -230,6 +230,47 @@ ${fast?.all ? takeTable("Orders moved at once", "Orders filled", [takeRow("All",
 <ul>${r.resting.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>`;
 }
 
+const money = (v: number): string => `${v < 0 ? "-" : ""}$${num(Math.abs(v), 2)}`;
+const bookName = (x: { delayMs: number; improve: boolean }): string => `Orders moved ${x.delayMs === 0 ? "at once" : `${delay(x.delayMs)} late`}${x.improve ? "" : ", only ever joining Kalshi's best price"}`;
+
+/** What a book made, in one plain sentence, held to the days the stop rule asks for. */
+export function bookWords(b: QuoteBookLine | null): string {
+  if (!b) return "Nothing was filled.";
+  const said = `Over ${num(b.days)} day${b.days === 1 ? "" : "s"} the book made ${money(b.aDay.mean)} a day after the futures and their cost${b.aDay.se === null ? "" : `, give or take ${money(b.aDay.se)}`}.`;
+  if (b.days < QUOTE_FEW_DAYS || b.aDay.se === null) return `${said} Under ${QUOTE_FEW_DAYS} days that is a count, not a result.`;
+  if (Math.abs(b.aDay.mean) <= 2 * b.aDay.se) return `${said} That cannot be told from nothing.`;
+  return `${said} That is clear of nothing on these days, ${b.aDay.mean > 0 ? "in favour of quoting" : "against quoting"}.`;
+}
+
+const quoteRow = (x: QuoteLine): string => {
+  const b = x.book;
+  if (!b) return `<tr><td>${esc(bookName(x))}</td><td>${num(x.placed)}</td><td colspan="10" class="dim">nothing filled</td></tr>`;
+  const clear = b.days >= QUOTE_FEW_DAYS && b.aDay.se !== null && Math.abs(b.aDay.mean) > 2 * b.aDay.se;
+  return `<tr><td>${esc(bookName(x))}${b.days < QUOTE_FEW_DAYS ? ' <small title="too few days to read anything into">count only</small>' : ""}</td><td>${num(x.placed)}</td><td>${num(x.filled)}</td><td>${num(x.contracts)}</td><td>${money(b.kalshiDollars)}</td><td>${money(b.futuresDollars)}</td><td>${money(b.costDollars)}</td><td class="${clear ? (b.aDay.mean > 0 ? "up" : "down") : ""}">${money(b.netDollars)}</td><td>${money(b.aDay.mean)}${b.aDay.se === null ? "" : ` <span class="dim">± ${num(b.aDay.se, 2)}</span>`}</td><td>${b.aLadder ? `${money(b.aLadder.mean)}${b.aLadder.se === null ? "" : ` <span class="dim">± ${num(b.aLadder.se, 2)}</span>`}` : '<span class="dim">not worked</span>'}</td><td>${num(b.futuresTraded)}, ${num(b.mostFutures)}</td><td>${num(b.mostHeld)}, ${money(b.worstLadderDollars)}</td></tr>`;
+};
+
+/** The same resting orders run as one book: limits, a lean, and one futures hedge with its cost. */
+export function quotingSection(r: IndexReplay): string {
+  const s = r.stream;
+  if (!s || !s.quoting.length) return "";
+  const shown = s.quoting.find((x) => x.delayMs === 100 && x.improve) ?? s.quoting[0];
+  const joining = s.quoting.find((x) => !x.improve);
+  return `<h2>Quoting both sides as one book <small>the same orders with limits, a lean, and one futures hedge</small></h2>
+<p class="lead">The rows above judge each order alone. A firm that quotes holds a book: its fills add up to a position, the position limits and leans what it quotes next, and one futures position is held against all of it and paid for. Each row here is that book for one engine. <b>${esc(bookName(shown))}: ${esc(bookWords(shown.book))}</b>${joining ? ` ${esc(bookName(joining))}: ${esc(bookWords(joining.book))}` : ""} <b>Paper: no order was placed, and these are not earnings.</b> ${s.priceFrom.ticks ? "" : "Until the price is a tick, these orders are placed off a price seconds old and are filled on it."}</p>
+<div class="tbl"><table><thead><tr><th>Book</th><th>Orders placed</th><th>Filled</th><th>Contracts filled</th><th>Kalshi's contracts</th><th>The futures</th><th>Cost of the futures</th><th>Net</th><th>Net a day</th><th>A ladder with its own hedge</th><th>Futures traded, most held</th><th>Most contracts held, most a ladder could lose</th></tr></thead><tbody>
+${s.quoting.map(quoteRow).join("")}
+</tbody></table></div>
+${shown.all ? takeTable(`${bookName(shown)}: each order alone`, "Orders filled", [takeRow("All", shown.all, true), takeRow("Bids", shown.buy), takeRow("Offers", shown.sell), ...shown.byKind.map((c) => takeRow(c.name, c))]) : ""}
+${
+  shown.book && shown.book.byDay.length > 1
+    ? `<div class="tbl"><table><thead><tr><th>${esc(bookName(shown))}, by day</th><th>Orders filled</th><th>Contracts</th><th>Kalshi's contracts</th><th>The futures</th><th>Cost of the futures</th><th>Net</th></tr></thead><tbody>
+${shown.book.byDay.map((d) => `<tr><td>${esc(d.day)}</td><td>${num(d.filled)}</td><td>${num(d.contracts)}</td><td>${money(d.kalshiDollars)}</td><td>${money(d.futuresDollars)}</td><td>${money(d.costDollars)}</td><td class="${d.netDollars > 0 ? "up" : d.netDollars < 0 ? "down" : ""}">${money(d.netDollars)}</td></tr>`).join("")}
+</tbody></table></div>`
+    : ""
+}
+<ul>${r.quoting.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>`;
+}
+
 /** The trade trigger: the same record with the price moving only when the future trades, beside the run on its quotes. */
 export function triggerSection(r: IndexReplay): string {
   const head = "<h2>The trade trigger</h2>";
@@ -266,6 +307,7 @@ ${priceSection(r)}
 ${tapeSection(r.tape)}
 ${streamSection(r.stream, r.streamOff)}
 ${restingSection(r)}
+${quotingSection(r)}
 ${triggerSection(r)}
 <h2>What these figures are not</h2>
 <ul>${r.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>`,

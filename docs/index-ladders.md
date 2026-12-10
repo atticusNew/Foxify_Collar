@@ -956,6 +956,44 @@ the listing and not confirmed with Kalshi), nobody reacts to the order being the
 ahead of it cancels, and the position is not capped. The first two flatter it. A slow engine's orders are the ones that get taken when the index has
 moved and the order has not: that is what the three speeds are there to show.
 
+**The same orders run as one book** (since 10 December 2026; `quote.ts`, `quoteLedger.ts`).
+The rows above judge each order alone. A firm that quotes for a living holds a book: its
+fills add up to a position, the position limits and leans what it quotes next, and one
+futures position is held against all of it and paid for. The stream is replayed that way
+too, for four engines: orders moved at once, 100 ms late and 1 second late, and one 100 ms
+late that only ever joins Kalshi's best price.
+
+| | |
+|---|---|
+| Position limit | 300 contracts either way on one contract. Orders are sized to stay inside it; an order already being cancelled or cut can still be filled, so a slow engine can pass it by less than one order |
+| Ladder limit | A ladder that could lose $1,000 at its settlement (cash paid and taken in, and the worst settlement value for what is held) takes no new risk: only orders that reduce a position stay on it |
+| Lean | Both prices move 1 cent for each 100 contracts held, towards getting rid of the position. The side that reduces it comes in as far as the fair price and no further |
+| Joining only | One book never betters Kalshi's best price: it joins the best bid or offer, behind everyone already there, or sits further back. That is the cautious reading of a market that would react to a better price |
+| The hedge | One position in micro futures for each market (MES at $5 a point, MNQ at $2), in whole contracts, moved once it is 0.75 of a contract from what the book wants |
+| When a fill is hedged | From the first index price to come after the fill and after the engine's delay. Never at a price already known when it was filled: that price may be the move that caused the fill, and booking the hedge there would hide the loss of being picked off |
+| What the futures cost | Half the future's spread on each contract moved (the spread measured where the price is a future's own quote, half a tick otherwise) and $0.62 in fees a contract a side. The fee is an estimate (exchange, regulator and a broker's commission) until a firm gives its own. Margin is not counted |
+| What it reports | For each book: what Kalshi's contracts made, what the futures made, what moving them cost, the net, the net a day with its error over days, a ladder with the hedge of exactly its own size (no rounding, no cost) with its error over ladders, futures traded, the most held, and the most a ladder could have lost |
+
+The limits and the lean are the replay's own round figures. They were not chosen off a
+result, and a firm's own stop numbers replace them. Under ten days a book's dollars a day
+are a count, not a result. Nobody reacts to our orders here either, Kalshi's own limits on
+orders and positions are not modelled, and none of it is earnings: no order was placed.
+
+The quoting itself (the fair price, the band, the offset, and the bid and offer by these
+rules) is one file, `quote.ts`, that reads no clock, no file and no network: inputs in,
+quotes out. The replay prices with it, and it is small enough to be written again in an
+engine's own language and held to this one by a shared file of inputs and expected answers.
+
+**A day is replayed once and kept.** The stream is replayed a day at a time. A day's replay
+is kept under `<data dir>/replay` with a hash of everything it was worked from: the way a day
+is replayed (`STREAM_DAY_VERSION`, its figures and the market clock), the recorded lines themselves, each
+contract's terms and result, Kalshi's fees, the index's one-minute bars the day can reach,
+and the tick files held for it. The next replay reads the day back when that hash is the
+same and replays it again when it is not, so a new tick file or a new price source replays
+only the days it touches. A test holds a small day's replay to the version: changing how a
+day is replayed without raising it fails there. A day's record is taken to end at its last
+line.
+
 **With the futures offset.** Every result is also given hedged: against a contract bought the
 future is sold, against one sold it is bought, in the size that cancels the contract's move
 for one index point at the moment the price is taken, and held to the settlement. A few days
@@ -993,7 +1031,7 @@ index near 26,691. Whether Kalshi corrects it is not known.
 
 `npx tsx scripts/indexReplay.ts [days] [data dir] [--json]` prints the same replay from the
 command line. A settled ladder is read once and kept 45 days under `<data dir>/replay`, and
-so are the index's one-minute bars, because the price source keeps a month of them and no
+so are each recorded day's replay and the index's one-minute bars, because the price source keeps a month of them and no
 more: a day replayed once can be replayed again after the source has let it go. The first
 read of a day takes a few minutes; the page answers at once and fills in when the read is
 done. A long replay hands the service back to its own loops every 20 ms, so the readings and

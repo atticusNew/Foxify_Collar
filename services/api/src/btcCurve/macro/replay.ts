@@ -45,6 +45,18 @@
  * filled only by what the record shows could have filled them. It is worked for an engine that
  * moves its orders at once and for ones that take a tenth of a second and a second to.
  *
+ * QUOTING. Those orders are each judged alone. They are also run as one book, the way a firm
+ * that quotes holds them: a position limit on each contract, a loss limit on each ladder, a
+ * lean against what is held, a book that only ever joins Kalshi's best price beside the ones
+ * that may better it, and one futures position for each market held against the whole book and
+ * paid for (quote.ts for the quote, quoteLedger.ts for the book and its hedge). A fill is
+ * hedged from the first price after it, never at one already known when it was filled.
+ *
+ * A DAY AT A TIME. The stream is replayed one recorded day at a time into a form that holds
+ * every window, every order filled and each book's day before any of it is summed (StreamDay).
+ * That form is kept on disk with a hash of all it was worked from, and read back when the
+ * hash is the same, so a replay over many days replays only the days that changed.
+ *
  * Paper throughout: no order was placed. A contract is taken once, at the price that was
  * there, and held to settlement after Kalshi's taker fee.
  *
@@ -52,6 +64,7 @@
  * own last minute) is left out and named: nothing about pricing is learned from it.
  */
 
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable, pipeline } from "node:stream";
@@ -59,12 +72,14 @@ import { StringDecoder } from "node:string_decoder";
 import { createGunzip, gunzipSync, gzipSync } from "node:zlib";
 import { kalshiBase } from "../../eventCollar/kalshiPublic";
 import { takerFeeCents } from "../analytics";
-import { listDayFiles, readLines, readablePath } from "../dayFiles";
+import { listDayFiles, readLines, readablePath, type DayFile } from "../dayFiles";
 import { fetchFeeTheta } from "../kalshiLadders";
-import { normCdf } from "../model";
 import { ASSETS, etParts, etToUtcMs } from "./contracts";
-import { MINUTE_SWING_SHARE, MINUTE_SYMBOLS, MinuteIndex, mergeBars, minuteMove, readMinuteBars, type MinuteBars, type MinuteRate } from "./minutes";
+import { HALF_LIFE_MIN, MINUTE_SWING_SHARE, MINUTE_SYMBOLS, MinuteIndex, PRIOR_DAYS, PRIOR_MIN_MOVES, PRIOR_WEIGHT_MIN, mergeBars, minuteMove, readMinuteBars, type MinuteBars, type MinuteRate } from "./minutes";
+import { clockUnits } from "./model";
 import { READER_NAME, pricesBase } from "./prices";
+import { bandOf, chanceOf, deltaOf, quoteOf, type FairBand, type Quote, type QuoteRules, type QuoteSide } from "./quote";
+import { QuoteLedger, type FuturesSpec, type LedgerDay, type LedgerTerms } from "./quoteLedger";
 import type { BookTop, StreamLine } from "./stream";
 import { TickBook, TickParser, TickStore, gapCheck, lastAt, type PriceSeries, type TickFile, type TickSource, type TickTrigger } from "./ticks";
 import type { AssetId } from "./types";
@@ -182,35 +197,12 @@ export function daysBefore(nowMs: number, n: number): Array<{ y: number; m: numb
 
 type Terms = Pick<TapeRow, "kind" | "lower" | "upper">;
 
-const chanceAbove = (price: number, level: number, sd: number): number => (sd > 0 ? normCdf(Math.log(price / level) / sd) : price >= level ? 1 : 0);
-
-/** The chance a contract pays with the index at `price` and one standard move to settlement of `sd` (of the log price). */
-export function chanceOf(row: Terms, price: number, sd: number): number {
-  if (row.kind === "above") return chanceAbove(price, row.lower as number, sd);
-  if (row.kind === "below") return 1 - chanceAbove(price, row.upper as number, sd);
-  return Math.max(0, chanceAbove(price, row.lower as number, sd) - chanceAbove(price, row.upper as number, sd));
-}
+// what a contract is worth, its offset and its quote are worked in quote.ts, which reads no clock and no file
+export { chanceOf, deltaOf };
 
 /** The fair price and its band: the swing a quarter either way and the price one standard move of its own age either way. */
-export function fairBand(row: Terms, price: number, sd: number, ageMove: number): { p: number; lo: number; hi: number } {
-  const p = chanceOf(row, price, sd);
-  let lo = p;
-  let hi = p;
-  for (const step of [-1, -0.5, 0, 0.5, 1]) {
-    for (const scale of [1 - MINUTE_SWING_SHARE, 1, 1 + MINUTE_SWING_SHARE]) {
-      const q = chanceOf(row, price * Math.exp(step * ageMove), sd * scale);
-      if (q < lo) lo = q;
-      if (q > hi) hi = q;
-    }
-  }
-  return { p, lo, hi };
-}
-
-/** How far the chance moves for one index point: the size of the futures offset. */
-export function deltaOf(row: Terms, price: number, sd: number): number {
-  if (!(sd > 0) || !(price > 0)) return 0;
-  const h = Math.min(1e-5, sd / 20);
-  return (chanceOf(row, price * Math.exp(h), sd) - chanceOf(row, price * Math.exp(-h), sd)) / (price * (Math.exp(h) - Math.exp(-h)));
+export function fairBand(row: Terms, price: number, sd: number, ageMove: number): FairBand {
+  return bandOf(row, price, sd, ageMove, MINUTE_SWING_SHARE);
 }
 
 /** Where the futures offset goes on: the index price it is put on at, and half the future's spread (a share of the price) paid to get it. */
@@ -764,6 +756,8 @@ export interface StreamReplay {
   byOpener: Array<{ openedBy: OpenedBy; stood: StoodLine | null; still: StillLine[]; medianContracts: number | null; taken: TakeLine | null }>;
   /** orders left resting at the edges of the band on the same record, for each speed of moving them (REST_DELAYS_MS) */
   resting: RestLine[];
+  /** the same orders run as one book, with limits, a lean and one futures hedge (QUOTE_BOOKS, QUOTE_RULES) */
+  quoting: QuoteLine[];
   /** the newest windows, newest first, and whether that is every one of them */
   list: StreamWindow[];
   listIsAll: boolean;
@@ -781,6 +775,8 @@ interface OpenWindow {
   traded: number;
   left: number;
   ageMs: number;
+  /** what the fair price was worked off: a firm's tick, the index recorded with the stream, the minute bar */
+  from: "tick" | "recorded" | "bar";
   /** where its offset goes on (the first price after it opened; null when the settlement came first) and the contract's move for one index point */
   entry: OffsetEntry | null;
   delta: number;
@@ -843,12 +839,22 @@ class Weighted {
   mean(): number | null {
     return this.total > 0 ? this.sum / this.total : null;
   }
+  raw(): WeightedRaw {
+    return { by: [...this.by], total: this.total, sum: this.sum };
+  }
+  merge(r: WeightedRaw): void {
+    for (const [value, weight] of r.by) this.by.set(value, (this.by.get(value) ?? 0) + weight);
+    this.total += r.total;
+    this.sum += r.sum;
+  }
 }
 
 const twoFigures = (v: number): number => (v > 0 ? Number(v.toPrecision(2)) : 0);
 
 class BookSum {
   readonly tickers = new Set<string>();
+  /** contracts of days added from what was kept: a contract belongs to one day */
+  private others = 0;
   seenMs = 0;
   nearMs = 0;
   changes = 0;
@@ -862,7 +868,7 @@ class BookSum {
     const spread = this.spread.mean();
     return {
       name,
-      contracts: this.tickers.size,
+      contracts: this.tickers.size + this.others,
       hours: r2(this.seenMs / 3_600_000),
       nearShare: this.seenMs > 0 ? r4(this.nearMs / this.seenMs) : 0,
       spreadMedianCents: this.spread.median(),
@@ -872,6 +878,20 @@ class BookSum {
       priceChangesAMinute: this.nearMs > 0 ? r2(this.changes / (this.nearMs / 60_000)) : null,
       quoteLifeMedianSec: life === null ? null : twoFigures(life / 1000),
     };
+  }
+
+  raw(name: string): RawBook {
+    return { name, contracts: this.tickers.size + this.others, seenMs: this.seenMs, nearMs: this.nearMs, changes: this.changes, spread: this.spread.raw(), bid: this.bid.raw(), offer: this.offer.raw(), life: this.life.raw() };
+  }
+  merge(r: RawBook): void {
+    this.others += r.contracts;
+    this.seenMs += r.seenMs;
+    this.nearMs += r.nearMs;
+    this.changes += r.changes;
+    this.spread.merge(r.spread);
+    this.bid.merge(r.bid);
+    this.offer.merge(r.offer);
+    this.life.merge(r.life);
   }
 }
 
@@ -920,6 +940,94 @@ export const REST_RULES: readonly string[] = [
   "Nobody else reacts to our order. On Kalshi they would: a bid that improves the best price is seen, and other orders move. Position is not capped: every fill is held to settlement, with and without its futures offset.",
 ];
 
+/** The plain resting orders: the edge of the band, no lean and no limit. */
+const PLAIN_RULES: QuoteRules = { minPastCents: REPLAY_MIN_PAST_CENTS, minFairCents: REPLAY_MIN_FAIR_CENTS, size: REPLAY_CLIP, maxContracts: Infinity, leanCentsPer100: 0, improve: true };
+
+/** Where the two resting orders of a contract go: whole cents outside the band, and none where it would trade at once. */
+export function restPrices(band: FairBand, top: BookTop | undefined): { bid: number | null; offer: number | null } {
+  const q = quoteOf(band, top, PLAIN_RULES);
+  return { bid: q.bid?.cents ?? null, offer: q.offer?.cents ?? null };
+}
+
+/* ---- the same orders run as one book: limits, a lean, and one futures hedge ---- */
+
+/**
+ * The replay's own limits for a book of resting orders. They are not anybody's stop numbers and
+ * were not chosen off a result: they are small round figures that make the book behave like one
+ * (a position has a ceiling, a ladder has a loss it may not pass, a position is leaned against),
+ * and a firm's own figures replace them.
+ */
+export const QUOTE_MAX_CONTRACTS = 300;
+export const QUOTE_LEAN_CENTS_PER_100 = 1;
+export const QUOTE_MAX_LADDER_LOSS_DOLLARS = 1000;
+/** the futures are moved once they are this far from what the book wants, contracts */
+export const QUOTE_HEDGE_STEP = 0.75;
+/** half a tick of a micro index future, index points: a one-tick market, used where the price is not a future's own quote */
+export const QUOTE_HALF_TICK_POINTS = 0.125;
+/** fee and commission for one micro future, one way, dollars: an estimate until a firm gives its own */
+export const QUOTE_FUTURES_FEE_DOLLARS = 0.62;
+export const QUOTE_FUTURES: Record<string, FuturesSpec | undefined> = Object.fromEntries(
+  ASSETS.filter((a) => a.id in MINUTE_SYMBOLS).map((a) => [a.id, { name: a.offset.name, dollarsPerPoint: a.offset.dollarsPerUnit, halfSpreadPoints: QUOTE_HALF_TICK_POINTS, feeDollars: QUOTE_FUTURES_FEE_DOLLARS }]),
+);
+/** the books run: each speed of moving an order with the right to better Kalshi's best price, and one that only ever joins it */
+/** a book's dollars a day are a count, not a result, on fewer days than this: the days the stop rule asks for */
+export const QUOTE_FEW_DAYS = 10;
+export const QUOTE_BOOKS: ReadonlyArray<{ delayMs: number; improve: boolean }> = [
+  { delayMs: 0, improve: true },
+  { delayMs: 100, improve: true },
+  { delayMs: 1000, improve: true },
+  { delayMs: 100, improve: false },
+];
+
+export const QUOTE_RULES: readonly string[] = [
+  `The same orders, run as one book. Orders are sized so that a contract holds ${QUOTE_MAX_CONTRACTS} contracts either way and no more; an order already being cancelled or cut can still be filled, so a slow engine can pass that by less than one order. A ladder that could lose $${QUOTE_MAX_LADDER_LOSS_DOLLARS.toLocaleString("en-US")} at its settlement takes no new risk: only orders that reduce a position are left on it.`,
+  `Lean. A position moves both prices ${QUOTE_LEAN_CENTS_PER_100} cent for each 100 contracts held, towards getting rid of it. The side that reduces the position may come in as far as the fair price and no further.`,
+  "One line never betters Kalshi's best price: it joins the best bid or offer, behind everyone already there, or sits further back. That is the cautious reading of a book that would react to a better price. The other lines may better it, as the plain orders do.",
+  `One futures position is held for each market against the whole book, in whole micro futures, and moved once it is ${QUOTE_HEDGE_STEP} of a contract from what the book wants. A fill is covered from the first index price to come after it and after the engine's delay, never at a price already known when it was filled. Each future moved pays half its spread (the spread measured where the price is a future's own quote, half a tick otherwise) and $${QUOTE_FUTURES_FEE_DOLLARS.toFixed(2)} in fees, which is an estimate. Margin is not counted.`,
+  "A contract stops being priced a minute before it settles, or when the record ends: its share of the hedge stays as it was until the settlement and comes off at the settlement value. Each ladder is also credited with the hedge of exactly its own size, with no rounding and no cost, so the result can be worked over ladders as well as over days.",
+  "These limits are the replay's own and were not chosen off a result. A firm's own stop numbers replace them. Nobody reacts to our orders here either, and Kalshi's limits on orders and positions are not modelled.",
+];
+
+/** One day of one book: what Kalshi's contracts made, what the futures made and cost, and the three together. A day its orders stood and none was filled is a day of nothing. */
+export interface QuoteBookDay {
+  day: string;
+  /** orders filled, and the contracts they were filled for: counted as the book's line counts them, so the days add up to it */
+  filled: number;
+  contracts: number;
+  kalshiDollars: number;
+  futuresDollars: number;
+  costDollars: number;
+  netDollars: number;
+}
+
+export interface QuoteBookLine {
+  days: number;
+  /** ladders with a fill */
+  ladders: number;
+  kalshiDollars: number;
+  futuresDollars: number;
+  costDollars: number;
+  netDollars: number;
+  /** net dollars a day, and how far that may be off over days; null with fewer than two days */
+  aDay: { mean: number; se: number | null };
+  /** dollars a ladder with the hedge of exactly its size (no rounding, no cost), and how far that may be off over ladders; null when a settlement value was missing */
+  aLadder: { mean: number; se: number | null } | null;
+  futuresTraded: number;
+  mostFutures: number;
+  /** the most contracts held on one contract, and the most any ladder could have lost at its settlement, dollars */
+  mostHeld: number;
+  worstLadderDollars: number;
+  byDay: QuoteBookDay[];
+}
+
+/** A book of resting orders with limits, a lean and one futures hedge, for one speed of moving an order. */
+export interface QuoteLine extends RestLine {
+  /** whether its orders may better Kalshi's best price */
+  improve: boolean;
+  /** null when nothing was filled */
+  book: QuoteBookLine | null;
+}
+
 interface RestOrder {
   price: number;
   fromMs: number;
@@ -931,6 +1039,9 @@ interface RestOrder {
   clearedMs: number;
   improved: boolean;
   left: number;
+  /** a cut in its size on its way to Kalshi: what is left comes down to `cutTo` when it lands (Infinity while there is none) */
+  cutTo: number;
+  cutMs: number;
   filled: number;
   through: number;
   firstFillMs: number;
@@ -941,7 +1052,7 @@ interface RestOrder {
 interface RestSlot {
   want: number | null;
   live: RestOrder | null;
-  next: { price: number; fromMs: number } | null;
+  next: { price: number; size: number; fromMs: number } | null;
   /** the price of an order filled in full: not placed again until the price wanted changes */
   done: number | null;
   /** the contract's move for one index point, as of the last time it was priced */
@@ -952,34 +1063,33 @@ type RestSide = "buy" | "sell";
 const bestBid = (top: BookTop | undefined): number | null => (top && top.bidQty >= 1 && top.bidCents > 0 && top.bidCents < 100 ? top.bidCents : null);
 const bestAsk = (top: BookTop | undefined): number | null => (top && top.askQty >= 1 && top.askCents > 0 && top.askCents < 100 ? top.askCents : null);
 
-/** Where the two resting orders of a contract go: whole cents outside the band, and none where it would trade at once. */
-export function restPrices(band: { p: number; lo: number; hi: number }, top: BookTop | undefined): { bid: number | null; offer: number | null } {
-  if (band.p * 100 < REPLAY_MIN_FAIR_CENTS || band.p * 100 > 100 - REPLAY_MIN_FAIR_CENTS) return { bid: null, offer: null };
-  const bid = Math.floor(band.lo * 100 - REPLAY_MIN_PAST_CENTS + 1e-9);
-  const offer = Math.ceil(band.hi * 100 + REPLAY_MIN_PAST_CENTS - 1e-9);
-  const ask = bestAsk(top);
-  const best = bestBid(top);
-  return { bid: bid < 1 || (ask !== null && bid >= ask) ? null : bid, offer: offer > 99 || (best !== null && offer <= best) ? null : offer };
-}
+/**
+ * An order that was filled, as a day keeps it: enough to work every sum again. In order: its
+ * ladder (a place in the day's `ladders`), 0 for a bid and 1 for an offer, cents a contract held
+ * to settlement, the same with its own futures offset (null when no settlement value is known),
+ * contracts filled, 1 when it bettered Kalshi's best price, 1 when a price came through it, and
+ * ms from placing to the first fill.
+ */
+type RawOrder = [ladder: number, side: 0 | 1, cents: number, hedged: number | null, filled: number, improved: 0 | 1, through: 0 | 1, waitMs: number];
 
-/** The resting orders of every contract, for one speed of moving them, and what their fills made. */
+/** The resting orders of every contract, for one speed of moving them, and what was filled. */
 class RestBook {
   private readonly slots = new Map<string, Record<RestSide, RestSlot>>();
-  private readonly sumAll = new TakeSum();
-  private readonly sumSide = { buy: new TakeSum(), sell: new TakeSum() };
-  private readonly sumKind = keyed(() => new TakeSum());
-  private placed = 0;
-  private filled = 0;
-  private contracts = 0;
-  private improved = 0;
-  private through = 0;
-  private readonly waits: number[] = [];
+  readonly orders: RawOrder[] = [];
+  placed = 0;
+  /** contracts whose position changed since they were last quoted: their orders are worked out again */
+  readonly moved = new Set<string>();
 
   constructor(
     readonly delayMs: number,
+    readonly rules: QuoteRules,
     private readonly terms: Map<string, StreamTerms>,
     /** where a futures offset can go on after `atMs` */
     private readonly entryAt: (t: StreamTerms, atMs: number) => OffsetEntry | null,
+    /** a ladder's place in the day's list of them */
+    private readonly ladderOf: (t: StreamTerms) => number,
+    /** the book these orders build up, when they are run as one */
+    readonly ledger: QuoteLedger | null = null,
   ) {}
 
   private slot(ticker: string, side: RestSide): RestSlot {
@@ -991,20 +1101,14 @@ class RestBook {
     return both[side];
   }
 
-  /** An order that is over: what it filled is counted once, as one order. */
+  /** An order that is over: what it filled is kept once, as one order. */
   private end(ticker: string, side: RestSide, s: RestSlot): void {
     const o = s.live;
     s.live = null;
     if (!o || !(o.filled > 0)) return;
     const t = this.terms.get(ticker) as StreamTerms;
     const cents = side === "buy" ? 100 * t.result - o.price : o.price - 100 * t.result;
-    const hedged = o.hedgedKnown ? o.hedgedSum / o.filled : null;
-    for (const sum of [this.sumAll, this.sumSide[side], this.sumKind.of(cutName(t.market, t.tenor))]) sum.add(t.event, cents, o.filled, hedged);
-    this.filled += 1;
-    this.contracts += o.filled;
-    if (o.improved) this.improved += 1;
-    if (o.through > 0) this.through += 1;
-    this.waits.push(o.firstFillMs - o.fromMs);
+    this.orders.push([this.ladderOf(t), side === "buy" ? 0 : 1, cents, o.hedgedKnown ? o.hedgedSum / o.filled : null, o.filled, o.improved ? 1 : 0, o.through > 0 ? 1 : 0, o.firstFillMs - o.fromMs]);
   }
 
   private fill(ticker: string, side: RestSide, s: RestSlot, qty: number, atMs: number, through: boolean): void {
@@ -1020,6 +1124,10 @@ class RestBook {
     o.filled += n;
     o.left -= n;
     if (through) o.through += n;
+    if (this.ledger) {
+      this.ledger.fill(ticker, side === "buy", o.price, n, atMs);
+      this.moved.add(ticker);
+    }
     if (!(o.left > 0)) {
       s.done = o.price;
       this.end(ticker, side, s);
@@ -1028,10 +1136,15 @@ class RestBook {
 
   /** Time passing: a cancel lands, and the order waiting behind it is placed against the book as it stood (`top`). */
   private step(ticker: string, side: RestSide, s: RestSlot, atMs: number, top: BookTop | undefined): void {
+    if (s.live && s.live.cutMs <= atMs) {
+      s.live.left = Math.min(s.live.left, s.live.cutTo);
+      s.live.cutMs = Infinity;
+      s.live.cutTo = Infinity;
+    }
     if (s.live && s.live.untilMs <= atMs) this.end(ticker, side, s);
     if (!s.next || s.next.fromMs > atMs || s.live) return;
     // nothing on this contract happened since it was due, so the book it meets is the book of that moment
-    const { price, fromMs } = s.next;
+    const { price, size, fromMs } = s.next;
     s.next = null;
     if (price === s.done || !top) return;
     const mine = side === "buy" ? bestBid(top) : bestAsk(top);
@@ -1040,16 +1153,24 @@ class RestBook {
     if (other !== null && (side === "buy" ? price >= other : price <= other)) return;
     const better = mine === null || (side === "buy" ? price > mine : price < mine);
     const ahead = better ? 0 : price === mine ? (side === "buy" ? top.bidQty : top.askQty) : Infinity;
-    s.live = { price, fromMs, untilMs: Infinity, ahead, clearedMs: Infinity, improved: better, left: REPLAY_CLIP, filled: 0, through: 0, firstFillMs: 0, hedgedSum: 0, hedgedKnown: true };
+    s.live = { price, fromMs, untilMs: Infinity, ahead, clearedMs: Infinity, improved: better, left: size, cutTo: Infinity, cutMs: Infinity, filled: 0, through: 0, firstFillMs: 0, hedgedSum: 0, hedgedKnown: true };
     this.placed += 1;
   }
 
-  /** The price an order is wanted at as of `atMs` (null: none), with the book as it stands. */
-  want(ticker: string, side: RestSide, price: number | null, delta: number, atMs: number, top: BookTop | undefined): void {
+  /** The order wanted on one side as of `atMs` (null: none), with the book as it stands. */
+  private want(ticker: string, side: RestSide, order: QuoteSide | null, delta: number, atMs: number, top: BookTop | undefined): void {
     const s = this.slot(ticker, side);
-    if (s.next || (s.live && s.live.untilMs !== Infinity)) this.step(ticker, side, s, atMs, top);
+    if (s.next || (s.live && (s.live.untilMs !== Infinity || s.live.cutMs !== Infinity))) this.step(ticker, side, s, atMs, top);
     s.delta = delta;
+    const price = order?.cents ?? null;
     if (price === s.want) {
+      // the same price for fewer contracts is the same order cut down: it keeps its place in the queue, and the cut takes the engine's delay to land
+      if (order && s.live && s.live.untilMs === Infinity && order.size < Math.min(s.live.left, s.live.cutTo)) {
+        s.live.cutTo = order.size;
+        if (s.live.cutMs === Infinity) s.live.cutMs = atMs + this.delayMs;
+        if (s.live.cutMs <= atMs) this.step(ticker, side, s, atMs, top);
+      }
+      if (order && s.next) s.next.size = order.size;
       // wanted and not there (it would have traded at once when its turn came): asked for again
       if (price === null || s.live || s.next || s.done === price) return;
     } else {
@@ -1057,8 +1178,17 @@ class RestBook {
       s.done = null;
       if (s.live && s.live.untilMs === Infinity) s.live.untilMs = atMs + this.delayMs;
     }
-    s.next = price === null ? null : { price, fromMs: atMs + this.delayMs };
+    s.next = order === null ? null : { price: order.cents, size: order.size, fromMs: atMs + this.delayMs };
     this.step(ticker, side, s, atMs, top);
+  }
+
+  /** A contract priced again: the bid and the offer its rules leave on it. `plain` is the quote of the plain rules, worked once for every book that follows them. */
+  quote(ticker: string, event: string, band: FairBand, delta: number, atMs: number, top: BookTop | undefined, plain?: Quote): void {
+    const q = !this.ledger && plain ? plain : quoteOf(band, top, this.rules, this.ledger?.position(ticker) ?? 0, this.ledger?.room(event) ?? true);
+    this.ledger?.delta(ticker, delta);
+    this.moved.delete(ticker);
+    this.want(ticker, "buy", q.bid, delta, atMs, top);
+    this.want(ticker, "sell", q.offer, delta, atMs, top);
   }
 
   /** A contract that can no longer be priced, or whose replayed life is over: its orders come off at once. */
@@ -1074,6 +1204,7 @@ class RestBook {
       s.done = null;
       if (s.live) this.end(ticker, side, s);
     }
+    this.moved.delete(ticker);
   }
 
   pullAll(atMs: number, tops: Map<string, BookTop>): void {
@@ -1125,6 +1256,34 @@ class RestBook {
     o.ahead -= first;
     if (qty > first) this.fill(ticker, side, s, qty - first, atMs, false);
   }
+}
+
+/** The orders of one speed over every day replayed, summed. */
+class RestSum {
+  private readonly sumAll = new TakeSum();
+  private readonly sumSide = { buy: new TakeSum(), sell: new TakeSum() };
+  private readonly sumKind = keyed(() => new TakeSum());
+  private placed = 0;
+  private filled = 0;
+  private contracts = 0;
+  private improved = 0;
+  private through = 0;
+  private readonly waits: number[] = [];
+
+  constructor(readonly delayMs: number) {}
+
+  add(placed: number, orders: readonly RawOrder[], ladders: ReadonlyArray<readonly [event: string, name: string]>): void {
+    this.placed += placed;
+    for (const [ladder, side, cents, hedged, filled, improved, through, waitMs] of orders) {
+      const [event, name] = ladders[ladder];
+      for (const sum of [this.sumAll, side === 0 ? this.sumSide.buy : this.sumSide.sell, this.sumKind.of(name)]) sum.add(event, cents, filled, hedged);
+      this.filled += 1;
+      this.contracts += filled;
+      this.improved += improved;
+      this.through += through;
+      this.waits.push(waitMs);
+    }
+  }
 
   line(): RestLine {
     const share = (n: number): number | null => (this.filled ? r4(n / this.filled) : null);
@@ -1147,8 +1306,161 @@ class RestBook {
   }
 }
 
+const meanSe = (xs: number[]): { mean: number; se: number | null } => {
+  const mean = xs.reduce((s, x) => s + x, 0) / xs.length;
+  if (xs.length < 2) return { mean: r2(mean), se: null };
+  let dev = 0;
+  for (const x of xs) dev += (x - mean) ** 2;
+  return { mean: r2(mean), se: r2(Math.sqrt(dev / (xs.length - 1) / xs.length)) };
+};
+
+/** One book over every day replayed. */
+class QuoteSum {
+  private readonly orders: RestSum;
+  private readonly days: QuoteBookDay[] = [];
+  private readonly ladders: number[] = [];
+  private laddersKnown = true;
+  private traded = 0;
+  private mostFutures = 0;
+  private mostHeld = 0;
+  private worstCents = 0;
+
+  constructor(
+    readonly delayMs: number,
+    readonly improve: boolean,
+  ) {
+    this.orders = new RestSum(delayMs);
+  }
+
+  add(day: string, placed: number, orders: readonly RawOrder[], ladders: ReadonlyArray<readonly [event: string, name: string]>, book: LedgerDay): void {
+    this.orders.add(placed, orders, ladders);
+    let kalshi = 0;
+    let contracts = 0;
+    for (const o of orders) contracts += o[4];
+    for (const l of book.ladders) {
+      kalshi += l.kalshiCents;
+      if (l.hedgeCents === null) this.laddersKnown = false;
+      else this.ladders.push((l.kalshiCents + l.hedgeCents) / 100);
+      if (l.worstCents > this.worstCents) this.worstCents = l.worstCents;
+    }
+    let futures = 0;
+    let cost = 0;
+    for (const m of book.markets) {
+      futures += m.futuresCents;
+      cost += m.costCents;
+      this.traded += m.traded;
+      if (m.most > this.mostFutures) this.mostFutures = m.most;
+    }
+    if (book.mostHeld > this.mostHeld) this.mostHeld = book.mostHeld;
+    // a day its orders stood and nothing was filled is a day that made nothing, and counts as one
+    if (!placed) return;
+    this.days.push({ day, filled: orders.length, contracts: Math.round(contracts), kalshiDollars: r2(kalshi / 100), futuresDollars: r2(futures / 100), costDollars: r2(cost / 100), netDollars: r2((kalshi + futures - cost) / 100) });
+  }
+
+  line(): QuoteLine {
+    const sum = (pick: (d: QuoteBookDay) => number): number => r2(this.days.reduce((s, d) => s + pick(d), 0));
+    return {
+      ...this.orders.line(),
+      improve: this.improve,
+      book: this.days.length
+        ? {
+            days: this.days.length,
+            ladders: this.ladders.length,
+            kalshiDollars: sum((d) => d.kalshiDollars),
+            futuresDollars: sum((d) => d.futuresDollars),
+            costDollars: sum((d) => d.costDollars),
+            netDollars: sum((d) => d.netDollars),
+            aDay: meanSe(this.days.map((d) => d.netDollars)),
+            aLadder: this.laddersKnown && this.ladders.length ? meanSe(this.ladders) : null,
+            futuresTraded: this.traded,
+            mostFutures: this.mostFutures,
+            mostHeld: Math.round(this.mostHeld),
+            worstLadderDollars: r2(this.worstCents / 100),
+            byDay: this.days,
+          }
+        : null,
+    };
+  }
+}
+
+/* ---- one recorded day replayed, kept in a form every sum can be worked from again ---- */
+
 /**
- * The recorded stream replayed: each time a book or the index price changes, the contract is
+ * What a day's replay depends on besides its inputs: raised whenever the way a day is replayed
+ * changes, so a day kept on disk under the old way is replayed again. The tests hold a small
+ * day's result to this number: a change to one without the other fails there.
+ */
+export const STREAM_DAY_VERSION = 2;
+
+/** A price that stood outside the band, as a day keeps it. */
+interface RawWindow {
+  startMs: number;
+  endMs: number;
+  ticker: string;
+  event: string;
+  name: string;
+  /** the day its ladder settles on, YYYY-MM-DD */
+  day: string;
+  side: "buy" | "sell";
+  openedBy: OpenedBy;
+  outsideMs: number;
+  cutShort: boolean;
+  priceCents: number;
+  feeCents: number;
+  p: number;
+  lo: number;
+  hi: number;
+  contracts: number;
+  fewest: number;
+  traded: number;
+  left: number;
+  ageMs: number;
+  /** what the fair price was worked off: a firm's tick, the index recorded with the stream, the minute bar */
+  from: "tick" | "recorded" | "bar";
+  paid: 0 | 1;
+  cents: number;
+  hedged: number | null;
+  still: Array<0 | 1>;
+}
+
+interface RawBook {
+  name: string;
+  contracts: number;
+  seenMs: number;
+  nearMs: number;
+  changes: number;
+  spread: WeightedRaw;
+  bid: WeightedRaw;
+  offer: WeightedRaw;
+  life: WeightedRaw;
+}
+
+/** One recorded day replayed: every window, every order filled and each book's day, before any of it is summed. */
+export interface StreamDay {
+  version: number;
+  day: string;
+  trigger: TickTrigger;
+  lines: number;
+  bookChanges: number;
+  tradesSeen: number;
+  holes: number;
+  contractsWatched: number;
+  /** the ladders with a book on the record, each with the name its tables give it */
+  ladders: Array<[event: string, name: string]>;
+  windows: RawWindow[];
+  book: RawBook[];
+  resting: Array<{ delayMs: number; placed: number; orders: RawOrder[] }>;
+  quoting: Array<{ delayMs: number; improve: boolean; placed: number; orders: RawOrder[]; book: LedgerDay }>;
+}
+
+interface WeightedRaw {
+  by: Array<[number, number]>;
+  total: number;
+  sum: number;
+}
+
+/**
+ * One recorded day replayed: each time a book or the index price changes, the contract is
  * priced again. A window opens when its best offer is under the band after the fee (or its
  * best bid over it) and lasts until Kalshi's price on that side changes. A resting price is
  * taken once, when it is first outside the band: the index crossing back and out again is the
@@ -1161,12 +1473,11 @@ class RestBook {
  * `trigger: "trades"` its trades alone), the index recorded with the stream, the minute bar.
  * Kalshi's own book near the money (spread, size, how often its prices change) is measured
  * beside the windows and needs no index price at all. Orders left resting at the edges of the
- * same band are worked beside the takings (RestBook, REST_RULES).
+ * same band are worked beside the takings: each judged alone (REST_RULES), and run as one book
+ * with limits, a lean and one futures hedge (QUOTE_RULES).
  */
-export async function replayStream(lines: Iterable<StreamLine> | AsyncIterable<StreamLine>, terms: Map<string, StreamTerms>, inputs: ReplayInputs, opts: { trigger?: TickTrigger; listed?: number } = {}): Promise<StreamReplay> {
+export async function replayStreamDay(lines: Iterable<StreamLine> | AsyncIterable<StreamLine>, terms: Map<string, StreamTerms>, inputs: ReplayInputs, opts: { trigger?: TickTrigger; day?: string } = {}): Promise<StreamDay> {
   const trigger = opts.trigger ?? "quotes";
-  const keep = Math.max(1, Math.floor(opts.listed ?? TRADES_LISTED));
-  let dropped = false;
   const rates = new Rates(inputs.bars);
   const feeOf = inputs.feeOf ?? (() => FEE_FALLBACK);
   const tops = new Map<string, BookTop>();
@@ -1174,33 +1485,72 @@ export async function replayStream(lines: Iterable<StreamLine> | AsyncIterable<S
   const open = new Map<string, OpenWindow>();
   const byMarket = new Map<string, Set<string>>();
   const watched = new Set<string>();
-  const seen = new Set<string>();
-  const takeAll = new TakeSum();
-  const takeSide = { buy: new TakeSum(), sell: new TakeSum() };
-  const takeKind = keyed(() => new TakeSum());
-  const takeLeft = keyed(() => new TakeSum());
-  const takeDay = keyed(() => new TakeSum());
-  const kindStood = keyed(() => ({ windows: 0, stood: [] as number[], sizes: [] as number[] }));
-  const opener = { price: { take: new TakeSum(), stood: [] as number[], sizes: [] as number[], still: new StillSum() }, book: { take: new TakeSum(), stood: [] as number[], sizes: [] as number[], still: new StillSum() } };
-  const stillAll = new StillSum();
   /** a price taken whose window ended with the price still there: not taken again until it changes */
   const spent = new Map<string, number>();
   const book = keyed(() => new BookSum());
   const quote = new Map<string, { top: BookTop; atMs: number; pricesSinceMs: number }>();
-  const list: StreamWindow[] = [];
-  const stoodMs: number[] = [];
-  const sizes: number[] = [];
-  const ages: number[] = [];
-  const counts = { lines: 0, books: 0, trades: 0, holes: 0, ticks: 0, recorded: 0, bar: 0 };
+  const windows: RawWindow[] = [];
+  const counts = { lines: 0, books: 0, trades: 0, holes: 0 };
   const pause = new Pause();
   const markets = new Set([...terms.values()].map((t) => t.market));
-  let windows = 0;
   let tickDay = "";
   let cursors: Array<{ market: string; s: PriceSeries; i: number }> = [];
   const tickSeries = (market: string): PriceSeries | null => (prices.get(market)?.tick ? (cursors.find((c) => c.market === market)?.s ?? null) : null);
-  const rests = REST_DELAYS_MS.map((delayMs) => new RestBook(delayMs, terms, (t, atMs) => offsetEntry(tickSeries(t.market), inputs.bars.get(t.market), atMs, t.settleMs)));
+  const entryAt = (t: StreamTerms, atMs: number): OffsetEntry | null => offsetEntry(tickSeries(t.market), inputs.bars.get(t.market), atMs, t.settleMs);
+  const ladders: Array<[string, string]> = [];
+  const ladderAt = new Map<string, number>();
+  const ladderOf = (t: StreamTerms): number => {
+    let at = ladderAt.get(t.event);
+    if (at === undefined) {
+      at = ladders.push([t.event, cutName(t.market, t.tenor)]) - 1;
+      ladderAt.set(t.event, at);
+    }
+    return at;
+  };
+  const rests = REST_DELAYS_MS.map((delayMs) => new RestBook(delayMs, PLAIN_RULES, terms, entryAt, ladderOf));
+  const ledgerTerms = (ticker: string): LedgerTerms | undefined => {
+    const t = terms.get(ticker);
+    return t ? { event: t.event, market: t.market, name: cutName(t.market, t.tenor), kind: t.kind, lower: t.lower, upper: t.upper, result: t.result } : undefined;
+  };
+  const quotes = QUOTE_BOOKS.map(
+    (b) =>
+      new RestBook(
+        b.delayMs,
+        { ...PLAIN_RULES, maxContracts: QUOTE_MAX_CONTRACTS, leanCentsPer100: QUOTE_LEAN_CENTS_PER_100, improve: b.improve },
+        terms,
+        entryAt,
+        ladderOf,
+        new QuoteLedger(ledgerTerms, { delayMs: b.delayMs, maxLadderLossCents: QUOTE_MAX_LADDER_LOSS_DOLLARS * 100, hedgeStep: QUOTE_HEDGE_STEP, futures: QUOTE_FUTURES }),
+      ),
+  );
+  const books = [...rests, ...quotes];
+  // the ladders in the order they settle: a book's ladder is settled, and its hedge taken off, as the replay passes that moment
+  const settles = [...new Map([...terms.values()].map((t) => [t.event, { event: t.event, settleMs: t.settleMs, value: t.value ?? null }] as const)).values()].sort((a, b) => a.settleMs - b.settleMs);
+  let settled = 0;
+  const settleTo = (ms: number): void => {
+    while (settled < settles.length && settles[settled].settleMs <= ms) {
+      const s = settles[settled];
+      settled += 1;
+      for (const q of quotes) q.ledger?.settle(s.event, s.value, s.settleMs);
+    }
+  };
+  /** a new index price reaches every book's hedge, before the contracts are priced again off it */
+  const priced = (market: string, price: number, atMs: number, u: number): void => {
+    for (const q of quotes) q.ledger?.price(market, price, atMs, u);
+  };
+  const hedge = (market: string): void => {
+    for (const q of quotes) q.ledger?.hedge(market);
+  };
+  /** the minute bar last passed to the hedges for each market, and the markets whose hedge is to be looked at once the contracts are priced */
+  const barAt = new Map<string, number>();
+  const toHedge = new Set<string>();
+  const hedgeBars = (): void => {
+    if (!toHedge.size) return;
+    for (const market of toHedge) hedge(market);
+    toHedge.clear();
+  };
   const pull = (ticker: string, atMs: number): void => {
-    for (const r of rests) r.pull(ticker, atMs, tops.get(ticker));
+    for (const r of books) r.pull(ticker, atMs, tops.get(ticker));
   };
   /** Whether a contract's resting orders can still be filled at `atMs`; past its replayed life they come off first. */
   const resting = (ticker: string, atMs: number): boolean => {
@@ -1224,38 +1574,62 @@ export async function replayStream(lines: Iterable<StreamLine> | AsyncIterable<S
     // the price went: at every moment not yet reached it was no longer there. Otherwise those moments are not on the record
     if (how === "gone") while (w.still.length < STILL_AFTER_MS.length) w.still.push(0);
     else spent.set(key, w.priceCents);
-    const cutShort = how === "cut";
     const t = terms.get(ticker) as StreamTerms;
     const cents = w.side === "buy" ? 100 * t.result - w.priceCents - w.feeCents : w.priceCents - w.feeCents - 100 * t.result;
-    const hedged = hedgedCents(w.side, cents, w.delta, w.entry, t.value ?? null);
-    const name = cutName(t.market, t.tenor);
-    for (const sum of [takeAll, takeSide[w.side], takeKind.of(name), takeLeft.of(timeLeftOf(w.left)), takeDay.of(new Date(t.settleMs).toISOString().slice(0, 10)), opener[w.openedBy].take]) sum.add(t.event, cents, w.contracts, hedged);
-    const ofKind = kindStood.of(name);
-    ofKind.windows += 1;
-    ofKind.sizes.push(w.contracts);
-    if (!cutShort) {
-      stoodMs.push(w.outsideMs);
-      opener[w.openedBy].stood.push(w.outsideMs);
-      ofKind.stood.push(w.outsideMs);
-    }
-    stillAll.add(w.still);
-    opener[w.openedBy].still.add(w.still);
-    sizes.push(w.contracts);
-    opener[w.openedBy].sizes.push(w.contracts);
-    if (list.length >= keep * 2 + 512) {
-      // windows end in time order near enough: the oldest are at the front
-      list.sort((a, b) => (a.from < b.from ? -1 : 1));
-      list.splice(0, list.length - keep);
-      dropped = true;
-    }
-    windows += 1;
-    list.push({ from: new Date(w.startMs).toISOString(), ticker, kind: name, side: w.side, openedBy: w.openedBy, seconds: Math.round(w.outsideMs / 10) / 100, quoteSeconds: Math.round((endMs - w.startMs) / 10) / 100, cutShort, priceCents: w.priceCents, fairCents: r2(w.band.p * 100), lowCents: r2(w.band.lo * 100), highCents: r2(w.band.hi * 100), feeCents: r2(w.feeCents), contracts: w.contracts, fewest: w.fewest, traded: Math.round(w.traded), secondsLeft: Math.round(w.left / 1000), priceAgeSec: Math.round(w.ageMs / 100) / 10, paid: t.result, cents: r2(cents), hedgedCents: hedged === null ? null : r2(hedged) });
+    windows.push({
+      startMs: w.startMs,
+      endMs,
+      ticker,
+      event: t.event,
+      name: cutName(t.market, t.tenor),
+      day: new Date(t.settleMs).toISOString().slice(0, 10),
+      side: w.side,
+      openedBy: w.openedBy,
+      outsideMs: w.outsideMs,
+      cutShort: how === "cut",
+      priceCents: w.priceCents,
+      feeCents: w.feeCents,
+      p: w.band.p,
+      lo: w.band.lo,
+      hi: w.band.hi,
+      contracts: w.contracts,
+      fewest: w.fewest,
+      traded: w.traded,
+      left: w.left,
+      ageMs: w.ageMs,
+      from: w.from,
+      paid: t.result,
+      cents,
+      hedged: hedgedCents(w.side, cents, w.delta, w.entry, t.value ?? null),
+      still: w.still,
+    });
   };
   const closeBoth = (ticker: string, atMs: number, how: Ended): void => {
     for (const side of ["buy", "sell"] as const) {
       const w = open.get(`${ticker}|${side}`);
       if (w) finish(ticker, w, atMs, how);
     }
+  };
+
+  /** A contract's fair price, band and offset at `atMs`; "over" outside its replayed life, "cut" with no price to work it off. */
+  const fairAt = (t: StreamTerms, atMs: number): { band: FairBand; delta: number; px: { price: number; atMs: number }; from: RawWindow["from"]; idx: MinuteIndex | undefined } | null => {
+    const idx = inputs.bars.get(t.market);
+    const tick = prices.get(t.market);
+    const bar = idx?.last(atMs) ?? null;
+    const useTick = tick !== undefined && atMs - tick.atMs <= TICK_MAX_AGE_MS && atMs >= tick.atMs && (tick.tick || !bar || tick.atMs >= bar.atMs);
+    const px = useTick ? tick : bar && atMs - bar.atMs <= BAR_MAX_AGE_MS ? bar : null;
+    const rate = px ? rates.at(t.market, Math.floor(atMs / 60_000) * 60_000) : null;
+    if (!px || !rate) return null;
+    const sd = minuteMove(rate, atMs, t.settleMs, t.market);
+    // the index is known from a future to half its spread: the band is that much wider either way
+    const band = fairBand(t, px.price, sd, minuteMove(rate, px.atMs, atMs, t.market) + (useTick ? tick.u : 0));
+    // with nothing but the minute bar, the books' hedges move on it
+    if (!useTick && barAt.get(t.market) !== px.atMs) {
+      barAt.set(t.market, px.atMs);
+      priced(t.market, px.price, px.atMs, 0);
+      toHedge.add(t.market);
+    }
+    return { band, delta: deltaOf(t, px.price, sd), px, from: useTick ? (tick.tick ? "tick" : "recorded") : "bar", idx };
   };
 
   const look = (ticker: string, atMs: number, by: OpenedBy): void => {
@@ -1270,39 +1644,24 @@ export async function replayStream(lines: Iterable<StreamLine> | AsyncIterable<S
       return closeBoth(ticker, atMs, "over");
     }
     if (left > REPLAY_FROM_LEFT_MS) return closeBoth(ticker, atMs, "over");
-    const idx = inputs.bars.get(t.market);
-    const tick = prices.get(t.market);
-    const bar = idx?.last(atMs) ?? null;
-    const useTick = tick !== undefined && atMs - tick.atMs <= TICK_MAX_AGE_MS && atMs >= tick.atMs && (tick.tick || !bar || tick.atMs >= bar.atMs);
-    const px = useTick ? tick : bar && atMs - bar.atMs <= BAR_MAX_AGE_MS ? bar : null;
-    const rate = px ? rates.at(t.market, Math.floor(atMs / 60_000) * 60_000) : null;
-    if (!px || !rate) {
+    const f = fairAt(t, atMs);
+    if (!f) {
       pull(ticker, atMs);
       return closeBoth(ticker, atMs, "cut");
     }
-    const sd = minuteMove(rate, atMs, t.settleMs, t.market);
-    // the index is known from a future to half its spread: the band is that much wider either way
-    const band = fairBand(t, px.price, sd, minuteMove(rate, px.atMs, atMs, t.market) + (useTick ? tick.u : 0));
+    const { band, delta, px } = f;
     const theta = feeOf(t.event.split("-")[0]);
     const buy = top.askQty >= 1 ? sideOf(band, theta, top.askCents, null) : null;
     const sell = top.bidQty >= 1 ? sideOf(band, theta, null, top.bidCents) : null;
-    const rest = restPrices(band, top);
-    const delta = deltaOf(t, px.price, sd);
-    for (const r of rests) {
-      r.want(ticker, "buy", rest.bid, delta, atMs, top);
-      r.want(ticker, "sell", rest.offer, delta, atMs, top);
-    }
+    const plain = quoteOf(band, top, PLAIN_RULES);
+    for (const r of books) r.quote(ticker, t.event, band, delta, atMs, top, plain);
     for (const [side, hit, qty] of [["buy", buy, top.askQty], ["sell", sell, top.bidQty]] as const) {
       const key = `${ticker}|${side}`;
       const w = open.get(key);
       if (hit && !w) {
         // a price already taken is not taken again while it stands
         if (spent.get(key) === hit.priceCents) continue;
-        open.set(key, { startMs: atMs, side, openedBy: by, priceCents: hit.priceCents, feeCents: hit.feeCents, band, contracts: qty, fewest: qty, traded: 0, left, ageMs: atMs - px.atMs, entry: offsetEntry(useTick && tick.tick ? (cursors.find((c) => c.market === t.market)?.s ?? null) : null, idx, atMs, t.settleMs), delta, outside: true, sinceMs: atMs, outsideMs: 0, still: [] });
-        ages.push(atMs - px.atMs);
-        if (useTick && tick.tick) counts.ticks += 1;
-        else if (useTick) counts.recorded += 1;
-        else counts.bar += 1;
+        open.set(key, { startMs: atMs, side, openedBy: by, priceCents: hit.priceCents, feeCents: hit.feeCents, band, contracts: qty, fewest: qty, traded: 0, left, ageMs: atMs - px.atMs, from: f.from, entry: offsetEntry(f.from === "tick" ? (cursors.find((c) => c.market === t.market)?.s ?? null) : null, f.idx, atMs, t.settleMs), delta, outside: true, sinceMs: atMs, outsideMs: 0, still: [] });
       } else if (hit && w) {
         if (!w.outside) {
           mark(w, atMs);
@@ -1315,6 +1674,23 @@ export async function replayStream(lines: Iterable<StreamLine> | AsyncIterable<S
         mark(w, atMs);
         w.outsideMs += atMs - w.sinceMs;
         w.outside = false;
+      }
+    }
+  };
+
+  /** A book whose position on a contract has just changed works out that contract's orders again: its lean and its limits have moved. */
+  const requote = (atMs: number): void => {
+    for (const q of quotes) {
+      if (!q.moved.size) continue;
+      for (const ticker of [...q.moved]) {
+        q.moved.delete(ticker);
+        const t = terms.get(ticker);
+        const top = tops.get(ticker);
+        if (!t || !top) continue;
+        const left = t.settleMs - atMs;
+        if (left < REPLAY_TO_LEFT_MS || left > REPLAY_FROM_LEFT_MS) continue;
+        const f = fairAt(t, atMs);
+        if (f) q.quote(ticker, t.event, f.band, f.delta, atMs, top);
       }
     }
   };
@@ -1337,28 +1713,35 @@ export async function replayStream(lines: Iterable<StreamLine> | AsyncIterable<S
     sum.offer.add(twoFigures(q.top.askQty), to - from);
   };
 
+  const loadTicks = (atMs: number): void => {
+    const day = new Date(atMs).toISOString().slice(0, 10);
+    if (!inputs.ticks || day === tickDay) return;
+    tickDay = day;
+    cursors = [];
+    for (const market of markets) {
+      // a day whose file holds trades alone is priced off them
+      const s = inputs.ticks.series(market, day, trigger) ?? (trigger === "quotes" ? inputs.ticks.series(market, day, "trades") : null);
+      if (s) cursors.push({ market, s, i: 0 });
+    }
+  };
+
   /** The firm's ticks up to `atMs`, in time order across the markets: each one moves the price and every open contract is priced again. */
   const feed = async (atMs: number): Promise<void> => {
     if (!inputs.ticks) return;
-    const day = new Date(atMs).toISOString().slice(0, 10);
-    if (day !== tickDay) {
-      tickDay = day;
-      cursors = [];
-      for (const market of markets) {
-        // a day whose file holds trades alone is priced off them
-        const s = inputs.ticks.series(market, day, trigger) ?? (trigger === "quotes" ? inputs.ticks.series(market, day, "trades") : null);
-        if (s) cursors.push({ market, s, i: 0 });
-      }
-    }
+    loadTicks(atMs);
     for (;;) {
       let next: (typeof cursors)[number] | null = null;
       for (const c of cursors) if (c.i < c.s.t.length && c.s.t[c.i] <= atMs && (!next || c.s.t[c.i] < next.s.t[next.i])) next = c;
       if (!next) return;
       const ms = next.s.t[next.i];
+      settleTo(ms);
       prices.set(next.market, { price: next.s.p[next.i], atMs: ms, tick: true, u: next.s.u[next.i] });
+      // only a future's own tick carries the spread a future is traded at: an index print or a fund's has none of it, and the hedge then pays half a tick
+      priced(next.market, next.s.p[next.i], ms, next.s.source === "future" ? next.s.u[next.i] : 0);
       next.i += 1;
       const set = byMarket.get(next.market);
       if (set?.size) for (const ticker of [...set]) look(ticker, ms, "price");
+      hedge(next.market);
       await pause.take();
     }
   };
@@ -1369,6 +1752,7 @@ export async function replayStream(lines: Iterable<StreamLine> | AsyncIterable<S
     const atMs = Number(line[1]);
     if (!(atMs > 0)) continue;
     await feed(atMs);
+    settleTo(atMs);
     await pause.take();
     lastMs = Math.max(lastMs, atMs);
     if (line[0] === "b") {
@@ -1387,11 +1771,11 @@ export async function replayStream(lines: Iterable<StreamLine> | AsyncIterable<S
         if (had !== undefined && (had !== (side === "buy" ? top.askCents : top.bidCents) || (side === "buy" ? top.askQty : top.bidQty) < 1)) spent.delete(key);
       }
       // a resting order meets the new book before it can be moved
-      if (resting(ticker, atMs)) for (const r of rests) r.book(ticker, before, top, atMs);
+      if (resting(ticker, atMs)) for (const r of books) r.book(ticker, before, top, atMs);
       tops.set(ticker, top);
       const t = terms.get(ticker);
       if (!t) continue;
-      seen.add(t.event);
+      ladderOf(t);
       // Kalshi's own book: what stood since its last change, and whether a price changed
       const was = quote.get(ticker);
       account(ticker, atMs);
@@ -1411,21 +1795,29 @@ export async function replayStream(lines: Iterable<StreamLine> | AsyncIterable<S
         set.add(ticker);
       }
       look(ticker, atMs, "book");
+      requote(atMs);
+      hedgeBars();
     } else if (line[0] === "p") {
       // the index recorded with the stream is a stand-in: a fresh tick of the firm's is not replaced by it
       const had = prices.get(line[2]);
       if (had?.tick && atMs - had.atMs <= TICK_MAX_AGE_MS) continue;
-      prices.set(line[2], { price: line[3], atMs: line[4] > 0 ? Math.min(line[4], atMs) : atMs, tick: false, u: 0 });
+      const knownMs = line[4] > 0 ? Math.min(line[4], atMs) : atMs;
+      prices.set(line[2], { price: line[3], atMs: knownMs, tick: false, u: 0 });
+      priced(line[2], line[3], knownMs, 0);
       for (const ticker of [...(byMarket.get(line[2]) ?? [])]) look(ticker, atMs, "price");
+      hedge(line[2]);
     } else if (line[0] === "t") {
       counts.trades += 1;
       const w = open.get(`${line[2]}|${line[5] === "yes" ? "buy" : "sell"}`);
       if (w && Math.abs(line[3] - w.priceCents) < 0.005) w.traded += line[4];
-      if (resting(line[2], atMs)) for (const r of rests) r.trade(line[2], line[5], line[3], line[4], atMs, tops.get(line[2]));
+      if (resting(line[2], atMs)) {
+        for (const r of books) r.trade(line[2], line[5], line[3], line[4], atMs, tops.get(line[2]));
+        requote(atMs);
+      }
     } else if (line[0] === "h") {
       counts.holes += 1;
       for (const [key, w] of [...open]) finish(key.slice(0, key.lastIndexOf("|")), w, atMs, "cut");
-      for (const r of rests) r.pullAll(atMs, tops);
+      for (const r of books) r.pullAll(atMs, tops);
       // what the books were between the last change and the hole is not known
       tops.clear();
       quote.clear();
@@ -1439,36 +1831,136 @@ export async function replayStream(lines: Iterable<StreamLine> | AsyncIterable<S
     const end = t.settleMs - REPLAY_TO_LEFT_MS;
     finish(ticker, w, Math.min(Math.max(lastMs, w.startMs), end), lastMs < end ? "cut" : "over");
   }
-  for (const r of rests) r.pullAll(lastMs, tops);
+  for (const r of books) r.pullAll(lastMs, tops);
+  // the record is over. What the books still hold is carried to each settlement with the hedge it had: a hedge that is not moved makes the same whichever way the index gets there
+  settleTo(Infinity);
 
-  const lines2 = (k: { map: Map<string, TakeSum> }, label: "name" | "timeLeft" | "day", order?: readonly string[]): any[] =>
-    [...k.map]
-      .sort(([a], [b]) => (order ? order.indexOf(a) - order.indexOf(b) : a.localeCompare(b)))
-      .flatMap(([key, sum]) => {
-        const line = sum.line();
-        return line ? [{ [label]: key, ...line }] : [];
-      });
   return {
+    version: STREAM_DAY_VERSION,
+    day: opts.day ?? (lastMs > 0 ? new Date(lastMs).toISOString().slice(0, 10) : ""),
+    trigger,
     lines: counts.lines,
     bookChanges: counts.books,
     tradesSeen: counts.trades,
     holes: counts.holes,
     contractsWatched: watched.size,
-    ladders: { seen: seen.size, used: seen.size, leftOut: [] },
-    trigger: counts.ticks ? trigger : null,
-    priceFrom: { ticks: counts.ticks, recorded: counts.recorded, minuteBar: counts.bar, medianAgeSec: ages.length ? Math.round(median(ages) / 100) / 10 : null },
-    book: [...book.map].sort(([a], [b]) => a.localeCompare(b)).map(([name, sum]) => sum.line(name)),
+    ladders,
     windows,
-    stood: stoodOf(stoodMs),
-    still: stillAll.lines(),
-    medianContracts: sizes.length ? Math.round(median(sizes)) : null,
-    taken: { all: takeAll.line(), buy: takeSide.buy.line(), sell: takeSide.sell.line(), byKind: lines2(takeKind, "name"), byTimeLeft: lines2(takeLeft, "timeLeft", TIME_LEFT), byDay: lines2(takeDay, "day") },
-    stoodByKind: [...kindStood.map].sort(([a], [b]) => a.localeCompare(b)).map(([name, k]) => ({ name, windows: k.windows, stood: stoodOf(k.stood), medianContracts: k.sizes.length ? Math.round(median(k.sizes)) : null })),
-    byOpener: (["price", "book"] as const).map((openedBy) => ({ openedBy, stood: stoodOf(opener[openedBy].stood), still: opener[openedBy].still.lines(), medianContracts: opener[openedBy].sizes.length ? Math.round(median(opener[openedBy].sizes)) : null, taken: opener[openedBy].take.line() })),
-    resting: rests.map((r) => r.line()),
-    list: list.sort((a, b) => (a.from < b.from ? 1 : -1)).slice(0, keep),
-    listIsAll: !dropped && list.length <= keep,
+    book: [...book.map].map(([name, sum]) => sum.raw(name)),
+    resting: rests.map((r) => ({ delayMs: r.delayMs, placed: r.placed, orders: r.orders })),
+    quoting: quotes.map((q) => ({ delayMs: q.delayMs, improve: q.rules.improve, placed: q.placed, orders: q.orders, book: (q.ledger as QuoteLedger).day() })),
   };
+}
+
+/** Days replayed, summed into the replay the page and the call show. A day is added and let go: only the sums and the list are held. */
+export class StreamSum {
+  private readonly keep: number;
+  private dropped = false;
+  private readonly takeAll = new TakeSum();
+  private readonly takeSide = { buy: new TakeSum(), sell: new TakeSum() };
+  private readonly takeKind = keyed(() => new TakeSum());
+  private readonly takeLeft = keyed(() => new TakeSum());
+  private readonly takeDay = keyed(() => new TakeSum());
+  private readonly kindStood = keyed(() => ({ windows: 0, stood: [] as number[], sizes: [] as number[] }));
+  private readonly opener = { price: { take: new TakeSum(), stood: [] as number[], sizes: [] as number[], still: new StillSum() }, book: { take: new TakeSum(), stood: [] as number[], sizes: [] as number[], still: new StillSum() } };
+  private readonly stillAll = new StillSum();
+  private readonly book = keyed(() => new BookSum());
+  private readonly list: StreamWindow[] = [];
+  private readonly stoodMs: number[] = [];
+  private readonly sizes: number[] = [];
+  private readonly ages: number[] = [];
+  private readonly counts = { lines: 0, books: 0, trades: 0, holes: 0, watched: 0, ticks: 0, recorded: 0, bar: 0 };
+  private readonly seen = new Set<string>();
+  private readonly rests = REST_DELAYS_MS.map((delayMs) => new RestSum(delayMs));
+  private readonly quotes = QUOTE_BOOKS.map((b) => new QuoteSum(b.delayMs, b.improve));
+  private windows = 0;
+  private trigger: TickTrigger = "quotes";
+  days = 0;
+
+  constructor(listed: number = TRADES_LISTED) {
+    this.keep = Math.max(1, Math.floor(listed));
+  }
+
+  add(d: StreamDay): void {
+    this.days += 1;
+    this.trigger = d.trigger;
+    this.counts.lines += d.lines;
+    this.counts.books += d.bookChanges;
+    this.counts.trades += d.tradesSeen;
+    this.counts.holes += d.holes;
+    this.counts.watched += d.contractsWatched;
+    for (const [event] of d.ladders) this.seen.add(event);
+    for (const w of d.windows) {
+      for (const sum of [this.takeAll, this.takeSide[w.side], this.takeKind.of(w.name), this.takeLeft.of(timeLeftOf(w.left)), this.takeDay.of(w.day), this.opener[w.openedBy].take]) sum.add(w.event, w.cents, w.contracts, w.hedged);
+      const ofKind = this.kindStood.of(w.name);
+      ofKind.windows += 1;
+      ofKind.sizes.push(w.contracts);
+      if (!w.cutShort) {
+        this.stoodMs.push(w.outsideMs);
+        this.opener[w.openedBy].stood.push(w.outsideMs);
+        ofKind.stood.push(w.outsideMs);
+      }
+      this.stillAll.add(w.still);
+      this.opener[w.openedBy].still.add(w.still);
+      this.sizes.push(w.contracts);
+      this.opener[w.openedBy].sizes.push(w.contracts);
+      this.ages.push(w.ageMs);
+      if (w.from === "tick") this.counts.ticks += 1;
+      else if (w.from === "recorded") this.counts.recorded += 1;
+      else this.counts.bar += 1;
+      if (this.list.length >= this.keep * 2 + 512) {
+        // windows end in time order near enough: the oldest are at the front
+        this.list.sort((a, b) => (a.from < b.from ? -1 : 1));
+        this.list.splice(0, this.list.length - this.keep);
+        this.dropped = true;
+      }
+      this.windows += 1;
+      this.list.push({ from: new Date(w.startMs).toISOString(), ticker: w.ticker, kind: w.name, side: w.side, openedBy: w.openedBy, seconds: Math.round(w.outsideMs / 10) / 100, quoteSeconds: Math.round((w.endMs - w.startMs) / 10) / 100, cutShort: w.cutShort, priceCents: w.priceCents, fairCents: r2(w.p * 100), lowCents: r2(w.lo * 100), highCents: r2(w.hi * 100), feeCents: r2(w.feeCents), contracts: w.contracts, fewest: w.fewest, traded: Math.round(w.traded), secondsLeft: Math.round(w.left / 1000), priceAgeSec: Math.round(w.ageMs / 100) / 10, paid: w.paid, cents: r2(w.cents), hedgedCents: w.hedged === null ? null : r2(w.hedged) });
+    }
+    for (const b of d.book) this.book.of(b.name).merge(b);
+    d.resting.forEach((r, i) => this.rests[i]?.add(r.placed, r.orders, d.ladders));
+    d.quoting.forEach((q, i) => this.quotes[i]?.add(d.day, q.placed, q.orders, d.ladders, q.book));
+  }
+
+  result(): StreamReplay {
+    const lines2 = (k: { map: Map<string, TakeSum> }, label: "name" | "timeLeft" | "day", order?: readonly string[]): any[] =>
+      [...k.map]
+        .sort(([a], [b]) => (order ? order.indexOf(a) - order.indexOf(b) : a.localeCompare(b)))
+        .flatMap(([key, sum]) => {
+          const line = sum.line();
+          return line ? [{ [label]: key, ...line }] : [];
+        });
+    const { opener, kindStood, counts } = this;
+    return {
+      lines: counts.lines,
+      bookChanges: counts.books,
+      tradesSeen: counts.trades,
+      holes: counts.holes,
+      contractsWatched: counts.watched,
+      ladders: { seen: this.seen.size, used: this.seen.size, leftOut: [] },
+      trigger: counts.ticks ? this.trigger : null,
+      priceFrom: { ticks: counts.ticks, recorded: counts.recorded, minuteBar: counts.bar, medianAgeSec: this.ages.length ? Math.round(median(this.ages) / 100) / 10 : null },
+      book: [...this.book.map].sort(([a], [b]) => a.localeCompare(b)).map(([name, sum]) => sum.line(name)),
+      windows: this.windows,
+      stood: stoodOf(this.stoodMs),
+      still: this.stillAll.lines(),
+      medianContracts: this.sizes.length ? Math.round(median(this.sizes)) : null,
+      taken: { all: this.takeAll.line(), buy: this.takeSide.buy.line(), sell: this.takeSide.sell.line(), byKind: lines2(this.takeKind, "name"), byTimeLeft: lines2(this.takeLeft, "timeLeft", TIME_LEFT), byDay: lines2(this.takeDay, "day") },
+      stoodByKind: [...kindStood.map].sort(([a], [b]) => a.localeCompare(b)).map(([name, k]) => ({ name, windows: k.windows, stood: stoodOf(k.stood), medianContracts: k.sizes.length ? Math.round(median(k.sizes)) : null })),
+      byOpener: (["price", "book"] as const).map((openedBy) => ({ openedBy, stood: stoodOf(opener[openedBy].stood), still: opener[openedBy].still.lines(), medianContracts: opener[openedBy].sizes.length ? Math.round(median(opener[openedBy].sizes)) : null, taken: opener[openedBy].take.line() })),
+      resting: this.rests.map((r) => r.line()),
+      quoting: this.quotes.map((q) => q.line()),
+      list: this.list.sort((a, b) => (a.from < b.from ? 1 : -1)).slice(0, this.keep),
+      listIsAll: !this.dropped && this.list.length <= this.keep,
+    };
+  }
+}
+
+/** The recorded stream replayed in one piece: a day's worth of lines, or a few lines in a test. See replayStreamDay. */
+export async function replayStream(lines: Iterable<StreamLine> | AsyncIterable<StreamLine>, terms: Map<string, StreamTerms>, inputs: ReplayInputs, opts: { trigger?: TickTrigger; listed?: number } = {}): Promise<StreamReplay> {
+  const sum = new StreamSum(opts.listed);
+  sum.add(await replayStreamDay(lines, terms, inputs, { trigger: opts.trigger }));
+  return sum.result();
 }
 
 /* ---- reading Kalshi's public record ---- */
@@ -1610,7 +2102,7 @@ export class TapeCache {
     try {
       for (const name of readdirSync(this.dir)) {
         const path = join(this.dir, name);
-        if (/^(tape|terms)-.*\.json\.gz$/.test(name) && nowMs - statSync(path).mtimeMs > CACHE_KEEP_MS) unlinkSync(path);
+        if (/^(tape|terms|stream)-.*\.json(\.gz)?$/.test(name) && nowMs - statSync(path).mtimeMs > CACHE_KEEP_MS) unlinkSync(path);
       }
     } catch {
       // nothing to prune
@@ -1768,8 +2260,12 @@ export interface IndexReplay {
   ticksOff: string | null;
   /** the one kind of tick file the replay was asked to price off; null when it took the best kind held for each day */
   tickSource: TickSource | null;
+  /** each recorded day in the stream's replay: its lines, and whether it was read back from an earlier replay (`kept`) or replayed now, and how long that took */
+  streamDays: Array<{ day: string; lines: number; kept: boolean; tookMs: number }>;
   /** how the orders left resting are worked, and what is assumed */
   resting: readonly string[];
+  /** how the same orders are run as one book, and what its limits are */
+  quoting: readonly string[];
   notes: string[];
 }
 
@@ -1804,6 +2300,130 @@ export interface ReplayBuildOptions extends ReadOptions {
 
 /** Where a firm's tick files are kept, under the index data folder. */
 export const ticksDir = (dataDir: string): string => join(dataDir, "ticks");
+
+/* ---- a recorded day, replayed once and kept ---- */
+
+/** What a recorded day's file holds: its lines, a hash of them, and the ladders with a book in it. */
+interface StreamFileFacts {
+  lines: number;
+  sha: string;
+  events: string[];
+}
+
+const streamLines = async function* (f: DayFile): AsyncGenerator<StreamLine> {
+  for await (const text of readLines(readablePath(f))) {
+    try {
+      const line = JSON.parse(text) as StreamLine;
+      if (Array.isArray(line) && typeof line[0] === "string") yield line;
+    } catch {
+      // a torn line at the end of a file is skipped
+    }
+  }
+};
+
+/**
+ * A recorded day's file read once for what it holds. The answer is kept beside the replay's
+ * other files under the file's size and date, so a day is read through once and not on every
+ * replay. The hash is of the lines themselves: the same day reads the same whether its file is
+ * still plain or has been compressed since.
+ */
+async function streamFileFacts(f: DayFile, cacheDir: string, pause: Pause): Promise<StreamFileFacts> {
+  const source = readablePath(f);
+  const at = statSync(source);
+  const stamp = { gz: source.endsWith(".gz"), size: at.size, mtimeMs: Math.round(at.mtimeMs) };
+  const path = join(cacheDir, `stream-${f.day}-file.json`);
+  try {
+    const kept = JSON.parse(readFileSync(path, "utf8")) as { stamp: typeof stamp; facts: StreamFileFacts };
+    if (kept.stamp.gz === stamp.gz && kept.stamp.size === stamp.size && kept.stamp.mtimeMs === stamp.mtimeMs && Array.isArray(kept.facts.events)) return kept.facts;
+  } catch {
+    // not kept, or not readable: the file is read through
+  }
+  const hash = createHash("sha256");
+  const events = new Set<string>();
+  let lines = 0;
+  for await (const text of readLines(source)) {
+    lines += 1;
+    hash.update(text);
+    hash.update("\n");
+    if (text.startsWith('["b",')) {
+      // ["b", ms, ticker, ...]: the ladder is the ticker less its last part
+      const from = text.indexOf('"', 5);
+      const to = from < 0 ? -1 : text.indexOf('"', from + 1);
+      const cut = to < 0 ? -1 : text.lastIndexOf("-", to);
+      if (cut > from) events.add(text.slice(from + 1, cut));
+    }
+    await pause.take();
+  }
+  const facts = { lines, sha: hash.digest("hex"), events: [...events].sort() };
+  try {
+    mkdirSync(cacheDir, { recursive: true });
+    writeFileSync(path, JSON.stringify({ stamp, facts }));
+  } catch {
+    // a full disk costs the next replay a read of the file, nothing else
+  }
+  return facts;
+}
+
+/**
+ * The market clock as the replay reads it: each index's session, five minutes at a time. The
+ * swing is a rate times this clock, so a clock measured again is a different replay of every day.
+ */
+const clockPrint = (): number[][] => {
+  const open = etToUtcMs(2026, 12, 8, 9, 30);
+  return (Object.keys(MINUTE_SYMBOLS) as AssetId[]).sort().map((market) => Array.from({ length: 78 }, (_, i) => Number(clockUnits(open + i * 300_000, open + (i + 1) * 300_000, market).toFixed(9))));
+};
+
+/** Every figure a day's replay is worked with. A day kept under other figures is replayed again. */
+const STREAM_DAY_FIGURES = JSON.stringify([
+  HALF_LIFE_MIN, PRIOR_DAYS, PRIOR_WEIGHT_MIN, PRIOR_MIN_MOVES, clockPrint(),
+  REPLAY_FROM_LEFT_MS, REPLAY_TO_LEFT_MS, REPLAY_MIN_PAST_CENTS, REPLAY_MIN_FAIR_CENTS, REPLAY_CLIP, TICK_MAX_AGE_MS, BAR_MAX_AGE_MS, NEAR_MONEY_CENTS, STILL_AFTER_MS, MINUTE_SWING_SHARE,
+  REST_DELAYS_MS, REST_QUEUE_GRACE_MS, QUOTE_BOOKS, QUOTE_MAX_CONTRACTS, QUOTE_LEAN_CENTS_PER_100, QUOTE_MAX_LADDER_LOSS_DOLLARS, QUOTE_HEDGE_STEP, QUOTE_FUTURES,
+]);
+
+/**
+ * What a day's replay was worked from, as one hash: the way a day is replayed (STREAM_DAY_VERSION
+ * and its figures), the record itself, each contract's terms and result, Kalshi's fees, the
+ * index's one-minute bars the day can reach, and the tick files held for it. A day kept under
+ * the same hash is the same replay.
+ */
+function streamDayKey(k: { trigger: TickTrigger; tickSource: TickSource | null; facts: StreamFileFacts; terms: Map<string, StreamTerms>; fees: Map<string, number>; bars: Map<AssetId, MinuteIndex>; dayMs: number; ticks: TickFile[] }): string {
+  const hash = createHash("sha256");
+  hash.update(JSON.stringify([STREAM_DAY_VERSION, STREAM_DAY_FIGURES, k.trigger, k.tickSource, k.facts.lines, k.facts.sha]));
+  hash.update(JSON.stringify([...k.terms].sort(([a], [b]) => (a < b ? -1 : 1))));
+  hash.update(JSON.stringify([...new Set([...k.terms.values()].map((t) => t.event.split("-")[0]))].sort().map((series) => [series, k.fees.get(series) ?? FEE_FALLBACK])));
+  for (const market of [...k.bars.keys()].sort()) {
+    const idx = k.bars.get(market) as MinuteIndex;
+    const { t, c } = idx.bars;
+    // back to the first of the sessions the day's swing starts from, forward past the day's last settlement
+    const since = idx.reach(k.dayMs + 18 * 3_600_000);
+    const from = t.findIndex((ms) => ms >= Math.min(since, k.dayMs));
+    let to = t.findIndex((ms) => ms >= k.dayMs + 2 * 86_400_000);
+    if (to < 0) to = t.length;
+    hash.update(JSON.stringify([market, from < 0 ? [] : t.slice(from, to), from < 0 ? [] : c.slice(from, to)]));
+  }
+  hash.update(JSON.stringify([...k.ticks].sort((a, b) => (`${a.market}${a.source}` < `${b.market}${b.source}` ? -1 : 1))));
+  return hash.digest("hex");
+}
+
+function readStreamDay(path: string, key: string): StreamDay | null {
+  try {
+    if (!existsSync(path)) return null;
+    const kept = JSON.parse(gunzipSync(readFileSync(path)).toString("utf8")) as { key: string; day: StreamDay };
+    return kept.key === key && kept.day.version === STREAM_DAY_VERSION ? kept.day : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A full disk costs the next replay the day's replay again, nothing else. */
+function keepStreamDay(path: string, key: string, day: StreamDay): void {
+  try {
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, gzipSync(JSON.stringify({ key, day })));
+  } catch {
+    // not kept
+  }
+}
 
 /** Build the replay over the last `days` New York trading days before today. */
 export async function buildReplay(opts: ReplayBuildOptions): Promise<IndexReplay> {
@@ -1878,28 +2498,14 @@ export async function buildReplay(opts: ReplayBuildOptions): Promise<IndexReplay
   // the stream, where one was recorded on those days
   let stream: StreamReplay | null = null;
   let streamOnTrades: StreamReplay | null = null;
+  const streamDays: IndexReplay["streamDays"] = [];
   const files = listDayFiles(opts.dataDir, ["stream"]).filter((f) => dayNames.has(new Date(f.dayMs).toISOString().slice(0, 10)));
   if (files.length) {
     say("Reading the recorded stream.");
-    // read a line at a time, more than once: for the ladders on the record, then to replay it
-    const recorded = async function* (): AsyncGenerator<StreamLine> {
-      for (const f of files) {
-        for await (const text of readLines(readablePath(f))) {
-          try {
-            const line = JSON.parse(text) as StreamLine;
-            if (Array.isArray(line) && typeof line[0] === "string") yield line;
-          } catch {
-            // a torn line at the end of a file is skipped
-          }
-        }
-      }
-    };
-    const eventsSeen = new Set<string>();
     const pause = new Pause();
-    for await (const l of recorded()) {
-      if (l[0] === "b") eventsSeen.add(l[2].slice(0, l[2].lastIndexOf("-")));
-      await pause.take();
-    }
+    const facts: StreamFileFacts[] = [];
+    for (const f of files) facts.push(await streamFileFacts(f, cacheDir, pause));
+    const eventsSeen = new Set(facts.flatMap((x) => x.events));
     const known = new Map(specs.map((s) => [s.event, s] as const));
     const terms = new Map<string, StreamTerms>();
     for (const event of eventsSeen) {
@@ -1923,14 +2529,33 @@ export async function buildReplay(opts: ReplayBuildOptions): Promise<IndexReplay
     const used = tickFiles.filter((f) => !opts.tickSource || f.source === opts.tickSource);
     const quotes = used.some((f) => f.quotes > 0);
     const trades = used.some((f) => f.trades > 0);
-    say("Replaying the recorded stream.");
-    stream = await replayStream(recorded(), terms, inputs, { trigger: quotes || !trades ? "quotes" : "trades", listed: opts.listed });
-    stream.ladders.leftOut.push(...leftOut);
-    if (quotes && trades) {
-      say("Replaying the recorded stream on futures trades alone.");
-      streamOnTrades = await replayStream(recorded(), terms, inputs, { trigger: "trades" });
-      streamOnTrades.ladders.leftOut.push(...leftOut);
-    }
+    // a day at a time: a day already replayed off the same record, prices and results is read back, not replayed again
+    const run = async (trigger: TickTrigger, listed: number | undefined, words: string, note: boolean): Promise<StreamReplay> => {
+      const sum = new StreamSum(listed);
+      for (let i = 0; i < files.length; i += 1) {
+        const f = files[i];
+        const inDay = new Set(facts[i].events);
+        const dayTerms = new Map([...terms].filter(([, t]) => inDay.has(t.event)));
+        const key = streamDayKey({ trigger, tickSource: opts.tickSource ?? null, facts: facts[i], terms: dayTerms, fees, bars, dayMs: f.dayMs, ticks: tickFiles.filter((x) => x.day === f.day) });
+        const path = join(cacheDir, `stream-${f.day}-${trigger}-${opts.tickSource ?? "best"}.json.gz`);
+        let day = readStreamDay(path, key);
+        const kept = day !== null;
+        if (!day) {
+          say(`${words}: ${f.day}, day ${i + 1} of ${files.length}.`);
+          const started = Date.now();
+          day = await replayStreamDay(streamLines(f), dayTerms, inputs, { trigger, day: f.day });
+          keepStreamDay(path, key, day);
+          if (note) streamDays.push({ day: f.day, lines: day.lines, kept: false, tookMs: Date.now() - started });
+        } else if (note) streamDays.push({ day: f.day, lines: day.lines, kept: true, tookMs: 0 });
+        sum.add(day);
+        await pause.take();
+      }
+      const result = sum.result();
+      result.ladders.leftOut.push(...leftOut);
+      return result;
+    };
+    stream = await run(quotes || !trades ? "quotes" : "trades", opts.listed, "Replaying the recorded stream", true);
+    if (quotes && trades) streamOnTrades = await run("trades", undefined, "Replaying the recorded stream on futures trades alone", false);
   }
 
   return {
@@ -1945,7 +2570,9 @@ export async function buildReplay(opts: ReplayBuildOptions): Promise<IndexReplay
     ticks: tickFiles,
     ticksOff: priced ? null : TICKS_OFF_WORDS,
     tickSource: opts.tickSource ?? null,
+    streamDays,
     resting: REST_RULES,
+    quoting: QUOTE_RULES,
     notes: [...REPLAY_NOTES, ...notes],
   };
 }

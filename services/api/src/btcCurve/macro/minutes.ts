@@ -135,6 +135,17 @@ export class MinuteIndex {
   }
 
   /**
+   * The oldest minute the rate on the day of `ms` is worked from: the start of the first of the
+   * sessions before it that its starting figure averages, or `ms` itself with none before it.
+   * What is kept for a day (the replay keeps days) is good for as long as the bars from here on are the same.
+   */
+  reach(ms: number): number {
+    const today = dayKey(ms);
+    const before = this.days.filter((d) => d < today).slice(-PRIOR_DAYS);
+    return before.length ? Math.min(ms, (this.byDay.get(before[0]) as Move[])[0].atMs - 60_000) : ms;
+  }
+
+  /**
    * The rate the index is moving at as of `nowMs`, from the minutes that had closed by then.
    * Null when the sessions before today hold fewer than PRIOR_MIN_MOVES one-minute moves.
    */
