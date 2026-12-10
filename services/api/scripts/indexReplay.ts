@@ -55,7 +55,7 @@ const bookLines = (x: QuoteLine): string[] => {
     `      Kalshi's contracts ${money(b.kalshiDollars)}, the futures ${money(b.futuresDollars)}, cost of the futures ${money(b.costDollars)}: net ${money(b.netDollars)} over ${b.days} day${b.days === 1 ? "" : "s"}${b.days < QUOTE_FEW_DAYS ? ` (under ${QUOTE_FEW_DAYS} days: a count, not a result)` : ""}`,
     `      a day ${plusMinus(b.aDay)}; a ladder with its own hedge ${b.aLadder ? plusMinus(b.aLadder) : "not worked"} over ${b.ladders} ladders`,
     `      ${b.futuresTraded} futures traded, ${b.mostFutures} held at the most; ${b.mostHeld} contracts held on one contract at the most; the most a ladder could have lost ${money(b.worstLadderDollars)}`,
-    ...(b.byDay.length > 1 ? b.byDay.map((d) => `        ${d.day}  ${String(d.fills).padStart(6)} fills ${String(d.contracts).padStart(8)} contracts  Kalshi ${money(d.kalshiDollars)}  futures ${money(d.futuresDollars)}  cost ${money(d.costDollars)}  net ${money(d.netDollars)}`) : []),
+    ...(b.byDay.length > 1 ? b.byDay.map((d) => `        ${d.day}  ${String(d.filled).padStart(6)} orders filled ${String(d.contracts).padStart(8)} contracts  Kalshi ${money(d.kalshiDollars)}  futures ${money(d.futuresDollars)}  cost ${money(d.costDollars)}  net ${money(d.netDollars)}`) : []),
   ];
 };
 

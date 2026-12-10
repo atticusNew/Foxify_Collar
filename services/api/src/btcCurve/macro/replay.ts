@@ -991,7 +991,8 @@ export const QUOTE_RULES: readonly string[] = [
 /** One day of one book: what Kalshi's contracts made, what the futures made and cost, and the three together. A day its orders stood and none was filled is a day of nothing. */
 export interface QuoteBookDay {
   day: string;
-  fills: number;
+  /** orders filled, and the contracts they were filled for: counted as the book's line counts them, so the days add up to it */
+  filled: number;
   contracts: number;
   kalshiDollars: number;
   futuresDollars: number;
@@ -1334,12 +1335,10 @@ class QuoteSum {
   add(day: string, placed: number, orders: readonly RawOrder[], ladders: ReadonlyArray<readonly [event: string, name: string]>, book: LedgerDay): void {
     this.orders.add(placed, orders, ladders);
     let kalshi = 0;
-    let fills = 0;
     let contracts = 0;
+    for (const o of orders) contracts += o[4];
     for (const l of book.ladders) {
       kalshi += l.kalshiCents;
-      fills += l.fills;
-      contracts += l.bought + l.sold;
       if (l.hedgeCents === null) this.laddersKnown = false;
       else this.ladders.push((l.kalshiCents + l.hedgeCents) / 100);
       if (l.worstCents > this.worstCents) this.worstCents = l.worstCents;
@@ -1355,7 +1354,7 @@ class QuoteSum {
     if (book.mostHeld > this.mostHeld) this.mostHeld = book.mostHeld;
     // a day its orders stood and nothing was filled is a day that made nothing, and counts as one
     if (!placed) return;
-    this.days.push({ day, fills, contracts: Math.round(contracts), kalshiDollars: r2(kalshi / 100), futuresDollars: r2(futures / 100), costDollars: r2(cost / 100), netDollars: r2((kalshi + futures - cost) / 100) });
+    this.days.push({ day, filled: orders.length, contracts: Math.round(contracts), kalshiDollars: r2(kalshi / 100), futuresDollars: r2(futures / 100), costDollars: r2(cost / 100), netDollars: r2((kalshi + futures - cost) / 100) });
   }
 
   line(): QuoteLine {
@@ -1391,7 +1390,7 @@ class QuoteSum {
  * changes, so a day kept on disk under the old way is replayed again. The tests hold a small
  * day's result to this number: a change to one without the other fails there.
  */
-export const STREAM_DAY_VERSION = 1;
+export const STREAM_DAY_VERSION = 2;
 
 /** A price that stood outside the band, as a day keeps it. */
 interface RawWindow {
@@ -1737,7 +1736,8 @@ export async function replayStreamDay(lines: Iterable<StreamLine> | AsyncIterabl
       const ms = next.s.t[next.i];
       settleTo(ms);
       prices.set(next.market, { price: next.s.p[next.i], atMs: ms, tick: true, u: next.s.u[next.i] });
-      priced(next.market, next.s.p[next.i], ms, next.s.u[next.i]);
+      // only a future's own tick carries the spread a future is traded at: an index print or a fund's has none of it, and the hedge then pays half a tick
+      priced(next.market, next.s.p[next.i], ms, next.s.source === "future" ? next.s.u[next.i] : 0);
       next.i += 1;
       const set = byMarket.get(next.market);
       if (set?.size) for (const ticker of [...set]) look(ticker, ms, "price");

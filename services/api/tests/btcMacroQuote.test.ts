@@ -283,7 +283,9 @@ test("replay: the same orders run as one book: each fill leans the next quote, o
   assert.ok(Math.abs(b.futuresDollars - futures) < 0.011, `${b.futuresDollars} against ${futures}`);
   assert.deepEqual([b.futuresTraded, b.mostFutures, b.costDollars], [4, 2, Math.round(4 * COST * 100) / 100]);
   assert.ok(Math.abs(b.netDollars - (b.kalshiDollars + b.futuresDollars - b.costDollars)) < 0.011);
-  assert.deepEqual([b.days, b.ladders, b.mostHeld, b.aDay, b.byDay.length, b.byDay[0].fills, b.byDay[0].contracts], [1, 1, 220, { mean: b.netDollars, se: null }, 1, 4, 280]);
+  assert.deepEqual([b.days, b.ladders, b.mostHeld, b.aDay, b.byDay.length, b.byDay[0].filled, b.byDay[0].contracts], [1, 1, 220, { mean: b.netDollars, se: null }, 1, 4, 280]);
+  // a day is counted as the line is: orders filled and their contracts, so the days add up to the line
+  assert.deepEqual([b.byDay[0].filled, b.byDay[0].contracts], [fast.filled, fast.contracts]);
   // the ladder's own hedge has no rounding and no cost: 120 covered over the first move, 220 over the second
   const exact = (-(-120) * d1 * (upMore - up) * 100 + -(-220) * d2 * (L.last - upMore) * 100) / 100;
   assert.ok(Math.abs((b.aLadder as { mean: number }).mean - (kalshi + exact)) < 0.011, `${b.aLadder?.mean} against ${kalshi + exact}`);
@@ -351,7 +353,7 @@ const hashOf = (v: unknown): string =>
     .slice(0, 16);
 
 /** The hash of the small day below, for each way a day has been replayed. */
-const DAY_PINNED: Record<number, string> = { 1: "d38549008280b92d" };
+const DAY_PINNED: Record<number, string> = { 2: "44f72f109c511a07" };
 
 test("replay: a recorded day is replayed once into a form that can be kept, and days summed give the replay of the whole record", async () => {
   const A = ladder(7);

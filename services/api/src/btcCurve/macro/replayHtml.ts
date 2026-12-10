@@ -263,8 +263,8 @@ ${s.quoting.map(quoteRow).join("")}
 ${shown.all ? takeTable(`${bookName(shown)}: each order alone`, "Orders filled", [takeRow("All", shown.all, true), takeRow("Bids", shown.buy), takeRow("Offers", shown.sell), ...shown.byKind.map((c) => takeRow(c.name, c))]) : ""}
 ${
   shown.book && shown.book.byDay.length > 1
-    ? `<div class="tbl"><table><thead><tr><th>${esc(bookName(shown))}, by day</th><th>Fills</th><th>Contracts</th><th>Kalshi's contracts</th><th>The futures</th><th>Cost of the futures</th><th>Net</th></tr></thead><tbody>
-${shown.book.byDay.map((d) => `<tr><td>${esc(d.day)}</td><td>${num(d.fills)}</td><td>${num(d.contracts)}</td><td>${money(d.kalshiDollars)}</td><td>${money(d.futuresDollars)}</td><td>${money(d.costDollars)}</td><td class="${d.netDollars > 0 ? "up" : d.netDollars < 0 ? "down" : ""}">${money(d.netDollars)}</td></tr>`).join("")}
+    ? `<div class="tbl"><table><thead><tr><th>${esc(bookName(shown))}, by day</th><th>Orders filled</th><th>Contracts</th><th>Kalshi's contracts</th><th>The futures</th><th>Cost of the futures</th><th>Net</th></tr></thead><tbody>
+${shown.book.byDay.map((d) => `<tr><td>${esc(d.day)}</td><td>${num(d.filled)}</td><td>${num(d.contracts)}</td><td>${money(d.kalshiDollars)}</td><td>${money(d.futuresDollars)}</td><td>${money(d.costDollars)}</td><td class="${d.netDollars > 0 ? "up" : d.netDollars < 0 ? "down" : ""}">${money(d.netDollars)}</td></tr>`).join("")}
 </tbody></table></div>`
     : ""
 }
