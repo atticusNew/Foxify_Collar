@@ -986,7 +986,7 @@ engine's own language and held to this one by a shared file of inputs and expect
 
 **A day is replayed once and kept.** The stream is replayed a day at a time. A day's replay
 is kept under `<data dir>/replay` with a hash of everything it was worked from: the way a day
-is replayed (`STREAM_DAY_VERSION` and its figures), the recorded lines themselves, each
+is replayed (`STREAM_DAY_VERSION`, its figures and the market clock), the recorded lines themselves, each
 contract's terms and result, Kalshi's fees, the index's one-minute bars the day can reach,
 and the tick files held for it. The next replay reads the day back when that hash is the
 same and replays it again when it is not, so a new tick file or a new price source replays

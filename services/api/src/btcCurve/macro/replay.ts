@@ -75,7 +75,8 @@ import { takerFeeCents } from "../analytics";
 import { listDayFiles, readLines, readablePath, type DayFile } from "../dayFiles";
 import { fetchFeeTheta } from "../kalshiLadders";
 import { ASSETS, etParts, etToUtcMs } from "./contracts";
-import { MINUTE_SWING_SHARE, MINUTE_SYMBOLS, MinuteIndex, mergeBars, minuteMove, readMinuteBars, type MinuteBars, type MinuteRate } from "./minutes";
+import { HALF_LIFE_MIN, MINUTE_SWING_SHARE, MINUTE_SYMBOLS, MinuteIndex, PRIOR_DAYS, PRIOR_MIN_MOVES, PRIOR_WEIGHT_MIN, mergeBars, minuteMove, readMinuteBars, type MinuteBars, type MinuteRate } from "./minutes";
+import { clockUnits } from "./model";
 import { READER_NAME, pricesBase } from "./prices";
 import { bandOf, chanceOf, deltaOf, quoteOf, type FairBand, type Quote, type QuoteRules, type QuoteSide } from "./quote";
 import { QuoteLedger, type FuturesSpec, type LedgerDay, type LedgerTerms } from "./quoteLedger";
@@ -2363,8 +2364,18 @@ async function streamFileFacts(f: DayFile, cacheDir: string, pause: Pause): Prom
   return facts;
 }
 
+/**
+ * The market clock as the replay reads it: each index's session, five minutes at a time. The
+ * swing is a rate times this clock, so a clock measured again is a different replay of every day.
+ */
+const clockPrint = (): number[][] => {
+  const open = etToUtcMs(2026, 12, 8, 9, 30);
+  return (Object.keys(MINUTE_SYMBOLS) as AssetId[]).sort().map((market) => Array.from({ length: 78 }, (_, i) => Number(clockUnits(open + i * 300_000, open + (i + 1) * 300_000, market).toFixed(9))));
+};
+
 /** Every figure a day's replay is worked with. A day kept under other figures is replayed again. */
 const STREAM_DAY_FIGURES = JSON.stringify([
+  HALF_LIFE_MIN, PRIOR_DAYS, PRIOR_WEIGHT_MIN, PRIOR_MIN_MOVES, clockPrint(),
   REPLAY_FROM_LEFT_MS, REPLAY_TO_LEFT_MS, REPLAY_MIN_PAST_CENTS, REPLAY_MIN_FAIR_CENTS, REPLAY_CLIP, TICK_MAX_AGE_MS, BAR_MAX_AGE_MS, NEAR_MONEY_CENTS, STILL_AFTER_MS, MINUTE_SWING_SHARE,
   REST_DELAYS_MS, REST_QUEUE_GRACE_MS, QUOTE_BOOKS, QUOTE_MAX_CONTRACTS, QUOTE_LEAN_CENTS_PER_100, QUOTE_MAX_LADDER_LOSS_DOLLARS, QUOTE_HEDGE_STEP, QUOTE_FUTURES,
 ]);
