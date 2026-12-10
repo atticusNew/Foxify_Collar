@@ -35,6 +35,7 @@ Modules: `services/api/src/btcCurve/macro/**` · mounted by
 | `/cerious/indexes/api/outside`, `/cerious/indexes/api/row?ticker=` | `CERIOUS_PAGE_KEY` | The two calls an engine may make; the rest of the API is not opened to the brand's key |
 | `/cerious/feed/indexes`, `/cerious/feed/indexes/ladder?event=`, `/cerious/feed/indexes/contract?ticker=` | `CERIOUS_PAGE_KEY`, in a header | What the firm's own platform reads: results only, with each ladder's table against the futures price. See "The feed for a partner's platform" |
 | `/cerious/feed/indexes/sheet` | `CERIOUS_PAGE_KEY`, in a header | The cleanest contracts on this reading, a fixed number of them, each with a short table, the offset at every entry and the firm's own stop numbers. See "The sheet, the rule sheets and the weekly grade" |
+| `/cerious/feed/indexes/hedge` | `CERIOUS_PAGE_KEY`, in a header | The futures to hold against a whole book of contracts, one number a market. The positions go in the header `x-positions` (or `?positions=`). See "The hedge for a whole book" |
 | `/cerious/feed/indexes/grade` | `CERIOUS_PAGE_KEY`, in a header | The last seven days against what Kalshi settled, with the firm's own fills beside them |
 | `/indexes/rules`, `/cerious/indexes/rules` | `BTC_CURVE_TOKEN`, `CERIOUS_PAGE_KEY` | One sheet to print for each kind of contract, with a blank line for every stop number not given |
 | `/indexes/grade`, `/cerious/indexes/grade` | `BTC_CURVE_TOKEN`, `CERIOUS_PAGE_KEY` | The weekly grade as a page |
@@ -743,6 +744,29 @@ contracts on this reading, ranked, each one whole in itself.
 
 A table asked for with a fixed count is kept three seconds like any other, and sixteen
 different askings are held at once at the most.
+
+### The hedge for a whole book (`bookHedge` in `src/btcCurve/macro/feed.ts`)
+
+`GET <base>/feed/indexes/hedge` answers `atticus.kalshi_book_hedge`, version 1, since
+10 December 2026: the futures to hold against everything a platform holds, one number for each
+market. A row's own offset is a fraction of a future at most sizes; the sum over a book is
+what can be traded, and a book of contracts bought and sold nets most of it out.
+
+| | |
+|---|---|
+| What is sent | `TICKER:QTY` with commas between, up to 200, in the header `x-positions` or as `?positions=`. `QTY` is contracts of Yes: above 0 bought, under 0 sold, a No bought is a Yes sold. A ticker named twice is added up. A list that cannot be read is a 400 that says how to write it |
+| Kept | Nothing. The positions are read, answered and dropped: not stored, not logged, not cached. The header keeps them out of the address, which every log a request passes through writes down |
+| `markets[].futures` | Micro futures (MES, MNQ) against every hedged position on that market, with the future where our reading has it (`table.center`). Under 0 is sold |
+| `markets[].futuresAt` | The same at 21 futures prices, `table.from + i * table.step`, so the platform reads its own live price into it as it does into a ladder's table. One grid covers every ladder held on the market: from the lowest futures price any of their own tables reaches to the highest |
+| `markets[].ladders` | The hedge split by ladder |
+| Good until | `table.validUntil`: the soonest of the ladders in it, and never past the reading's own end |
+| `unpriced` | Every position that is in no figure, with the reason: a contract not on the reading, a ladder with no fair price, one that is not graded (the delayed-price case keeps its hedge, as it keeps its table), one within five minutes of settling, a contract too far from the index for a fair price |
+
+It is the sum of what each contract's own row of a table says (`offsetAt` on the sheet), so it
+carries the same limits: it cancels the first move only, and it changes fastest near a
+contract's level and near its settlement. Costs on the futures side are not counted. A test
+holds it to the sum: two contracts of one ladder give, at every entry, the two single hedges
+added.
 
 ### Stop numbers (`src/btcCurve/macro/rules.ts`)
 

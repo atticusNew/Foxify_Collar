@@ -25,7 +25,7 @@ import { FOCUS_ASSETS, FOCUS_STEPS, focusLadders, focusReport, renderFocusBody }
 import { CERIOUS, brandState, type BrandState } from "../src/btcCurve/brand";
 import { serveBrand, type BrandHost } from "../src/btcCurve/brandRoutes";
 import { BrandFeed, FEED_MAX_PER_MINUTE, FILLS_MAX_PER_MINUTE, FILLS_MAX_PER_REQUEST, brandFeedFromEnv, checkFill, headerKey, type StoredFill } from "../src/btcCurve/brandFeed";
-import { OUTSIDE_LISTED, READING_GOOD_FOR_INTERVALS, READING_GOOD_FOR_MIN_SEC, TABLE_MIN_POINTS, indexesFeed, ladderFeed, partnerReason, partnerRow, readingGoodUntilMs } from "../src/btcCurve/macro/feed";
+import { OUTSIDE_LISTED, READING_GOOD_FOR_INTERVALS, READING_GOOD_FOR_MIN_SEC, TABLE_MIN_POINTS, indexesFeed, ladderFeed, partnerReason, partnerRow, readingGoodUntilMs, HEDGE_MAX_POSITIONS, HEDGE_POINTS, HEDGE_USE, parsePositions } from "../src/btcCurve/macro/feed";
 import { Readable } from "node:stream";
 import { seriesOf } from "../src/btcCurve/macro/grade";
 import { KillBook } from "../src/btcCurve/macro/rules";
@@ -2181,7 +2181,7 @@ test("the feed under a firm's name: the key in a header and refused in the addre
   const index = await brandAsk(h, "/cerious/feed", { headers: bearer });
   const doc = JSON.parse(index.body);
   assert.deepEqual([index.served, index.status, doc.type, doc.version], [true, 200, "atticus.feed", 1]);
-  assert.deepEqual(doc.calls.map((x: { get: string }) => x.get), ["/cerious/feed/indexes", "/cerious/feed/indexes/ladder?event=<Kalshi event ticker>", "/cerious/feed/indexes/contract?ticker=<Kalshi ticker>", "/cerious/feed/indexes/grade", "/cerious/feed/indexes/sheet"], "the pairs are not offered where they are not running");
+  assert.deepEqual(doc.calls.map((x: { get: string }) => x.get), ["/cerious/feed/indexes", "/cerious/feed/indexes/ladder?event=<Kalshi event ticker>", "/cerious/feed/indexes/contract?ticker=<Kalshi ticker>", "/cerious/feed/indexes/grade", "/cerious/feed/indexes/hedge?positions=<Kalshi ticker>:<contracts of Yes held>,...", "/cerious/feed/indexes/sheet"], "the pairs are not offered where they are not running");
   assert.equal(doc.fills.post, "/cerious/fills");
   assert.equal(index.headers["cache-control"], "no-store");
 
@@ -2394,6 +2394,16 @@ test("the manual a partner is sent: every field it names is one the feed sends, 
   same("sheet.table", sheet.contracts[0].table);
   same("sheet.rules", sheet.contracts[0].rules);
   assert.deepEqual(Object.keys(sheet.asked), ["contracts", "rows", "perLadder", "markets", "kinds", "withinMin"]);
+  // the hedge for a book: one position hedged, and one that is on no reading
+  const hedge = await get(`/cerious/feed/indexes/hedge?positions=${TICKER}:1000,KXNOPE-1:5`);
+  assert.ok(hedge.markets.length === 1 && hedge.unpriced.length === 1, "one market hedged, one position left out");
+  same("hedge", hedge);
+  same("hedge.markets", hedge.markets[0]);
+  same("hedge.table", hedge.markets[0].table);
+  same("hedge.ladders", hedge.markets[0].ladders[0]);
+  same("hedge.unpriced", hedge.unpriced[0]);
+  assert.deepEqual(Object.keys(hedge.positions), ["sent", "hedged", "contracts"]);
+  assert.ok(MANUAL.includes(`up to ${HEDGE_MAX_POSITIONS} of them`));
   assert.equal((await brandAsk(hw, "/cerious/feed/indexes/grade", { headers: bearer })).status, 202);
   await wide.weekly.pending;
   const grade = await getWide("/cerious/feed/indexes/grade");
@@ -2885,6 +2895,111 @@ test("the sheet gives a picked contract its table wherever it stands on the ladd
   assert.ok(picked.fairAt.length === 10 && picked.fairAt.some((v: number | null) => v !== null));
   // every clean contract of the ladder with a fair price somewhere in the table is on the sheet: none is short of a table for where it stands
   assert.ok(sheet.short === null || !/no table/.test(sheet.short), sheet.short);
+});
+
+test("the hedge for a whole book: one futures position a market, the sum of each contract's own, on one grid for every ladder; what cannot be hedged is listed and left out; the positions are answered and not kept", async () => {
+  const w = world(false);
+  w.markets.KXINXU = levelMarkets(FWD);
+  const lines: string[] = [];
+  const c = collectorOf(w, { log: lines });
+  const d = await c.collectOnce();
+  const A = `${HOURLY}-T7309.99`;
+  const B = `${HOURLY}-T7329.99`;
+  const GOLD = d.assets.find((a) => a.id === "gold")!.ladders[0].rows[0].ticker;
+  const ask = (positions: string | null): { status: number; body: any } => {
+    const url = new URL("http://localhost/indexes/hedge");
+    if (positions !== null) url.searchParams.set("positions", positions);
+    return c.feed(url.pathname, url) as { status: number; body: any };
+  };
+  const near = (a: number, b: number, by: number): boolean => Math.abs(a - b) <= by;
+
+  // what was sent, read: a ticker named twice is added up, one that nets to nothing is dropped, and a list that cannot be read is said to be
+  assert.deepEqual(parsePositions(`${A}:600, ${A}:400,${B}:-250.5`), [{ ticker: A, qty: 1000 }, { ticker: B, qty: -250.5 }]);
+  assert.deepEqual(parsePositions(`${A}:5,${A}:-5`), []);
+  for (const bad of [null, "", " , ", A, `${A}:`, `${A}:many`, `:5`, `${A}:1e3`, `${A}:99999999`, `a b:5`, Array.from({ length: HEDGE_MAX_POSITIONS + 1 }, (_, i) => `T${i}:1`).join(",")]) {
+    assert.equal(typeof parsePositions(bad), "string", String(bad).slice(0, 30));
+    assert.equal(ask(bad).status, 400);
+  }
+  assert.match(ask(`${A}:many`).body.error, /a position could not be read .*positions=<Kalshi ticker>:<contracts of Yes held>/);
+
+  // one contract bought: futures sold, the figure its own row of the feed carries (within the financing between the index and its future), and the same again at each futures price of a table
+  const one = ask(`${A}:1000`);
+  assert.equal(one.status, 200);
+  const h = one.body;
+  assert.deepEqual([h.type, h.version, h.at, h.computedAt, h.use], ["atticus.kalshi_book_hedge", 1, d.at, new Date(NOW).toISOString(), HEDGE_USE]);
+  assert.deepEqual([h.positions, h.unpriced, h.markets.length], [{ sent: 1, hedged: 1, contracts: 1000 }, [], 1]);
+  const m = h.markets[0];
+  assert.deepEqual([m.marketId, m.market, m.contract, m.dollarsPerUnit, m.positions, m.contracts], ["sp500", "S&P 500", "Micro E-mini S&P 500 future (MES)", 5, 1, 1000]);
+  const own = partnerRow(d, A)!.offset!.per1000IfBought;
+  assert.ok(m.futures < -1 && near(m.futures / own, 1, 0.01), `the book of one contract is hedged as its row says: ${m.futures} against ${own}`);
+  assert.deepEqual(m.ladders, [{ event: HOURLY, settlesAt: iso(CLOSE), positions: 1, contracts: 1000, futures: m.futures }]);
+  assert.deepEqual([m.table.future.symbol, m.table.count, m.futuresAt.length, m.table.computedAt], ["ESZ26.CME", HEDGE_POINTS, HEDGE_POINTS, new Date(NOW).toISOString()]);
+  // the grid is the ladder's own reach, with our price of the future in the middle of it
+  const mid = (HEDGE_POINTS - 1) / 2;
+  assert.ok(near(m.table.from + mid * m.table.step, m.table.center, m.table.step / 2) && near(m.futuresAt[mid], m.futures, Math.abs(m.futures) * 0.03));
+  const table = (c.feed("/indexes/ladder", new URL(`http://localhost/indexes/ladder?event=${HOURLY}`)) as { body: any }).body.table;
+  assert.ok(near(m.table.from, table.from, table.step) && near(m.table.from + (HEDGE_POINTS - 1) * m.table.step, table.from + (table.count - 1) * table.step, table.step), "the same reach as the ladder's table");
+  assert.ok(Date.parse(m.table.validUntil) > NOW && Date.parse(m.table.validUntil) <= Date.parse(table.validUntil));
+  // a contract at the money needs the most futures where the future is at its level, and fewer either side
+  const most = Math.min(...(m.futuresAt as number[]));
+  assert.ok(most < m.futuresAt[0] && most < m.futuresAt[HEDGE_POINTS - 1] && (m.futuresAt as number[]).every((v) => v < 0));
+
+  // it is a sum: twice the size is twice the hedge, sold is the reverse, and two contracts of one ladder are their two hedges added, entry by entry
+  const twice = ask(`${A}:2000`).body.markets[0];
+  const sold = ask(`${A}:-1000`).body.markets[0];
+  assert.ok(near(twice.futures, 2 * m.futures, 0.002) && near(sold.futures, -m.futures, 0.002) && sold.futures > 0);
+  const b = ask(`${B}:-500`).body.markets[0];
+  const both = ask(`${A}:1000,${B}:-500`).body;
+  const mb = both.markets[0];
+  assert.deepEqual([both.positions, mb.positions, mb.contracts, mb.table], [{ sent: 2, hedged: 2, contracts: 1500 }, 2, 1500, m.table]);
+  assert.ok(near(mb.futures, m.futures + b.futures, 0.002) && Math.abs(mb.futures) < Math.abs(m.futures), "the contract sold takes futures off the hedge of the one bought");
+  for (let i = 0; i < HEDGE_POINTS; i += 1) assert.ok(near(mb.futuresAt[i], m.futuresAt[i] + b.futuresAt[i], 0.002), `entry ${i}`);
+  assert.deepEqual(ask(`${A}:600,${B}:-500,${A}:400`).body.markets, both.markets);
+
+  // two ladders of one market: one number, one grid that covers both, and each ladder's share beside it
+  const day = ask(`${TICKER}:800`).body.markets[0];
+  const two = ask(`${A}:1000,${TICKER}:800`).body;
+  const mt = two.markets[0];
+  assert.equal(two.markets.length, 1);
+  assert.deepEqual(mt.ladders.map((l: { event: string; contracts: number }) => [l.event, l.contracts]).sort(), [[EVENT, 800], [HOURLY, 1000]].sort());
+  assert.ok(near(mt.futures, m.futures + day.futures, 0.003) && near(mt.ladders.reduce((n: number, l: { futures: number }) => n + l.futures, 0), mt.futures, 0.003));
+  const end = (t: { from: number; step: number }): number => t.from + (HEDGE_POINTS - 1) * t.step;
+  assert.ok(near(mt.table.from, Math.min(m.table.from, day.table.from), 0.01) && near(end(mt.table), Math.max(end(m.table), end(day.table)), mt.table.step));
+  assert.equal(Date.parse(mt.table.validUntil), Math.min(Date.parse(m.table.validUntil), Date.parse(day.table.validUntil)));
+
+  // what cannot be hedged is listed with the reason, in no figure, and does not cost the rest their hedge
+  const mixed = ask(`${A}:1000,${GOLD}:40,KXNOPE-26:7`).body;
+  assert.deepEqual(mixed.markets, h.markets);
+  assert.deepEqual(mixed.positions, { sent: 3, hedged: 1, contracts: 1000 });
+  assert.deepEqual(mixed.unpriced, [{ ticker: GOLD, qty: 40, why: "No fair price is given for this ladder on this reading." }, { ticker: "KXNOPE-26", qty: 7, why: "No such contract on this reading." }]);
+  assert.deepEqual(ask(`KXNOPE-26:7`).body.markets, []);
+  // nothing of it is written anywhere: no line logged, and no table held for it
+  assert.ok(!lines.some((l) => l.includes(A) || /hedge|position/i.test(l)));
+  assert.ok(!METHOD_WORDS.test(JSON.stringify(mixed)));
+
+  // a ladder that is not graded gives no hedge, in the words its line on the feed gives; with the markets shut that is every position
+  const SUNDAY = et(2026, 11, 29, 15);
+  const shut = shutWorld();
+  shut.markets.KXINXU = levelMarkets(FWD);
+  const cs = collectorOf(shut, { clock: () => SUNDAY });
+  await cs.collectOnce();
+  const closed = (cs.feed("/indexes/hedge", new URL(`http://localhost/indexes/hedge?positions=${A}:1000`)) as { status: number; body: any }).body;
+  assert.deepEqual([closed.markets, closed.positions, closed.unpriced], [[], { sent: 1, hedged: 0, contracts: 0 }, [{ ticker: A, qty: 1000, why: partnerReason({ noFair: null, notGraded: "x", notGradedFor: "price" }, true) }]]);
+
+  // through a firm's feed: under the key in a header, the positions in a header of their own or in the address, counted by path and nothing of them kept
+  const brand = brandState(CERIOUS, FEED_KEY, []) as BrandState;
+  const feed = new BrandFeed({ dataDir: mkdtempSync(join(tmpdir(), "hedge-")), now: () => NOW, log: (l) => lines.push(l) });
+  const host: BrandHost = { brand, pairs: null, sports: null, indexes: c, feed, curve: () => null, refreshSec: 60 };
+  const bearer = { authorization: `Bearer ${FEED_KEY}` };
+  const inHeader = await brandAsk(host, "/cerious/feed/indexes/hedge", { headers: { ...bearer, "x-positions": `${A}:1000,${B}:-500` } });
+  const inAddress = await brandAsk(host, `/cerious/feed/indexes/hedge?positions=${A}:1000,${B}:-500`, { headers: bearer });
+  assert.deepEqual([inHeader.status, inAddress.status], [200, 200]);
+  assert.deepEqual(JSON.parse(inHeader.body), both);
+  assert.deepEqual(JSON.parse(inAddress.body), both);
+  assert.equal((await brandAsk(host, "/cerious/feed/indexes/hedge", { headers: bearer })).status, 400);
+  assert.equal((await brandAsk(host, `/cerious/feed/indexes/hedge?positions=${A}:1000`)).status, 404, "no key, no hedge");
+  assert.equal(feed.health().feed.byPath["/indexes/hedge"], 3);
+  assert.ok(!JSON.stringify(feed.health()).includes(A) && !lines.some((l) => l.includes(A)));
 });
 
 test("the short page under a firm's name: the S&P 500 and the Nasdaq 100, the hourly and 15 minute contracts, five steps, and nothing else; the long page comes back when the view is full", async () => {

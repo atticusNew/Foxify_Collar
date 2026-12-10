@@ -205,6 +205,8 @@ export interface TableRow {
    * (TableOptions.count), whose low and high are already moved out by it.
    */
   readErrorCents?: number;
+  /** the offset with the future at the table's center, where our own reading has it; only for a table laid on a grid of the caller's (TableOptions.grid), whose entries need not include the center */
+  offsetAtCenter?: number | null;
 }
 
 export interface TableOptions {
@@ -214,6 +216,8 @@ export interface TableOptions {
   aheadMs?: number;
   /** these contracts and no others, wherever they stand on the ladder */
   only?: ReadonlySet<string>;
+  /** lay the table on these futures prices and no others, so tables of several ladders can be added entry by entry (bookHedge) */
+  grid?: { from: number; step: number; count: number };
 }
 
 /** the fewest entries a table of a set number may have: under three there is no middle to measure a straight line against */
@@ -269,12 +273,13 @@ export function ladderTable(asset: AssetSpec, l: LadderView, refr: Reference | n
   const want = Math.ceil((2 * reach) / Math.max(1e-9, rowMove / 4)) + 1;
   // a set number of entries covers the same reach with wider steps: what that costs is measured below, not assumed away
   const set = opts.count !== undefined;
-  const count = set ? Math.min(TABLE_MAX_POINTS, Math.max(TABLE_COUNT_MIN, Math.floor(opts.count as number))) : Math.min(TABLE_MAX_POINTS, Math.max(TABLE_MIN_POINTS, want % 2 === 0 ? want + 1 : want));
-  const rawStep = (2 * reach * center) / (count - 1);
+  const natural = Math.min(TABLE_MAX_POINTS, Math.max(TABLE_COUNT_MIN, Math.floor(opts.count ?? 0)));
+  const count = opts.grid ? opts.grid.count : set ? natural : Math.min(TABLE_MAX_POINTS, Math.max(TABLE_MIN_POINTS, want % 2 === 0 ? want + 1 : want));
+  const rawStep = opts.grid ? opts.grid.step : (2 * reach * center) / (count - 1);
   const digits = decimalsFor(rawStep);
   const round = (v: number): number => Number(v.toFixed(digits));
-  const step = round(rawStep);
-  const from = round(center - (step * (count - 1)) / 2);
+  const step = opts.grid ? opts.grid.step : round(rawStep);
+  const from = opts.grid ? opts.grid.from : round(center - (step * (count - 1)) / 2);
   const rows = new Map<string, TableRow>();
   // one point of the future is `multiplier` of the settlement value, which is what the slope of the fair price is taken against
   const offsetOf = (deltaPerUnit: number): number => Math.round(((-1000 * deltaPerUnit * link.multiplier) / asset.offset.dollarsPerUnit) * 1000) / 1000;
@@ -294,6 +299,10 @@ export function ladderTable(asset: AssetSpec, l: LadderView, refr: Reference | n
       if (!f.beyond) any = true;
     }
     if (!any) continue;
+    if (opts.grid) {
+      const f = fairRow(smile, r, center * link.multiplier, tYears, band, discount, swing);
+      row.offsetAtCenter = f.beyond ? null : offsetOf(f.deltaPerUnit);
+    }
     if (set) {
       let worst = 0;
       for (let i = 0; i + 1 < count; i += 1) {
@@ -315,6 +324,213 @@ export function ladderTable(asset: AssetSpec, l: LadderView, refr: Reference | n
   const secondsLeft = (settleMs - nowMs) / 1000;
   const validSec = Math.min(TABLE_VALID_MAX_SEC, Math.max(TABLE_VALID_MIN_SEC, Math.floor(secondsLeft / 60)));
   return { future: { symbol: link.symbol, name: link.name }, from, step, count, center: round(center), computedAt: new Date(nowMs).toISOString(), validUntil: new Date(nowMs + validSec * 1000).toISOString(), rows };
+}
+
+/* ---- one hedge for a whole book ---- */
+
+/** positions one call may carry */
+export const HEDGE_MAX_POSITIONS = 200;
+/** entries in a hedge table */
+export const HEDGE_POINTS = 21;
+const HEDGE_MAX_CONTRACTS = 10_000_000;
+
+export interface BookPosition {
+  ticker: string;
+  /** contracts of Yes held: over 0 bought, under 0 sold. A No bought is a Yes sold */
+  qty: number;
+}
+
+/**
+ * The positions of a call, written `TICKER:QTY,TICKER:QTY`. A ticker named twice is added up, and
+ * one that nets to nothing is dropped. A string says what could not be read.
+ */
+export function parsePositions(raw: string | null): BookPosition[] | string {
+  const how = "positions=<Kalshi ticker>:<contracts of Yes held>, with commas between; under 0 is sold, and a No bought is a Yes sold";
+  const parts = (raw ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  if (!parts.length) return `no positions were sent: ${how}`;
+  if (parts.length > HEDGE_MAX_POSITIONS) return `${parts.length} positions were sent: ${HEDGE_MAX_POSITIONS} a call at the most`;
+  const net = new Map<string, number>();
+  for (const part of parts) {
+    const at = part.lastIndexOf(":");
+    const ticker = at > 0 ? part.slice(0, at).trim() : "";
+    const text = at > 0 ? part.slice(at + 1).trim() : "";
+    const qty = Number(text);
+    if (!ticker || !/^[A-Za-z0-9._-]{1,80}$/.test(ticker) || !/^[+-]?\d+(\.\d+)?$/.test(text) || !Number.isFinite(qty) || Math.abs(qty) > HEDGE_MAX_CONTRACTS) return `a position could not be read (${part.slice(0, 60)}): ${how}`;
+    net.set(ticker, (net.get(ticker) ?? 0) + qty);
+  }
+  return [...net].filter(([, qty]) => qty !== 0).map(([ticker, qty]) => ({ ticker, qty }));
+}
+
+/**
+ * The futures to hold against a whole book of Kalshi contracts, for each market: one number, not
+ * one a row. A contract bought gains when the index rises, so its hedge is futures sold; one
+ * sold is the reverse; a book of both nets out, and what is left is the one position that
+ * cancels the book's first move. It is given at the futures price of our own reading and at a
+ * row of futures prices around it, so a platform reads its own live price into it as it does
+ * into a ladder's table.
+ *
+ * A result, like everything in the feed: the positions sent are answered and not kept.
+ */
+export interface BookHedge {
+  type: "atticus.kalshi_book_hedge";
+  version: 1;
+  /** the reading the hedge was worked from, and when it was worked */
+  at: string;
+  computedAt: string;
+  /** how to read it, in one line */
+  use: string;
+  positions: { sent: number; hedged: number; contracts: number };
+  markets: Array<{
+    marketId: AssetId;
+    market: string;
+    /** the micro future the hedge is counted in, and the dollars one of them moves for one unit of the price */
+    contract: string;
+    dollarsPerUnit: number;
+    positions: number;
+    /** contracts held on this market, bought and sold added up as sizes */
+    contracts: number;
+    /** micro futures to hold against all of it with the future where our reading had it: under 0 is sold */
+    futures: number;
+    /** the grid `futuresAt` is laid on; null when the ladders held share no future to lay it against */
+    table: { future: { symbol: string; name: string }; from: number; step: number; count: number; center: number; computedAt: string; validUntil: string };
+    /** the same hedge at each futures price of `table`; null at an entry where one of the contracts has no fair price */
+    futuresAt: Array<number | null>;
+    ladders: Array<{ event: string; settlesAt: string; positions: number; contracts: number; futures: number }>;
+  }>;
+  /** positions with no hedge worked, each with the reason: they are not in any figure above */
+  unpriced: Array<{ ticker: string; qty: number; why: string }>;
+}
+
+export const HEDGE_USE =
+  "markets[].futures is the number of micro futures to hold against every position you sent on that market, with the future at table.center: under 0 is sold. futuresAt[i] is the same with table.future at table.from + i * table.step: take your own live price of that future, read between the two nearest entries in a straight line, and use the result until table.validUntil. It cancels the book's first move and no more: ask again as the index moves, as time passes and as your positions change. Positions under `unpriced` are in no figure.";
+
+const c3 = (v: number): number => Math.round(v * 1000) / 1000;
+
+/**
+ * The hedge for a book of positions as of `nowMs`. A ladder gives a hedge when it would give a
+ * table (ladderFeed): graded, or ungraded only because our own delayed price fell behind. A
+ * position on any other ladder, or on a contract with no fair price, is listed with the reason
+ * and left out of the figures.
+ */
+export function bookHedge(report: MacroReport, reads: Map<AssetId, AssetRead> | null, positions: BookPosition[], nowMs: number): BookHedge {
+  const unpriced: BookHedge["unpriced"] = [];
+  const rate = report.moneyRate?.perYear ?? null;
+  const current = nowMs <= readingGoodUntilMs(report);
+  // the positions of each ladder that can be hedged, by market
+  const byMarket = new Map<AssetId, Array<{ l: LadderView; held: Map<string, number> }>>();
+  for (const p of positions) {
+    let found: { a: MacroReport["assets"][number]; l: LadderView; r: RowView } | null = null;
+    for (const a of report.assets) {
+      for (const l of a.ladders) {
+        const r = l.rows.find((x) => x.ticker === p.ticker);
+        if (r) found = { a, l, r };
+      }
+    }
+    if (!found) {
+      unpriced.push({ ...p, why: "No such contract on this reading." });
+      continue;
+    }
+    const { a, l, r } = found;
+    const priced = l.rows.some((x) => x.fair);
+    const graded = l.notGraded === null && l.noFair === null && priced;
+    const tabled = graded || (l.notGradedFor === "level" && l.noFair === null && priced);
+    if (!tabled || !r.fair || !current || !reads?.get(a.id)) {
+      unpriced.push({ ...p, why: !current ? "The reading is no longer current." : !tabled ? (partnerReason(l, priced) ?? "No fair price is given for this ladder on this reading.") : "No fair price is given for this contract this far from the index." });
+      continue;
+    }
+    const ladders = byMarket.get(a.id) ?? [];
+    let entry = ladders.find((x) => x.l === l);
+    if (!entry) {
+      entry = { l, held: new Map() };
+      ladders.push(entry);
+    }
+    entry.held.set(p.ticker, p.qty);
+    byMarket.set(a.id, ladders);
+  }
+
+  const markets: BookHedge["markets"] = [];
+  for (const a of report.assets) {
+    const ladders = byMarket.get(a.id);
+    if (!ladders) continue;
+    const spec = assetSpec(a.id);
+    const read = reads?.get(a.id) as AssetRead;
+    const tableOf = (x: { l: LadderView; held: Map<string, number> }, grid?: TableOptions["grid"]): LadderTable | null =>
+      ladderTable(spec, x.l, read.references.get(x.l.event) ?? null, smilesOf(read, x.l.event), nowMs, rate, { only: new Set(x.held.keys()), count: HEDGE_POINTS, grid });
+    // each ladder's own table says how far its future may move; the hedge is laid on one grid that covers them all
+    const own = ladders.map((x) => ({ x, t: tableOf(x) }));
+    for (const { x, t } of own) {
+      if (t) continue;
+      for (const [ticker, qty] of x.held) unpriced.push({ ticker, qty, why: "No table can be worked for this ladder on this reading." });
+    }
+    const usable = own.filter((o): o is { x: (typeof own)[number]["x"]; t: LadderTable } => o.t !== null);
+    // one grid needs one future: ladders laid against another are listed, not added in as if it were the same
+    const future = usable[0]?.t.future.symbol;
+    for (const o of usable.filter((u) => u.t.future.symbol !== future)) for (const [ticker, qty] of o.x.held) unpriced.push({ ticker, qty, why: "This ladder is laid against another future than the rest of the book on this market." });
+    const same = usable.filter((u) => u.t.future.symbol === future);
+    if (!same.length) continue;
+    const lo = Math.min(...same.map((u) => u.t.from));
+    const hi = Math.max(...same.map((u) => u.t.from + u.t.step * (u.t.count - 1)));
+    const rawStep = (hi - lo) / (HEDGE_POINTS - 1);
+    const digits = decimalsFor(rawStep);
+    const grid = { from: Number(lo.toFixed(digits)), step: Number(rawStep.toFixed(digits)), count: HEDGE_POINTS };
+    const center = same[0].t.center;
+    const futuresAt: Array<number | null> = Array.from({ length: HEDGE_POINTS }, () => 0);
+    let futures = 0;
+    let validUntil = Infinity;
+    const lines: BookHedge["markets"][number]["ladders"] = [];
+    let held = 0;
+    let contracts = 0;
+    for (const u of same) {
+      const t = tableOf(u.x, grid);
+      let mine = 0;
+      let size = 0;
+      let n = 0;
+      for (const [ticker, qty] of u.x.held) {
+        const row = t?.rows.get(ticker);
+        if (!row || row.offsetAtCenter === null || row.offsetAtCenter === undefined) {
+          unpriced.push({ ticker, qty, why: "No fair price is given for this contract this far from the index." });
+          continue;
+        }
+        n += 1;
+        size += Math.abs(qty);
+        mine += (qty / 1000) * row.offsetAtCenter;
+        row.offset.forEach((v, i) => {
+          const sum = futuresAt[i];
+          futuresAt[i] = v === null || sum === null ? null : sum + (qty / 1000) * v;
+        });
+      }
+      if (!n || !t) continue;
+      validUntil = Math.min(validUntil, Date.parse(t.validUntil));
+      futures += mine;
+      held += n;
+      contracts += size;
+      lines.push({ event: u.x.l.event, settlesAt: u.x.l.settlesAt, positions: n, contracts: size, futures: c3(mine) });
+    }
+    if (!held) continue;
+    const goodUntilMs = Math.min(validUntil, readingGoodUntilMs(report));
+    markets.push({
+      marketId: a.id,
+      market: a.name,
+      contract: spec.offset.name,
+      dollarsPerUnit: spec.offset.dollarsPerUnit,
+      positions: held,
+      contracts,
+      futures: c3(futures),
+      table: { future: same[0].t.future, ...grid, center, computedAt: new Date(nowMs).toISOString(), validUntil: new Date(goodUntilMs).toISOString() },
+      futuresAt: futuresAt.map((v) => (v === null ? null : c3(v))),
+      ladders: lines,
+    });
+  }
+  return {
+    type: "atticus.kalshi_book_hedge",
+    version: 1,
+    at: report.at,
+    computedAt: new Date(nowMs).toISOString(),
+    use: HEDGE_USE,
+    positions: { sent: positions.length, hedged: markets.reduce((n, m) => n + m.positions, 0), contracts: markets.reduce((n, m) => n + m.contracts, 0) },
+    markets,
+    unpriced,
+  };
 }
 
 /** One ladder as a partner's engine is handed it: its contracts, and the table when there is one. */

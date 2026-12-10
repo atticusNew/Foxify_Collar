@@ -38,7 +38,7 @@ import { MINUTE_SYMBOLS, MINUTE_TENORS, MinuteBook, minuteSmile, minuteSwingFor 
 import { PriceBook, READER_NAME, pricesBase, readPrice, referenceFor, type ReadOptions } from "./prices";
 import { GapKeeper } from "./settlementGap";
 import { KalshiStream, StreamWriter, streamKeyFromEnv, type StreamKey, type StreamLine, type StreamOptions } from "./stream";
-import { indexesFeed, ladderFeed, partnerOutside, partnerRow, readingGoodUntilMs, type LadderFeed } from "./feed";
+import { indexesFeed, ladderFeed, partnerOutside, partnerRow, readingGoodUntilMs, type LadderFeed, bookHedge, parsePositions } from "./feed";
 import { KillBook } from "./rules";
 import { renderRulesHtml } from "./rulesHtml";
 import type { FillToGrade } from "./grade";
@@ -689,13 +689,19 @@ export class MacroCollector {
   feed(path: string, url: URL): { status: number; body: unknown } | null {
     // the grade is of days that have settled: it does not wait on a reading, or stop with one
     if (path === "/indexes/grade") return weeklyAnswer(this.weekly.view());
-    if (path !== "/indexes" && path !== "/indexes/ladder" && path !== "/indexes/contract" && path !== "/indexes/sheet") return null;
+    if (path !== "/indexes" && path !== "/indexes/ladder" && path !== "/indexes/contract" && path !== "/indexes/sheet" && path !== "/indexes/hedge") return null;
     const d = this.latest;
     if (!d) return { status: 503, body: { ok: false, error: "warming up: the first reading is in progress" } };
     const nowMs = this.clock();
     // a reading that has stopped being renewed is not handed on as if it were current (feed.ts, readingGoodUntilMs)
     if (nowMs > readingGoodUntilMs(d)) return { status: 503, body: { ok: false, error: `no new reading since ${d.at}: nothing here is current. Ask again in a minute.`, lastReadingAt: d.at } };
     if (path === "/indexes") return { status: 200, body: indexesFeed(d) };
+    if (path === "/indexes/hedge") {
+      // answered and not kept: a firm's positions are its own, and nothing here stores or logs them
+      const positions = parsePositions(url.searchParams.get("positions"));
+      if (typeof positions === "string") return { status: 400, body: { ok: false, error: positions } };
+      return { status: 200, body: bookHedge(d, this.latestReads, positions, nowMs) };
+    }
     if (path === "/indexes/sheet") {
       const ask = sheetAsk(url.searchParams, this.sheetAsk);
       if (typeof ask === "string") return { status: 400, body: { ok: false, error: ask } };
