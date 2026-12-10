@@ -16,7 +16,7 @@
  * replays the days before that moment in place of the days before this one.
  */
 
-import { REPLAY_DAYS, buildReplay, type FairLine, type RestLine, type StreamReplay, type TakeLine } from "../src/btcCurve/macro/replay";
+import { QUOTE_FEW_DAYS, REPLAY_DAYS, buildReplay, type FairLine, type QuoteLine, type RestLine, type StreamReplay, type TakeLine } from "../src/btcCurve/macro/replay";
 import type { TickSource } from "../src/btcCurve/macro/ticks";
 
 const args = process.argv.slice(2);
@@ -43,6 +43,21 @@ const delayWords = (ms: number): string => (ms === 0 ? "moved at once" : ms >= 1
 const pct = (v: number | null): string => (v === null ? "none" : `${Math.round(v * 100)}%`);
 const restHead = (x: RestLine): string =>
   `  Orders ${delayWords(x.delayMs)}: ${x.placed.toLocaleString("en-US")} placed, ${x.filled.toLocaleString("en-US")} filled (${x.placed ? Math.round((x.filled / x.placed) * 1000) / 10 : 0}%), ${x.contracts.toLocaleString("en-US")} contracts; ${pct(x.improvedShare)} of the filled were a better price than Kalshi's best, ${pct(x.throughShare)} were filled by a price that came through them; ${x.waitMedianSec ?? "none"}s from placing to the first fill at the middle one`;
+
+const money = (v: number): string => `${v < 0 ? "-" : ""}$${Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const plusMinus = (m: { mean: number; se: number | null }): string => `${money(m.mean)}${m.se === null ? "" : ` ± ${m.se.toFixed(2)}`}`;
+const bookLines = (x: QuoteLine): string[] => {
+  const b = x.book;
+  const head = `${restHead(x).replace("  Orders moved", "  Book moved")}${x.improve ? "" : "; only ever joining Kalshi's best price"}`;
+  if (!b) return [head, "      nothing filled"];
+  return [
+    head,
+    `      Kalshi's contracts ${money(b.kalshiDollars)}, the futures ${money(b.futuresDollars)}, cost of the futures ${money(b.costDollars)}: net ${money(b.netDollars)} over ${b.days} day${b.days === 1 ? "" : "s"}${b.days < QUOTE_FEW_DAYS ? ` (under ${QUOTE_FEW_DAYS} days: a count, not a result)` : ""}`,
+    `      a day ${plusMinus(b.aDay)}; a ladder with its own hedge ${b.aLadder ? plusMinus(b.aLadder) : "not worked"} over ${b.ladders} ladders`,
+    `      ${b.futuresTraded} futures traded, ${b.mostFutures} held at the most; ${b.mostHeld} contracts held on one contract at the most; the most a ladder could have lost ${money(b.worstLadderDollars)}`,
+    ...(b.byDay.length > 1 ? b.byDay.map((d) => `        ${d.day}  ${String(d.fills).padStart(6)} fills ${String(d.contracts).padStart(8)} contracts  Kalshi ${money(d.kalshiDollars)}  futures ${money(d.futuresDollars)}  cost ${money(d.costDollars)}  net ${money(d.netDollars)}`) : []),
+  ];
+};
 
 async function main(): Promise<void> {
   if (ticks !== null && ticks !== "future" && ticks !== "index" && ticks !== "etf") throw new Error("--ticks is future, index or etf");
@@ -99,6 +114,14 @@ async function main(): Promise<void> {
       for (const c of x.byKind) console.log(take(`  ${c.name}`, c));
     }
     for (const rule of r.resting) console.log(`    - ${rule}`);
+    console.log("\n  The same orders run as one book: limits, a lean, and one futures hedge with its cost (paper: not earnings)");
+    for (const x of s.quoting) {
+      for (const line of bookLines(x)) console.log(line);
+      console.log(take("  bids", x.buy));
+      console.log(take("  offers", x.sell));
+    }
+    for (const rule of r.quoting) console.log(`    - ${rule}`);
+    if (r.streamDays.length) console.log(`\n  The recorded days: ${r.streamDays.map((d) => `${d.day} ${d.lines.toLocaleString("en-US")} lines, ${d.kept ? "kept from an earlier replay" : `replayed in ${Math.round(d.tookMs / 1000)}s`}`).join("; ")}`);
     const onTrades = r.streamOnTrades;
     if (onTrades) {
       console.log("\n  The trade trigger: the same record with the fair price moving only when the future trades");
