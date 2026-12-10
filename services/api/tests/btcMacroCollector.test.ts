@@ -3024,4 +3024,19 @@ test("the short page with the markets shut: one notice at the top with when trad
   assert.ok(!/Cheap|Dear/.test(t) && /not marked/.test(t));
   assert.equal(count(body, 'class="warn"'), 0, "the reason is said once, not under every ladder");
   assert.ok(!/[\u2013\u2014]/.test(body));
+
+  // one ladder with a reason of its own, in the middle of a trading day: its line says why in a few words, the sentence under it says the rest, and the others are still marked
+  const behind = world(false);
+  behind.markets.KXINXU = levelMarkets(FWD * 0.997);
+  behind.markets.KXINX15M = [quarterMarket(FWD - 2, "0.5400", "0.5600", NOW + 12 * 60_000)];
+  behind.prices["^GSPC"] = { price: FWD, atMs: NOW - 600_000 };
+  const d2 = await collectorOf(behind).collectOnce();
+  const b2 = renderFocusBody(d2);
+  const t2 = text(b2);
+  assert.equal(focusReport(d2).assets[0].ladders.find((l) => l.event === HOURLY)!.notGradedFor, "level");
+  assert.match(t2, /Hourly · settles Mon, Nov 30, 4:00 PM ET in 5\.0 hours not marked: our delayed price is behind Kalshi's own prices/);
+  assert.ok(b2.includes(`<p class="warn">${partnerReason({ noFair: null, notGraded: "x", notGradedFor: "level" }, true)!.replace(/'/g, "&#39;")}</p>`));
+  assert.ok(!b2.includes('data-part="shut"'), "no notice at the top while another ladder is marked");
+  assert.match(t2, /15 minutes · settles Mon, Nov 30, 11:12 AM ET in 12 minutes every Kalshi price is inside its band/);
+  assert.ok(!/[\u2013\u2014]|graded/.test(t2.replace(/shown, not graded\./g, "")));
 });

@@ -177,7 +177,9 @@ Five numbered steps at the top give the order the columns are read in: the quest
 index is now, what yes is worth, cheap or dear, the offset. A contract offered under its whole
 band after Kalshi's taker fee reads "Cheap", one bid over it reads "Dear", each with how far and
 how many contracts at that price; the rest read "inside the band". A ladder that is not graded
-is shown and reads "not marked", and a reading with nothing graded says why once at the top.
+is shown and reads "not marked" with why in a few words on its line (within five minutes of
+settling, a price too old, our delayed price behind Kalshi's own prices), and a reading with
+nothing graded says why once at the top.
 Kalshi words a 15 minute contract's level as a target price; the page says it as "or above"
 like every other level.
 

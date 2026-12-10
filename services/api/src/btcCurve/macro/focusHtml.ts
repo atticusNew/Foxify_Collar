@@ -89,10 +89,19 @@ function rowHtml(a: AssetView, l: LadderView, r: RowView, atm: boolean, min: num
   return `<tr${atm ? ' class="atm"' : ""}>${lbl}${kalshiCell(r)}<td><b>${cents(f.p * 100)}</b><small>band ${cents(f.lo * 100)} to ${cents(f.hi * 100)}</small></td>${againstCell(l, r, min)}<td>${esc(offsetWords(per1000, a.offset.short))}</td></tr>`;
 }
 
+/** Why a ladder is shown and not marked, in the few words its line has room for; the sentence under it (feed.ts) says the rest. */
+const WHY_NOT: Partial<Record<NonNullable<LadderView["notGradedFor"]>, string>> = {
+  settling: "within five minutes of settling",
+  price: "the price it is set against is too old",
+  options: "its fair prices are too old to mark against",
+  standIn: "the price read and Kalshi's prices disagree",
+  level: "our delayed price is behind Kalshi's own prices",
+};
+
 /** What a ladder's line says, open or shut. */
 function ladderSummary(l: LadderView, min: number, sharedReason: boolean): string {
   if (l.swingFrom === null) return `<span class="dim">no fair price on this reading</span>`;
-  if (l.notGraded !== null) return `<span class="dim">${sharedReason ? "shown, not marked" : "not marked on this reading"}</span>`;
+  if (l.notGraded !== null) return `<span class="dim">${sharedReason ? "shown, not marked" : `not marked${l.notGradedFor && WHY_NOT[l.notGradedFor] ? `: ${WHY_NOT[l.notGradedFor]}` : " on this reading"}`}</span>`;
   const cheap = l.rows.filter((r) => marked(r.buy, min)).length;
   const dear = l.rows.filter((r) => marked(r.sell, min)).length;
   if (!cheap && !dear) return `<span class="dim">every Kalshi price is inside its band</span>`;
@@ -227,13 +236,13 @@ details.ladder>summary::before{content:"\\25B8";color:var(--dim);width:10px;flex
 td{padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap;vertical-align:top}td.lbl b{font-size:14px}td small{white-space:normal;max-width:260px}tr.atm td{background:#fafafa}
 .engine{margin-top:30px;padding-top:14px;border-top:1px solid var(--bx-line2,var(--line));font-size:13px}.engine ol{margin:8px 0;padding-left:20px}.engine li{margin:5px 0;color:var(--dim)}.engine li b{color:var(--ink)}.engine code{background:var(--bx-field,#f3f4f6);padding:1px 5px;border-radius:4px;color:var(--ink);font-size:12px}.engine a{color:var(--k)}
 .fine{margin-top:16px;color:var(--dim);font-size:12px}
-@media (max-width:900px){.steps{grid-template-columns:1fr 1fr}}@media (max-width:560px){.steps{grid-template-columns:1fr}.sum{margin-left:16px;text-align:left;width:100%}.mh .hedge{margin-left:0}}
+@media (max-width:900px){.steps{grid-template-columns:1fr 1fr}}@media (max-width:560px){.steps{grid-template-columns:1fr}.meta,.sum{margin-left:22px;text-align:left;width:100%}.mh .hedge{margin-left:0}}
 </style></head><body><main>
 <header><h1>S&amp;P 500 and Nasdaq 100 on Kalshi <small>the contracts that settle on the hour or in 15 minutes, each against its fair price · read-only</small></h1></header>
 <ol class="steps">${steps}</ol>
 <div id="body">${renderFocusBody(d)}</div>
 ${engineHtml(opts)}
-<p class="fine">Kalshi's prices and sizes are from its public listing, up to 15 seconds old. The fee is Kalshi's taker fee; costs on the futures side are not counted. A ladder within five minutes of settling, or set against a price that is too old, is shown and not marked. The fair prices have not yet been graded against enough settlements to say how good they are. Nothing here places an order or recommends one.</p>
+<p class="fine">Kalshi's prices and sizes are from its public listing, up to 15 seconds old. The fee is Kalshi's taker fee; costs on the futures side are not counted. A ladder is shown and not marked when it is within five minutes of settling, when the price it is set against is too old, or when our delayed price has fallen behind Kalshi's own prices; its line says which. The fair prices have not yet been graded against enough settlements to say how good they are. Nothing here places an order or recommends one.</p>
 </main>
 <script>
 (function(){
