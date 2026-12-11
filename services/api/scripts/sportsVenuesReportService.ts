@@ -9,7 +9,10 @@
  * for every position with the saving, the crosses that lock after fees, and the gaps over time.
  *
  * Nothing here is a model. Every number is a venue's price, its published fee, or a difference.
- * Nothing here trades: no credentials are loaded, only public market-data endpoints.
+ * Nothing here trades: only public market-data endpoints are read, and no key is loaded but one:
+ * when KALSHI_API_KEY_ID and KALSHI_PRIVATE_KEY_PEM are set, the play record listens to Kalshi's
+ * public stream channels with them (book and trades; a read-only key is enough, no order route
+ * is called anywhere here).
  *
  * ISOLATION: imports only from src/sportsVenues/** and read-only pieces under src/eventCollar/**.
  *
@@ -43,6 +46,27 @@
  *                                   (optional; the first looks at /first/novig,
  *                                   /first/draftkings, /first/cryptocom, /first/robinhood,
  *                                   /first/kalshi and /first/underdog, and their cards)
+ *       SPORTS_PLAY                 (off or 0 switches the play record off; default on. The play
+ *                                   record reads every venue's book of each game from ten minutes
+ *                                   before its start until three minutes after the scoreboard has
+ *                                   it as over, as fast as each venue gives it out, with the
+ *                                   score, into <data dir>/play, one file a game. Its page is
+ *                                   /lockin/play and its JSON /lockin/api/play, /lockin/api/play/game,
+ *                                   /lockin/api/play/summary and /lockin/api/play/file, all under
+ *                                   LOCK_IN_INTERNAL_KEY; on this script alone they are also at
+ *                                   /api/play... under SPORTS_VENUES_TOKEN.)
+ *       SPORTS_PLAY_KALSHI_STREAM   (off or 0 keeps the play record off Kalshi's stream even when
+ *                                   a Kalshi key is set, and polls its public books instead)
+ *       SPORTS_PLAY_KALSHI_SEC, SPORTS_PLAY_NOVIG_SEC, SPORTS_PLAY_PROPHETX_SEC,
+ *       SPORTS_PLAY_SCORES_SEC      (seconds between reads: 1, 1, 1 and 5. A refused read doubles
+ *                                   the wait up to 60 s and comes back down by itself.)
+ *       SPORTS_PLAY_POLY_FRESH_SEC  (unset: Polymarket US is read from its 30-second public copy
+ *                                   and left out of everything timed. A number of seconds reads
+ *                                   its live book that often, past its cache; that venue may
+ *                                   refuse an address that does it.)
+ *       SPORTS_PLAY_MAX_MB_A_DAY    (default 250; writing stops for the day past it)
+ *       SPORTS_PLAY_KEEP_DAYS       (default 14; a game's file older than that is deleted, 0 keeps
+ *                                   every file. A game not written to for an hour is gzipped.)
  *       NOVIG_PUBLIC_HOST           (default https://api.novig.com)
  *       POLY_US_REST_BASE / KALSHI_REST_BASE (relays)
  */

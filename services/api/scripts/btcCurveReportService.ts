@@ -10,7 +10,8 @@
  * What is real: every venue price, every option mark, the settlement index.
  * What is a model: the "option-implied fair value" column and the touch probabilities.
  * What is arithmetic over observed prices: the crosses, the latency table, the replays.
- * Nothing here trades — no credentials are loaded, only public market-data endpoints.
+ * Nothing here trades: only market data is read. The one key loaded is Kalshi's, when set, to
+ * listen to its public stream channels (the index page's stream and the sports play record).
  *
  * ISOLATION: imports only from src/btcCurve/**, src/sportsVenues/** and the read-only readers /
  * pricer under src/eventCollar/**. Nothing here touches production services, stores or deploys.
@@ -64,6 +65,14 @@
  *       SPORTS_VENUES_*         (the sports collector: INTERVAL_SEC 60, WINDOW_HOURS 24 here,
  *                               DATA_DIR under the curve data dir, RETAIN_DAYS, HORIZON_DAYS;
  *                               see scripts/sportsVenuesReportService.ts)
+ *       SPORTS_PLAY*            (the play record: every venue's book of each game being played,
+ *                               read as fast as the venue gives it out, with the score. On by
+ *                               default; SPORTS_PLAY=off switches it off and
+ *                               SPORTS_PLAY_KALSHI_STREAM=off keeps it off Kalshi's stream, which
+ *                               it otherwise opens as a second connection on the same Kalshi key
+ *                               as the index page's. Its page is /lockin/play, under
+ *                               LOCK_IN_INTERNAL_KEY; BTC_CURVE_TOKEN does not open it. The
+ *                               rest: scripts/sportsVenuesReportService.ts)
  *       PROSPECT_PAGE_KEY       (optional; the key of the page made for one reader at /prospect.
  *                               Unset, shorter than 16 characters, or equal to BTC_CURVE_TOKEN:
  *                               that page is off. It opens nothing else here, and
