@@ -1,0 +1,202 @@
+/**
+ * THE PLAY RECORDER: which games are being played, the fast reads of them (playSources.ts), and
+ * the file each game's readings go to (playRecord.ts).
+ *
+ * The collector hands it the board once a cycle. A game is read from `leadMs` before the start
+ * a venue has published for it until the scoreboard has had it as over for `afterFinalMs`, or
+ * `afterMs` past the start when the scoreboard never says, or until it is off the board. The
+ * minutes before the start are kept because a venue's book changes hands there: Novig clears
+ * every resting order as a game goes live.
+ *
+ * A game with no published start (Kalshi's tickers carry a date only) is not read: there is no
+ * knowing when it is played.
+ *
+ * Read-only: nothing here can place an order.
+ */
+
+import type { StreamKey } from "../btcCurve/macro/stream";
+import type { FeeTerms } from "./analytics";
+import type { BookTick } from "./bookWatch";
+import { priceOf, quantityOf } from "./lockMath";
+import { PlayRecord, playFileKey, type PlayHead, type PlayRecordOptions } from "./playRecord";
+import { KalshiPlay, NovigPlay, PolyUsPlay, ProphetXPlay, ScoreFeed, type PlaySink, type PlaySource } from "./playSources";
+import type { Game, Side, SideQuote, Venue } from "./types";
+
+export const PLAY_LEAD_MS = 10 * 60_000;
+export const PLAY_AFTER_MS = 6 * 3_600_000;
+export const PLAY_AFTER_FINAL_MS = 3 * 60_000;
+
+export interface PlayRecorderOptions {
+  dir: string;
+  guard?: (what: string, write: () => void) => boolean;
+  log?: (line: string) => void;
+  now?: () => number;
+  fetchImpl?: typeof fetch;
+  /** Kalshi's stream key; with none its books are polled */
+  kalshiKey?: StreamKey | null;
+  /** how often each venue is read, ms; each source's own figure when not given */
+  everyMs?: { kalshi?: number; novig?: number; prophetx?: number; scores?: number };
+  /** read Polymarket US's book as it stands this often, past its 30-second copy; off when not given */
+  polyFreshMs?: number;
+  leadMs?: number;
+  afterMs?: number;
+  afterFinalMs?: number;
+  record?: PlayRecordOptions;
+  /** test seam: the sources, in place of the venues' own */
+  sources?: PlaySource[];
+}
+
+/** The game as its file's head holds it: each venue's id of the market and the fee a taker pays in play. */
+export function playHeadOf(g: Game): PlayHead {
+  const venues: PlayHead["venues"] = {};
+  for (const l of g.listings) {
+    const fee: FeeTerms = { theta: l.feeThetaLive ?? l.feeTheta, ...(l.feeGain ? { gain: l.feeGain } : {}), ...(l.feeFlatCents ? { flat: l.feeFlatCents } : {}) };
+    venues[l.venue] = { id: l.id, fee };
+  }
+  return { key: g.key, league: g.league, awayCode: g.awayCode, homeCode: g.homeCode, awayName: g.awayName, homeName: g.homeName, startMs: Date.parse(g.startsAt), venues };
+}
+
+/** A side of a book as the readers give it, in the record's whole numbers; an ask at or past $1 is no ask. */
+const unitsOf = (q: SideQuote): { bid: number; bidQty: number; ask: number; askQty: number } => {
+  const bid = q.bidCents > 0 && q.bidCents < 100 ? priceOf(q.bidCents) : 0;
+  const ask = q.askCents > 0 && q.askCents < 100 ? priceOf(q.askCents) : 0;
+  return { bid, bidQty: bid ? quantityOf(q.bidQty) : 0, ask, askQty: ask ? quantityOf(q.askQty) : 0 };
+};
+
+export class PlayRecorder {
+  readonly record: PlayRecord;
+  private readonly sources: PlaySource[];
+  private readonly now: () => number;
+  private readonly log: (line: string) => void;
+  private readonly leadMs: number;
+  private readonly afterMs: number;
+  private readonly afterFinalMs: number;
+  /** the games being read, by key */
+  private open = new Map<string, Game>();
+  /** when the scoreboard first had a game as over */
+  private readonly finalAt = new Map<string, number>();
+  private timer: NodeJS.Timeout | null = null;
+  private started = false;
+  private readonly sink: PlaySink;
+
+  constructor(opts: PlayRecorderOptions) {
+    this.now = opts.now ?? Date.now;
+    this.log = opts.log ?? ((line) => console.log(line));
+    this.leadMs = Math.max(0, opts.leadMs ?? PLAY_LEAD_MS);
+    this.afterMs = Math.max(60_000, opts.afterMs ?? PLAY_AFTER_MS);
+    this.afterFinalMs = Math.max(0, opts.afterFinalMs ?? PLAY_AFTER_FINAL_MS);
+    this.record = new PlayRecord(opts.dir, opts.guard, { now: this.now, log: this.log, ...(opts.record ?? {}) });
+    const each = { fetchImpl: opts.fetchImpl, now: this.now };
+    this.sources = opts.sources ?? [
+      new KalshiPlay({ ...each, everyMs: opts.everyMs?.kalshi, key: opts.kalshiKey, log: this.log }),
+      new NovigPlay({ ...each, everyMs: opts.everyMs?.novig }),
+      new ProphetXPlay({ ...each, everyMs: opts.everyMs?.prophetx }),
+      new PolyUsPlay({ ...each, freshMs: opts.polyFreshMs }),
+      new ScoreFeed({ ...each, everyMs: opts.everyMs?.scores, onFinal: (key, ms) => this.final(key, ms) }),
+    ];
+    this.sink = {
+      quote: (venue, key, side, ms, venueMs, q) => {
+        if (this.open.has(key)) this.record.quote(venue, key, side, { ms, venueMs, ...unitsOf(q) });
+      },
+      read: (venue, key, ms, rtMs, how) => {
+        if (this.open.has(key)) this.record.read(venue, key, ms, rtMs, how);
+      },
+      trade: (venue, key, side, ms, priceCents, qty, buy) => {
+        if (this.open.has(key)) this.record.trade(key, { venue, side, ms, price: priceOf(priceCents), qty: quantityOf(qty), buy });
+      },
+      hole: (venue, key, ms, why) => {
+        if (this.open.has(key)) this.record.hole(venue, key, ms, why);
+      },
+      score: (key, s) => {
+        if (this.open.has(key)) this.record.score(key, s);
+      },
+    };
+  }
+
+  /** The scoreboard has a game as over: it is read a little longer and then let go. */
+  final(key: string, ms: number): void {
+    if (!this.finalAt.has(key)) this.finalAt.set(key, ms);
+  }
+
+  /** Is this game being read now. */
+  watching(key: string): boolean {
+    return this.open.has(key);
+  }
+
+  /** Is the game of this file name being read now. */
+  watchingFile(name: string): boolean {
+    for (const key of this.open.keys()) if (playFileKey(key) === name) return true;
+    return false;
+  }
+
+  /** The board as the last cycle read it: the games being played are read from now on, the rest are let go. */
+  watch(games: Game[], nowMs = this.now()): void {
+    const next = new Map<string, Game>();
+    for (const g of games) {
+      const startMs = Date.parse(g.startsAt);
+      if (g.startSource !== "venue" || !Number.isFinite(startMs)) continue;
+      if (nowMs < startMs - this.leadMs || nowMs > startMs + this.afterMs) continue;
+      const over = this.finalAt.get(g.key);
+      if (over !== undefined && nowMs - over > this.afterFinalMs) continue;
+      next.set(g.key, g);
+    }
+    for (const key of this.open.keys()) if (!next.has(key)) this.record.forget(key);
+    // a game off the board is forgotten whole; one still on it stays known as over
+    const listed = new Set(games.map((g) => g.key));
+    for (const key of [...this.finalAt.keys()]) if (!listed.has(key)) this.finalAt.delete(key);
+    this.open = next;
+    for (const g of next.values()) this.record.head(playHeadOf(g));
+    const list = [...next.values()];
+    for (const s of this.sources) {
+      try {
+        s.watch(list);
+      } catch (err) {
+        this.log(`[sports-venues] play record: ${s.what} could not take the games (${(err as Error).message.slice(0, 120)})`);
+      }
+    }
+  }
+
+  /** A reading from a feed the collector already runs (Crypto.com's book): kept when its game is being read. */
+  tick(venue: Venue, key: string, side: Side, tick: BookTick): void {
+    if (!this.open.has(key)) return;
+    this.record.quote(venue, key, side, { ms: tick.t, venueMs: 0, bid: tick.bid, bidQty: tick.bidQty, ask: tick.ask, askQty: tick.askQty });
+    // one read of a game is both of its contracts: counted once, on the away side
+    if (side === "away") this.record.read(venue, key, tick.t, 0, "p");
+  }
+
+  start(): void {
+    if (this.started) return;
+    this.started = true;
+    for (const s of this.sources) s.start(this.sink);
+    this.timer = setInterval(() => this.record.flush(), 1_000);
+    this.timer.unref();
+  }
+
+  stop(): void {
+    this.started = false;
+    for (const s of this.sources) s.stop();
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    for (const key of this.open.keys()) this.record.forget(key);
+    this.record.flush();
+  }
+
+  /** The hourly pass: old files go, finished games are gzipped. Never throws. */
+  async maintain(nowMs = this.now()): Promise<void> {
+    try {
+      const r = await this.record.maintain(nowMs, new Set(this.open.keys()));
+      if (r.removed || r.gzipped) this.log(`[sports-venues] play record: ${r.removed} file${r.removed === 1 ? "" : "s"} older than ${this.record.keepDays} days removed, ${r.gzipped} gzipped`);
+    } catch (err) {
+      this.log(`[sports-venues] play record: the hourly pass failed (${(err as Error).message.slice(0, 120)})`);
+    }
+  }
+
+  health(): Record<string, unknown> {
+    return {
+      gamesBeingRead: this.open.size,
+      games: [...this.open.keys()],
+      ...this.record.health(),
+      feeds: Object.fromEntries(this.sources.map((s) => [s.what, s.health()])),
+    };
+  }
+}

@@ -1,0 +1,121 @@
+/**
+ * The play record's own page, internal: what is being read now and how finely, and what the
+ * games recorded so far say about who moves first, how long a gap between two venues lives,
+ * and what a stale price is worth to an order arriving a quarter second, a second, two and five
+ * seconds late (playReplay.ts). Every figure is a book's price after a published fee; none is
+ * a model, and no order was placed.
+ */
+
+import type { PlaySignalSum, PlaySummary } from "./playReplay";
+import { esc, et, num } from "./replayHtml";
+import { SPORTS_PAGE_STYLE } from "./reportHtml";
+import { VENUE_NAME, type Venue } from "./types";
+
+export interface PlayPageGame {
+  key: string;
+  game: string;
+  lastScore: { away: number; home: number; status: string } | null;
+  coverage: Array<{ venue: Venue; how: string; readGapMs: number; usedShare: number; leftOut?: string }>;
+  jumps: number;
+  gaps: number;
+  signals: number;
+}
+
+export interface PlayView {
+  base: string;
+  key: string;
+  nav: string;
+  label: string;
+  days: number;
+  recording: Record<string, unknown>;
+  summary: PlaySummary;
+  games: PlayPageGame[];
+  leftOut?: string;
+}
+
+const name = (v: Venue): string => VENUE_NAME[v] ?? v;
+const wait = (ms: number | null): string => (ms === null ? "n/a" : Math.abs(ms) < 1000 ? `${num(ms)} ms` : `${num(ms / 1000, 1)} s`);
+const money = (usd: number): string => `${usd < 0 ? "−" : ""}$${Math.abs(usd).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const signed = (c: number | null): string => (c === null ? "n/a" : `<span class="${c > 0 ? "ok" : c < 0 ? "bad" : ""}">${c > 0 ? "+" : c < 0 ? "−" : ""}${num(Math.abs(c), 2)}¢</span>`);
+const delay = (ms: number): string => (ms === 0 ? "at once" : ms < 1000 ? `${num(ms)} ms late` : `${num(ms / 1000, 1)} s late`);
+
+/** Under this many fills a row's averages are a handful of games' luck, and the page says so. */
+const FEW = 30;
+
+function signalTable(s: PlaySignalSum, horizons: number[]): string {
+  if (!s.count) return `<p class="dim">None yet.</p>`;
+  const heads = horizons.map((h) => `<th>${h / 1000} s after</th>`).join("");
+  return `<div class="tbl"><table><thead><tr><th>Order arrives</th><th>Known</th><th>Still there</th><th colspan="${horizons.length}">Against every venue's middle, a contract</th><th colspan="${horizons.length}">To leave on its own bid, after the fee</th><th>Ahead ${horizons[Math.min(1, horizons.length - 1)] / 1000} s after</th><th>Dollars</th></tr><tr><th></th><th></th><th></th>${heads}${heads}<th></th><th></th></tr></thead><tbody>${s.byDelay
+    .map(
+      (r) =>
+        `<tr><td class="lbl">${delay(r.delayMs)}</td><td>${num(r.known)} of ${num(s.count)}</td><td>${num(r.filled)}${r.filled > 0 && r.filled < FEW ? `<small>too few to read</small>` : ""}</td>${r.toFairCents.map((c) => `<td>${signed(c)}</td>`).join("")}${r.toExitCents.map((c) => `<td>${signed(c)}</td>`).join("")}<td>${r.aheadShare === null ? "n/a" : `${num(r.aheadShare * 100)}%`}</td><td>${r.filled ? money(r.usd) : "n/a"}</td></tr>`,
+    )
+    .join("")}</tbody></table></div>
+<p class="dim">By venue, at the shortest delay its reads can speak for: ${s.byVenue.map((v) => `${esc(name(v.venue))} ${num(v.count)} signal${v.count === 1 ? "" : "s"}${v.atDelayMs === null ? "" : `, ${num(v.filled)} still there ${delay(v.atDelayMs)}${v.toFairCents === null ? "" : ` (${v.toFairCents > 0 ? "+" : "−"}${num(Math.abs(v.toFairCents), 2)}¢)`}`}`).join(" · ")}.</p>`;
+}
+
+export function renderPlayHtml(v: PlayView): string {
+  const q = `?k=${encodeURIComponent(v.key)}`;
+  const s = v.summary;
+  const feeds = (v.recording.feeds ?? {}) as Record<string, Record<string, unknown>>;
+  const stream = (feeds.kalshi?.stream ?? "") as { connected?: boolean } | string;
+  const kalshiHow = typeof stream === "string" ? "polled once a second (no Kalshi key on this service)" : stream.connected ? "by stream: every change and every trade" : "its stream is down; polled until it is back";
+  const feedRows = Object.entries(feeds)
+    .map(([what, f]) => `<tr><td class="lbl">${esc(what === "scores" ? "The score" : name(what as Venue))}</td><td style="white-space:normal">${esc(String(f.feed ?? ""))}</td><td>${f.games === undefined ? (typeof f.contracts === "number" ? `${num(f.contracts)} contracts` : "") : num(Number(f.games))}</td><td>${typeof f.everySec !== "number" ? "as it comes" : f.slowedFromSec ? `<span class="warm">every ${num(f.everySec, 1)} s, slowed from ${esc(String(f.slowedFromSec))}</span>` : `every ${num(f.everySec, 1)} s`}</td><td>${num(Number(f.failed ?? 0))} of ${num(Number(f.passes ?? 0))}</td><td style="white-space:normal">${f.lastError ? esc(String(f.lastError)) : ""}</td></tr>`)
+    .join("");
+  const jumps = s.jumps;
+  const locks = s.locks;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><title>In play</title>
+<style>${SPORTS_PAGE_STYLE}</style></head><body><main>
+${v.nav}<h1>In play</h1>
+<p class="lead">Every venue's book of the games being played, read as fast as each venue gives it out, with the score beside it. Then three questions of that record: who moves first, how long a gap between two venues lives, and what a stale price is worth to an order that arrives late.</p>
+<p class="dim">${esc(v.label)}</p>
+<div class="strip"><span>Games being read <b>${num(Number(v.recording.gamesBeingRead ?? 0))}</b></span><span>Games on file <b>${num(Number(v.recording.files ?? 0))}</b> <small>${num(Number(v.recording.mb ?? 0), 1)} MB · kept ${Number(v.recording.keepDays) > 0 ? `${num(Number(v.recording.keepDays))} days` : "for good"}</small></span><span>Written today <b>${num(Number(v.recording.writtenTodayMb ?? 0), 1)} MB</b> <small>of ${num(Number(v.recording.maxMbADay ?? 0))} a day${v.recording.stoppedForTheDay ? " · <b class=\"bad\">stopped for the day</b>" : ""}</small></span><span>Kalshi <b>${esc(kalshiHow)}</b></span></div>
+${v.recording.linesNotWritten ? `<p class="bad">${num(Number(v.recording.linesNotWritten))} lines could not be written (a full disk, or the day's limit).</p>` : ""}
+
+<h2>1 · What is being read</h2>
+<div class="tbl"><table><thead><tr><th>Venue</th><th>How</th><th>Games</th><th>Read</th><th>Reads that failed</th><th>Last failure</th></tr></thead><tbody>${feedRows || `<tr><td colspan="6" class="dim">Nothing is being read.</td></tr>`}</tbody></table></div>
+<p class="dim">A venue read by poll is timed at the read that first saw a change: late by up to its read gap, never early. Nothing below is counted on a price that was not read again. A venue read less often than every five seconds is left out of everything timed.</p>
+
+<h2>2 · Who moves first</h2>
+<p>${num(s.games)} game${s.games === 1 ? "" : "s"} in the last ${num(v.days)} day${v.days === 1 ? "" : "s"}. A jump is the middle price across the venues moving ${num(s.rules.jumpCents, 1)}¢ or more inside ${s.rules.jumpWithinMs / 1000} seconds and staying moved: <b>${num(jumps.count)}</b> so far.${jumps.boardBehindSec === null ? "" : ` The public scoreboard showed the score that went with a jump a middle <b>${num(jumps.boardBehindSec, 1)} seconds after</b> the first price moved (${num(jumps.withScore)} jumps with a score).`}</p>
+${
+  jumps.byVenue.length
+    ? `<div class="tbl"><table><thead><tr><th>Venue</th><th>Jumps it made</th><th>First to be seen moving</th><th>First by more than a read gap</th><th>When not first, behind the first by</th></tr></thead><tbody>${jumps.byVenue.map((r) => `<tr><td class="lbl">${esc(name(r.venue))}</td><td>${num(r.made)}</td><td>${num(r.firstSeen)}</td><td>${num(r.firstClear)}</td><td>${wait(r.behindFirstMs)}</td></tr>`).join("")}</tbody></table></div>
+<div class="tbl"><table><thead><tr><th>Pair</th><th>Jumps both made</th><th>First, by more than a read gap</th><th>Too close to call</th><th>Middle wait of the second named</th></tr></thead><tbody>${jumps.pairs.map((p) => `<tr><td class="lbl">${esc(name(p.a))} and ${esc(name(p.b))}</td><td>${num(p.both)}</td><td>${esc(name(p.a))} ${num(p.aFirst)} · ${esc(name(p.b))} ${num(p.bFirst)}</td><td>${num(p.tooClose)}</td><td>${wait(p.bBehindAMs)}</td></tr>`).join("")}</tbody></table></div>`
+    : `<p class="dim">No jump recorded yet.</p>`
+}
+
+<h2>3 · How long a gap lives</h2>
+<p>A gap is one club bought on one venue and the other club on another for under the $1 the pair pays, after both venues' taker fees in play, worth ${num(s.rules.lockEdgeCents, 2)}¢ a contract or more. <b>${num(locks.count)}</b> seen; <b>${num(locks.stood)}</b> stood through a later read of both venues${locks.stood ? ` (middle life ${wait(locks.lifeMs.median)}, nine in ten gone by ${wait(locks.lifeMs.p90)}, ${money(locks.atBookUsd)} at the size both books held)` : ""}; <b>${num(locks.seenOnce)}</b> seen in one reading only, which two polls a moment apart can produce by themselves and which are in no dollar figure.</p>
+${
+  locks.count
+    ? `<div class="tbl"><table><thead><tr><th>Order arrives</th><th>Gaps known then</th><th>Still a gap</th><th>${num(s.rules.size)} contracts sent to every one, whatever was left</th><th>Sent only to those still there, at the books' size</th></tr></thead><tbody>${locks.byDelay.map((r) => `<tr><td class="lbl">${delay(r.delayMs)}</td><td>${num(r.known)} of ${num(locks.count)}</td><td>${num(r.stillThere)}</td><td>${r.known ? money(r.sentAnywayUsd) : "n/a"}</td><td>${r.known ? money(r.stillThereAtBookUsd) : "n/a"}</td></tr>`).join("")}</tbody></table></div>
+<div class="tbl"><table><thead><tr><th>Away bought on</th><th>Home bought on</th><th>Seen</th><th>Stood</th><th>Middle life of those</th><th>At the books' size</th></tr></thead><tbody>${locks.byPair.map((p) => `<tr><td class="lbl">${esc(name(p.away))}</td><td class="lbl">${esc(name(p.home))}</td><td>${num(p.count)}</td><td>${num(p.stood)}</td><td>${wait(p.medianLifeMs)}</td><td>${p.stood ? money(p.atBookUsd) : "n/a"}</td></tr>`).join("")}</tbody></table></div>`
+    : ""
+}
+
+<h2>4 · What a stale price is worth</h2>
+<p>A signal is one venue offering a club for ${num(s.rules.signalCents, 1)}¢ or more under the middle of the other venues, after its taker fee: <b>${num(s.signals.count)}</b> so far. An order at the price seen is filled only if the offer is still there when it arrives. ${num(s.rules.size)} contracts a fill, or what the offer held.</p>
+<h3>Stale: the others moved and this offer stayed (${num(s.signals.stale.count)})</h3>
+${signalTable(s.signals.stale, s.rules.horizonsMs)}
+<h3>Moved: this venue's own offer came down into it (${num(s.signals.moved.count)})</h3>
+<p class="dim">The venue that moved, with the others behind it. Buying it is buying after the move.</p>
+${signalTable(s.signals.moved, s.rules.horizonsMs)}
+
+<h2>5 · The games</h2>
+${v.leftOut ? `<p class="dim">${esc(v.leftOut)}.</p>` : ""}
+${
+  v.games.length
+    ? `<div class="tbl"><table><thead><tr><th>Game</th><th>Last score read</th><th>Venues timed</th><th>Jumps</th><th>Gaps</th><th>Signals</th><th></th></tr></thead><tbody>${v.games
+        .map((g) => {
+          const timed = g.coverage.filter((c) => !c.leftOut);
+          const out = g.coverage.filter((c) => c.leftOut && c.how !== "none");
+          return `<tr><td class="lbl">${esc(g.game)}<small>${esc(g.key)}</small></td><td>${g.lastScore ? `${num(g.lastScore.away)} to ${num(g.lastScore.home)}<small>${esc(g.lastScore.status.toLowerCase().replace(/_/g, " "))}</small>` : "n/a"}</td><td style="white-space:normal">${timed.map((c) => `${esc(name(c.venue))} <small style="display:inline">${c.how === "stream" ? "stream" : `every ${num(c.readGapMs / 1000, 1)} s`}, ${num(c.usedShare * 100)}%</small>`).join(" · ") || "none"}${out.length ? `<small>left out: ${out.map((c) => `${esc(name(c.venue))} (${esc(c.leftOut ?? "")})`).join("; ")}</small>` : ""}</td><td>${num(g.jumps)}</td><td>${num(g.gaps)}</td><td>${num(g.signals)}</td><td><a href="${esc(v.base)}/api/play/game${q}&amp;key=${encodeURIComponent(g.key)}">replay</a> · <a href="${esc(v.base)}/api/play/file${q}&amp;key=${encodeURIComponent(g.key)}">file</a></td></tr>`;
+        })
+        .join("")}</tbody></table></div>`
+    : `<p class="dim">No game recorded in the last ${num(v.days)} day${v.days === 1 ? "" : "s"}. A game is read from ten minutes before the start a venue publishes for it.</p>`
+}
+<p class="dim">Other windows: <a href="${esc(v.base)}/play${q}&amp;days=1">1 day</a> · <a href="${esc(v.base)}/play${q}&amp;days=3">3 days</a> · <a href="${esc(v.base)}/play${q}&amp;days=14">14 days</a>. The same as data: <a href="${esc(v.base)}/api/play/summary${q}&amp;days=${num(v.days)}">summary</a> · <a href="${esc(v.base)}/api/play${q}">what is being read</a>. Read ${esc(et(Date.now()))}.</p>
+</main></body></html>`;
+}

@@ -1,0 +1,839 @@
+/**
+ * THE PLAY REPLAY: what the play record (playRecord.ts) says about a game in play, in the three
+ * questions speed is bought to answer.
+ *
+ *   WHO MOVES FIRST. A jump is the middle price across the venues moving by `jumpCents` or more
+ *   inside `jumpWithinMs` and staying moved. For each jump, each venue's time is the first
+ *   reading at which its own middle was past the halfway point of the move. The venue with the
+ *   earliest time led; the others' waits are how long their old price stood.
+ *
+ *   HOW LONG A GAP LIVES. A gap is one club bought on one venue and the other club on another
+ *   for less than the $1 the pair pays, after both venues' taker fees in play: the lock the
+ *   board's crossings replay counts, read here seconds apart instead of a minute apart. Each
+ *   gap has the moment it opened, how long it stood, what it was worth, and what was left of it
+ *   a quarter second, a second, two and five seconds after it opened.
+ *
+ *   WHAT A STALE PRICE IS WORTH. A signal is one venue offering a club for `signalCents` or
+ *   more under the middle of the other venues, after its taker fee. There are two ways to get
+ *   there and they mean opposite things, so they are kept apart:
+ *     stale  the others moved up and this venue's offer stayed where it was: the price a fast
+ *            order is after;
+ *     moved  this venue's own offer came down into it inside the last `lookbackMs`: it is the
+ *            venue that moved, and the others that are behind.
+ *   Each signal is followed at each delay: an order at the price seen, arriving that much
+ *   later, is filled only if the offer is still there, and what it bought is marked 1, 10 and
+ *   60 seconds after the fill against the middle of every venue and against that venue's own
+ *   bid less its fee.
+ *
+ * WHAT A TIME MEANS. A venue read by stream is timed when its change arrived here. A venue read
+ * by poll is timed at the read that first saw the change, so its change happened up to one read
+ * gap earlier: its time is late by up to that gap, never early. Nothing here is counted on a
+ * price that was not read again:
+ *   - a lead is only called when it is longer than the read gap that could explain it; the rest
+ *     are "too close to call";
+ *   - a gap counts as having STOOD only when it outlasted the read gap of both its venues, so
+ *     each was read again and still showed it. Two polls a few milliseconds apart each seeing
+ *     the same move look like a gap of a few milliseconds; that is the polls, not the market.
+ *     Such a gap is counted as seen once and is in no dollar figure;
+ *   - a gap or a signal is followed at a delay only when its venues had been read again by
+ *     then (the delay is at least the read gap, or it went on standing for a read gap past
+ *     it). Otherwise that row says not known, and is in no average.
+ * So a venue polled every second can say what an order a second or more late would have found,
+ * and nothing about a quarter of a second. Only a stream can.
+ *
+ * A venue is used at a moment only if it was being read then at least every `liveGapMs`
+ * (its "k" lines). A venue read less often than that (Polymarket US's 30-second copy) is in the
+ * coverage table and left out of every timed figure: a price that old would look like a gap.
+ *
+ * Paper only: what the books showed, after published fees. No order was placed, no queue is
+ * modelled, and a size shown is the size at the best price when it was read.
+ *
+ * Units inside: hundredths of a cent, hundredths of a contract, micro-dollars (lockMath.ts).
+ * Figures in a result are cents and dollars.
+ */
+
+import type { FeeTerms } from "./analytics";
+import { buyFee, sellFee } from "./lockMath";
+import { PLAY_SEEN_EVERY_MS, type PlayGame, type PlayQuote } from "./playRecord";
+import { SIDES, VENUES, VENUE_NAME, type Side, type Venue } from "./types";
+
+export interface PlayRules {
+  /** a jump is the middle moving this far, cents */
+  jumpCents: number;
+  /** inside this long */
+  jumpWithinMs: number;
+  /** and still at least half as far this long after */
+  settleMs: number;
+  /** a gap is a lock worth at least this after fees, cents a contract */
+  lockEdgeCents: number;
+  /** a signal is an offer this far under the others' middle after its fee, cents */
+  signalCents: number;
+  /** how late an order arrives */
+  delaysMs: number[];
+  /** how long after the fill a signal is marked */
+  horizonsMs: number[];
+  /** a venue read less often than this is left out of the timed figures */
+  liveGapMs: number;
+  /** contracts a trade is counted at, when the book held them */
+  size: number;
+  /** a signal needs this many other venues to make a middle */
+  minOthers: number;
+  /** a signal that goes and comes back inside this long is the same signal */
+  rearmMs: number;
+  /** a signal whose own offer came down inside this long is the venue moving, not a stale price */
+  lookbackMs: number;
+}
+
+export const PLAY_RULES: PlayRules = {
+  jumpCents: 3,
+  jumpWithinMs: 30_000,
+  settleMs: 20_000,
+  lockEdgeCents: 0.5,
+  signalCents: 1,
+  delaysMs: [0, 250, 1_000, 2_000, 5_000],
+  horizonsMs: [1_000, 10_000, 60_000],
+  liveGapMs: 5_000,
+  size: 100,
+  minOthers: 2,
+  rearmMs: 5_000,
+  lookbackMs: 5_000,
+};
+
+/** A venue's readings of one side, in time order, as columns. */
+interface Track {
+  ms: number[];
+  bid: number[];
+  bidQty: number[];
+  ask: number[];
+  askQty: number[];
+}
+
+/** The index of the last entry at or before `t`; -1 with none. */
+function lastAt(ms: number[], t: number): number {
+  let lo = 0;
+  let hi = ms.length - 1;
+  let at = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (ms[mid] <= t) {
+      at = mid;
+      lo = mid + 1;
+    } else hi = mid - 1;
+  }
+  return at;
+}
+
+const median = (xs: number[]): number | null => {
+  if (!xs.length) return null;
+  const s = [...xs].sort((a, b) => a - b);
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+};
+const quantile = (xs: number[], q: number): number | null => {
+  if (!xs.length) return null;
+  const s = [...xs].sort((a, b) => a - b);
+  return s[Math.min(s.length - 1, Math.floor(q * s.length))];
+};
+const cents = (units: number): number => Math.round(units) / 100;
+const usd = (micro: number): number => Math.round(micro / 10_000) / 100;
+
+export interface PlayCoverage {
+  venue: Venue;
+  /** "stream", "poll", or "none" when the venue was never read for this game */
+  how: "stream" | "poll" | "none";
+  /** lines of a changed book kept */
+  quotes: number;
+  trades: number;
+  /** the usual longest wait between two reads, ms; 0 for a stream */
+  readGapMs: number;
+  /** the share of the game's record in which the venue was being read often enough to be used */
+  usedShare: number;
+  /** why it is left out of the timed figures, when it is */
+  leftOut?: string;
+}
+
+export interface PlayJump {
+  key: string;
+  ms: number;
+  fromCents: number;
+  toCents: number;
+  /** each venue that made the move, earliest first: when its middle was past halfway, and its read gap */
+  order: Array<{ venue: Venue; ms: number; readGapMs: number }>;
+  /** the scoreboard's change nearest after it, when there is one within three minutes */
+  score?: { away: number; home: number; note: string; boardLagMs: number };
+}
+
+export interface PlayLock {
+  key: string;
+  /** the venue the away club is bought on, and the venue the home club is bought on */
+  away: Venue;
+  home: Venue;
+  openMs: number;
+  lifeMs: number;
+  /** still open when the record ended */
+  openEnded: boolean;
+  /** hundredths of a cent a contract at the open, and at its widest */
+  edge: number;
+  peak: number;
+  /** hundredths of a contract both books held at the open */
+  qty: number;
+  /** the longer read gap of its two venues, ms: how long it had to last for both to have been read again */
+  needMs: number;
+  /** it outlasted that: both venues were read again and still showed it */
+  stood: boolean;
+  /** by delay: the edge then and the size then; null when not known (a venue not read again by then, not being read, or with no offer) */
+  after: Array<{ edge: number; qty: number } | null>;
+}
+
+export interface PlayFill {
+  /** the price paid with its fee, hundredths of a cent, and the size there */
+  cost: number;
+  qty: number;
+  /** by horizon: against every venue's middle, and against this venue's own bid less its fee; null with none to mark against */
+  toFair: Array<number | null>;
+  toExit: Array<number | null>;
+}
+
+export interface PlaySignal {
+  key: string;
+  venue: Venue;
+  side: Side;
+  ms: number;
+  ask: number;
+  /** ask and fee, the others' middle, and the difference, hundredths of a cent */
+  cost: number;
+  fair: number;
+  edge: number;
+  askQty: number;
+  /** stale: the others moved and this offer stayed. moved: this venue's own offer came down into it. */
+  kind: "stale" | "moved";
+  /** the venue's read gap, ms, and how long the signal went on */
+  needMs: number;
+  lifeMs: number;
+  /** by delay: the fill, "gone" when the offer was no longer there, "unknown" when the venue had not been read again by then */
+  fills: Array<PlayFill | "gone" | "unknown">;
+}
+
+/** One game's findings, as lists the summary adds up. */
+export interface PlayParts {
+  key: string;
+  label: string;
+  startMs: number;
+  fromMs: number;
+  toMs: number;
+  coverage: PlayCoverage[];
+  scoreChanges: number;
+  lastScore: { away: number; home: number; status: string } | null;
+  jumps: PlayJump[];
+  locks: PlayLock[];
+  signals: PlaySignal[];
+  notes: string[];
+}
+
+const NO_FEE: FeeTerms = { theta: 0 };
+
+/** Work one game's record into its jumps, gaps and signals. */
+export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES): PlayParts {
+  const head = game.head;
+  const key = head?.key ?? "";
+  const notes: string[] = [];
+  const J = rules.jumpCents * 100;
+  const minEdge = rules.lockEdgeCents * 100;
+  const theta = rules.signalCents * 100;
+
+  // ---- each venue: its readings as columns, when it was being read, and how finely ----
+  const tracks = new Map<Venue, Record<Side, Track>>();
+  const liveOf = new Map<Venue, Array<[number, number]>>();
+  const gapOf = new Map<Venue, number>();
+  const coverage: PlayCoverage[] = [];
+  let fromMs = Infinity;
+  let toMs = -Infinity;
+  for (const v of VENUES) {
+    for (const side of SIDES) for (const q of game.quotes[v]?.[side] ?? []) {
+      if (q.ms < fromMs) fromMs = q.ms;
+      if (q.ms > toMs) toMs = q.ms;
+    }
+  }
+  for (const v of VENUES) {
+    const seen = [...(game.seen[v] ?? [])].sort((a, b) => a.ms - b.ms);
+    const raw = game.quotes[v];
+    const quotes = (raw?.away.length ?? 0) + (raw?.home.length ?? 0);
+    const trades = game.trades.filter((t) => t.venue === v).length;
+    if (!raw || !quotes) {
+      coverage.push({ venue: v, how: "none", quotes: 0, trades, readGapMs: 0, usedShare: 0, leftOut: "not read for this game" });
+      continue;
+    }
+    const stream = seen.length > 0 && seen.filter((s) => s.how === "s").length * 2 > seen.length;
+    const typical = median(seen.map((s) => s.maxGapMs)) ?? 0;
+    const readGapMs = stream ? 0 : Math.round(typical);
+    // the stretches it was read often enough. A "k" line speaks for the time since the line before
+    // it, and its longest wait counts the wait across that line too. After a longer silence than a
+    // venue read that often can leave (the service restarted, the file was cut), a line speaks only
+    // for the ten seconds it was summed over.
+    const live: Array<[number, number]> = [];
+    let prev = -Infinity;
+    for (const s of seen) {
+      const from = s.ms - prev > PLAY_SEEN_EVERY_MS + rules.liveGapMs ? s.ms - PLAY_SEEN_EVERY_MS : prev;
+      prev = s.ms;
+      if (s.maxGapMs > rules.liveGapMs) continue;
+      const last = live[live.length - 1];
+      if (last && from <= last[1]) last[1] = s.ms;
+      else live.push([from, s.ms]);
+    }
+    const holes = game.holes.filter((h) => h.venue === v).map((h) => h.ms);
+    const side = (list: PlayQuote[]): Track => {
+      // a hole is a book not known: an empty reading at that moment, until the next real one
+      const rows = [...list, ...holes.map((ms) => ({ ms, venueMs: 0, bid: 0, bidQty: 0, ask: 0, askQty: 0 }))].sort((a, b) => a.ms - b.ms);
+      return { ms: rows.map((q) => q.ms), bid: rows.map((q) => q.bid), bidQty: rows.map((q) => q.bidQty), ask: rows.map((q) => q.ask), askQty: rows.map((q) => q.askQty) };
+    };
+    const span = toMs - fromMs;
+    const used = live.reduce((sum, [a, b]) => sum + Math.max(0, Math.min(b, toMs) - Math.max(a, fromMs)), 0);
+    const cov: PlayCoverage = { venue: v, how: stream ? "stream" : "poll", quotes, trades, readGapMs, usedShare: span > 0 ? Math.round((used / span) * 1000) / 1000 : 0 };
+    if (!seen.length) cov.leftOut = "no record of when it was read";
+    else if (!live.length) cov.leftOut = `read every ${Math.round(typical / 1000)}s at best, too seldom to time anything in play`;
+    coverage.push(cov);
+    if (!live.length) continue;
+    tracks.set(v, { away: side(raw.away), home: side(raw.home) });
+    liveOf.set(v, live);
+    gapOf.set(v, readGapMs);
+  }
+  const venues = [...tracks.keys()];
+  const seenOf = new Map<Venue, Array<{ ms: number; gap: number }>>();
+  for (const v of venues) seenOf.set(v, [...(game.seen[v] ?? [])].sort((a, b) => a.ms - b.ms).map((s) => ({ ms: s.ms, gap: s.how === "s" ? 0 : s.maxGapMs })));
+  /**
+   * The longest a read of a venue can have been in coming around a moment: the longest wait of
+   * the "k" line that covers it and of the line after. 0 for a stream.
+   */
+  const gapAt = (v: Venue, t: number): number => {
+    const seen = seenOf.get(v) as Array<{ ms: number; gap: number }>;
+    let lo = 0;
+    let hi = seen.length - 1;
+    let at = seen.length;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (seen[mid].ms >= t) {
+        at = mid;
+        hi = mid - 1;
+      } else lo = mid + 1;
+    }
+    if (at >= seen.length) return gapOf.get(v) ?? 0;
+    return Math.max(seen[at].gap, seen[at + 1]?.gap ?? 0);
+  };
+  const feeOf = (v: Venue): FeeTerms => head?.venues[v]?.fee ?? NO_FEE;
+  for (const v of venues) if (!head?.venues[v]) notes.push(`${VENUE_NAME[v]}: its fee is not in the record; counted as none`);
+
+  const isLive = (v: Venue, t: number): boolean => {
+    const live = liveOf.get(v) as Array<[number, number]>;
+    let lo = 0;
+    let hi = live.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (live[mid][1] < t) lo = mid + 1;
+      else if (live[mid][0] > t) hi = mid - 1;
+      else return true;
+    }
+    return false;
+  };
+  /** a venue's reading of a side at `t`: null when it was not being read then or had read nothing yet */
+  const quoteAt = (v: Venue, side: Side, t: number): { bid: number; bidQty: number; ask: number; askQty: number } | null => {
+    if (!isLive(v, t)) return null;
+    const tr = (tracks.get(v) as Record<Side, Track>)[side];
+    const i = lastAt(tr.ms, t);
+    return i < 0 ? null : { bid: tr.bid[i], bidQty: tr.bidQty[i], ask: tr.ask[i], askQty: tr.askQty[i] };
+  };
+  const midOf = (q: { bid: number; ask: number } | null): number | null => (q && q.bid > 0 && q.ask > 0 ? (q.bid + q.ask) / 2 : null);
+  /** the middle of the venues' middles of a side at `t`, leaving `but` out; null with fewer than `least` */
+  const middleAt = (side: Side, t: number, least: number, but?: Venue): number | null => {
+    const mids: number[] = [];
+    for (const v of venues) {
+      if (v === but) continue;
+      const m = midOf(quoteAt(v, side, t));
+      if (m !== null) mids.push(m);
+    }
+    return mids.length >= least ? (median(mids) as number) : null;
+  };
+
+  // ---- every moment a reading changed, in order ----
+  const all: number[] = [];
+  for (const v of venues) for (const side of SIDES) all.push(...(tracks.get(v) as Record<Side, Track>)[side].ms);
+  all.sort((a, b) => a - b);
+  const times = all.filter((t, i) => i === 0 || t !== all[i - 1]);
+
+  // ---- one pass: the middle of the away side, the gaps, the signals ----
+  const consT: number[] = [];
+  const consV: Array<number | null> = [];
+  const locks: PlayLock[] = [];
+  const openLocks = new Map<string, PlayLock>();
+  const signals: PlaySignal[] = [];
+  const sigOpen = new Map<string, PlaySignal>();
+  const sigOn = new Map<string, boolean>();
+  const sigOffAt = new Map<string, number>();
+  for (const t of times) {
+    const q = new Map<Venue, Record<Side, ReturnType<typeof quoteAt>>>();
+    for (const v of venues) q.set(v, { away: quoteAt(v, "away", t), home: quoteAt(v, "home", t) });
+    const mids: Record<Side, Array<{ v: Venue; m: number }>> = { away: [], home: [] };
+    for (const v of venues) for (const side of SIDES) {
+      const m = midOf((q.get(v) as Record<Side, ReturnType<typeof quoteAt>>)[side]);
+      if (m !== null) mids[side].push({ v, m });
+    }
+    const c = mids.away.length >= 2 ? (median(mids.away.map((x) => x.m)) as number) : null;
+    if (!consV.length || consV[consV.length - 1] !== c) {
+      consT.push(t);
+      consV.push(c);
+    }
+
+    // gaps: away bought on one venue, home on another
+    for (const a of venues) for (const b of venues) {
+      if (a === b) continue;
+      const id = `${a}|${b}`;
+      const qa = (q.get(a) as Record<Side, ReturnType<typeof quoteAt>>).away;
+      const qb = (q.get(b) as Record<Side, ReturnType<typeof quoteAt>>).home;
+      const known = qa !== null && qb !== null && qa.ask > 0 && qb.ask > 0;
+      const edge = known ? 10_000 - (qa.ask + buyFee(feeOf(a), qa.ask) + qb.ask + buyFee(feeOf(b), qb.ask)) : -Infinity;
+      const open = openLocks.get(id);
+      if (edge >= minEdge) {
+        if (open) open.peak = Math.max(open.peak, edge);
+        else {
+          const lock: PlayLock = { key, away: a, home: b, openMs: t, lifeMs: 0, openEnded: true, edge, peak: edge, qty: Math.min((qa as { askQty: number }).askQty, (qb as { askQty: number }).askQty), needMs: Math.max(gapAt(a, t), gapAt(b, t)), stood: false, after: [] };
+          openLocks.set(id, lock);
+          locks.push(lock);
+        }
+      } else if (open) {
+        open.lifeMs = t - open.openMs;
+        open.openEnded = false;
+        openLocks.delete(id);
+      }
+    }
+
+    // signals: a venue's offer under the middle of the others
+    for (const v of venues) for (const side of SIDES) {
+      const id = `${v}|${side}`;
+      const own = (q.get(v) as Record<Side, ReturnType<typeof quoteAt>>)[side];
+      const others = mids[side].filter((x) => x.v !== v).map((x) => x.m);
+      let on = false;
+      let cost = 0;
+      let fair = 0;
+      if (own && own.ask > 0 && others.length >= rules.minOthers) {
+        cost = own.ask + buyFee(feeOf(v), own.ask);
+        fair = median(others) as number;
+        on = fair - cost >= theta;
+      }
+      const was = sigOn.get(id) ?? false;
+      if (on && !was) {
+        const off = sigOffAt.get(id);
+        if (off === undefined || t - off >= rules.rearmMs) {
+          const ask = (own as { ask: number }).ask;
+          // where its own offer was a little before: lower now means it is the venue that moved
+          const was = quoteAt(v, side, t - rules.lookbackMs);
+          const made: PlaySignal = { key, venue: v, side, ms: t, ask, cost, fair, edge: fair - cost, askQty: (own as { askQty: number }).askQty, kind: was && was.ask > ask ? "moved" : "stale", needMs: gapAt(v, t), lifeMs: 0, fills: [] };
+          signals.push(made);
+          sigOpen.set(id, made);
+        }
+      } else if (!on && was) {
+        sigOffAt.set(id, t);
+        const made = sigOpen.get(id);
+        if (made) made.lifeMs = t - made.ms;
+        sigOpen.delete(id);
+      }
+      sigOn.set(id, on);
+    }
+  }
+  for (const lock of openLocks.values()) lock.lifeMs = Math.max(0, toMs - lock.openMs);
+  for (const made of sigOpen.values()) made.lifeMs = Math.max(0, toMs - made.ms);
+  /** was what opened at a moment known at `d` after it: its venues read again by then, or it went on standing a read gap past it */
+  const knownAt = (d: number, needMs: number, lifeMs: number): boolean => d >= needMs || d + needMs < lifeMs;
+
+  // ---- what was left of each gap at each delay ----
+  for (const lock of locks) {
+    lock.stood = lock.lifeMs > lock.needMs;
+    lock.after = rules.delaysMs.map((d) => {
+      if (!knownAt(d, lock.needMs, lock.lifeMs)) return null;
+      const qa = quoteAt(lock.away, "away", lock.openMs + d);
+      const qb = quoteAt(lock.home, "home", lock.openMs + d);
+      if (!qa || !qb || qa.ask <= 0 || qb.ask <= 0 || lock.openMs + d > toMs) return null;
+      return { edge: 10_000 - (qa.ask + buyFee(feeOf(lock.away), qa.ask) + qb.ask + buyFee(feeOf(lock.home), qb.ask)), qty: Math.min(qa.askQty, qb.askQty) };
+    });
+  }
+
+  // ---- each signal at each delay: filled or not, and where the price went ----
+  for (const s of signals) {
+    s.fills = rules.delaysMs.map((d): PlayFill | "gone" | "unknown" => {
+      const at = s.ms + d;
+      if (!knownAt(d, s.needMs, s.lifeMs) || at > toMs || !isLive(s.venue, at)) return "unknown";
+      const q = quoteAt(s.venue, s.side, at);
+      // an order at the price seen: filled only if the offer is still at that price or better
+      if (!q || q.ask <= 0 || q.ask > s.ask) return "gone";
+      const cost = q.ask + buyFee(feeOf(s.venue), q.ask);
+      const toFair: Array<number | null> = [];
+      const toExit: Array<number | null> = [];
+      for (const h of rules.horizonsMs) {
+        const later = at + h;
+        const fair = later > toMs ? null : middleAt(s.side, later, 2);
+        toFair.push(fair === null ? null : fair - cost);
+        const out = later > toMs ? null : quoteAt(s.venue, s.side, later);
+        toExit.push(out && out.bid > 0 ? out.bid - sellFee(feeOf(s.venue), out.bid) - cost : null);
+      }
+      return { cost, qty: q.askQty, toFair, toExit };
+    });
+  }
+
+  // ---- jumps: the middle moved and stayed moved; who was past halfway first ----
+  const consAt = (t: number): number | null => {
+    const i = lastAt(consT, t);
+    return i < 0 ? null : consV[i];
+  };
+  const changes: Array<{ ms: number; away: number; home: number; note: string }> = [];
+  const scores = [...game.scores].sort((a, b) => a.ms - b.ms);
+  for (let i = 1; i < scores.length; i += 1) {
+    if (scores[i].away !== scores[i - 1].away || scores[i].home !== scores[i - 1].home) changes.push({ ms: scores[i].ms, away: scores[i].away, home: scores[i].home, note: scores[i].note });
+  }
+  const jumps: PlayJump[] = [];
+  let next = -Infinity;
+  for (let j = 0; j < consT.length; j += 1) {
+    const t = consT[j];
+    const now = consV[j];
+    if (now === null || t < next) continue;
+    const ref = consAt(t - rules.jumpWithinMs);
+    if (ref === null || Math.abs(now - ref) < J) continue;
+    const dir = now > ref ? 1 : -1;
+    const end = t + rules.settleMs > toMs ? null : consAt(t + rules.settleMs);
+    // it must still be at least half as far: a price that went and came back is not a move anyone led
+    if (end === null || (end - ref) * dir < J / 2) continue;
+    next = t + rules.settleMs;
+    const half = (ref + end) / 2;
+    const from = t - rules.jumpWithinMs - 15_000;
+    const order: PlayJump["order"] = [];
+    for (const v of venues) {
+      const tr = (tracks.get(v) as Record<Side, Track>).away;
+      let i = lastAt(tr.ms, from);
+      // where it stood as the window opened: it must have been on the old side to be timed
+      let before: boolean | null = null;
+      if (i >= 0 && isLive(v, from)) {
+        const m = midOf({ bid: tr.bid[i], ask: tr.ask[i] });
+        if (m !== null) before = (m - half) * dir < 0;
+      }
+      for (i += 1; i < tr.ms.length && tr.ms[i] <= t + rules.settleMs; i += 1) {
+        if (!isLive(v, tr.ms[i])) continue;
+        const m = midOf({ bid: tr.bid[i], ask: tr.ask[i] });
+        if (m === null) continue;
+        const past = (m - half) * dir >= 0;
+        if (past && before === true) {
+          order.push({ venue: v, ms: tr.ms[i], readGapMs: gapAt(v, tr.ms[i]) });
+          break;
+        }
+        if (before === null) before = !past;
+        // already there before the window: it moved earlier than this record can time
+        if (past && before === false) break;
+      }
+    }
+    if (order.length < 2) continue;
+    order.sort((a, b) => a.ms - b.ms);
+    const first = order[0].ms;
+    const tied = changes.find((c) => c.ms >= first - 15_000 && c.ms <= first + 180_000);
+    jumps.push({ key, ms: first, fromCents: cents(ref), toCents: cents(end), order, ...(tied ? { score: { away: tied.away, home: tied.home, note: tied.note, boardLagMs: tied.ms - first } } : {}) });
+  }
+
+  if (!venues.length) notes.push("No venue was read often enough in this record to time anything.");
+  if (game.unread) notes.push(`${game.unread} line${game.unread === 1 ? "" : "s"} of the file could not be read and ${game.unread === 1 ? "was" : "were"} passed over.`);
+  const last = scores[scores.length - 1];
+  return {
+    key,
+    label: head ? `${head.awayName} at ${head.homeName}` : key,
+    startMs: head?.startMs ?? 0,
+    fromMs: Number.isFinite(fromMs) ? fromMs : 0,
+    toMs: Number.isFinite(toMs) ? toMs : 0,
+    coverage,
+    scoreChanges: changes.length,
+    lastScore: last ? { away: last.away, home: last.home, status: last.status } : null,
+    jumps,
+    locks,
+    signals,
+    notes,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// the summary
+// ---------------------------------------------------------------------------
+
+export interface PlaySummary {
+  games: number;
+  rules: PlayRules;
+  jumps: {
+    count: number;
+    /** jumps with a change of score on the scoreboard within three minutes after */
+    withScore: number;
+    /** how long after the first venue's move the scoreboard showed that score: the middle one, seconds */
+    boardBehindSec: number | null;
+    byVenue: Array<{
+      venue: Venue;
+      /** jumps this venue made */
+      made: number;
+      /** it was the first reading seen to move */
+      firstSeen: number;
+      /** and ahead of every other venue by more than a read gap could explain */
+      firstClear: number;
+      /** how long after the first venue this one moved: the middle wait, ms; null when it never moved second or later */
+      behindFirstMs: number | null;
+    }>;
+    /** for each two venues: who moved first, by more than a read gap could explain */
+    pairs: Array<{ a: Venue; b: Venue; both: number; aFirst: number; bFirst: number; tooClose: number; bBehindAMs: number | null }>;
+  };
+  locks: {
+    /** every gap seen */
+    count: number;
+    /** those that outlasted the read gap of both venues: each was read again and still showed it */
+    stood: number;
+    /** the rest: seen in one reading, which two polls a moment apart can produce by themselves; in no figure below but `byDelay` */
+    seenOnce: number;
+    /** of those that stood */
+    lifeMs: { median: number | null; p90: number | null };
+    /** dollars at the open of those that stood, at the size both books held */
+    atBookUsd: number;
+    byDelay: Array<{
+      delayMs: number;
+      /** gaps whose two venues had both been read again by then */
+      known: number;
+      /** still worth the least edge */
+      stillThere: number;
+      /** dollars of sending `size` contracts (or what the books held) to every gap that late, whatever was left */
+      sentAnywayUsd: number;
+      /** dollars of sending only to those still there, at the size the books held then */
+      stillThereAtBookUsd: number;
+    }>;
+    byPair: Array<{ away: Venue; home: Venue; count: number; stood: number; medianLifeMs: number | null; atBookUsd: number }>;
+  };
+  signals: {
+    count: number;
+    /** the others moved and this offer stayed: the price a fast order is after */
+    stale: PlaySignalSum;
+    /** this venue's own offer came down into it: the venue that moved */
+    moved: PlaySignalSum;
+  };
+}
+
+export interface PlaySignalSum {
+  count: number;
+  byDelay: Array<{
+    delayMs: number;
+    /** signals whose venue had been read again by then */
+    known: number;
+    /** of those, the offer was still there at the price seen */
+    filled: number;
+    /** by horizon: cents a contract filled, against every venue's middle, and against the venue's own bid less its fee */
+    toFairCents: Array<number | null>;
+    toExitCents: Array<number | null>;
+    /** the share of fills ahead against the middle at the second horizon */
+    aheadShare: number | null;
+    /** dollars against the middle at the second horizon, `size` contracts a fill or what the offer held */
+    usd: number;
+  }>;
+  /** each venue at the shortest delay its read gap can speak for: the fills there, and their mark against the middle at the second horizon */
+  byVenue: Array<{ venue: Venue; count: number; atDelayMs: number | null; filled: number; toFairCents: number | null }>;
+}
+
+const mean = (xs: number[]): number | null => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
+
+/** Add up the findings of one game or of many. */
+export function summarisePlay(parts: PlayParts[], rules: PlayRules = PLAY_RULES): PlaySummary {
+  const jumps = parts.flatMap((p) => p.jumps);
+  const locks = parts.flatMap((p) => p.locks);
+  const allSignals = parts.flatMap((p) => p.signals);
+  const minEdge = rules.lockEdgeCents * 100;
+  const sizeUnits = rules.size * 100;
+
+  // who moved first
+  const present = VENUES.filter((v) => jumps.some((j) => j.order.some((o) => o.venue === v)));
+  /** a before b by more than b's read gap could explain: b's change was seen at its time and happened up to a gap earlier */
+  const clearlyBefore = (a: { ms: number }, b: { ms: number; readGapMs: number }): boolean => a.ms < b.ms - b.readGapMs;
+  const byVenue = present.map((venue) => {
+    let made = 0;
+    let firstSeen = 0;
+    let firstClear = 0;
+    const behind: number[] = [];
+    for (const j of jumps) {
+      const mine = j.order.find((o) => o.venue === venue);
+      if (!mine) continue;
+      made += 1;
+      if (j.order[0].venue === venue) {
+        firstSeen += 1;
+        if (j.order.slice(1).every((o) => clearlyBefore(mine, o))) firstClear += 1;
+      } else behind.push(mine.ms - j.order[0].ms);
+    }
+    return { venue, made, firstSeen, firstClear, behindFirstMs: median(behind) };
+  });
+  const pairs: PlaySummary["jumps"]["pairs"] = [];
+  for (let i = 0; i < present.length; i += 1) for (let k = i + 1; k < present.length; k += 1) {
+    const [a, b] = [present[i], present[k]];
+    let both = 0;
+    let aFirst = 0;
+    let bFirst = 0;
+    const lag: number[] = [];
+    for (const j of jumps) {
+      const oa = j.order.find((o) => o.venue === a);
+      const ob = j.order.find((o) => o.venue === b);
+      if (!oa || !ob) continue;
+      both += 1;
+      lag.push(ob.ms - oa.ms);
+      if (clearlyBefore(oa, ob)) aFirst += 1;
+      else if (clearlyBefore(ob, oa)) bFirst += 1;
+    }
+    if (both) pairs.push({ a, b, both, aFirst, bFirst, tooClose: both - aFirst - bFirst, bBehindAMs: median(lag) });
+  }
+  const board = jumps.flatMap((j) => (j.score ? [j.score.boardLagMs] : []));
+  const boardMid = median(board);
+
+  // gaps
+  const pairIds = [...new Set(locks.map((l) => `${l.away}|${l.home}`))];
+  const stood = locks.filter((l) => l.stood);
+  const lockUsd = (l: PlayLock): number => l.edge * l.qty;
+  const byDelayLocks = rules.delaysMs.map((delayMs, d) => {
+    let known = 0;
+    let stillThere = 0;
+    let sent = 0;
+    let there = 0;
+    for (const l of locks) {
+      const a = l.after[d];
+      if (!a) continue;
+      known += 1;
+      sent += a.edge * Math.min(sizeUnits, a.qty);
+      if (a.edge >= minEdge) {
+        stillThere += 1;
+        there += a.edge * a.qty;
+      }
+    }
+    return { delayMs, known, stillThere, sentAnywayUsd: usd(sent), stillThereAtBookUsd: usd(there) };
+  });
+
+  // signals
+  const second = Math.min(1, rules.horizonsMs.length - 1);
+  const signalSum = (signals: PlaySignal[]): PlaySignalSum => {
+    const byDelaySignals = rules.delaysMs.map((delayMs, d) => {
+      const fills = signals.flatMap((s) => (typeof s.fills[d] === "object" ? [s.fills[d] as PlayFill] : []));
+      const known = signals.filter((s) => s.fills[d] !== "unknown").length;
+      const col = (pick: (f: (typeof fills)[number]) => Array<number | null>): Array<number | null> =>
+        rules.horizonsMs.map((_, h) => {
+          const m = mean(fills.flatMap((f) => (pick(f)[h] === null ? [] : [pick(f)[h] as number])));
+          return m === null ? null : cents(m);
+        });
+      const marked = fills.flatMap((f) => (f.toFair[second] === null ? [] : [f.toFair[second] as number]));
+      const money = fills.reduce((sum, f) => sum + (f.toFair[second] === null ? 0 : (f.toFair[second] as number) * Math.min(sizeUnits, f.qty)), 0);
+      return { delayMs, known, filled: fills.length, toFairCents: col((f) => f.toFair), toExitCents: col((f) => f.toExit), aheadShare: marked.length ? Math.round((marked.filter((x) => x > 0).length / marked.length) * 1000) / 1000 : null, usd: usd(money) };
+    });
+    const sigVenues = VENUES.filter((v) => signals.some((s) => s.venue === v));
+    return {
+      count: signals.length,
+      byDelay: byDelaySignals,
+      byVenue: sigVenues.map((venue) => {
+        const mine = signals.filter((s) => s.venue === venue);
+        // the shortest delay by which this venue has usually been read again
+        const need = median(mine.map((s) => s.needMs)) as number;
+        const d = rules.delaysMs.findIndex((delayMs) => delayMs >= need);
+        const fills = d < 0 ? [] : mine.flatMap((s) => (typeof s.fills[d] === "object" ? [s.fills[d] as PlayFill] : []));
+        const m = mean(fills.flatMap((f) => (f.toFair[second] === null ? [] : [f.toFair[second] as number])));
+        return { venue, count: mine.length, atDelayMs: d < 0 ? null : rules.delaysMs[d], filled: fills.length, toFairCents: m === null ? null : cents(m) };
+      }),
+    };
+  };
+
+  return {
+    games: parts.length,
+    rules,
+    jumps: { count: jumps.length, withScore: board.length, boardBehindSec: boardMid === null ? null : Math.round(boardMid / 100) / 10, byVenue, pairs },
+    locks: {
+      count: locks.length,
+      stood: stood.length,
+      seenOnce: locks.length - stood.length,
+      lifeMs: { median: median(stood.map((l) => l.lifeMs)), p90: quantile(stood.map((l) => l.lifeMs), 0.9) },
+      atBookUsd: usd(stood.reduce((sum, l) => sum + lockUsd(l), 0)),
+      byDelay: byDelayLocks,
+      byPair: pairIds
+        .map((id) => {
+          const all = locks.filter((l) => `${l.away}|${l.home}` === id);
+          const mine = all.filter((l) => l.stood);
+          return { away: all[0].away, home: all[0].home, count: all.length, stood: mine.length, medianLifeMs: median(mine.map((l) => l.lifeMs)), atBookUsd: usd(mine.reduce((sum, l) => sum + lockUsd(l), 0)) };
+        })
+        .sort((a, b) => b.atBookUsd - a.atBookUsd || b.count - a.count),
+    },
+    signals: { count: allSignals.length, stale: signalSum(allSignals.filter((x) => x.kind === "stale")), moved: signalSum(allSignals.filter((x) => x.kind === "moved")) },
+  };
+}
+
+/** One game for a reader: its coverage, its summary, and the largest of each list in cents and dollars. */
+export function playView(p: PlayParts, rules: PlayRules = PLAY_RULES, most = 25): Record<string, unknown> {
+  const iso = (ms: number): string => new Date(ms).toISOString();
+  return {
+    key: p.key,
+    game: p.label,
+    scheduledStart: p.startMs ? iso(p.startMs) : null,
+    recordedFrom: p.fromMs ? iso(p.fromMs) : null,
+    recordedTo: p.toMs ? iso(p.toMs) : null,
+    lastScore: p.lastScore,
+    scoreChanges: p.scoreChanges,
+    coverage: p.coverage,
+    notes: p.notes,
+    summary: summarisePlay([p], rules),
+    jumps: p.jumps.slice(-most).map((j) => ({
+      at: iso(j.ms),
+      fromCents: j.fromCents,
+      toCents: j.toCents,
+      order: j.order.map((o) => ({ venue: o.venue, afterFirstMs: o.ms - j.ms, readGapMs: o.readGapMs })),
+      ...(j.score ? { score: `${j.score.away}-${j.score.home}`, play: j.score.note, scoreboardBehindSec: Math.round(j.score.boardLagMs / 100) / 10 } : {}),
+    })),
+    locks: [...p.locks]
+      .sort((a, b) => Number(b.stood) - Number(a.stood) || b.edge * b.qty - a.edge * a.qty)
+      .slice(0, most)
+      .map((l) => ({
+        at: iso(l.openMs),
+        buyAwayOn: l.away,
+        buyHomeOn: l.home,
+        edgeCents: cents(l.edge),
+        peakCents: cents(l.peak),
+        contracts: l.qty / 100,
+        lifeMs: l.lifeMs,
+        // false: seen in one reading only, shorter than the read gap of its venues
+        stood: l.stood,
+        readGapMs: l.needMs,
+        ...(l.openEnded ? { openWhenTheRecordEnded: true } : {}),
+        after: rules.delaysMs.map((delayMs, d) => ({ delayMs, edgeCents: l.after[d] ? cents((l.after[d] as { edge: number }).edge) : null })),
+      })),
+    signals: [...p.signals]
+      .sort((a, b) => Number(b.kind === "stale") - Number(a.kind === "stale") || b.edge - a.edge)
+      .slice(0, most)
+      .map((s) => ({
+        at: iso(s.ms),
+        venue: s.venue,
+        side: s.side,
+        kind: s.kind,
+        askCents: cents(s.ask),
+        costCents: cents(s.cost),
+        othersMiddleCents: cents(s.fair),
+        underCents: cents(s.edge),
+        contracts: s.askQty / 100,
+        lifeMs: s.lifeMs,
+        readGapMs: s.needMs,
+        fills: rules.delaysMs.map((delayMs, d) => {
+          const f = s.fills[d];
+          // filled null: the venue had not been read again by then, so it is not known
+          return typeof f === "object" ? { delayMs, filled: true, toFairCents: f.toFair.map((x) => (x === null ? null : cents(x))) } : { delayMs, filled: f === "gone" ? false : null, toFairCents: null };
+        }),
+      })),
+  };
+}
+
+/** The rules a request asks for, over the defaults. Unreadable or out of range: an error in words. */
+export function playRulesFrom(get: (name: string) => string | null): PlayRules {
+  const rules = { ...PLAY_RULES };
+  const take = (name: string, lo: number, hi: number, set: (n: number) => void): void => {
+    const raw = get(name);
+    if (raw === null || raw === "") return;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n < lo || n > hi) throw new Error(`${name} must be a number from ${lo} to ${hi}; it was "${raw.slice(0, 20)}".`);
+    set(n);
+  };
+  take("jump", 0.5, 50, (n) => (rules.jumpCents = n));
+  take("edge", 0, 20, (n) => (rules.lockEdgeCents = n));
+  take("signal", 0.1, 20, (n) => (rules.signalCents = n));
+  take("size", 1, 100_000, (n) => (rules.size = n));
+  return rules;
+}
