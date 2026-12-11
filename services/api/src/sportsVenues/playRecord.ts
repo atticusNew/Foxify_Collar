@@ -68,8 +68,10 @@
  *                                               paid on the club costs at that book, the book's
  *                                               margin in it; 0 while the book has the bet off
  *                                               its board. `book` is the feed's id of the book
- *                                               ("pinnacle"), `bookMs` the feed's own stamp of
- *                                               the price. Written when the price changes.
+ *                                               ("pinnacle"), `bookMs` the feed's stamp of when
+ *                                               it took the price in (not the book's clock; it
+ *                                               reads some books only every 5 to 10 seconds).
+ *                                               Written when the price changes.
  *                                               A sportsbook is NOT a venue here: it is in no
  *                                               signal, gap or fair price. It is kept so that
  *                                               the replay can ask whether it moved first.

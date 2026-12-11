@@ -27,11 +27,27 @@
  * A key the feed refuses (401 or 403) is tried again every five minutes, in words that never
  * carry the key.
  *
- * What is not promised by the stream alone. Whether it sends every price when it opens or only
- * the changes from then on, and whether a change can go missing, the documents do not say. So
- * the prices as they stand are read when a stream opens, when a game is first matched, and
- * every `checkMs` after: a price there that is later than the one held is written, and counted
- * (`laterAtTheCheck`) when the stream had been up long enough to have sent it.
+ * What is not promised by the stream alone. It sends only the changes from the moment it opens
+ * and no price as it stands (seen on the feed, 11 Dec 2026: a book that does not move before a
+ * game says nothing for tens of minutes), and whether a change can go missing the documents do
+ * not say. So the prices as they stand are read when a stream opens, when a game is first
+ * matched, and every `checkMs` after: a price there that is later than the one held is written,
+ * and counted (`laterAtTheCheck`) when the stream had been up long enough to have sent it.
+ *
+ * What else the feed itself showed that day, which the code leans on:
+ *   - A price's `timestamp` is OpticOdds' stamp of when IT took the price in, not the book's
+ *     clock, the same number on the stream and on the check. It moves only when the price or the
+ *     lock does, so an old stamp is not a stale price. It reached us 0.04 to 0.3 s after its
+ *     stamp for Pinnacle in play. How late OpticOdds is on the book is not in the data: the
+ *     spacing of updates suggests it reads Pinnacle about every second in play, DraftKings about
+ *     every 5 seconds and FanDuel about every 10. A book's "move" is no finer than that.
+ *   - `locked-odds` carries the old price with the time of the lock; the price coming back is an
+ *     ordinary `odds`. On the check a locked book is left out of the list, with no flag.
+ *   - A book's name the feed does not know is dropped without an error, on the stream and on
+ *     the check alike (`noPriceYetFrom` in the health is the only sign).
+ *   - The stream of a league carries its games of the coming days too; those not watched are
+ *     counted (`notAGameRead`) and left.
+ *   - A wrong key is 401 on the check and 403 on the stream.
  *
  * A price is kept as what $1 paid on the club costs at the book: 100 / (odds + 100) for odds
  * above zero, odds / (odds - 100) below. The book's margin is in it; the two clubs add to more
