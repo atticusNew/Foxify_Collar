@@ -26,7 +26,8 @@ export interface HedgeView {
 
 const venue = (v: string): string => VENUE_NAME[v as Venue] ?? v;
 const cents = (units: number | null): string => (units === null ? "n/a" : `${num(units / 100, 2)}¢`);
-const money = (micro: number | null): string => (micro === null ? "n/a" : `<span class="${micro > 0 ? "ok" : micro < 0 ? "bad" : ""}">${micro < 0 ? "−" : ""}$${num(Math.abs(micro) / 1_000_000, 2)}</span>`);
+const usd = (micro: number): string => `${micro < 0 ? "−" : ""}$${(Math.round(Math.abs(micro) / 10_000) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const money = (micro: number | null): string => (micro === null ? "n/a" : `<span class="${micro > 0 ? "ok" : micro < 0 ? "bad" : ""}">${usd(micro)}</span>`);
 const count = (qty: number | null): string => (qty === null ? "n/a" : num(qty / 100, 2));
 const pct = (x: number | null): string => (x === null ? "n/a" : `${num(x * 100)}%`);
 
@@ -37,8 +38,8 @@ const saleRow = (label: string, s: HedgeSale | null): string =>
 
 const rungRow = (r: HedgeRung, label: string): string =>
   r.price === null
-    ? `<tr><td class="lbl">${esc(label)}</td><td colspan="8" class="dim">no price that can be rested keeps that much</td></tr>`
-    : `<tr><td class="lbl">${esc(label)}</td><td>${cents(r.price)}${r.thereNow ? `<small class="ok">the bid is there now</small>` : r.atOffer ? `<small>the best offer now</small>` : ""}</td><td>${cents(r.net)}</td><td>${count(r.sell)}</td><td>${money(r.ifWins)}</td><td>${r.atOrOverFair === null ? "n/a" : r.atOrOverFair ? `<span class="ok">yes</span>` : `<span class="bad">no</span>`}</td><td>${r.thereNow ? "there" : r.atOffer ? "when a buyer takes it" : pct(r.fairChance)}</td><td>${r.reach ? `${pct(r.reach.through)} of ${num(r.reach.games)} ${r.reach.of ? `${esc(r.reach.of)} ` : ""}games<small>${r.reach.touched > 0 ? `${pct(r.reach.touched)} more touched it; ` : ""}${r.reach.minutes === null ? "" : `middle wait ${num(r.reach.minutes)} min; `}${r.reach.thenLost === null ? "" : `${pct(r.reach.thenLost)} of those reached then lost; `}from ${num(r.reach.price)}¢ to ${num(r.reach.level)}¢</small>` : r.thereNow || r.atOffer ? "" : `<span class="dim">no history for it</span>`}</td><td>${r.stakeLost ? `${pct(r.stakeLost.resting)}<small>${pct(r.stakeLost.held)} held to the end</small>` : ""}</td></tr>`;
+    ? `<tr><td class="lbl">${esc(label)}</td><td colspan="7" class="dim">no price that can be rested keeps that much</td></tr>`
+    : `<tr><td class="lbl">${esc(label)}</td><td>${cents(r.price)}${r.thereNow ? `<small class="ok">the bid is there now</small>` : r.atOffer ? `<small>the best offer now</small>` : ""}</td><td>${cents(r.net)}</td><td>${count(r.sell)}</td><td>${money(r.ifWins)}</td><td>${r.atOrOverFair === null ? "n/a" : r.atOrOverFair ? `<span class="ok">yes</span>` : `<span class="bad">no</span>`}</td><td>${r.thereNow ? "there" : r.atOffer ? "when a buyer takes it" : pct(r.fairChance)}</td><td style="white-space:normal;min-width:230px">${r.reach ? `traded through in ${pct(r.reach.through)} of ${num(r.reach.games)} ${r.reach.of ? `${esc(r.reach.of)} ` : ""}games${r.stakeLost ? `<br><b>stake lost in ${pct(r.stakeLost.resting)}</b> with it resting, ${pct(r.stakeLost.held)} held to the end` : ""}<small>${r.reach.touched > 0 ? `${pct(r.reach.touched)} more touched it; ` : ""}${r.reach.minutes === null ? "" : `middle wait ${num(r.reach.minutes)} min; `}${r.reach.thenLost === null ? "" : `${pct(r.reach.thenLost)} of those reached then lost; `}from ${num(r.reach.price)}¢ to ${num(r.reach.level)}¢</small>` : r.thereNow || r.atOffer ? "" : `<span class="dim">no history for it</span>`}</td></tr>`;
 
 export function renderHedgeHtml(v: HedgeView): string {
   const a = v.asked;
@@ -63,13 +64,13 @@ ${v.error ? `<p class="bad">${esc(v.error)}</p>` : ""}
 ${
   p && g
     ? `<h2>${esc(count(p.position.qty))} of ${esc(club)} on ${esc(venue(p.position.venue))} at ${cents(p.position.cost)}</h2>
-<div class="strip"><span>Stake <b>${money(p.stake).replace(/ class="[a-z]*"/, "")}</b></span><span>Pays if it wins <b>$${num(p.fullWin / 1_000_000, 2)}</b></span><span>${esc(venue(p.position.venue))} now <b>${p.now ? `${cents(p.now.bid)} bid, ${cents(p.now.ask)} offered` : "not being read"}</b></span><span>Fair price <b>${cents(p.fair)}</b> <small>${a.fair ? "yours" : "the middle of the venues being read"}</small></span><span>The game <b>${g.begun ? "is under way" : "has not begun"}</b></span></div>
+<div class="strip"><span>Stake <b>${usd(p.stake)}</b></span><span>Pays if it wins <b>${usd(p.fullWin)}</b></span><span>${esc(venue(p.position.venue))} now <b>${p.now ? `${cents(p.now.bid)} bid, ${cents(p.now.ask)} offered` : "not being read"}</b></span><span>Fair price <b>${cents(p.fair)}</b> <small>${a.fair ? "yours" : "the middle of the venues being read"}</small></span><span>The game <b>${g.begun ? "is under way" : "has not begun"}</b></span></div>
 <h2>What a sharp would do</h2>
 ${p.words.map((w) => `<p>${esc(w)}</p>`).join("")}
 ${
   p.stakeBack || p.out
     ? `<h2>Taking a price that is there</h2>
-<div class="tbl"><table><thead><tr><th>Sale</th><th>How</th><th>Contracts sold</th><th>If it loses</th><th>If it wins</th><th>Of the win kept</th><th>Against the fair price</th></tr></thead><tbody>${saleRow("The least that brings the stake back", p.stakeBack)}${saleRow("Everything", p.out)}</tbody></table></div>
+<div class="tbl"><table><thead><tr><th>Sale</th><th>How</th><th>Contracts sold</th><th>If it loses</th><th>If it wins</th><th>Of the win kept</th><th>Against the fair price</th></tr></thead><tbody>${p.stakeBack && p.stakeBack.covers ? saleRow("The least that brings the stake back", p.stakeBack) : p.stakeBack && p.stakeBack.short ? saleRow("What the books hold at their best prices: the stake is not back", p.stakeBack) : ""}${saleRow(p.out && !p.out.covers ? "Everything: the stake is not back" : "Everything", p.out)}</tbody></table></div>
 ${p.hold ? `<p class="dim">Held to the end, the position is worth ${money(p.hold.worth)} over its cost on average at the fair price, and the whole stake is lost ${pct(p.hold.loses)} of the time.</p>` : ""}`
     : ""
 }
@@ -81,8 +82,8 @@ ${
     : ""
 }
 <h2>Orders to rest instead</h2>
-<p class="dim">Each rung is an order to sell on ${esc(venue(p.position.venue))}, sized to bring the whole stake back when it is filled, and named by the share of the win it leaves riding. "A fair price gets there" is the fair price now over the level: how often a price that was fair and moved without jumps would reach it. The season's column is how often Kalshi's one-minute bars show a level that far off traded through from a price like this one${v.history ? ` (${esc(v.history)})` : ""}: under the fair figure, the price tends to jump over the rung or fall short of it. The last column is the point of the order: in how many of those games the stake was lost with it resting, beside how many held to the end.${p.position.venue === "kalshi" ? " Kalshi cancels resting orders when a market it paused reopens: a rung has to be put back." : ""} A sportsbook taking the game off its board is a reason to pull a rung until the price is back.</p>
-<div class="tbl"><table><thead><tr><th>Rung</th><th>Rest at</th><th>Fetches after the maker's fee</th><th>Contracts</th><th>If it wins after</th><th>At or over fair</th><th>A fair price gets there</th><th>The season: traded through</th><th>The season: stake lost with it resting</th></tr></thead><tbody>${p.rest ? rungRow(p.rest, `The stake back at the least price not under fair (${pct(p.rest.keep)} kept)`) : ""}${p.ladder.map((r) => rungRow(r, `Keep ${pct(r.keep)} of the win`)).join("")}</tbody></table></div>`
+<p class="dim">Each rung is an order to sell on ${esc(venue(p.position.venue))}, sized to bring the whole stake back when it is filled, and named by the share of the win it leaves riding. "A fair price gets there" is the fair price now over the level: how often a price that was fair and moved without jumps would reach it. The season's column is how often Kalshi's one-minute bars show a level that far off traded through from a price like this one${v.history ? ` (${esc(v.history)})` : ""}: under the fair figure, the price tends to jump over the rung or fall short of it. With it, the point of the order: in how many of those games the stake was lost with it resting, beside how many held to the end.${p.position.venue === "kalshi" ? " Kalshi cancels resting orders when a market it paused reopens: a rung has to be put back." : ""} A sportsbook taking the game off its board is a reason to pull a rung until the price is back.</p>
+<div class="tbl"><table><thead><tr><th>Rung</th><th>Rest at</th><th>Fetches after the maker's fee</th><th>Contracts</th><th>If it wins after</th><th>At or over fair</th><th>A fair price gets there</th><th>The season</th></tr></thead><tbody>${p.rest ? rungRow(p.rest, `The stake back at the least price not under fair (${pct(p.rest.keep)} kept)`) : ""}${p.ladder.map((r) => rungRow(r, `Keep ${pct(r.keep)} of the win`)).join("")}</tbody></table></div>`
     : ""
 }
 </main></body></html>`;
