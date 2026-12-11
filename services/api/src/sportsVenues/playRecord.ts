@@ -280,6 +280,7 @@ export class PlayRecord {
   private lines = 0;
   private lost = 0;
   private lastGz = "";
+  private keptPastDays = 0;
 
   constructor(
     readonly dir: string,
@@ -445,15 +446,22 @@ export class PlayRecord {
   /**
    * The hourly pass: files older than `keepDays` go, and the files of games that are over
    * (not written for an hour, and not being read now) are gzipped, a few a pass.
+   *
+   * `mayRemove` is the host's word on a file whose days are up: with a copy kept elsewhere
+   * (playArchive.ts) a file goes only once that copy holds it, and is counted as `kept` until then.
    */
-  async maintain(nowMs = this.now(), open: ReadonlySet<string> = new Set(), most = 8): Promise<{ removed: number; gzipped: number }> {
+  async maintain(nowMs = this.now(), open: ReadonlySet<string> = new Set(), most = 8, mayRemove: (f: PlayFile) => boolean = () => true): Promise<{ removed: number; gzipped: number; kept: number }> {
     let removed = 0;
     let gzipped = 0;
+    let kept = 0;
     const openNames = new Set([...open].map((k) => playFileKey(k) ?? ""));
     for (const f of listPlayFiles(this.dir)) {
       if (this.keepDays > 0 && nowMs - f.mtimeMs > this.keepDays * 86_400_000) {
-        if (this.guard(`play/${f.name}`, () => unlinkSync(f.path))) removed += 1;
-        continue;
+        if (mayRemove(f)) {
+          if (this.guard(`play/${f.name}`, () => unlinkSync(f.path))) removed += 1;
+          continue;
+        }
+        kept += 1;
       }
       if (f.gz || openNames.has(f.name) || nowMs - f.mtimeMs < PLAY_CLOSED_AFTER_MS || gzipped >= most) continue;
       const r = await compressDayFile(f.path);
@@ -462,7 +470,8 @@ export class PlayRecord {
         this.lastGz = `${r.file}: ${r.rawBytes} bytes to ${r.gzBytes}`;
       } else this.log(`[sports-venues] play record: ${r.reason}`);
     }
-    return { removed, gzipped };
+    this.keptPastDays = kept;
+    return { removed, gzipped, kept };
   }
 
   health(): Record<string, unknown> {
@@ -486,6 +495,7 @@ export class PlayRecord {
       ...(this.day.full ? { stoppedForTheDay: true } : {}),
       ...(this.lost ? { linesNotWritten: this.lost } : {}),
       ...(this.lastGz ? { lastGzipped: this.lastGz } : {}),
+      ...(this.keptPastDays ? { keptPastTheirDays: this.keptPastDays } : {}),
     };
   }
 }
