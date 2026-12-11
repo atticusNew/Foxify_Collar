@@ -524,7 +524,7 @@ const cents = (units: number): string => `${round(units / 100, 2)}c`;
 const dollars = (micro: number): string => `${micro < 0 ? "-" : ""}$${(Math.round((Math.abs(micro) * 100) / MICRO_PER_DOLLAR) / 100).toFixed(2)}`;
 const whole = (qty: number): string => `${round(qty / 100, 2)}`;
 const pct = (x: number): string => `${Math.round(x * 100)}%`;
-const rare = (x: number): string => (x > 0 && x < 0.01 ? "under 1%" : x === 0 ? "none" : pct(x));
+const rare = (x: number): string => (x < 0.01 ? "under 1%" : pct(x));
 const easternTime = (iso: string): string =>
   new Date(iso).toLocaleString("en-US", { timeZone: "America/New_York", weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) + " New York";
 
