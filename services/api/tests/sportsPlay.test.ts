@@ -338,10 +338,19 @@ test("Kalshi with a key: the stream is the book and the trades, a line a second 
     const health = src.health() as { feed: string; stream: { connected: boolean; watching: number; snapshots: number; trades: number }; streamEvents: number };
     assert.deepEqual([health.stream.connected, health.stream.watching, health.stream.snapshots, health.stream.trades, health.streamEvents], [true, 2, 1, 1, 3]);
     assert.match(health.feed, /^Kalshi's stream; its public books every 1s while the stream is down$/);
+    // after a pause of the recorder a quiet book would stay unknown until it next changed: each book the stream holds is written as it stands, with no time of Kalshi's own
+    assert.equal(src.streaming, true);
+    const at = sink.got.length;
+    src.resend();
+    assert.deepEqual(sink.got.slice(at), [["q", "kalshi", KEY, "away", 0, 42, 25, 43, 40]]);
     // the connection drops: the book is not known from here
     sockets[0].terminate();
     await until("the hole", () => sink.got.some((g) => g[0] === "h"));
     assert.deepEqual(sink.got.find((g) => g[0] === "h")!.slice(0, 3), ["h", "kalshi", KEY]);
+    // a stream that is down is not one being heard, and has no book to write again
+    const down = sink.got.length;
+    src.resend();
+    assert.deepEqual([src.streaming, sink.got.length], [false, down]);
     // and the books are polled until it is back
     await src.once();
     assert.equal(polls, before + 1);

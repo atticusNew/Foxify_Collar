@@ -22,9 +22,10 @@
  * that Kalshi still has open is one being played past midnight, and after a restart it is
  * taken up again from the board.
  *
- * It also listens for its own stalls. A timer that should fire every quarter second and fires
- * a second late means nothing was read or stamped in between; every game being read then gets
- * a hole on every venue, so the replay does not count on that stretch.
+ * It also listens for its own stalls. A timer fires twenty times a second; two fires 300 ms
+ * or more apart mean nothing was read or stamped in between, and the recorder writes that
+ * into the record (PlayRecorder.stalled): a hole in every book that is heard on a stream, and
+ * past a second in every book.
  *
  * Read-only: public market data, and Kalshi's stream under a key that needs no trading
  * permission. Nothing here can place an order.
@@ -43,15 +44,15 @@ import { PlayRecorder } from "./playRecorder";
 import { PLAY_PATHS, PlayPages, playContractsOf, playFromEnv, type PlayContract, type PlaySettings } from "./playService";
 import type { PlaySource } from "./playSources";
 import type { PolyUsMarkets } from "./readers";
-import { VENUES, type Game } from "./types";
+import type { Game } from "./types";
 
 export const KEEPER_BOARD_EVERY_MS = 60_000;
 export const KEEPER_HORIZON_MS = 12 * 3_600_000;
 export const KEEPER_BACK_MS = 12 * 3_600_000;
 export const KEEPER_MAINTAIN_EVERY_MS = 10 * 60_000;
-export const KEEPER_STALL_CHECK_MS = 250;
-/** a timer this late is a stretch nothing was read in */
-export const KEEPER_STALL_MS = 1_000;
+export const KEEPER_STALL_CHECK_MS = 50;
+/** two fires of the timer this far apart are a stretch nothing was read in */
+export const KEEPER_STALL_MS = 300;
 
 /** The board's thread as the keeper uses it. */
 export interface BoardReader {
@@ -210,11 +211,10 @@ export class PlayKeeper {
     if (c) this.recorder.tick("cryptocom", c.key, c.side, tick);
   }
 
-  /** The process did nothing for `lateMs` up to `nowMs`: every venue's book of every game being read is unknown over it. */
+  /** The process did nothing for `lateMs` up to `nowMs`: counted, and written into the record of every game being read. */
   stalled(nowMs: number, lateMs: number): void {
     this.stalls = { count: this.stalls.count + 1, longestMs: Math.max(this.stalls.longestMs, lateMs), lastAt: nowMs };
-    const why = `this recorder did nothing for ${(lateMs / 1000).toFixed(1)}s`;
-    for (const g of this.recorder.games()) for (const venue of VENUES) if (g.listings.some((l) => l.venue === venue)) this.recorder.record.hole(venue, g.key, nowMs - lateMs, why);
+    this.recorder.stalled(nowMs, lateMs);
   }
 
   start(): void {
@@ -223,12 +223,14 @@ export class PlayKeeper {
     this.guard("play", () => mkdirSync(this.dir, { recursive: true }));
     this.recorder.start();
     this.books?.start((tick) => this.onTick(tick));
-    let due = Date.now() + KEEPER_STALL_CHECK_MS;
+    let last = Date.now();
     this.stallTimer = setInterval(() => {
       const at = Date.now();
-      const late = at - due;
-      due = at + KEEPER_STALL_CHECK_MS;
-      if (late >= KEEPER_STALL_MS) this.stalled(at, late);
+      const gap = at - last;
+      last = at;
+      // the pause began some time after the last fire: from there on nothing is known to have been read
+      if (gap >= KEEPER_STALL_MS) this.stalled(at, gap);
+      else this.recorder.steady();
     }, KEEPER_STALL_CHECK_MS);
     this.stallTimer.unref();
     const loop = async (): Promise<void> => {
@@ -295,7 +297,7 @@ export class PlayKeeper {
         ...(this.lastError ? { lastError: this.lastError } : {}),
       },
       play: { ...play, feeds: { ...((play.feeds ?? {}) as Record<string, unknown>), ...(this.books ? { cryptocom: this.books.health() } : {}) } },
-      stalls: this.stalls.count ? { count: this.stalls.count, longestMs: this.stalls.longestMs, lastAt: new Date(this.stalls.lastAt).toISOString() } : { count: 0 },
+      stalls: { countedFromMs: KEEPER_STALL_MS, count: this.stalls.count, ...(this.stalls.count ? { longestMs: this.stalls.longestMs, lastAt: new Date(this.stalls.lastAt).toISOString() } : {}) },
       ...(disk ? { disk } : {}),
       ...(this.diskFailure ? { diskFailure: this.diskFailure } : {}),
     };

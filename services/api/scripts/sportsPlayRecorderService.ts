@@ -15,8 +15,9 @@
  *
  * What it answers:
  *   /healthz             open, never a key: whether the record is being kept (state: starting,
- *                        keeping, idle, blind or failing), the board's last read, every feed,
- *                        the archive, stalls, memory, the event loop's lag and the disk.
+ *                        keeping, idle, blind or failing), the board's last read and the thread
+ *                        it was made on, every feed, the archive, stalls (pauses of 300 ms or
+ *                        more), memory, the event loop's lag and the disk.
  *                        Always 200 once it is listening: a restart does not bring back a
  *                        venue that is not answering.
  *   /play                the page, and /api/play, /api/play/game, /api/play/summary,

@@ -27,6 +27,8 @@ import type { Game, Side, SideQuote, Venue } from "./types";
 export const PLAY_LEAD_MS = 10 * 60_000;
 export const PLAY_AFTER_MS = 6 * 3_600_000;
 export const PLAY_AFTER_FINAL_MS = 3 * 60_000;
+/** a pause of this process shorter than this leaves a polled venue's record as it is (stalled, below) */
+export const PLAY_STALL_POLLED_MS = 1_000;
 
 export interface PlayRecorderOptions {
   dir: string;
@@ -88,6 +90,7 @@ export class PlayRecorder {
   private readonly finalAt = new Map<string, number>();
   private timer: NodeJS.Timeout | null = null;
   private started = false;
+  private resendDue = false;
   private readonly sink: PlaySink;
 
   constructor(opts: PlayRecorderOptions) {
@@ -189,6 +192,38 @@ export class PlayRecorder {
     this.record.quote(venue, key, side, { ms: tick.t, venueMs: 0, bid: tick.bid, bidQty: tick.bidQty, ask: tick.ask, askQty: tick.askQty });
     // one read of a game is both of its contracts: counted once, on the away side
     if (side === "away") this.record.read(venue, key, tick.t, 0, "p");
+  }
+
+  /**
+   * This process did nothing for `lateMs` up to `nowMs`: what was read over it is stamped late.
+   *
+   * A venue heard on a stream is timed to the millisecond and taken as never late, so any
+   * pause counted here is a hole in it: its book is unknown from the pause's start, and
+   * `steady` writes it again once the process is answering in time.
+   *
+   * A venue that is asked is already taken as late by the gap between its reads, and a read
+   * held up by the pause is on file with the longer gap and round trip it had. Its book gets
+   * a hole only for a pause of a second or more, longer than any gap it is read at.
+   */
+  stalled(nowMs: number, lateMs: number): void {
+    const fromMs = nowMs - lateMs;
+    const why = `this recorder did nothing for ${(lateMs / 1000).toFixed(1)}s`;
+    const heard = new Set<string>(this.sources.filter((s) => s.streaming).map((s) => s.what));
+    for (const g of this.open.values()) for (const l of g.listings) if (heard.has(l.venue) || lateMs >= PLAY_STALL_POLLED_MS) this.record.hole(l.venue, g.key, fromMs, why);
+    if (heard.size) this.resendDue = true;
+  }
+
+  /** The process is answering in time again: after a pause, each book that is heard is written as it stands now. */
+  steady(): void {
+    if (!this.resendDue) return;
+    this.resendDue = false;
+    for (const s of this.sources) {
+      try {
+        s.resend?.();
+      } catch (err) {
+        this.log(`[sports-venues] play record: ${s.what} could not write its books again (${(err as Error).message.slice(0, 120)})`);
+      }
+    }
   }
 
   start(): void {

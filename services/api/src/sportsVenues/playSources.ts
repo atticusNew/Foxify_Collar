@@ -68,6 +68,13 @@ export interface PlaySource {
   start(sink: PlaySink): void;
   stop(): void;
   health(): Record<string, unknown>;
+  /** true while the venue's books are heard as they change and not asked for */
+  readonly streaming?: boolean;
+  /**
+   * Write every book again as it stands now. A stream says nothing until a book changes, so
+   * after a hole a quiet book would stay unknown; a polled source reads again by itself.
+   */
+  resend?(): void;
 }
 
 export const PLAY_POLL_MIN_MS = 250;
@@ -265,6 +272,20 @@ export class KalshiPlay extends Polled {
     if (this.beat) clearInterval(this.beat);
     this.beat = null;
     this.stream?.stop();
+  }
+
+  get streaming(): boolean {
+    return Boolean(this.stream?.connected);
+  }
+
+  /** Each book the stream holds, written as it stands now. Kalshi's own time is not known for it: the book last changed some time before. */
+  resend(): void {
+    if (!this.stream?.connected) return;
+    const ms = this.now();
+    for (const [ticker, at] of this.byTicker) {
+      const top = this.stream.top(ticker);
+      if (top) this.sink?.quote("kalshi", at.key, at.side, ms, 0, kalshiQuote(top));
+    }
   }
 
   private onStream(e: StreamEvent): void {

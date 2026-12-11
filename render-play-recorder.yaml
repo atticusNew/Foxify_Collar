@@ -44,9 +44,12 @@
 #               (games are being read), idle (none is in its window), blind
 #               (the board has not been read for five minutes) or failing
 #               (the disk is refusing writes, or the day's limit is
-#               reached). Then the board's last read, every feed, the
-#               archive (held, waiting, last failure), stalls, memory, the
-#               event loop's lag and the disk.
+#               reached). Then the board's last read and where it was made
+#               (a thread of its own; this process's own thread only if
+#               that one failed), every feed, the archive (held, waiting,
+#               last failure), stalls (each pause of this process of 300 ms
+#               or more, which is also written into the record), memory,
+#               the event loop's lag and the disk.
 #   /play?k=    the page: what is being read, who moves first, how long a
 #               gap between two venues lives, what a stale price is worth.
 #               And /api/play, /api/play/game, /api/play/summary,
