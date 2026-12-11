@@ -42,10 +42,13 @@
  *
  * Read-only: public market data, and Kalshi's stream under KALSHI_API_KEY_ID with
  * KALSHI_PRIVATE_KEY_PEM when they are set (the stream needs a key and no trading
- * permission; without one Kalshi is polled once a second). Nothing here can place an order.
+ * permission; without one Kalshi is polled once a second), and Polymarket US's market stream
+ * under POLYMARKET_US_KEY_ID with POLYMARKET_US_SECRET_KEY (without them its book is a copy up
+ * to 30 seconds old). That venue has no read-only key; the one thing signed with it here is the
+ * stream's handshake (src/sportsVenues/polyUsStream.ts). Nothing here can place an order.
  *
  * Env: PORT, and what playKeeperConfig reads (src/sportsVenues/playKeeper.ts): PLAY_RECORDER_*,
- * SPORTS_PLAY_*, PLAY_ARCHIVE_*.
+ * SPORTS_PLAY_*, PLAY_ARCHIVE_*, KALSHI_*, POLYMARKET_US_*.
  */
 
 import { createServer } from "node:http";
@@ -80,7 +83,7 @@ if (process.env.NODE_ENV !== "test") {
     if (CONFIG.signalsKeyNote) log(`[play-recorder] ${CONFIG.signalsKeyNote}`);
     if (CONFIG.liveNote) log(`[play-recorder] ${CONFIG.liveNote}`);
     const sends = KEEPER.recorder.live?.sends;
-    log(`[play-recorder] listening on :${PORT}, keeping ${CONFIG.dataDir}/play; Kalshi ${CONFIG.play.kalshiKey ? "by stream" : "polled (no key)"}; live signals ${sends ? `on for ${sends.tradable.join(" and ") || "no venue"} from $${sends.minUsd}, open to the recorder's key${CONFIG.signalsKey ? " and the signals key" : ""}` : "off (PLAY_RECORDER_LIVE)"}; archive ${archive ? `to ${new URL(archive.endpoint).host}/${archive.bucket}` : `off${CONFIG.play.archiveProblem ? ` (${CONFIG.play.archiveProblem})` : ": this disk holds the only copy"}`}; routes ${CONFIG.key ? "open to the key" : `shut (${CONFIG.keyNote})`}`);
+    log(`[play-recorder] listening on :${PORT}, keeping ${CONFIG.dataDir}/play; Kalshi ${CONFIG.play.kalshiKey ? "by stream" : "polled (no key)"}; Polymarket US ${CONFIG.play.polyUs?.signer ? "by stream" : `every 30s (${CONFIG.play.polyUs?.problem ?? "no key"})`}; live signals ${sends ? `on for ${sends.tradable.join(" and ") || "no venue"} from $${sends.minUsd}, open to the recorder's key${CONFIG.signalsKey ? " and the signals key" : ""}` : "off (PLAY_RECORDER_LIVE)"}; archive ${archive ? `to ${new URL(archive.endpoint).host}/${archive.bucket}` : `off${CONFIG.play.archiveProblem ? ` (${CONFIG.play.archiveProblem})` : ": this disk holds the only copy"}`}; routes ${CONFIG.key ? "open to the key" : `shut (${CONFIG.keyNote})`}`);
     KEEPER.start();
   });
   const minute = setInterval(() => {

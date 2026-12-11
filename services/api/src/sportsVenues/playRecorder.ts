@@ -15,7 +15,7 @@
  */
 
 import type { StreamKey } from "../btcCurve/macro/stream";
-import type { PolyUsMarket } from "../eventCollar/crossVenue/polymarketUs";
+import type { PolyUsMarket, PolyUsSigner } from "../eventCollar/crossVenue/polymarketUs";
 import type { FeeTerms } from "./analytics";
 import type { BookTick } from "./bookWatch";
 import { priceOf, quantityOf } from "./lockMath";
@@ -43,6 +43,8 @@ export interface PlayRecorderOptions {
   everyMs?: { kalshi?: number; novig?: number; prophetx?: number; scores?: number };
   /** read Polymarket US's book as it stands this often, past its 30-second copy; off when not given */
   polyFreshMs?: number;
+  /** Polymarket US's key, as its signer: with it the venue's market stream is its book. `problem`: why there is none though a key was set. */
+  polyUs?: { signer: PolyUsSigner | null; problem: string | null };
   /** a game's market on Polymarket US when the host has looked it up already, by the game's key */
   polyUsMarketOf?: (key: string) => PolyUsMarket | null | undefined;
   leadMs?: number;
@@ -130,7 +132,7 @@ export class PlayRecorder {
       new KalshiPlay({ ...each, everyMs: opts.everyMs?.kalshi, key: opts.kalshiKey, log: this.log }),
       new NovigPlay({ ...each, everyMs: opts.everyMs?.novig }),
       new ProphetXPlay({ ...each, everyMs: opts.everyMs?.prophetx }),
-      new PolyUsPlay({ ...each, freshMs: opts.polyFreshMs, marketOf: opts.polyUsMarketOf }),
+      new PolyUsPlay({ ...each, freshMs: opts.polyFreshMs, marketOf: opts.polyUsMarketOf, signer: opts.polyUs?.signer, keyProblem: opts.polyUs?.problem, log: this.log }),
       new ScoreFeed({ ...each, everyMs: opts.everyMs?.scores, onFinal: (key, ms) => this.final(key, ms) }),
     ];
     this.sink = {
