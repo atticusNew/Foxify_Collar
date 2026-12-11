@@ -26,6 +26,12 @@
  *                        header). Without it, a plain 404. The page's figures are worked on a
  *                        thread of their own, so opening it during a game does not pause the
  *                        record.
+ *   /api/play/stream     each gap and each stale price pushed as it is found, and
+ *   /api/play/live       the same state to ask for (src/sportsVenues/playLive.ts, playStream.ts):
+ *                        under PLAY_RECORDER_KEY, or under PLAY_SIGNALS_KEY, which opens these two
+ *                        and nothing else. Answered from memory on the recorder's own thread, in
+ *                        microseconds a reading. What is sent is written into each game's file and
+ *                        graded on the page afterwards.
  *
  * A stop (a deploy, SIGTERM) writes every line still waiting before the process ends. Past
  * PLAY_RECORDER_MAX_RSS_MB it does the same and ends with code 3, for the host to start it
@@ -68,7 +74,8 @@ if (process.env.NODE_ENV !== "test") {
   LAG.enable();
   server.listen(PORT, () => {
     const archive = CONFIG.play.archive;
-    log(`[play-recorder] listening on :${PORT}, keeping ${CONFIG.dataDir}/play; Kalshi ${CONFIG.play.kalshiKey ? "by stream" : "polled (no key)"}; archive ${archive ? `to ${new URL(archive.endpoint).host}/${archive.bucket}` : `off${CONFIG.play.archiveProblem ? ` (${CONFIG.play.archiveProblem})` : ": this disk holds the only copy"}`}; routes ${CONFIG.key ? "open to the key" : `shut (${CONFIG.keyNote})`}`);
+    if (CONFIG.signalsKeyNote) log(`[play-recorder] ${CONFIG.signalsKeyNote}`);
+    log(`[play-recorder] listening on :${PORT}, keeping ${CONFIG.dataDir}/play; Kalshi ${CONFIG.play.kalshiKey ? "by stream" : "polled (no key)"}; live signals ${CONFIG.play.live ? `on, open to the recorder's key${CONFIG.signalsKey ? " and the signals key" : ""}` : "off (PLAY_RECORDER_LIVE)"}; archive ${archive ? `to ${new URL(archive.endpoint).host}/${archive.bucket}` : `off${CONFIG.play.archiveProblem ? ` (${CONFIG.play.archiveProblem})` : ": this disk holds the only copy"}`}; routes ${CONFIG.key ? "open to the key" : `shut (${CONFIG.keyNote})`}`);
     KEEPER.start();
   });
   const minute = setInterval(() => {

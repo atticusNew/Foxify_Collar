@@ -5,7 +5,7 @@
  * Why alone. Inside the sports collector the recorder shares one process with the board, the
  * replays and every page: a restart of any of it is a hole in every game being played, and a
  * second of the board's work is a second every venue's read is stamped late. Here the process
- * does three things and no more:
+ * does these things and no more:
  *
  *   1. once a minute it reads the board (boardRead.ts) to learn which games are about to be
  *      played and each venue's id for them, and gives them to the recorder. The read is made
@@ -17,6 +17,12 @@
  *      collector the standing engine's book watch does this);
  *   3. every ten minutes it gzips the games that are over and sends them to the archive
  *      (playArchive.ts), and removes a file past its days once the archive holds it.
+ *
+ * And one thing with what it reads: each gap between two venues and each stale price is found
+ * as the reading that makes it arrives, and handed on at once to whoever is listening
+ * (playLive.ts, playStream.ts). That is worked on this thread, inside the call that brings
+ * the reading: microseconds, and nothing waits on it. What was sent is written into the
+ * game's record, and graded afterwards with the rest.
  *
  * The board is read back twelve hours as well as forward: a game of yesterday's Eastern date
  * that Kalshi still has open is one being played past midnight, and after a restart it is
@@ -48,7 +54,7 @@ import { BoardThread, type BoardAnswer } from "./boardThread";
 import { cryptocomFeeFromEnv, type CryptocomCache, type CryptocomFee } from "./cryptocom";
 import { renderPlayHtml } from "./playHtml";
 import { PlayRecorder } from "./playRecorder";
-import { PLAY_PATHS, PlayPages, playContractsOf, playFromEnv, type PlayContract, type PlayReplayer, type PlaySettings } from "./playService";
+import { PLAY_LIVE_PATHS, PLAY_PATHS, PlayPages, playContractsOf, playFromEnv, type PlayContract, type PlayReplayer, type PlaySettings } from "./playService";
 import { PlayThread } from "./playThread";
 import type { PlaySource } from "./playSources";
 import type { PolyUsMarkets } from "./readers";
@@ -271,6 +277,7 @@ export class PlayKeeper {
     this.stallTimer = null;
     this.books?.stop();
     this.recorder.stop();
+    this.pages.stream?.stop();
     void this.thread?.stop().catch(() => {});
     void this.replay?.stop().catch(() => {});
   }
@@ -318,6 +325,7 @@ export class PlayKeeper {
         ...(this.lastError ? { lastError: this.lastError } : {}),
       },
       play: { ...play, feeds: { ...((play.feeds ?? {}) as Record<string, unknown>), ...(this.books ? { cryptocom: this.books.health() } : {}) } },
+      live: this.recorder.live && this.pages.stream ? { ...this.recorder.live.health(), stream: this.pages.stream.health() } : "off (PLAY_RECORDER_LIVE)",
       replay: this.replay ? { workedOn: "a thread of its own", ...this.replay.health() } : { workedOn: "the recorder's own thread" },
       stalls: { countedFromMs: KEEPER_STALL_MS, count: this.stalls.count, ...(this.stalls.count ? { longestMs: this.stalls.longestMs, lastAt: new Date(this.stalls.lastAt).toISOString() } : {}) },
       ...(disk ? { disk } : {}),
@@ -337,6 +345,9 @@ export interface PlayKeeperConfig {
   /** what opens the page and the record's routes; "" shuts them */
   key: string;
   keyNote: string | null;
+  /** what opens the live state and stream and nothing else; "" when there is none */
+  signalsKey: string;
+  signalsKeyNote: string | null;
   boardEveryMs: number;
   cryptocomEveryMs: number;
   maxRssMb: number;
@@ -351,6 +362,10 @@ export interface PlayKeeperConfig {
  *   PLAY_RECORDER_BOARD_SEC      between reads of the board (default 60)
  *   PLAY_RECORDER_CRYPTOCOM_SEC  between reads of Crypto.com's books (default 1, the least)
  *   PLAY_RECORDER_MAX_RSS_MB     memory at which the recorder writes what it holds and stops, to be started again (default 440)
+ *   PLAY_RECORDER_LIVE           gaps and stale prices are found as the readings arrive and handed on at
+ *                                /api/play/stream and /api/play/live, unless 0, off, false or no
+ *   PLAY_SIGNALS_KEY             a second key, 24 characters or more, that opens those two addresses and
+ *                                nothing else: for a listener that should have the signals and not the files
  * and the recorder's own: SPORTS_PLAY_*, KALSHI_API_KEY_ID with KALSHI_PRIVATE_KEY_PEM, and
  * PLAY_ARCHIVE_* (playService.ts, playArchive.ts). SPORTS_PLAY=off is not honoured here: this
  * service is the recorder.
@@ -358,12 +373,16 @@ export interface PlayKeeperConfig {
 export function playKeeperConfig(env: NodeJS.ProcessEnv = process.env): PlayKeeperConfig {
   const positive = (v: string | undefined, fallback: number): number => (Number(v) > 0 ? Number(v) : fallback);
   const key = (env.PLAY_RECORDER_KEY ?? "").trim();
+  const signalsKey = (env.PLAY_SIGNALS_KEY ?? "").trim();
   const play = playFromEnv({ ...env, SPORTS_PLAY: "on" });
   if (!play) throw new Error("the play record's settings could not be read");
+  play.live = !/^(0|off|false|no)$/i.test((env.PLAY_RECORDER_LIVE ?? "").trim());
   return {
     dataDir: (env.PLAY_RECORDER_DIR ?? "").trim() || "/var/data",
     key: key.length >= KEEPER_KEY_MIN ? key : "",
     keyNote: key.length >= KEEPER_KEY_MIN ? null : key ? `PLAY_RECORDER_KEY is under ${KEEPER_KEY_MIN} characters: the page and the record's routes are shut` : "PLAY_RECORDER_KEY is not set: the page and the record's routes are shut",
+    signalsKey: signalsKey.length >= KEEPER_KEY_MIN && signalsKey !== key ? signalsKey : "",
+    signalsKeyNote: !signalsKey ? null : signalsKey.length < KEEPER_KEY_MIN ? `PLAY_SIGNALS_KEY is under ${KEEPER_KEY_MIN} characters: it opens nothing` : signalsKey === key ? "PLAY_SIGNALS_KEY is the same as PLAY_RECORDER_KEY: it is not a second key" : null,
     boardEveryMs: positive(env.PLAY_RECORDER_BOARD_SEC, KEEPER_BOARD_EVERY_MS / 1000) * 1000,
     cryptocomEveryMs: positive(env.PLAY_RECORDER_CRYPTOCOM_SEC, 1) * 1000,
     maxRssMb: positive(env.PLAY_RECORDER_MAX_RSS_MB, 440),
@@ -388,8 +407,11 @@ const HEADERS = { "cache-control": "no-store", "referrer-policy": "no-referrer",
  *                        what a stale price is worth
  *   /api/play            the games on file      /api/play/game?key=     one game replayed
  *   /api/play/summary    every game together    /api/play/file?key=     a game's own file
+ *   /api/play/stream     gaps and stale prices as they open, pushed (playStream.ts)
+ *   /api/play/live       the same state, asked for
+ * The last two are also opened by the signals key, which opens nothing else.
  */
-export function playKeeperRoute(keeper: PlayKeeper, config: Pick<PlayKeeperConfig, "key" | "keyNote">, req: Pick<IncomingMessage, "url" | "method" | "headers">, res: ServerResponse, more: () => Record<string, unknown> = () => ({})): void {
+export function playKeeperRoute(keeper: PlayKeeper, config: Pick<PlayKeeperConfig, "key" | "keyNote"> & Partial<Pick<PlayKeeperConfig, "signalsKey" | "signalsKeyNote">>, req: Pick<IncomingMessage, "url" | "method" | "headers">, res: ServerResponse, more: () => Record<string, unknown> = () => ({})): void {
   const send = (status: number, type: string, body: string): void => {
     res.writeHead(status, { "content-type": `${type}; charset=utf-8`, ...HEADERS });
     res.end(body);
@@ -404,7 +426,7 @@ export function playKeeperRoute(keeper: PlayKeeper, config: Pick<PlayKeeperConfi
   if (!url) return send(400, "text/plain", "bad request");
   if (req.method !== "GET" && req.method !== "HEAD") return send(405, "text/plain", "method not allowed");
   const path = url.pathname.replace(/\/+$/, "") || "/";
-  if (path === "/healthz") return send(200, "application/json", JSON.stringify({ ok: true, service: "play-recorder", ...keeper.health(), routes: config.key ? "open to the key" : `shut: ${config.keyNote}`, ...more() }));
+  if (path === "/healthz") return send(200, "application/json", JSON.stringify({ ok: true, service: "play-recorder", ...keeper.health(), routes: config.key ? "open to the key" : `shut: ${config.keyNote}`, signalsKey: config.signalsKey ? "set: it opens the live state and stream only" : (config.signalsKeyNote ?? "not set: the live state and stream are opened by the recorder's key alone"), ...more() }));
   // A key Render makes may hold "+", which a query reads as a space: the key is also taken as it was typed.
   const header = req.headers["x-play-key"];
   const typed = /[?&]k=([^&]*)/.exec(url.search)?.[1];
@@ -415,8 +437,10 @@ export function playKeeperRoute(keeper: PlayKeeper, config: Pick<PlayKeeperConfi
     // not a key
   }
   const given = [url.searchParams.get("k") ?? "", asTyped, typeof header === "string" ? header : ""];
-  if (!config.key || !given.some((g) => g && same(g, config.key))) return send(404, "text/plain", "not found");
-  if ((PLAY_PATHS as readonly string[]).includes(path) && keeper.pages.serve(res, path, url)) return;
+  const opens = (key: string | undefined): boolean => Boolean(key) && given.some((g) => g && same(g, key as string));
+  const live = (PLAY_LIVE_PATHS as readonly string[]).includes(path);
+  if (!opens(config.key) && !(live && opens(config.signalsKey))) return send(404, "text/plain", "not found");
+  if ((live || (PLAY_PATHS as readonly string[]).includes(path)) && keeper.pages.serve(res, path, url, req)) return;
   if (path === "/play" || path === "/") {
     void keeper.pages.page(url, { base: "", key: config.key, nav: "" }).then(
       (view) => ("error" in view ? send(view.error.startsWith("days") ? 400 : 404, "text/plain", view.error) : send(200, "text/html", renderPlayHtml(view))),
