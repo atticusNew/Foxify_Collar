@@ -18,13 +18,19 @@
  *                  league with its best bids, one read, not cached at the edge, about 40 ms.
  *   ProphetX       GET /partner/v2/public/get_multiple_markets: every watched game's levels in
  *                  one read, not cached, about 40 ms, each level stamped by the venue.
- *   Polymarket US  GET /v1/markets/{slug}/book: the book with the venue's own time on it, but a
- *                  copy up to 30 seconds old (cache-control: max-age=30). A query that is new
- *                  each time is answered with the book as it stands; that is switched on only by
- *                  SPORTS_PLAY_POLY_FRESH_SEC, because it asks the venue for more than its copy
- *                  was meant to cost it. The venue's stream needs its key (polymarketUs.ts) and
- *                  is the right way to this book. Left alone, this venue is read every 30
- *                  seconds and the replay leaves it out of anything timed in seconds.
+ *   Polymarket US  With a key, its market stream: each watched game's whole book whenever it
+ *                  changes, with the venue's own time on it (polyUsStream.ts; built from the
+ *                  venue's documents and SDK and tested against a stand-in, not yet seen
+ *                  against the venue). A game the stream is not holding is read the old way,
+ *                  and one it holds is checked against the public copy every 30 seconds: the
+ *                  venue numbers nothing it sends, so a change that never arrived would leave
+ *                  a stale book looking exactly like a price left behind.
+ *                  Without a key, GET /v1/markets/{slug}/book: the book with the venue's own
+ *                  time on it, but a copy up to 30 seconds old (cache-control: max-age=30). A
+ *                  query that is new each time is answered with the book as it stands; that is
+ *                  switched on only by SPORTS_PLAY_POLY_FRESH_SEC, because it asks the venue
+ *                  for more than its copy was meant to cost it. Read every 30 seconds, the
+ *                  replay leaves this venue out of anything timed in seconds.
  *   Crypto.com     its public book every three seconds: the poll the standing engine already
  *                  runs (bookWatch.ts). The collector hands those readings on; no source here.
  *   The score      ESPN's public scoreboard, one read a league (cache-control: max-age of a few
@@ -34,8 +40,8 @@
  * Every poll slows itself when a venue refuses it (HTTP 429) or stops answering, doubling its
  * wait up to a minute, and comes back when the venue does. No poll overlaps itself.
  *
- * Read-only: public market data, and Kalshi's public channels under a key. Nothing here can
- * place an order.
+ * Read-only: public market data, and Kalshi's public channels and Polymarket US's market
+ * stream under a key. Nothing here can place an order.
  */
 
 import { fetchJsonOnce, kalshiBase } from "../eventCollar/kalshiPublic";
@@ -45,7 +51,10 @@ import { clubNamed } from "../eventCollar/crossVenue/venueBooks";
 import { VenueApiError } from "../eventCollar/crossVenue/venuePositions";
 import { matchProphetXEvents, readProphetXBooks, type ProphetXMatch } from "./prophetx";
 import type { PlayScore } from "./playRecord";
-import { etDate, fetchPolyUsBook, findPolyUsMarket, polyUsListingFrom, readNovigListings, type PolyUsMarket } from "./readers";
+import { moneyCents } from "../btcCurve/polyUsLadders";
+import type { PolyUsRawBook, PolyUsSigner } from "../eventCollar/crossVenue/polymarketUs";
+import { PolyUsPlayStream, type PolyUsStreamOptions } from "./polyUsStream";
+import { etDate, fetchPolyUsBook, findPolyUsMarket, polyUsListingFrom, polyUsTopOf, readNovigListings, type PolyUsMarket } from "./readers";
 import { SIDES, type Game, type Side, type SideQuote, type Venue, type VenueListing } from "./types";
 
 const templateOf = (league: string): LeagueTemplate | null => LEAGUE_TEMPLATES.find((t) => t.league === league) ?? null;
@@ -458,27 +467,78 @@ export const POLY_US_PLAY_MS = 30_000;
 const POLY_US_SIDE_BY_SIDE = 6;
 /** a game the venue did not list is looked for again this often */
 const POLY_US_RETRY_MS = 10 * 60_000;
+/**
+ * With the stream: how often a game's market is looked for and handed to it. A game the stream
+ * is not holding is still read the old way, and no more often than without the stream: the
+ * venue's public address refuses a caller above about ten reads in ten seconds.
+ */
+export const POLY_US_STREAM_PASS_MS = 5_000;
+/**
+ * The stream's book of a game is checked against the venue's public copy, which is up to 30
+ * seconds old. Should that old copy be the later of the two, with other prices, and its change
+ * be at least this old, the stream has not sent a change it has had this long to send.
+ */
+export const POLY_US_BEHIND_MS = 10_000;
+
+export interface PolyUsPlayOptions extends PolledOptions {
+  /** read this often and ask for the book as it stands, past the venue's 30-second copy. Off when not given. */
+  freshMs?: number;
+  /**
+   * A game's market when the host has already looked it up (the venue answers the lookup with
+   * over a megabyte, and a host that reads the board elsewhere spares this thread it).
+   */
+  marketOf?: (key: string) => PolyUsMarket | null | undefined;
+  /** the venue's key, as its signer: with it the market stream is the book. With none the book is polled. */
+  signer?: PolyUsSigner | null;
+  /** why there is no signer though a key was set, in words that carry none of it */
+  keyProblem?: string | null;
+  log?: (line: string) => void;
+  /** test seams of the stream */
+  stream?: Pick<PolyUsStreamOptions, "url" | "socket" | "backoffMs" | "silenceMs" | "pingMs" | "refusedMs">;
+}
+
+/** A market that is not open has no offer that can be taken: its book is written as empty. */
+const polyUsOpen = (book: PolyUsRawBook): boolean => !book.state || book.state === "MARKET_STATE_OPEN";
 
 export class PolyUsPlay extends Polled {
   readonly what = "polymarket_us" as const;
-  protected readonly feed: string;
   private readonly fresh: boolean;
   private readonly markets = new Map<string, { market: PolyUsMarket | null; atMs: number }>();
-
   private readonly marketOf: ((key: string) => PolyUsMarket | null | undefined) | undefined;
+  private readonly stream: PolyUsPlayStream | null;
+  private readonly keyProblem: string | null;
+  /** the game each market on the stream is, by the market's slug */
+  private bySlug = new Map<string, Game>();
+  /** when each game's book was last asked for the old way */
+  private readonly askedAt = new Map<string, number>();
+  /** the least time between two such reads of one game */
+  private readonly askEveryMs: number;
+  private beat: NodeJS.Timeout | null = null;
+  private polled = 0;
+  private streamed = 0;
+  private notOpen = 0;
+  private checked = 0;
+  private unstamped = 0;
+  private behind = 0;
 
-  /**
-   * `freshMs`: read this often and ask for the book as it stands, past the venue's 30-second copy. Off when not given.
-   * `marketOf`: a game's market when the host has already looked it up (the venue answers the
-   * lookup with over a megabyte, and a host that reads the board elsewhere spares this thread it).
-   */
-  constructor(opts: PolledOptions & { freshMs?: number; marketOf?: (key: string) => PolyUsMarket | null | undefined } = {}) {
-    super({ ...opts, everyMs: opts.freshMs ?? opts.everyMs }, POLY_US_PLAY_MS);
+  constructor(opts: PolyUsPlayOptions = {}) {
+    const asked = opts.freshMs ?? opts.everyMs;
+    super({ ...opts, everyMs: opts.signer ? Math.min(POLY_US_STREAM_PASS_MS, asked ?? POLY_US_STREAM_PASS_MS) : asked }, POLY_US_PLAY_MS);
     this.fresh = opts.freshMs !== undefined;
+    this.askEveryMs = opts.signer ? Math.max(this.baseMs, Math.round(asked ?? POLY_US_PLAY_MS)) : 0;
     this.marketOf = opts.marketOf;
-    this.feed = this.fresh
-      ? `Polymarket US's public book as it stands, every ${this.baseMs / 1000}s (SPORTS_PLAY_POLY_FRESH_SEC)`
-      : `Polymarket US's public book, a copy up to 30s old, every ${this.baseMs / 1000}s: too seldom to time anything in play`;
+    this.keyProblem = opts.keyProblem ?? null;
+    const log = opts.log ?? ((line: string) => console.log(line));
+    this.stream = opts.signer
+      ? new PolyUsPlayStream({ ...(opts.stream ?? {}), signer: opts.signer, now: this.now, log, onBook: (slug, book, atMs) => this.onBook(slug, book, atMs), onHole: (why, atMs) => this.onHole(why, atMs) })
+      : null;
+  }
+
+  protected get feed(): string {
+    const every = (this.stream ? this.askEveryMs : this.baseMs) / 1000;
+    const polled = this.fresh ? `its public book as it stands, every ${every}s (SPORTS_PLAY_POLY_FRESH_SEC)` : `its public book, a copy up to 30s old, every ${every}s`;
+    if (this.stream) return `Polymarket US's stream, checked against its public copy every 30s; ${polled} for a game the stream is not holding`;
+    return `Polymarket US's ${polled}${this.fresh ? "" : ": too seldom to time anything in play"}`;
   }
 
   protected lists(g: Game): boolean {
@@ -488,11 +548,134 @@ export class PolyUsPlay extends Polled {
   protected onWatch(): void {
     const keys = new Set(this.games.map((g) => g.key));
     for (const key of [...this.markets.keys()]) if (!keys.has(key)) this.markets.delete(key);
+    for (const key of [...this.askedAt.keys()]) if (!keys.has(key)) this.askedAt.delete(key);
+    // a market the host has looked up already is the stream's to hold from now, not from the next pass
+    for (const g of this.games) {
+      const given = this.marketOf?.(g.key);
+      if (given) this.markets.set(g.key, { market: given, atMs: this.now() });
+    }
+    this.follow();
+  }
+
+  /** The stream is told which markets to hold: each watched game's whose market is known. */
+  private follow(): void {
+    const next = new Map<string, Game>();
+    for (const g of this.games) {
+      const slug = this.markets.get(g.key)?.market?.slug;
+      if (slug) next.set(slug, g);
+    }
+    this.bySlug = next;
+    if (this.sink) this.stream?.watch(next.keys());
+  }
+
+  start(sink: PlaySink): void {
+    super.start(sink);
+    if (!this.stream) return;
+    this.follow();
+    // a stream that is up says nothing while a book is quiet: a line a second says it was being heard
+    this.beat = setInterval(() => {
+      if (!this.stream?.live) return;
+      const ms = this.now();
+      for (const [slug, g] of this.bySlug) if (this.stream.book(slug)) this.sink?.read("polymarket_us", g.key, ms, 0, "s");
+    }, 1_000);
+    this.beat.unref();
+  }
+
+  stop(): void {
+    super.stop();
+    if (this.beat) clearInterval(this.beat);
+    this.beat = null;
+    this.stream?.stop();
+  }
+
+  get streaming(): boolean {
+    return Boolean(this.stream?.live);
+  }
+
+  /** Each book the stream holds, written as it stands now. The venue's own time is not known for it: the book last changed some time before. */
+  resend(): void {
+    if (!this.stream?.live) return;
+    const ms = this.now();
+    for (const [slug, g] of this.bySlug) {
+      const held = this.stream.book(slug);
+      if (held) this.write(g, held.book, ms, false);
+    }
+  }
+
+  /**
+   * The offers of a club from the best up, as the stream's book holds them: the offers when the
+   * club is the market's long side, a dollar less each bid when it is the short side. Null when
+   * the stream is not holding the game's book, or the market is not open.
+   */
+  asks(key: string, side: Side, most = 10): BookLevel[] | null {
+    const g = this.games.find((x) => x.key === key);
+    const market = this.markets.get(key)?.market;
+    const t = g ? templateOf(g.league) : null;
+    const held = market ? this.stream?.book(market.slug) : null;
+    if (!g || !market || !t || !held || !polyUsOpen(held.book)) return null;
+    // which club is long: read off a listing made from a book with a price on one side only
+    const probe = polyUsListingFrom(market, { bidCents: 0, askCents: 1, bidQty: 0, askQty: 1 }, g, t);
+    if (!probe) return null;
+    const long = probe.away.askCents === 1 ? "away" : "home";
+    const level = (l: { px?: { value?: string } | null; qty?: string | number | null }): { px: number; qty: number } => ({ px: moneyCents(l.px as never), qty: Number(l.qty) });
+    const rows =
+      side === long
+        ? (held.book.offers ?? []).map(level).map((l) => ({ askCents: l.px, qty: l.qty }))
+        : (held.book.bids ?? []).map(level).filter((l) => l.px > 0).map((l) => ({ askCents: Math.round((100 - l.px) * 100) / 100, qty: l.qty }));
+    return rows
+      .filter((r) => r.askCents > 0 && r.askCents < 100 && r.qty > 0)
+      .sort((a, b) => a.askCents - b.askCents)
+      .slice(0, Math.max(0, most));
+  }
+
+  /** One book of a game, written for both clubs. */
+  private write(g: Game, book: PolyUsRawBook, ms: number, stamped: boolean): void {
+    const market = this.markets.get(g.key)?.market;
+    const t = templateOf(g.league);
+    if (!market || !t) return;
+    const open = polyUsOpen(book);
+    const top = open ? polyUsTopOf({ marketData: book }) : { bidCents: 0, askCents: 0, bidQty: 0, askQty: 0, venueMs: 0 };
+    const l = polyUsListingFrom(market, top, g, t);
+    if (!l) return;
+    for (const side of SIDES) this.sink?.quote("polymarket_us", g.key, side, ms, stamped ? top.venueMs : 0, l[side]);
+  }
+
+  /**
+   * The stream's book of a game against the public copy just read. True when the stream is
+   * behind: the copy is later by the venue's own stamps, old enough that the stream has had
+   * time to send it, and at other prices. The stream is then dropped and opened again.
+   */
+  private streamBehind(slug: string, held: PolyUsRawBook, copy: { bidCents: number; askCents: number; venueMs: number }, ms: number): boolean {
+    this.checked += 1;
+    const mine = polyUsTopOf({ marketData: held });
+    if (!copy.venueMs || !mine.venueMs) {
+      // one of the two carries no time of its own: nothing can be said
+      this.unstamped += 1;
+      return false;
+    }
+    if (copy.venueMs <= mine.venueMs || ms - copy.venueMs < POLY_US_BEHIND_MS) return false;
+    if (copy.bidCents === mine.bidCents && copy.askCents === mine.askCents) return false;
+    this.behind += 1;
+    this.stream?.distrust(`its book of ${slug} was ${Math.max(1, Math.round((copy.venueMs - mine.venueMs) / 1000))}s behind the venue's public copy`);
+    return true;
+  }
+
+  private onBook(slug: string, book: PolyUsRawBook, atMs: number): void {
+    const g = this.bySlug.get(slug);
+    if (!g) return;
+    this.streamed += 1;
+    if (!polyUsOpen(book)) this.notOpen += 1;
+    this.write(g, book, atMs, true);
+  }
+
+  private onHole(why: string, atMs: number): void {
+    for (const g of this.bySlug.values()) this.sink?.hole("polymarket_us", g.key, atMs, why);
   }
 
   protected async pass(): Promise<PassResult> {
     const queue = [...this.games];
     let bad = 0;
+    let read = 0;
     let slow = false;
     const worker = async (): Promise<void> => {
       for (let g = queue.shift(); g; g = queue.shift()) {
@@ -503,14 +686,30 @@ export class PolyUsPlay extends Polled {
           let held = given ? { market: given, atMs: this.now() } : this.markets.get(g.key);
           if (!held || (!held.market && this.now() - held.atMs > POLY_US_RETRY_MS)) {
             held = { market: (await findPolyUsMarket(g, this.fetchImpl))?.market ?? null, atMs: this.now() };
-            this.markets.set(g.key, held);
           }
+          const known = this.markets.get(g.key)?.market?.slug;
+          this.markets.set(g.key, held);
           if (!held.market) continue;
+          // a market just found, or found under another name: the stream is asked for it now, not after the others
+          if (known !== held.market.slug) this.follow();
+          // the stream is the book of a game it holds: the public copy is then read only to check it, every 30 seconds
+          const onStream = Boolean(this.stream?.holding(held.market.slug));
           const t0 = this.now();
-          const top = await fetchPolyUsBook(held.market.slug, this.fetchImpl, this.fresh ? t0 : undefined, fetchJsonOnce);
+          if (this.stream && t0 - (this.askedAt.get(g.key) ?? -Infinity) < (onStream ? Math.max(this.askEveryMs, POLY_US_PLAY_MS) : this.askEveryMs)) continue;
+          this.askedAt.set(g.key, t0);
+          const top = await fetchPolyUsBook(held.market.slug, this.fetchImpl, this.fresh && !onStream ? t0 : undefined, fetchJsonOnce);
           const l = polyUsListingFrom(held.market, top, g, t);
           const ms = this.now();
-          if (l) this.emit("polymarket_us", g.key, l, ms, top.venueMs, ms - t0);
+          read += 1;
+          // the stream may have sent this game's book while the read was on its way: the stream's is the later, unless
+          // the copy shows it to be behind. (Held and not heard from lately: about to be dropped, and nothing is written
+          // ahead of the hole that says so)
+          const still = Boolean(this.stream?.holding(held.market.slug));
+          const streamed = still ? this.stream?.book(held.market.slug) : null;
+          if (l && (!still || (streamed && this.streamBehind(held.market.slug, streamed.book, top, ms)))) {
+            this.polled += 1;
+            this.emit("polymarket_us", g.key, l, ms, top.venueMs, ms - t0);
+          }
         } catch (err) {
           this.lastError = `${g.key}: ${told(err)}`;
           if (refused(err)) slow = true;
@@ -520,7 +719,20 @@ export class PolyUsPlay extends Polled {
     };
     const n = queue.length;
     await Promise.all(Array.from({ length: Math.min(POLY_US_SIDE_BY_SIDE, n) }, worker));
-    return slow ? "slow" : n > 0 && bad === n ? "failed" : "ok";
+    if (slow) return "slow";
+    if (n > 0 && bad === n) return "failed";
+    // with the stream most passes ask the venue nothing
+    return read === 0 && bad === 0 && this.stream ? "idle" : "ok";
+  }
+
+  health(): Record<string, unknown> {
+    return {
+      ...super.health(),
+      stream: this.stream ? this.stream.status() : `off: ${this.keyProblem ?? "no Polymarket US key (POLYMARKET_US_KEY_ID and POLYMARKET_US_SECRET_KEY)"}`,
+      ...(this.stream
+        ? { booksPolled: this.polled, streamBooks: this.streamed, booksOfMarketsNotOpen: this.notOpen, streamChecks: { againstThePublicCopy: this.checked, noTimeToCompare: this.unstamped, foundBehind: this.behind } }
+        : {}),
+    };
   }
 }
 

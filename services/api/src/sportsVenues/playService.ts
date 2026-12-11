@@ -12,6 +12,7 @@ import { createReadStream } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename } from "node:path";
 import { streamKeyFromEnv } from "../btcCurve/macro/stream";
+import { polyUsStreamKeyFromEnv } from "./polyUsStream";
 import { archiveFromEnv } from "./playArchive";
 import type { PlayView } from "./playHtml";
 import type { LiveGap, LiveSignal } from "./playLive";
@@ -164,7 +165,7 @@ export class PlayPages {
 }
 
 /** What a host passes to its recorder from the environment; `dir`, the disk guard and the log are the host's own. */
-export type PlaySettings = Pick<PlayRecorderOptions, "kalshiKey" | "everyMs" | "polyFreshMs" | "leadMs" | "record" | "archive" | "archiveProblem" | "live">;
+export type PlaySettings = Pick<PlayRecorderOptions, "kalshiKey" | "polyUs" | "everyMs" | "polyFreshMs" | "leadMs" | "record" | "archive" | "archiveProblem" | "live">;
 
 /**
  * The play record as SPORTS_PLAY_* sets it; null when SPORTS_PLAY is off.
@@ -174,7 +175,13 @@ export type PlaySettings = Pick<PlayRecorderOptions, "kalshiKey" | "everyMs" | "
  *                                  0, off, false or no leaves the key alone and polls
  *   SPORTS_PLAY_KALSHI_SEC, SPORTS_PLAY_NOVIG_SEC, SPORTS_PLAY_PROPHETX_SEC, SPORTS_PLAY_SCORES_SEC
  *                                  how often each is read (1, 1, 1 and 5)
- *   SPORTS_PLAY_POLY_FRESH_SEC     unset: Polymarket US's 30-second copy is read every 30 s.
+ *   SPORTS_PLAY_POLY_STREAM        Polymarket US's market stream is its book when
+ *                                  POLYMARKET_US_KEY_ID and POLYMARKET_US_SECRET_KEY are set
+ *                                  (polyUsStream.ts); 0, off, false or no leaves the key alone.
+ *                                  The key is not a read-only one: the venue has none. Only the
+ *                                  stream's handshake is signed with it here
+ *   SPORTS_PLAY_POLY_FRESH_SEC     unset: without the stream, and for a game the stream is not
+ *                                  holding, Polymarket US's 30-second copy is read every 30 s.
  *                                  A number of seconds: its book as it stands, that often
  *   SPORTS_PLAY_LEAD_MIN           minutes before a game's start its reading begins (10)
  *   SPORTS_PLAY_MAX_MB_A_DAY       a day's writing stops here (250)
@@ -192,6 +199,7 @@ export function playFromEnv(env: NodeJS.ProcessEnv = process.env): PlaySettings 
   return {
     kalshiKey: off(env.SPORTS_PLAY_KALSHI_STREAM) ? null : streamKeyFromEnv(env).key,
     everyMs: { kalshi: sec(env.SPORTS_PLAY_KALSHI_SEC), novig: sec(env.SPORTS_PLAY_NOVIG_SEC), prophetx: sec(env.SPORTS_PLAY_PROPHETX_SEC), scores: sec(env.SPORTS_PLAY_SCORES_SEC) },
+    polyUs: polyUsStreamKeyFromEnv(env),
     polyFreshMs: sec(env.SPORTS_PLAY_POLY_FRESH_SEC),
     ...(lead !== undefined ? { leadMs: lead * 60_000 } : {}),
     record: { maxMbADay: whole(env.SPORTS_PLAY_MAX_MB_A_DAY) || undefined, keepDays: whole(env.SPORTS_PLAY_KEEP_DAYS) },
