@@ -53,6 +53,7 @@
 
 import type { FeeTerms } from "./analytics";
 import { buyFee } from "./lockMath";
+import { fairFrom, type FairWay, type FairWeights } from "./playFair";
 import { PLAY_SEEN_EVERY_MS, VENUE_CODE, playFeeAt, type PlayGame, type PlayHead, type PlayScore } from "./playRecord";
 import { PLAY_RULES, type PlayRules } from "./playReplay";
 import { SIDES, VENUES, type Side, type Venue } from "./types";
@@ -100,8 +101,10 @@ export interface LiveSignal extends LiveBase {
   contracts: number;
   /** the ask with the venue's taker fee */
   costCents: number;
-  /** the middle of the other venues' middles */
+  /** the fair price the offer is under: the middle of the other venues' middles, unless `fairBy` names another way */
   fairCents: number;
+  /** the way the fair price was made of the other venues' middles (playFair.ts), when it is not their middle */
+  fairBy?: FairWay;
   edgeCents: number;
   /**
    * What is there to take: every contract offered at a price still `signalCents` under the
@@ -199,12 +202,26 @@ export interface PlayLiveOptions {
    * hundredths of a cent and of a contract; null when no more than the best price is known.
    */
   depth?: (venue: Venue, key: string, side: Side) => Array<{ ask: number; qty: number }> | null;
+  /**
+   * How the fair price an offer is set against is made of the other venues' middles
+   * (playFair.ts): their middle when not given, which is what every game on file was sent
+   * under. Another way is for when the record's test of them has shown it foretells more.
+   */
+  fair?: LiveFairWay;
+}
+
+/** A way of making the fair price, and the weight of each venue by name where the way is "weights". */
+export interface LiveFairWay {
+  way: FairWay;
+  weights?: FairWeights;
 }
 
 /** What is sent for, and from what size. */
 export interface LiveSends {
   tradable: Venue[];
   minUsd: number;
+  /** not there: the middle of the other venues' middles */
+  fair?: LiveFairWay;
 }
 
 interface VenueNow {
@@ -264,6 +281,7 @@ export class PlayLive {
   private readonly tradable: ReadonlySet<Venue>;
   private readonly minMicro: number;
   private readonly depth: NonNullable<PlayLiveOptions["depth"]>;
+  private readonly fair: LiveFairWay;
   private lastSignalAt = 0;
   private work = { readings: 0, ns: 0, maxNs: 0 };
 
@@ -276,11 +294,12 @@ export class PlayLive {
     this.tradable = new Set(opts.tradable ?? PLAY_TRADABLE);
     this.minMicro = Math.max(0, opts.minUsd ?? PLAY_MIN_USD) * 1_000_000;
     this.depth = opts.depth ?? (() => null);
+    this.fair = opts.fair ?? { way: "median" };
   }
 
   /** What this engine sends for: the venues, and the least worth. */
   get sends(): LiveSends {
-    return { tradable: VENUES.filter((v) => this.tradable.has(v)), minUsd: this.minMicro / 1_000_000 };
+    return { tradable: VENUES.filter((v) => this.tradable.has(v)), minUsd: this.minMicro / 1_000_000, ...(this.fair.way === "median" ? {} : { fair: this.fair }) };
   }
 
   // ---- what it is told ----
@@ -546,8 +565,12 @@ export class PlayLive {
       let middle = 0;
       if (own && own.ask > 0 && others.length >= rules.minOthers) {
         cost = own.ask + buyFee(feeOf(venue), own.ask);
-        middle = median(others.map((x) => x.m));
-        on = middle - cost >= rules.signalCents * 100;
+        // the others' middle, as every game on file was sent under; another way only when one was asked for
+        const fair = this.fair.way === "median" ? median(others.map((x) => x.m)) : fairFrom(this.fair.way, others.map((x) => ({ venue: x.venue, mid: x.m, spread: (x.v.quote[side] as LiveQuote).ask - (x.v.quote[side] as LiveQuote).bid, ageMs: t - x.v.movedMs[side] })), rules.minOthers, this.fair.weights);
+        if (fair !== null) {
+          middle = fair;
+          on = middle - cost >= rules.signalCents * 100;
+        }
       }
       const was = g.sigOn.get(id) ?? false;
       if (!on) g.small.delete(id);
@@ -580,6 +603,7 @@ export class PlayLive {
             contracts: (own as LiveQuote).askQty / 100,
             costCents: cents(cost),
             fairCents: cents(middle),
+            ...(this.fair.way === "median" ? {} : { fairBy: this.fair.way }),
             edgeCents: cents(middle - cost),
             take: { contracts: take.qty / 100, toAskCents: cents(take.toAsk), avgCostCents: cents(take.avgCost), usd: Math.round(take.micro / 10_000) / 100, levels: take.levels, depth: take.book ? "book" : "best" },
             how: v.how === "s" ? "stream" : "poll",
@@ -593,7 +617,7 @@ export class PlayLive {
           g.sigOpen.set(id, event);
           this.counts.signals += 1;
           this.lastSignalAt = t;
-          this.record(key, { t: "s", id: event.id, ms: t, v: VENUE_CODE[venue], s: side === "away" ? "a" : "h", ask, qty: (own as LiveQuote).askQty, cost, fair: middle, edge: middle - cost, kind, gap: readGapMs, age: event.ageMs, n: others.length, by: by ? VENUE_CODE[by.venue] : null, to: event.listeners, tq: take.qty, tto: take.toAsk, tavg: Math.round(take.avgCost), tusd: take.micro, tn: take.levels, tbk: take.book ? 1 : 0 });
+          this.record(key, { t: "s", id: event.id, ms: t, v: VENUE_CODE[venue], s: side === "away" ? "a" : "h", ask, qty: (own as LiveQuote).askQty, cost, fair: middle, edge: middle - cost, kind, gap: readGapMs, age: event.ageMs, n: others.length, by: by ? VENUE_CODE[by.venue] : null, to: event.listeners, tq: take.qty, tto: take.toAsk, tavg: Math.round(take.avgCost), tusd: take.micro, tn: take.levels, tbk: take.book ? 1 : 0, ...(this.fair.way === "median" ? {} : { fw: this.fair.way }) });
           this.send(event);
         } else {
           // back inside the time it is taken as the same, or too small to be worth sending: nothing is said, and it
@@ -751,7 +775,7 @@ export class PlayLive {
  * coming back is placed to within a few seconds here, where a game being played is placed to
  * the read.
  */
-export function playThrough(game: PlayGame, opts: Pick<PlayLiveOptions, "rules" | "record" | "tradable" | "minUsd"> = {}): { live: PlayLive; events: LiveEvent[] } {
+export function playThrough(game: PlayGame, opts: Pick<PlayLiveOptions, "rules" | "record" | "tradable" | "minUsd" | "fair"> = {}): { live: PlayLive; events: LiveEvent[] } {
   let clock = 0;
   const live = new PlayLive({ ...opts, now: () => clock, ring: 1 });
   const events: LiveEvent[] = [];
