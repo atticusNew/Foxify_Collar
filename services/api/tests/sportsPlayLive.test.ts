@@ -422,9 +422,15 @@ test("only what is known at the moment is used: a venue counts once it has been 
   assert.equal(live.open().some((e) => e.type === "signal" && e.venue === "novig"), false);
 
   // a game no longer read ends what was open on it, in its record
+  // (Novig's book is back half a second after it dropped. It does not count on the strength of the reads before
+  // the hole: what arrives first may be a stream's venue falling back to a copy many seconds old. Read twice
+  // again, it counts, and the two gaps it makes with the others' Golden State are open at once)
   both("novig", at(44.5), 49, 51);
+  assert.equal((live.health() as { openNow: number }).openNow, 0);
+  read("novig", at(44.6));
+  assert.equal((live.health() as { openNow: number }).openNow, 0);
+  read("novig", at(45.5));
   const before = live.health() as { games: number; openNow: number };
-  // (Novig's book is back: the two gaps it makes with the others' Golden State are open at once)
   assert.deepEqual([before.games, before.openNow, live.open().map((e) => e.type)], [1, 2, ["gap", "gap"]]);
   live.games([], at(46));
   assert.deepEqual([live.open().length, (events[events.length - 1] as { why: string }).why, ["se", "ge"].includes(String(lines[lines.length - 1].t))], [0, "the game is no longer read", true]);

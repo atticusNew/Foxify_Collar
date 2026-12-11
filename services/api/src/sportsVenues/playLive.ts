@@ -20,7 +20,10 @@
  * WHAT IS KNOWN AT THE MOMENT. A replay knows afterwards how often each venue was read; here
  * only the past is known. A venue counts at a moment when its last two reads were no more than
  * `liveGapMs` apart and the last was no longer ago than that. A venue read every 30 seconds
- * never counts; one whose reads stop drops out five seconds later and what rested on it ends.
+ * never counts, nor does any venue after a hole until it has been read twice again (a stream
+ * that drops says a hole before its venue is asked the old way, so a copy many seconds old is
+ * not sent on on the strength of the stream's last second); one whose reads stop drops out
+ * five seconds later and what rested on it ends.
  * One thing is done differently from the replay. A signal that goes and is back inside
  * `rearmMs` is not said again at once (a price at the edge would be said many times a second);
  * if it is still there when that time is up, it is said then. The replay leaves it out.
@@ -373,6 +376,11 @@ export class PlayLive {
       this.askWas(v, side, ms, 0);
     }
     this.timed(() => this.evaluate(g, ms, null));
+    // what rested on it has ended as a book that is not known. How often it is read is known again from its next two
+    // reads: a price that arrives before them (a stream's venue falling back to a copy up to 30 seconds old) is not
+    // one to send on
+    v.lastReadMs = 0;
+    v.waitMs = Infinity;
   }
 
   score(key: string, s: PlayScore): void {
