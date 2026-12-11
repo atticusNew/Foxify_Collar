@@ -236,6 +236,8 @@ test("with a key: the key in a header and in no address, the game found by its c
     assert.ok(feed.asked.every((a) => a.key === SECRET && !a.url.includes(SECRET) && !a.q.has("key")));
     const games = feed.asked.find((a) => a.path === "/fixtures/active")!;
     assert.equal(games.q.get("league"), "NBA");
+    // only the games that start within half a day of ours are asked for, not the league's whole list
+    assert.deepEqual([games.q.get("start_date_after"), games.q.get("start_date_before")], [new Date(T0 - 12 * 3_600_000).toISOString().replace(".000Z", "Z"), new Date(T0 + 12 * 3_600_000).toISOString().replace(".000Z", "Z")]);
     const stream = feed.asked.find((a) => a.path.startsWith("/stream/"))!;
     assert.equal(stream.path, "/stream/odds/basketball");
     assert.deepEqual([stream.q.getAll("league"), stream.q.getAll("sportsbook"), stream.q.get("market"), stream.q.get("is_main"), stream.q.get("odds_format")], [["NBA"], ["Pinnacle", "Circa Sports"], "Moneyline", "true", "AMERICAN"]);

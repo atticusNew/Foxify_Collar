@@ -640,8 +640,15 @@ export class OpticOddsPlay {
         this.counts.looks += 1;
         try {
           const rows: OpticFixture[] = [];
+          // a league's whole list runs to hundreds of games, a hundred a page: only those that start near ours are asked for
+          const starts = this.games.filter((g) => g.league === league && !this.matched.has(g.key)).map((g) => Date.parse(g.startsAt)).filter(Number.isFinite);
+          const day = (ms: number): string => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
           for (let page = 1; page <= PAGES_MOST; page += 1) {
             const q = new URLSearchParams({ league: OPTIC_LEAGUE[league].league, page: String(page) });
+            if (starts.length) {
+              q.set("start_date_after", day(Math.min(...starts) - OPTIC_START_WITHIN_MS));
+              q.set("start_date_before", day(Math.max(...starts) + OPTIC_START_WITHIN_MS));
+            }
             const body = await this.get("/fixtures/active", q);
             rows.push(...opticFixturesOf(body));
             if ((body as { has_more?: unknown } | null)?.has_more !== true) break;
