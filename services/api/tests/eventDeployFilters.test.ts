@@ -216,6 +216,8 @@ const READ_AT_RUNTIME: Readonly<Record<string, readonly string[]>> = {
   "services/api/src/sportsVenues/kalshiRecord.ts": ["services/api/src/sportsVenues/kalshiSeed/record.json"],
   // UDX's finished games replayed from its public daily files, read on start-up; the games file beside it is read only when the record is built
   "services/api/src/sportsVenues/underdogRecord.ts": ["services/api/src/sportsVenues/underdogSeed/record.json"],
+  // the season's reach tables behind the hedge of a position, read on the first ask; the bars beside them are read only when the tables are built
+  "services/api/src/sportsVenues/playHistory.ts": ["services/api/src/sportsVenues/playHistoryTables.json"],
   // the manual for a partner's feed, handed out at <base>/manual and read on the first ask
   "services/api/src/btcCurve/brandManual.ts": ["services/api/src/btcCurve/partner/atticus-feed-manual.html"],
 };
