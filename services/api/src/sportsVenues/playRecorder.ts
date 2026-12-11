@@ -72,6 +72,7 @@ export class PlayRecorder {
   readonly record: PlayRecord;
   readonly archive: PlayArchive | null;
   private readonly archiveProblem: string | null;
+  private archiveSeen: { at: number; health: Record<string, unknown> } | null = null;
   private readonly sources: PlaySource[];
   private readonly now: () => number;
   private readonly log: (line: string) => void;
@@ -221,6 +222,7 @@ export class PlayRecorder {
     if (!archive) return;
     try {
       await archive.pass(listPlayFiles(this.record.dir));
+      this.archiveSeen = null;
     } catch (err) {
       this.log(`[sports-venues] play record: the archive pass failed (${(err as Error).message.slice(0, 120)})`);
     }
@@ -228,11 +230,16 @@ export class PlayRecorder {
 
   private archiveHealth(): unknown {
     if (this.archive) {
-      try {
-        return this.archive.health(listPlayFiles(this.record.dir));
-      } catch {
-        return this.archive.health();
+      // /healthz is asked every few seconds: the directory is read for this at most once in ten
+      const nowMs = this.now();
+      if (!this.archiveSeen || Math.abs(nowMs - this.archiveSeen.at) >= 10_000) {
+        try {
+          this.archiveSeen = { at: nowMs, health: this.archive.health(listPlayFiles(this.record.dir)) };
+        } catch {
+          this.archiveSeen = { at: nowMs, health: this.archive.health() };
+        }
       }
+      return this.archiveSeen.health;
     }
     return this.archiveProblem ? `off: ${this.archiveProblem}` : "off: no PLAY_ARCHIVE_* is set, so the files on this disk are the only copy";
   }

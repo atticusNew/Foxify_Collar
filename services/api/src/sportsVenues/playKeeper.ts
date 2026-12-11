@@ -211,8 +211,7 @@ export class PlayKeeper {
    *              read on, new ones are not being found
    *   failing    the disk is refusing writes
    */
-  state(nowMs = this.now()): { state: "starting" | "keeping" | "idle" | "blind" | "failing"; why: string } {
-    const play = this.recorder.health() as { gamesBeingRead?: number; linesNotWritten?: number; stoppedForTheDay?: boolean };
+  state(nowMs = this.now(), play: Record<string, unknown> = this.recorder.health()): { state: "starting" | "keeping" | "idle" | "blind" | "failing"; why: string } {
     const reading = Number(play.gamesBeingRead ?? 0);
     if (this.diskFailure && nowMs - Date.parse(this.diskFailure.at) < 5 * 60_000) return { state: "failing", why: `the disk refused a write (${this.diskFailure.what}: ${this.diskFailure.reason})` };
     if (play.stoppedForTheDay) return { state: "failing", why: "the day's writing limit is reached (SPORTS_PLAY_MAX_MB_A_DAY): nothing more is written until midnight UTC" };
@@ -233,7 +232,7 @@ export class PlayKeeper {
     }
     const play = this.recorder.health();
     return {
-      ...this.state(nowMs),
+      ...this.state(nowMs, play),
       board: {
         lastReadAt: this.lastBoardAt ? new Date(this.lastBoardAt).toISOString() : null,
         everySec: this.boardEveryMs / 1000,
@@ -330,9 +329,17 @@ export function playKeeperRoute(keeper: PlayKeeper, config: Pick<PlayKeeperConfi
   if (req.method !== "GET" && req.method !== "HEAD") return send(405, "text/plain", "method not allowed");
   const path = url.pathname.replace(/\/+$/, "") || "/";
   if (path === "/healthz") return send(200, "application/json", JSON.stringify({ ok: true, service: "play-recorder", ...keeper.health(), routes: config.key ? "open to the key" : `shut: ${config.keyNote}`, ...more() }));
+  // A key Render makes may hold "+", which a query reads as a space: the key is also taken as it was typed.
   const header = req.headers["x-play-key"];
-  const given = url.searchParams.get("k") ?? (typeof header === "string" ? header : "");
-  if (!config.key || !given || !same(given, config.key)) return send(404, "text/plain", "not found");
+  const typed = /[?&]k=([^&]*)/.exec(url.search)?.[1];
+  let asTyped = "";
+  try {
+    asTyped = typed ? decodeURIComponent(typed) : "";
+  } catch {
+    // not a key
+  }
+  const given = [url.searchParams.get("k") ?? "", asTyped, typeof header === "string" ? header : ""];
+  if (!config.key || !given.some((g) => g && same(g, config.key))) return send(404, "text/plain", "not found");
   if ((PLAY_PATHS as readonly string[]).includes(path) && keeper.pages.serve(res, path, url)) return;
   if (path === "/play" || path === "/") {
     void keeper.pages.page(url, { base: "", key: config.key, nav: "" }).then(

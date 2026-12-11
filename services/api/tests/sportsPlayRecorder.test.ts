@@ -611,6 +611,12 @@ test("the keeper's service: /healthz is open and carries no key; the page, the d
   assert.doesNotMatch(page.body, /[\u2013\u2014]|undefined|NaN/);
   assert.equal((await ask(keeper, KEEPER_KEY, `/?${q}`)).status, 200);
   assert.equal((await ask(keeper, KEEPER_KEY, `/play?${q}&days=99`)).status, 400);
+  // a key with the characters Render's generated values hold opens it typed as it is, and encoded
+  const made = "aB3+dE5/gH7+jK9/mN1+pQ3/sT5+vW7=";
+  assert.equal((await ask(keeper, made, `/api/play?k=${made}`)).status, 200);
+  assert.equal((await ask(keeper, made, `/api/play?k=${encodeURIComponent(made)}`)).status, 200);
+  assert.equal((await ask(keeper, made, `/api/play?k=${made.replace(/\+/g, "-")}`)).status, 404);
+  assert.equal((await ask(keeper, made, "/api/play?k=%E0%A4%A")).status, 404);
   // only reads
   assert.equal((await ask(keeper, KEEPER_KEY, `/api/play?${q}`, {}, "POST")).status, 405);
   assert.equal((await ask(keeper, KEEPER_KEY, "//elsewhere.example/play")).status, 400);
