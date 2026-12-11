@@ -8,7 +8,11 @@
  * does three things and no more:
  *
  *   1. once a minute it reads the board (boardRead.ts) to learn which games are about to be
- *      played and each venue's id for them, and gives them to the recorder;
+ *      played and each venue's id for them, and gives them to the recorder. The read is made
+ *      on a thread of its own (boardThread.ts): the venues' lists are megabytes to take
+ *      apart, and on this thread that was half a second a minute in which nothing was
+ *      stamped. Only the games and the ids are asked for, not the prices, which the recorder
+ *      reads itself. Should the thread fail, the board is read here that once;
  *   2. it reads Crypto.com's two contracts of each game being read, once a second (inside the
  *      collector the standing engine's book watch does this);
  *   3. every ten minutes it gzips the games that are over and sends them to the archive
@@ -32,11 +36,13 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { PolledBooks, type BookTick, type PriceSource } from "./bookWatch";
 import { newCryptocomCache, readBoard, type BoardHealth } from "./boardRead";
+import { BoardThread, type BoardAnswer } from "./boardThread";
 import { cryptocomFeeFromEnv, type CryptocomCache, type CryptocomFee } from "./cryptocom";
 import { renderPlayHtml } from "./playHtml";
 import { PlayRecorder } from "./playRecorder";
 import { PLAY_PATHS, PlayPages, playContractsOf, playFromEnv, type PlayContract, type PlaySettings } from "./playService";
 import type { PlaySource } from "./playSources";
+import type { PolyUsMarkets } from "./readers";
 import { VENUES, type Game } from "./types";
 
 export const KEEPER_BOARD_EVERY_MS = 60_000;
@@ -46,6 +52,13 @@ export const KEEPER_MAINTAIN_EVERY_MS = 10 * 60_000;
 export const KEEPER_STALL_CHECK_MS = 250;
 /** a timer this late is a stretch nothing was read in */
 export const KEEPER_STALL_MS = 1_000;
+
+/** The board's thread as the keeper uses it. */
+export interface BoardReader {
+  read(nowMs: number): Promise<BoardAnswer>;
+  stop(): Promise<void>;
+  health(): Record<string, unknown>;
+}
 
 export interface PlayKeeperOptions {
   /** the record is kept under <dataDir>/play */
@@ -62,8 +75,10 @@ export interface PlayKeeperOptions {
   cryptocom?: { everyMs?: number; source?: PriceSource | null };
   log?: (line: string) => void;
   now?: () => number;
-  /** test seam: one read of the board, which also fills in Crypto.com's two symbols of each event */
+  /** test seam: one read of the board made on this thread, which also fills in Crypto.com's two symbols of each event */
   board?: (nowMs: number, health: BoardHealth, cache: CryptocomCache) => Promise<Game[]>;
+  /** the board's thread; null reads the board on this thread every time, as does `board` given without it */
+  thread?: BoardReader | null;
 }
 
 const isFsError = (err: unknown): boolean => typeof (err as NodeJS.ErrnoException)?.code === "string";
@@ -79,6 +94,10 @@ export class PlayKeeper {
   private readonly boardEveryMs: number;
   private readonly maintainEveryMs: number;
   private readonly board: (nowMs: number, health: BoardHealth, cache: CryptocomCache) => Promise<Game[]>;
+  private readonly thread: BoardReader | null;
+  /** each game's market on Polymarket US as the board's read last found it */
+  private polyUsMarkets: PolyUsMarkets = new Map();
+  private boardReadHere = "";
   private contracts = new Map<string, PlayContract>();
   private timer: NodeJS.Timeout | null = null;
   private stallTimer: NodeJS.Timeout | null = null;
@@ -106,8 +125,38 @@ export class PlayKeeper {
     const horizonMs = opts.horizonMs ?? KEEPER_HORIZON_MS;
     const backMs = opts.backMs ?? KEEPER_BACK_MS;
     const deadlineMs = opts.deadlineMs ?? 45_000;
-    this.board = opts.board ?? ((nowMs, health, cache) => readBoard({ nowMs, horizonMs, backMs, deadlineMs, cryptocomCache: cache, cryptocomFee: opts.cryptocomFee }, health));
-    this.recorder = new PlayRecorder({ dir: this.dir, guard: (what, write) => this.guard(what, write), log: this.log, now: this.now, ...opts.play });
+    const settings = { horizonMs, backMs, deadlineMs, cryptocomFee: opts.cryptocomFee };
+    const here = opts.board ?? ((nowMs: number, health: BoardHealth, cache: CryptocomCache): Promise<Game[]> => readBoard({ nowMs, ...settings, cryptocomCache: cache, polyUsMarkets: this.polyUsMarkets, listingsOnly: true }, health));
+    // each source may take its whole ceiling, Kalshi first and then the others side by side
+    this.thread = opts.thread !== undefined ? opts.thread : opts.board ? null : new BoardThread({ settings, timeoutMs: 2 * deadlineMs + 30_000, log: this.log });
+    const thread = this.thread;
+    this.board = thread
+      ? async (nowMs, health, cache) => {
+          let answer: BoardAnswer;
+          try {
+            answer = await thread.read(nowMs);
+          } catch (err) {
+            if (this.stopped) throw err;
+            this.boardReadHere = String((err as Error)?.message ?? err).slice(0, 200);
+            this.log(`[play-keeper] ${this.boardReadHere}; the board is read on the recorder's own thread this once`);
+            return here(nowMs, health, cache);
+          }
+          this.boardReadHere = "";
+          Object.assign(health, answer.health);
+          if (!answer.games) throw new Error(answer.error ?? "the board's thread gave no games");
+          for (const [event, pair] of answer.pairs) cache.pairs.set(event, pair);
+          this.polyUsMarkets = new Map(answer.polyUsMarkets);
+          return answer.games;
+        }
+      : here;
+    this.recorder = new PlayRecorder({
+      dir: this.dir,
+      guard: (what, write) => this.guard(what, write),
+      log: this.log,
+      now: this.now,
+      polyUsMarketOf: (key) => this.polyUsMarkets.get(key)?.found?.market,
+      ...opts.play,
+    });
     this.books = opts.cryptocom?.source === undefined ? new PolledBooks({ everyMs: opts.cryptocom?.everyMs ?? 1_000, fetchImpl: opts.play.fetchImpl }) : opts.cryptocom.source;
     this.pages = new PlayPages(this.recorder, () => (this.books ? { cryptocom: this.books.health() } : {}));
   }
@@ -200,6 +249,7 @@ export class PlayKeeper {
     this.stallTimer = null;
     this.books?.stop();
     this.recorder.stop();
+    void this.thread?.stop().catch(() => {});
   }
 
   /**
@@ -239,6 +289,8 @@ export class PlayKeeper {
         tookMs: this.lastBoardMs,
         games: this.lastGames,
         reads: this.cycles,
+        readOn: !this.thread ? "the recorder's own thread" : this.boardReadHere ? `the recorder's own thread, the last time (${this.boardReadHere})` : "a thread of its own",
+        ...(this.thread ? { thread: this.thread.health() } : {}),
         sources: this.boardHealth,
         ...(this.lastError ? { lastError: this.lastError } : {}),
       },

@@ -198,6 +198,8 @@ const READ_AT_RUNTIME: Readonly<Record<string, readonly string[]>> = {
   "services/api/src/sportsVenues/tape.ts": readdirSync(join(REPO_ROOT, "services/api/src/sportsVenues/tapeSeed"))
     .filter((name) => name.endsWith(".tape.jsonl"))
     .map((name) => `services/api/src/sportsVenues/tapeSeed/${name}`),
+  // the recorder's read of the board, started as a thread of its own from this file
+  "services/api/src/sportsVenues/boardThread.ts": ["services/api/src/sportsVenues/boardWorker.ts"],
   // DKeX's season replayed from its daily files, read on start-up
   "services/api/src/sportsVenues/dkexRecord.ts": ["services/api/src/sportsVenues/dkexSeed/record.json"],
   // the combos bought on Crypto.com's exchange, replayed from the record kept of them, read on start-up

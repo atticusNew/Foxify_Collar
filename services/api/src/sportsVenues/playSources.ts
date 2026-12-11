@@ -423,10 +423,17 @@ export class PolyUsPlay extends Polled {
   private readonly fresh: boolean;
   private readonly markets = new Map<string, { market: PolyUsMarket | null; atMs: number }>();
 
-  /** `freshMs`: read this often and ask for the book as it stands, past the venue's 30-second copy. Off when not given. */
-  constructor(opts: PolledOptions & { freshMs?: number } = {}) {
+  private readonly marketOf: ((key: string) => PolyUsMarket | null | undefined) | undefined;
+
+  /**
+   * `freshMs`: read this often and ask for the book as it stands, past the venue's 30-second copy. Off when not given.
+   * `marketOf`: a game's market when the host has already looked it up (the venue answers the
+   * lookup with over a megabyte, and a host that reads the board elsewhere spares this thread it).
+   */
+  constructor(opts: PolledOptions & { freshMs?: number; marketOf?: (key: string) => PolyUsMarket | null | undefined } = {}) {
     super({ ...opts, everyMs: opts.freshMs ?? opts.everyMs }, POLY_US_PLAY_MS);
     this.fresh = opts.freshMs !== undefined;
+    this.marketOf = opts.marketOf;
     this.feed = this.fresh
       ? `Polymarket US's public book as it stands, every ${this.baseMs / 1000}s (SPORTS_PLAY_POLY_FRESH_SEC)`
       : `Polymarket US's public book, a copy up to 30s old, every ${this.baseMs / 1000}s: too seldom to time anything in play`;
@@ -450,7 +457,8 @@ export class PolyUsPlay extends Polled {
         const t = templateOf(g.league);
         if (!t) continue;
         try {
-          let held = this.markets.get(g.key);
+          const given = this.marketOf?.(g.key);
+          let held = given ? { market: given, atMs: this.now() } : this.markets.get(g.key);
           if (!held || (!held.market && this.now() - held.atMs > POLY_US_RETRY_MS)) {
             held = { market: (await findPolyUsMarket(g, this.fetchImpl))?.market ?? null, atMs: this.now() };
             this.markets.set(g.key, held);
