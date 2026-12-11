@@ -46,8 +46,10 @@
 #               (the disk is refusing writes, or the day's limit is
 #               reached). Then the board's last read and where it was made
 #               (a thread of its own; this process's own thread only if
-#               that one failed), every feed, the archive (held, waiting,
-#               last failure), stalls (each pause of this process of 300 ms
+#               that one failed), the replay's thread (the page's figures
+#               are worked there, not beside the record), every feed, the
+#               archive (the test of its bucket made at the start, held,
+#               waiting, last failure), stalls (each pause of this process of 300 ms
 #               or more, which is also written into the record), memory,
 #               the event loop's lag and the disk.
 #   /play?k=    the page: what is being read, who moves first, how long a
@@ -84,8 +86,11 @@
 #        PLAY_ARCHIVE_ACCESS_KEY_ID       the token's access key id
 #        PLAY_ARCHIVE_SECRET_ACCESS_KEY   the token's secret
 #      (Amazon S3: the endpoint is https://s3.<region>.amazonaws.com and
-#      PLAY_ARCHIVE_REGION is that region.) /healthz then shows "archive"
-#      with "held" rising as games finish.
+#      PLAY_ARCHIVE_REGION is that region.) At its start the service writes
+#      a few bytes to <prefix>/_check/recorder.txt and reads them back:
+#      /healthz shows "archive" with "check" ok within a minute, or what the
+#      bucket answered (a wrong name, a key it refuses), and "held" rising
+#      as games finish.
 #   3. Kalshi's stream. In the Environment tab add KALSHI_API_KEY_ID and
 #      KALSHI_PRIVATE_KEY_PEM (line breaks may be written as \n). /healthz
 #      shows play.feeds.kalshi.stream as connected.

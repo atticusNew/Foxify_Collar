@@ -134,6 +134,8 @@ export interface PlayArchiveOptions {
 }
 
 export const ARCHIVE_MANIFEST = "archive.json";
+/** the few bytes written and read back to prove the key and the bucket, under the prefix */
+export const ARCHIVE_CHECK_OBJECT = "_check/recorder.txt";
 export const ARCHIVE_RETRY_MIN_MS = 60_000;
 export const ARCHIVE_RETRY_MAX_MS = 3_600_000;
 const told = (err: unknown): string => String((err as Error)?.message ?? err).slice(0, 160);
@@ -164,6 +166,7 @@ export class PlayArchive {
   private waitMs = 0;
   private notBefore = 0;
   private manifestUnsaved = false;
+  private check: { ok: boolean; at: number; problem?: string } | null = null;
 
   constructor(
     private readonly target: ArchiveTarget,
@@ -227,6 +230,41 @@ export class PlayArchive {
     if (res.status === 404) return null;
     if (!res.ok) throw new Error(`HEAD answered ${res.status}${hint(res.status, false)}`);
     return { bytes: Number(res.headers.get("content-length")), sha256: res.headers.get("x-amz-meta-sha256") ?? "" };
+  }
+
+  /** Is the test of the key and the bucket still to be made (or to be made again after it failed). */
+  unproven(): boolean {
+    return !this.check?.ok && !this.busy;
+  }
+
+  /**
+   * Prove the key and the bucket before a game depends on them: a few bytes are written under
+   * `<prefix>/_check/` and the bucket is asked what it holds. The first real send is an hour
+   * after the first game ends; a wrong bucket name or a key without the right to write should
+   * be known at the start, not then. The object is written over at each start and is a few
+   * dozen bytes. Never throws. While it fails it is made again by each pass of the record's
+   * housekeeping (every ten minutes on the recorder that runs alone).
+   */
+  async prove(): Promise<boolean> {
+    const at = this.now();
+    const object = `${this.target.prefix}/${ARCHIVE_CHECK_OBJECT}`;
+    const body = Buffer.from(`the play recorder's test of this bucket, ${new Date(at).toISOString()}\n`);
+    const sha256 = sha256Hex(body);
+    try {
+      const res = await this.call("PUT", object, body, { "content-type": "text/plain", "x-amz-meta-sha256": sha256 });
+      if (!res.ok) throw new Error(`PUT answered ${res.status}${hint(res.status, true)}`);
+      const there = await this.stored(object);
+      if (!there || there.bytes !== body.length || there.sha256 !== sha256) throw new Error(`after the PUT the bucket ${there ? `holds ${there.bytes} bytes, not the ${body.length} sent` : "does not hold the object"}`);
+      this.check = { ok: true, at };
+      this.log(`[play-archive] the bucket took a test object and gave it back: ${this.host}/${this.target.bucket}/${object}`);
+      return true;
+    } catch (err) {
+      const first = !this.check || this.check.ok || this.check.problem !== told(err);
+      this.check = { ok: false, at, problem: told(err) };
+      // said once for each answer the bucket gives, not at every pass
+      if (first) this.log(`[play-archive] the test of the bucket failed (${this.check.problem}): a game cannot be sent while the bucket answers so. It is tested again at each pass`);
+      return false;
+    }
   }
 
   private async one(f: PlayFile): Promise<"sent" | "found"> {
@@ -296,6 +334,11 @@ export class PlayArchive {
     const waiting = files.filter((f) => f.gz && !this.holds(f)).length;
     return {
       to: `${this.host}/${this.target.bucket}/${this.target.prefix}`,
+      check: !this.check
+        ? "not made yet"
+        : this.check.ok
+          ? { ok: true, at: new Date(this.check.at).toISOString(), what: "a test object was written and read back" }
+          : { ok: false, at: new Date(this.check.at).toISOString(), problem: this.check.problem, again: "at the next pass" },
       held: this.entries.size,
       waiting,
       sentThisRun: this.sent,

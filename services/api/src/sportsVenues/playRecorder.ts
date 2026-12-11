@@ -259,6 +259,11 @@ export class PlayRecorder {
     }
     if (!archive) return;
     try {
+      // at the start, and again while it fails: the key and the bucket proved before a game depends on them
+      if (archive.unproven()) {
+        await archive.prove();
+        this.archiveSeen = null;
+      }
       await archive.pass(listPlayFiles(this.record.dir));
       this.archiveSeen = null;
     } catch (err) {

@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { gzipSync } from "node:zlib";
 import type { BookTick, PriceSource } from "../src/sportsVenues/bookWatch";
-import { ARCHIVE_MANIFEST, ARCHIVE_RETRY_MIN_MS, PlayArchive, archiveFromEnv, archiveObjectOf, s3Encode, signV4, type ArchiveTarget } from "../src/sportsVenues/playArchive";
+import { ARCHIVE_CHECK_OBJECT, ARCHIVE_MANIFEST, ARCHIVE_RETRY_MIN_MS, PlayArchive, archiveFromEnv, archiveObjectOf, s3Encode, signV4, type ArchiveTarget } from "../src/sportsVenues/playArchive";
 import { BoardThread, type BoardAnswer } from "../src/sportsVenues/boardThread";
 import { KEEPER_KEY_MIN, KEEPER_STALL_MS, PlayKeeper, playKeeperConfig, playKeeperRoute, type BoardReader, type ReplayReader } from "../src/sportsVenues/playKeeper";
 import { PlayThread } from "../src/sportsVenues/playThread";
@@ -243,7 +243,7 @@ test("the archive: a finished game is sent once and counted as held only when th
   const files = (): ReturnType<typeof listPlayFiles> => listPlayFiles(dir);
   const done = files().find((f) => f.gz)!;
   assert.equal(archive.holds(done), false);
-  assert.deepEqual(archive.health(files()), { to: `${new URL(b.target.endpoint).host}/games-bucket/play`, held: 0, waiting: 1, sentThisRun: 0, failedThisRun: 0, lastLandedAt: null });
+  assert.deepEqual(archive.health(files()), { to: `${new URL(b.target.endpoint).host}/games-bucket/play`, check: "not made yet", held: 0, waiting: 1, sentThisRun: 0, failedThisRun: 0, lastLandedAt: null });
 
   // asked first (it is not there), sent, asked again
   assert.deepEqual(await archive.pass(files()), { sent: 1, found: 0, failed: 0 });
@@ -345,9 +345,11 @@ test("the hourly pass with an archive: a finished game is gzipped and sent, and 
   writeFileSync(plain, LINES);
   utimesSync(plain, (now - 2 * PLAY_CLOSED_AFTER_MS) / 1000, (now - 2 * PLAY_CLOSED_AFTER_MS) / 1000);
 
-  // the store is down: the old game stays, past its days, and the pass says so
-  b.failPuts = { left: 1, status: 500 };
+  // the store is down: the test of the bucket fails, the old game stays, past its days, and the pass says so
+  b.failPuts = { left: 2, status: 500 };
   await rec.maintain(now);
+  assert.deepEqual((rec.health() as { archive: { check: unknown } }).archive.check, { ok: false, at: new Date(now).toISOString(), problem: "PUT answered 500", again: "at the next pass" });
+  assert.match(logs.join("\n"), /the test of the bucket failed \(PUT answered 500\): a game cannot be sent while the bucket answers so/);
   assert.deepEqual(readdirSync(dir).filter((f) => f.endsWith(".gz")).sort(), ["nba_DEN_GSW_2026-12-29.play.jsonl.gz", "nba_OLD_OLD_2026-12-01.play.jsonl.gz"]);
   assert.match(logs.join("\n"), /1 file past 14 days kept, because the archive does not hold it yet/);
   const h = rec.health() as { keptPastTheirDays: number; archive: { held: number; waiting: number; lastError: string } };
@@ -358,7 +360,9 @@ test("the hourly pass with an archive: a finished game is gzipped and sent, and 
   const later = now + ARCHIVE_RETRY_MIN_MS;
   const rec2 = new PlayRecorder({ dir, log: (l) => logs.push(l), now: () => later, sources: [handSource()], archive: b.target });
   await rec2.maintain(later);
-  assert.equal(b.objects.size, 2);
+  // the test object, and the two games
+  assert.deepEqual([...b.objects.keys()].sort(), ["play/2026-12-01/nba_OLD_OLD_2026-12-01.play.jsonl.gz", "play/2026-12-29/nba_DEN_GSW_2026-12-29.play.jsonl.gz", `play/${ARCHIVE_CHECK_OBJECT}`]);
+  assert.deepEqual((rec2.health() as { archive: { check: unknown } }).archive.check, { ok: true, at: new Date(later).toISOString(), what: "a test object was written and read back" });
   assert.equal(existsSync(join(dir, "nba_OLD_OLD_2026-12-01.play.jsonl.gz")), true, "sent in this pass, removed in the next");
   await rec2.maintain(later + 3_600_000);
   assert.deepEqual(readdirSync(dir).sort(), [ARCHIVE_MANIFEST, "nba_DEN_GSW_2026-12-29.play.jsonl.gz"]);
@@ -1002,4 +1006,44 @@ test("the keeper works the page and the record's data on the replay's thread; sh
   // a keeper given no thread says where the replay is worked
   const plain = new PlayKeeper({ dataDir: tmp("keeper-plain"), play: { sources: [handSource()] }, cryptocomFee: { theta: 0, flatCents: 2 }, cryptocom: { source: null }, now: () => now, log: () => {}, board: async () => [] });
   assert.deepEqual((plain.health(now) as { replay: unknown }).replay, { workedOn: "the recorder's own thread" });
+});
+
+test("the archive is proved at the start: a few bytes written and read back; a key the bucket refuses is said at once, once, and tested again at each pass", async (t) => {
+  const b = await bucket();
+  t.after(() => b.close());
+  let now = T0;
+  const logs: string[] = [];
+  const good = new PlayArchive(b.target, tmp("prove"), { now: () => now, log: (l) => logs.push(l) });
+  assert.equal(good.unproven(), true);
+  assert.equal(await good.prove(), true);
+  const object = `play/${ARCHIVE_CHECK_OBJECT}`;
+  assert.deepEqual(b.calls, [`PUT /games-bucket/${object}`, `HEAD /games-bucket/${object}`]);
+  assert.equal(b.objects.get(object)!.body.toString(), `the play recorder's test of this bucket, ${new Date(T0).toISOString()}\n`);
+  assert.deepEqual([good.unproven(), good.health().check], [false, { ok: true, at: new Date(T0).toISOString(), what: "a test object was written and read back" }]);
+  assert.match(logs.join("\n"), /the bucket took a test object and gave it back: 127\.0\.0\.1:\d+\/games-bucket\/play\/_check\/recorder\.txt/);
+  // the test object is not a game: nothing is held
+  assert.equal(good.health().held, 0);
+
+  // the wrong secret: refused, with what that most often means, and never the secret itself
+  const bad = new PlayArchive({ ...b.target, secretAccessKey: "not-the-secret" }, tmp("prove-bad"), { now: () => now, log: (l) => logs.push(l) });
+  assert.equal(await bad.prove(), false);
+  assert.deepEqual(bad.health().check, { ok: false, at: new Date(T0).toISOString(), problem: "PUT answered 403 (the key is refused for this bucket, or this machine's clock is off)", again: "at the next pass" });
+  assert.doesNotMatch(JSON.stringify(bad.health()) + logs.join("\n"), /not-the-secret|stand-in-secret/);
+  // still to be proved: the next pass tests it again, and the same answer is not logged a second time
+  assert.equal(bad.unproven(), true);
+  now += 600_000;
+  assert.equal(await bad.prove(), false);
+  assert.equal((bad.health().check as { at: string }).at, new Date(now).toISOString());
+  assert.equal(logs.filter((l) => /the test of the bucket failed/.test(l)).length, 1);
+
+  // a bucket that is not there
+  const nowhere = new PlayArchive({ ...b.target, bucket: "no-such-bucket" }, tmp("prove-nowhere"), { now: () => now, log: () => {} });
+  assert.equal(await nowhere.prove(), false);
+  assert.equal((nowhere.health().check as { problem: string }).problem, "PUT answered 404 (no bucket of that name at this address)");
+
+  // a store that keeps less than it was sent does not pass
+  b.truncate = true;
+  const short = new PlayArchive(b.target, tmp("prove-short"), { now: () => now, log: () => {} });
+  assert.equal(await short.prove(), false);
+  assert.match((short.health().check as { problem: string }).problem, /after the PUT the bucket holds \d+ bytes, not the \d+ sent/);
 });
