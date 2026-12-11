@@ -117,7 +117,9 @@ export function renderPlayHtml(v: PlayView): string {
   const stream = (feeds.kalshi?.stream ?? "") as { connected?: boolean } | string;
   const kalshiHow = typeof stream === "string" ? "polled once a second (no Kalshi key on this service)" : stream.connected ? "by stream: every change and every trade" : "its stream is down; polled until it is back";
   const feedRows = Object.entries(feeds)
-    .map(([what, f]) => `<tr><td class="lbl">${esc(what === "scores" ? "The score" : name(what as Venue))}</td><td style="white-space:normal">${esc(String(f.feed ?? ""))}</td><td>${f.games === undefined ? (typeof f.contracts === "number" ? `${num(f.contracts)} contracts` : "") : num(Number(f.games))}</td><td>${typeof f.everySec !== "number" ? "as it comes" : f.slowedFromSec ? `<span class="warm">every ${num(f.everySec, 1)} s, slowed from ${esc(String(f.slowedFromSec))}</span>` : `every ${num(f.everySec, 1)} s`}</td><td>${num(Number(f.failed ?? 0))} of ${num(Number(f.passes ?? 0))}</td><td style="white-space:normal">${f.lastError ? esc(String(f.lastError)) : ""}</td></tr>`)
+    // the reference feed switched off is a sentence, not figures
+    .map(([what, was]): [string, Record<string, unknown>] => [what, typeof was === "string" ? { feed: was } : what === "reference" ? { ...was, passes: was.checks, failed: was.checksFailed } : was])
+    .map(([what, f]) => `<tr><td class="lbl">${esc(what === "scores" ? "The score" : what === "reference" ? "The sportsbooks (a reference, no venue)" : name(what as Venue))}</td><td style="white-space:normal">${esc(String(f.feed ?? ""))}</td><td>${f.games === undefined ? (typeof f.contracts === "number" ? `${num(f.contracts)} contracts` : "") : num(Number(f.games))}</td><td>${typeof f.everySec !== "number" ? "as it comes" : f.slowedFromSec ? `<span class="warm">every ${num(f.everySec, 1)} s, slowed from ${esc(String(f.slowedFromSec))}</span>` : `every ${num(f.everySec, 1)} s`}</td><td>${num(Number(f.failed ?? 0))} of ${num(Number(f.passes ?? 0))}</td><td style="white-space:normal">${f.lastError ? esc(String(f.lastError)) : ""}</td></tr>`)
     .join("");
   const jumps = s.jumps;
   const locks = s.locks;

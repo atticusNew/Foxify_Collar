@@ -70,8 +70,8 @@ export interface PlaySink {
 }
 
 export interface PlaySource {
-  /** the venue read, or "scores" */
-  readonly what: Venue | "scores";
+  /** the venue read, "scores", or "reference" for the sportsbooks' prices (opticOdds.ts), which go to the record by their own sink and not by this one */
+  readonly what: Venue | "scores" | "reference";
   /** the games to read from now on: those being played */
   watch(games: Game[]): void;
   start(sink: PlaySink): void;

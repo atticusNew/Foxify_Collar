@@ -12,6 +12,7 @@ import { createReadStream } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename } from "node:path";
 import { streamKeyFromEnv } from "../btcCurve/macro/stream";
+import { opticFromEnv } from "./opticOdds";
 import { polyUsStreamKeyFromEnv } from "./polyUsStream";
 import { archiveFromEnv } from "./playArchive";
 import type { PlayView } from "./playHtml";
@@ -165,7 +166,7 @@ export class PlayPages {
 }
 
 /** What a host passes to its recorder from the environment; `dir`, the disk guard and the log are the host's own. */
-export type PlaySettings = Pick<PlayRecorderOptions, "kalshiKey" | "polyUs" | "everyMs" | "polyFreshMs" | "leadMs" | "record" | "archive" | "archiveProblem" | "live">;
+export type PlaySettings = Pick<PlayRecorderOptions, "kalshiKey" | "polyUs" | "optic" | "everyMs" | "polyFreshMs" | "leadMs" | "record" | "archive" | "archiveProblem" | "live">;
 
 /**
  * The play record as SPORTS_PLAY_* sets it; null when SPORTS_PLAY is off.
@@ -183,6 +184,13 @@ export type PlaySettings = Pick<PlayRecorderOptions, "kalshiKey" | "polyUs" | "e
  *   SPORTS_PLAY_POLY_FRESH_SEC     unset: without the stream, and for a game the stream is not
  *                                  holding, Polymarket US's 30-second copy is read every 30 s.
  *                                  A number of seconds: its book as it stands, that often
+ *   OPTIC_ODDS_KEY                 with it, the sportsbooks' prices of each game are kept in the
+ *                                  record beside the venues' books (opticOdds.ts): a reference
+ *                                  only, in no signal, gap or fair price. OPTICODDS_API_KEY is
+ *                                  read when it is not set. SPORTS_PLAY_OPTIC set to 0, off,
+ *                                  false or no leaves the key alone
+ *   SPORTS_PLAY_OPTIC_BOOKS        the books followed, commas between, at most 5
+ *                                  (Pinnacle, Circa Sports, BookMaker, DraftKings, FanDuel)
  *   SPORTS_PLAY_LEAD_MIN           minutes before a game's start its reading begins (10)
  *   SPORTS_PLAY_MAX_MB_A_DAY       a day's writing stops here (250)
  *   SPORTS_PLAY_KEEP_DAYS          a game's file is kept this long (14); 0 keeps every file
@@ -200,6 +208,7 @@ export function playFromEnv(env: NodeJS.ProcessEnv = process.env): PlaySettings 
     kalshiKey: off(env.SPORTS_PLAY_KALSHI_STREAM) ? null : streamKeyFromEnv(env).key,
     everyMs: { kalshi: sec(env.SPORTS_PLAY_KALSHI_SEC), novig: sec(env.SPORTS_PLAY_NOVIG_SEC), prophetx: sec(env.SPORTS_PLAY_PROPHETX_SEC), scores: sec(env.SPORTS_PLAY_SCORES_SEC) },
     polyUs: polyUsStreamKeyFromEnv(env),
+    optic: opticFromEnv(env),
     polyFreshMs: sec(env.SPORTS_PLAY_POLY_FRESH_SEC),
     ...(lead !== undefined ? { leadMs: lead * 60_000 } : {}),
     record: { maxMbADay: whole(env.SPORTS_PLAY_MAX_MB_A_DAY) || undefined, keepDays: whole(env.SPORTS_PLAY_KEEP_DAYS) },

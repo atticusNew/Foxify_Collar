@@ -536,7 +536,7 @@ test("the keeper: the board's games are given to the recorder and their Crypto.c
   await keeper.cycle(now);
   assert.deepEqual([src.games, feed.watched, keeper.state(now)], [[], [], { state: "idle", why: "no game is within its window" }]);
   const health = keeper.health(now) as { state: string; board: { games: number; reads: number; sources: Record<string, unknown> }; play: { files: number; archive: string; feeds: Record<string, unknown> }; disk: { totalGb: number; freeGb: number } };
-  assert.deepEqual([health.state, health.board.games, health.board.reads, Object.keys(health.play.feeds), health.play.files], ["idle", 2, 6, ["novig", "cryptocom"], 1]);
+  assert.deepEqual([health.state, health.board.games, health.board.reads, Object.keys(health.play.feeds), health.play.files], ["idle", 2, 6, ["novig", "reference", "cryptocom"], 1]);
   assert.ok(health.disk.totalGb > 0);
   assert.match(health.play.archive, /^off: /);
 

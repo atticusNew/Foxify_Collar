@@ -550,7 +550,9 @@ test("the recorder: a game is read from ten minutes before its start until the s
   rec.watch([later], T0 + 9 * 3_600_000 + 1);
   assert.deepEqual(src.games, []);
   const health = rec.health() as { gamesBeingRead: number; files: number; feeds: Record<string, unknown> };
-  assert.deepEqual([health.gamesBeingRead, health.files, Object.keys(health.feeds)], [0, 2, ["novig"]]);
+  assert.deepEqual([health.gamesBeingRead, health.files, Object.keys(health.feeds)], [0, 2, ["novig", "reference"]]);
+  // the sportsbooks' prices are off with no key, and the health says so in words
+  assert.equal(health.feeds.reference, "off: no OPTIC_ODDS_KEY is set");
   rec.stop();
   assert.equal(src.stopped, true);
 });
@@ -933,7 +935,7 @@ test("the service: a game about to start is read by every source and by the Cryp
   await collector.collectOnce(new Date());
   assert.deepEqual(src.games, [KEY]);
   const health = collector.health() as { play: { gamesBeingRead: number; games: string[]; feeds: Record<string, unknown> } };
-  assert.deepEqual([health.play.gamesBeingRead, health.play.games, Object.keys(health.play.feeds)], [1, [KEY], ["novig"]]);
+  assert.deepEqual([health.play.gamesBeingRead, health.play.games, Object.keys(health.play.feeds)], [1, [KEY], ["novig", "reference"]]);
 
   // on stop what was held is written
   collector.stop();

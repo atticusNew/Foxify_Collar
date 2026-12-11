@@ -43,7 +43,12 @@
 # from somewhere else. Here it signs one thing, the handshake of the market
 # stream. Make a key for this service alone, on an account that holds no
 # more than it must, and revoke it on the venue's developer page if it is
-# ever shown anywhere. No route, timer or setting here places an
+# ever shown anywhere. With OPTIC_ODDS_KEY it also keeps what the
+# sportsbooks price each game's winner at, as it changes, from OpticOdds
+# (src/sportsVenues/opticOdds.ts). Those prices are a reference and
+# nothing more: they are written in the game's file beside the venues'
+# books and are in no signal, gap or fair price. The key is sent in a
+# header and never in an address. No route, timer or setting here places an
 # order. (The venue library it loads is shared with the services that do
 # hold order code; nothing in this process calls it.)
 #
@@ -141,6 +146,16 @@
 #      it holds is checked against the venue's public copy every 30 seconds
 #      (streamChecks), so nothing is lost if it does not connect or falls
 #      behind.
+#      The sportsbooks, as a reference. Add OPTIC_ODDS_KEY (the key
+#      OpticOdds issued). /healthz shows play.feeds.reference: the books
+#      followed, "found" beside "games" (a game the feed does not list is
+#      named under notFoundInTheFeed), and for each league its stream with
+#      "state": "live" once a game is being read, or in words what the feed
+#      answered: "refused" is the key. Without the key it reads
+#      "off: no OPTIC_ODDS_KEY is set". It was built from the feed's
+#      documents; the prices as they stand are read beside the stream every
+#      minute, and laterAtTheCheck counts what that read had and the stream
+#      had not sent.
 #   4. The page: the service's address, /play?k= and the value of
 #      PLAY_RECORDER_KEY from the Environment tab.
 #   5. Then, on atticus-btc-curve, set SPORTS_PLAY=off in its Environment
@@ -277,6 +292,8 @@ services:
       #   sync: false
       # - key: POLYMARKET_US_SECRET_KEY
       #   sync: false
+      # - key: OPTIC_ODDS_KEY
+      #   sync: false
       # Optional, each with its default (src/sportsVenues/playKeeper.ts, playService.ts):
       #   PLAY_RECORDER_BOARD_SEC=60        between reads of the board
       #   PLAY_RECORDER_CRYPTOCOM_SEC=1     between reads of Crypto.com's books
@@ -291,5 +308,9 @@ services:
       #   SPORTS_PLAY_POLY_STREAM=on        Polymarket US's stream when its key is set; off
       #                                     leaves the key alone and reads the 30-second copy
       #   SPORTS_PLAY_POLY_FRESH_SEC        unset: Polymarket US's 30-second copy
+      #   SPORTS_PLAY_OPTIC=on              the sportsbooks' prices when OPTIC_ODDS_KEY is set;
+      #                                     off leaves the key alone
+      #   SPORTS_PLAY_OPTIC_BOOKS=Pinnacle,Circa Sports,BookMaker,DraftKings,FanDuel
+      #                                     the books followed, at most 5
       #   SPORTS_PLAY_LEAD_MIN=10           minutes before a start its reading begins
       #   PLAY_ARCHIVE_PREFIX=play          what every object's name starts with
