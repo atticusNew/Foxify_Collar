@@ -33,7 +33,8 @@ const S = 1000;
 const tmp = (name: string): string => mkdtempSync(join(tmpdir(), `sv-live-${name}-`));
 const none: SideQuote = { bidCents: 0, askCents: 0, bidQty: 0, askQty: 0 };
 const FEES: Partial<Record<Venue, number>> = { kalshi: 0.07, novig: 0.06, prophetx: 0, polymarket_us: 0.095 };
-// Novig charges no fee before the start and 6% of p(1-p) in play: its listing before the start says both
+// Novig has one fee before the start and another in play, and its listing before the start says both. Here they
+// are none and 6% of p(1-p), to keep the sums short (its own are 3% and 6%)
 const listing = (venue: Venue): VenueListing => ({ venue, id: venue === "kalshi" ? TICKERS : `${venue}-1`, away: none, home: none, feeTheta: venue === "novig" ? 0 : (FEES[venue] ?? 0), ...(venue === "novig" ? { feeThetaLive: FEES.novig } : {}), awayName: "Nuggets", homeName: "Warriors" });
 const GAME: Game = { key: KEY, league: "nba", awayCode: "DEN", homeCode: "GSW", awayName: "Denver Nuggets", homeName: "Golden State Warriors", startsAt: new Date(T0).toISOString(), startSource: "venue", listings: (["kalshi", "novig", "prophetx", "polymarket_us"] as Venue[]).map(listing) };
 const HEAD: PlayHead = { key: KEY, league: "nba", awayCode: "DEN", homeCode: "GSW", awayName: "Denver Nuggets", homeName: "Golden State Warriors", startMs: T0, venues: { kalshi: { id: TICKERS, fee: { theta: 0.07 } }, novig: { id: "novig-1", fee: { theta: 0.06 }, feePre: { theta: 0 } }, prophetx: { id: "prophetx-1", fee: { theta: 0 } }, polymarket_us: { id: "polymarket_us-1", fee: { theta: 0.095 } } } };
@@ -50,7 +51,7 @@ function handSource(): PlaySource & { sink: PlaySink | null } {
  *
  *   before the start   all at 49/51. At -60.0 Kalshi and at -59.4 ProphetX go to 53/55; Novig
  *                      follows at -57.5. So Novig's offer of 51 is stale for 2.5 seconds, and
- *                      costs 51: Novig charges no fee before the start.
+ *                      costs 51: this Novig charges no fee before the start.
  *   in play            at 60.0 Kalshi and at 60.6 ProphetX go to 59/61; Novig follows at 62.5.
  *   Polymarket US      follows two and a half minutes into the game.
  *   the score          on the scoreboard as under way at +30 s, and as over, Denver ahead, at +200 s.

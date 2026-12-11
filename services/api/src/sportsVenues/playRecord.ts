@@ -106,7 +106,7 @@ export interface PlayHead {
   startMs: number;
   /**
    * For each venue that lists the game: its own id of the market, the fee a taker pays in play,
-   * and the fee before the start when the venue charges another then (Novig charges none).
+   * and the fee before the start when the venue charges another then (Novig's rate before the start is half its rate in play).
    */
   venues: Partial<Record<Venue, { id: string; fee: FeeTerms; feePre?: FeeTerms }>>;
 }
