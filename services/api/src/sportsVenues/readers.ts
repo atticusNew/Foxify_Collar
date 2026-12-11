@@ -148,9 +148,10 @@ async function withKalshiDepth(games: KalshiGame[], fetchImpl: typeof fetch, con
  * Every game on Kalshi's board for the covered leagues, with depth, within `horizonMs` of now
  * (by ET date). `backMs` reaches that far back for the first date: a game of yesterday's date
  * that Kalshi still has open is one still being played past midnight Eastern, which the play
- * record wants and the board does not.
+ * record wants and the board does not. `depth: false` leaves out the read of each market's
+ * book for its sizes, for a caller that wants the games and not their prices.
  */
-export async function readKalshiGames(opts: { fetchImpl?: typeof fetch; nowMs?: number; horizonMs?: number; backMs?: number } = {}): Promise<KalshiGame[]> {
+export async function readKalshiGames(opts: { fetchImpl?: typeof fetch; nowMs?: number; horizonMs?: number; backMs?: number; depth?: boolean } = {}): Promise<KalshiGame[]> {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const nowMs = opts.nowMs ?? Date.now();
   const horizonMs = opts.horizonMs ?? 3 * 86_400_000;
@@ -169,7 +170,7 @@ export async function readKalshiGames(opts: { fetchImpl?: typeof fetch; nowMs?: 
       }
     }),
   );
-  await withKalshiDepth(out, fetchImpl);
+  if (opts.depth !== false) await withKalshiDepth(out, fetchImpl);
   return out.sort((a, b) => a.game.startsAt.localeCompare(b.game.startsAt) || a.game.key.localeCompare(b.game.key));
 }
 
@@ -270,18 +271,58 @@ export async function findPolyUsMarket(g: Game, fetchImpl: typeof fetch = fetch)
   return null;
 }
 
-/** Polymarket US's listing for each game, by slug; a game it does not list gets none. Concurrency bounded. */
-export async function readPolyUsListings(games: Game[], fetchImpl: typeof fetch = fetch, concurrency = 6): Promise<Map<string, VenueListing>> {
+/** How long a game's market on Polymarket US, once found, is used before it is looked up again. */
+export const POLY_US_MARKET_TTL_MS = 15 * 60_000;
+/** A game the venue did not list is looked for again this soon. */
+export const POLY_US_MISSING_TTL_MS = 2 * 60_000;
+
+/**
+ * Each game's market on Polymarket US as it was last looked up, kept between reads by a caller
+ * that reads often. The venue answers a game's lookup with every market of the game, over a
+ * megabyte of it, and the one market wanted does not change by the minute.
+ */
+export type PolyUsMarkets = Map<string, { atMs: number; found: { market: PolyUsMarket; startTime?: string } | null }>;
+
+/** Only what a listing is built from is kept of a market. */
+const slimPolyUsMarket = (m: PolyUsMarket): PolyUsMarket => ({
+  slug: m.slug,
+  ...(typeof m.feeCoefficient === "number" ? { feeCoefficient: m.feeCoefficient } : {}),
+  ...(m.gameStartTime ? { gameStartTime: m.gameStartTime } : {}),
+  marketSides: (m.marketSides ?? []).map((side) => ({ long: side.long, description: side.description, ...(side.team ? { team: { abbreviation: side.team.abbreviation } } : {}) })),
+});
+
+/**
+ * Polymarket US's listing for each game, by slug; a game it does not list gets none.
+ * Concurrency bounded. With `markets`, a game's market is looked up once in fifteen minutes
+ * and not on every read (a game not listed, every two), and a lookup that finds nothing does
+ * not unlist a market found before: the venue not answering once is not the game gone.
+ * `books: false` reads no book: the listing says the venue lists the
+ * game, under which market and at what fee, with no prices in it.
+ */
+export async function readPolyUsListings(games: Game[], fetchImpl: typeof fetch = fetch, concurrency = 6, more: { markets?: PolyUsMarkets; books?: boolean; nowMs?: number } = {}): Promise<Map<string, VenueListing>> {
   const out = new Map<string, VenueListing>();
   const queue = [...games];
+  const { markets } = more;
+  const nowMs = more.nowMs ?? Date.now();
+  if (markets) {
+    const keys = new Set(games.map((g) => g.key));
+    for (const key of [...markets.keys()]) if (!keys.has(key)) markets.delete(key);
+  }
+  const noBook: PolyUsTop = { bidCents: 0, askCents: 0, bidQty: 0, askQty: 0, venueMs: 0 };
   const worker = async () => {
     for (let g = queue.shift(); g; g = queue.shift()) {
       const t = templateOf(g.league);
       if (!t) continue;
       try {
-        const found = await findPolyUsMarket(g, fetchImpl);
+        const held = markets?.get(g.key);
+        let found = held && nowMs - held.atMs < (held.found ? POLY_US_MARKET_TTL_MS : POLY_US_MISSING_TTL_MS) ? held.found : undefined;
+        if (found === undefined) {
+          const looked = await findPolyUsMarket(g, fetchImpl);
+          found = looked ? { market: markets ? slimPolyUsMarket(looked.market) : looked.market, startTime: looked.startTime } : (held?.found ?? null);
+          markets?.set(g.key, { atMs: nowMs, found });
+        }
         if (!found) continue;
-        const listing = polyUsListingFrom(found.market, await fetchPolyUsBook(found.market.slug, fetchImpl), g, t);
+        const listing = polyUsListingFrom(found.market, more.books === false ? noBook : await fetchPolyUsBook(found.market.slug, fetchImpl), g, t);
         if (!listing) continue;
         if (!listing.startsAt && found.startTime) listing.startsAt = found.startTime;
         out.set(g.key, listing);

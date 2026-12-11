@@ -9,7 +9,7 @@
 
 import { newCryptocomCache, readCryptocomListings, type CryptocomCache, type CryptocomFee } from "./cryptocom";
 import { readProphetXListings } from "./prophetx";
-import { assembleGames, readKalshiGames, readNovigListings, readPolyUsListings, type KalshiGame } from "./readers";
+import { assembleGames, readKalshiGames, readNovigListings, readPolyUsListings, type KalshiGame, type PolyUsMarkets } from "./readers";
 import type { Game, Snapshot, VenueListing } from "./types";
 
 export type BoardHealth = Snapshot["health"];
@@ -44,17 +44,24 @@ export interface BoardReadOptions {
   /** Crypto.com's events and the two contracts of each game, kept between reads */
   cryptocomCache: CryptocomCache;
   cryptocomFee: CryptocomFee;
+  /** each game's market on Polymarket US, kept between reads; with none every read looks every game up again */
+  polyUsMarkets?: PolyUsMarkets;
+  /**
+   * The caller wants which games there are and each venue's name for them, and reads their
+   * prices itself: Kalshi's sizes and Polymarket US's books are not read.
+   */
+  listingsOnly?: boolean;
 }
 
 /** The games on the board now, each with every venue that lists it. `health` is filled in, one entry a source. */
 export async function readBoard(opts: BoardReadOptions, health: BoardHealth): Promise<Game[]> {
   const { nowMs, deadlineMs } = opts;
-  const kalshi: KalshiGame[] = (await timedRead("kalshi", health, deadlineMs, () => readKalshiGames({ nowMs, horizonMs: opts.horizonMs, backMs: opts.backMs }))) ?? [];
+  const kalshi: KalshiGame[] = (await timedRead("kalshi", health, deadlineMs, () => readKalshiGames({ nowMs, horizonMs: opts.horizonMs, backMs: opts.backMs, depth: !opts.listingsOnly }))) ?? [];
   const games = kalshi.map((k) => k.game);
   const prophetxNotes: string[] = [];
   const cryptocomNotes: string[] = [];
   const [poly, novig, prophetx, cryptocom] = await Promise.all([
-    timedRead("polymarket_us", health, deadlineMs, () => readPolyUsListings(games)),
+    timedRead("polymarket_us", health, deadlineMs, () => readPolyUsListings(games, fetch, 6, { markets: opts.polyUsMarkets, books: !opts.listingsOnly, nowMs })),
     timedRead("novig", health, deadlineMs, () => readNovigListings(games, { nowMs })),
     timedRead("prophetx", health, deadlineMs, () => readProphetXListings(games, { notes: prophetxNotes }), prophetxNotes),
     timedRead("cryptocom", health, deadlineMs, () => readCryptocomListings(games, { nowMs, notes: cryptocomNotes, cache: opts.cryptocomCache, fee: opts.cryptocomFee }), cryptocomNotes),
