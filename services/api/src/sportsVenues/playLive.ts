@@ -25,6 +25,15 @@
  * `rearmMs` is not said again at once (a price at the edge would be said many times a second);
  * if it is still there when that time is up, it is said then. The replay leaves it out.
  *
+ * WHAT IS SENT. The middle is made of every venue being read. A signal or a gap is sent only
+ * for venues an order can be placed on (`tradable`: Kalshi and Polymarket US unless set
+ * otherwise): an offer nobody here can take is not a signal, and the venues it stands on are
+ * still worth reading, for the middle. And only when it is worth sending: `take` is every
+ * contract offered at a price still `signalCents` under the middle after the fee, down the
+ * book where the source gives more than its best price (Kalshi), with the dollars under the
+ * middle of buying them all. One worth less than `minUsd` is held back, and said when the size
+ * has come; a gap is counted at the size both books hold at their best.
+ *
  * Every signal carries how old each price in it is: `ageMs` is how long ago that venue's book
  * was last read (for a stream, last heard from), and `readGapMs` the usual wait between its
  * reads, so a polled venue's offer may have gone up to that long before it was seen.
@@ -52,6 +61,12 @@ export interface LiveQuote {
   askQty: number;
 }
 
+/** the venues an order can be placed on, unless set otherwise: a signal or a gap is sent for these alone */
+export const PLAY_TRADABLE: readonly Venue[] = ["kalshi", "polymarket_us"];
+/** the least a signal or a gap must be worth to be sent, dollars under the middle at the size offered */
+export const PLAY_MIN_USD = 10;
+/** prices of a book looked at below the best */
+export const LIVE_DEPTH_LEVELS = 10;
 /** the middle is sent again when it has moved this far, hundredths of a cent */
 export const LIVE_FAIR_STEP = 50;
 /** events kept for a listener that was away a moment */
@@ -85,6 +100,13 @@ export interface LiveSignal extends LiveBase {
   /** the middle of the other venues' middles */
   fairCents: number;
   edgeCents: number;
+  /**
+   * What is there to take: every contract offered at a price still `signalCents` under the
+   * middle after the fee. `depth` "book": counted down the venue's book, `levels` prices deep
+   * to `toAskCents`. "best": only the best price is known. `usd` is the dollars under the
+   * middle of buying them all, `avgCostCents` what one costs on average with the fee.
+   */
+  take: { contracts: number; toAskCents: number; avgCostCents: number; usd: number; levels: number; depth: "book" | "best" };
   how: "stream" | "poll";
   /** the usual wait between two reads of this venue: its offer may have gone that long before it was seen */
   readGapMs: number;
@@ -126,6 +148,8 @@ export interface LiveGap extends LiveBase {
   edgeCents: number;
   /** contracts both books held */
   contracts: number;
+  /** dollars of buying that many of the pair: what it is bought under $1, times the size */
+  usd: number;
   /** the longer usual wait between reads of its two venues */
   readGapMs: number;
   by: { venue: Venue; at: number; venueAt?: number } | null;
@@ -163,6 +187,21 @@ export interface PlayLiveOptions {
   /** a signal or a gap sent or ended, for the game's record */
   record?: (key: string, line: LiveLine) => void;
   ring?: number;
+  /** the venues a signal or a gap is sent for; PLAY_TRADABLE when not given. The middle is made of every venue. */
+  tradable?: readonly Venue[];
+  /** the least a signal or a gap must be worth to be sent, dollars; PLAY_MIN_USD when not given */
+  minUsd?: number;
+  /**
+   * The offers of one club of a game on a venue from the best price up, as they stand now, in
+   * hundredths of a cent and of a contract; null when no more than the best price is known.
+   */
+  depth?: (venue: Venue, key: string, side: Side) => Array<{ ask: number; qty: number }> | null;
+}
+
+/** What is sent for, and from what size. */
+export interface LiveSends {
+  tradable: Venue[];
+  minUsd: number;
 }
 
 interface VenueNow {
@@ -190,6 +229,8 @@ interface GameNow {
   score: PlayScore | null;
   sigOn: Map<string, boolean>;
   sigOffAt: Map<string, number>;
+  /** signals and gaps there by price and held back for their size */
+  small: Set<string>;
   sigOpen: Map<string, LiveSignal>;
   gapOpen: Map<string, { event: LiveGap; peak: number }>;
   fairSent: Record<Side, number | null>;
@@ -216,6 +257,10 @@ export class PlayLive {
   private seq = 0;
   private made = 0;
   private counts = { signals: 0, gaps: 0, fairs: 0 };
+  private heldBack = 0;
+  private readonly tradable: ReadonlySet<Venue>;
+  private readonly minMicro: number;
+  private readonly depth: NonNullable<PlayLiveOptions["depth"]>;
   private lastSignalAt = 0;
   private work = { readings: 0, ns: 0, maxNs: 0 };
 
@@ -225,6 +270,14 @@ export class PlayLive {
     this.boot = this.now();
     this.record = opts.record ?? (() => {});
     this.ringSize = Math.max(1, opts.ring ?? LIVE_RING);
+    this.tradable = new Set(opts.tradable ?? PLAY_TRADABLE);
+    this.minMicro = Math.max(0, opts.minUsd ?? PLAY_MIN_USD) * 1_000_000;
+    this.depth = opts.depth ?? (() => null);
+  }
+
+  /** What this engine sends for: the venues, and the least worth. */
+  get sends(): LiveSends {
+    return { tradable: VENUES.filter((v) => this.tradable.has(v)), minUsd: this.minMicro / 1_000_000 };
   }
 
   // ---- what it is told ----
@@ -247,7 +300,7 @@ export class PlayLive {
           if (now && pre && !now.feePre) head.venues[v] = { ...now, feePre: pre };
         }
         had.head = head;
-      } else this.games_.set(head.key, { head, venues: new Map(), score: null, sigOn: new Map(), sigOffAt: new Map(), sigOpen: new Map(), gapOpen: new Map(), fairSent: { away: null, home: null } });
+      } else this.games_.set(head.key, { head, venues: new Map(), score: null, sigOn: new Map(), sigOffAt: new Map(), small: new Set(), sigOpen: new Map(), gapOpen: new Map(), fairSent: { away: null, home: null } });
     }
   }
 
@@ -362,6 +415,33 @@ export class PlayLive {
     return venue === "kalshi" && two.length === 2 ? two[side === "away" ? 0 : 1] : id;
   }
 
+  /**
+   * What is there to take of an offer under the middle: each price from the best up that is
+   * still `signalCents` under it after the fee. The book is used when the source holds one and
+   * its best price is the one this signal was made on; otherwise the best price alone.
+   */
+  private takeOf(g: GameNow, venue: Venue, side: Side, own: LiveQuote, middle: number, fee: FeeTerms): { qty: number; toAsk: number; avgCost: number; micro: number; levels: number; book: boolean } {
+    const least = this.rules.signalCents * 100;
+    let rows = this.depth(venue, g.head.key, side);
+    const book = Boolean(rows && rows.length && rows[0].ask === own.ask);
+    if (!book) rows = [{ ask: own.ask, qty: own.askQty }];
+    let qty = 0;
+    let paid = 0;
+    let micro = 0;
+    let toAsk = own.ask;
+    let levels = 0;
+    for (const row of (rows as Array<{ ask: number; qty: number }>).slice(0, LIVE_DEPTH_LEVELS)) {
+      const cost = row.ask + buyFee(fee, row.ask);
+      if (middle - cost < least) break;
+      qty += row.qty;
+      paid += cost * row.qty;
+      micro += (middle - cost) * row.qty;
+      toAsk = row.ask;
+      levels += 1;
+    }
+    return { qty, toAsk, avgCost: qty > 0 ? paid / qty : own.ask + buyFee(fee, own.ask), micro: Math.round(micro), levels: Math.max(1, levels), book };
+  }
+
   private evaluate(g: GameNow, t: number, by: LiveSignal["by"]): void {
     const rules = this.rules;
     const key = g.head.key;
@@ -391,7 +471,7 @@ export class PlayLive {
 
     // gaps: away bought on one venue, home on another
     for (const a of g.venues.keys()) for (const b of g.venues.keys()) {
-      if (a === b) continue;
+      if (a === b || !this.tradable.has(a) || !this.tradable.has(b)) continue;
       const id = `${a}|${b}`;
       const va = live.get(a);
       const vb = live.get(b);
@@ -403,9 +483,10 @@ export class PlayLive {
       const edge = known ? 10_000 - costA - costB : -Infinity;
       const open = g.gapOpen.get(id);
       if (edge >= rules.lockEdgeCents * 100) {
+        const qty = Math.min((qa as LiveQuote).askQty, (qb as LiveQuote).askQty);
         if (open) open.peak = Math.max(open.peak, edge);
-        else {
-          const qty = Math.min((qa as LiveQuote).askQty, (qb as LiveQuote).askQty);
+        // one too small to be worth sending is looked at again at the next reading
+        else if (edge * qty >= this.minMicro) {
           const readGapMs = Math.max(this.gapOf(va as VenueNow), this.gapOf(vb as VenueNow));
           const event: LiveGap = {
             type: "gap",
@@ -426,20 +507,29 @@ export class PlayLive {
             homeAgeMs: t - (vb as VenueNow).heardMs,
             edgeCents: cents(edge),
             contracts: qty / 100,
+            usd: Math.round((edge * qty) / 10_000) / 100,
             readGapMs,
             by,
             listeners: this.listeners.size,
           };
+          g.small.delete(id);
           g.gapOpen.set(id, { event, peak: edge });
           this.counts.gaps += 1;
           this.record(key, { t: "g", id: event.id, ms: t, a: VENUE_CODE[a], h: VENUE_CODE[b], edge, qty, gap: readGapMs, to: event.listeners });
           this.send(event);
+        } else if (!g.small.has(id)) {
+          g.small.add(id);
+          this.heldBack += 1;
         }
-      } else if (open) this.endGap(g, id, t, known ? "the prices moved" : "a venue of it is no longer being read");
+      } else {
+        g.small.delete(id);
+        if (open) this.endGap(g, id, t, known ? "the prices moved" : "a venue of it is no longer being read");
+      }
     }
 
     // signals: a venue's offer under the middle of the others
     for (const [venue, v] of g.venues) for (const side of SIDES) {
+      if (!this.tradable.has(venue)) continue;
       const id = `${venue}|${side}`;
       const own = live.has(venue) ? v.quote[side] : null;
       const others = mids[side].filter((x) => x.venue !== venue);
@@ -452,9 +542,13 @@ export class PlayLive {
         on = middle - cost >= rules.signalCents * 100;
       }
       const was = g.sigOn.get(id) ?? false;
+      if (!on) g.small.delete(id);
       if (on && !was) {
         const off = g.sigOffAt.get(id);
-        if (off === undefined || t - off >= rules.rearmMs) {
+        const due = off === undefined || t - off >= rules.rearmMs;
+        const take = due ? this.takeOf(g, venue, side, own as LiveQuote, middle, feeOf(venue)) : null;
+        if (take && take.micro >= this.minMicro) {
+          g.small.delete(id);
           const ask = (own as LiveQuote).ask;
           // where its own offer was a little before: lower now means it is the venue that moved
           const cut = t - rules.lookbackMs;
@@ -479,6 +573,7 @@ export class PlayLive {
             costCents: cents(cost),
             fairCents: cents(middle),
             edgeCents: cents(middle - cost),
+            take: { contracts: take.qty / 100, toAskCents: cents(take.toAsk), avgCostCents: cents(take.avgCost), usd: Math.round(take.micro / 10_000) / 100, levels: take.levels, depth: take.book ? "book" : "best" },
             how: v.how === "s" ? "stream" : "poll",
             readGapMs,
             ageMs: t - v.heardMs,
@@ -490,10 +585,15 @@ export class PlayLive {
           g.sigOpen.set(id, event);
           this.counts.signals += 1;
           this.lastSignalAt = t;
-          this.record(key, { t: "s", id: event.id, ms: t, v: VENUE_CODE[venue], s: side === "away" ? "a" : "h", ask, qty: (own as LiveQuote).askQty, cost, fair: middle, edge: middle - cost, kind, gap: readGapMs, age: event.ageMs, n: others.length, by: by ? VENUE_CODE[by.venue] : null, to: event.listeners });
+          this.record(key, { t: "s", id: event.id, ms: t, v: VENUE_CODE[venue], s: side === "away" ? "a" : "h", ask, qty: (own as LiveQuote).askQty, cost, fair: middle, edge: middle - cost, kind, gap: readGapMs, age: event.ageMs, n: others.length, by: by ? VENUE_CODE[by.venue] : null, to: event.listeners, tq: take.qty, tto: take.toAsk, tavg: Math.round(take.avgCost), tusd: take.micro, tn: take.levels, tbk: take.book ? 1 : 0 });
           this.send(event);
         } else {
-          // back inside the time it is taken as the same: nothing is said, and it is looked at again when that time is up
+          // back inside the time it is taken as the same, or too small to be worth sending: nothing is said, and it
+          // is looked at again at the next reading
+          if (take && !g.small.has(id)) {
+            g.small.add(id);
+            this.heldBack += 1;
+          }
           on = false;
         }
       } else if (!on && was) {
@@ -529,6 +629,7 @@ export class PlayLive {
     for (const id of [...g.sigOpen.keys()]) this.endSignal(g, id, t, why);
     for (const id of [...g.gapOpen.keys()]) this.endGap(g, id, t, why);
     g.sigOn.clear();
+    g.small.clear();
   }
 
   private send(e: LiveEvent): void {
@@ -605,7 +706,7 @@ export class PlayLive {
         fair: { awayCents: away.length >= 2 ? cents(median(away)) : null, homeCents: home.length >= 2 ? cents(median(home)) : null, venues: Math.min(away.length, home.length) },
         venues: VENUES.filter((v) => g.venues.has(v)).map((venue) => {
           const v = g.venues.get(venue) as VenueNow;
-          return { venue, how: v.how === "s" ? "stream" : "poll", counted: this.counts_(v, nowMs), readGapMs: this.gapOf(v), ageMs: v.heardMs ? nowMs - v.heardMs : null, away: side(venue, v.quote.away), home: side(venue, v.quote.home) };
+          return { venue, tradable: this.tradable.has(venue), how: v.how === "s" ? "stream" : "poll", counted: this.counts_(v, nowMs), readGapMs: this.gapOf(v), ageMs: v.heardMs ? nowMs - v.heardMs : null, away: side(venue, v.quote.away), home: side(venue, v.quote.home) };
         }),
         open: { signals: g.sigOpen.size, gaps: g.gapOpen.size },
       });
@@ -620,7 +721,8 @@ export class PlayLive {
     return {
       games: this.games_.size,
       listeners: this.listeners.size,
-      sinceStart: { ...this.counts },
+      sends: this.sends,
+      sinceStart: { ...this.counts, heldBackSmall: this.heldBack },
       openNow: open,
       lastSignalAt: this.lastSignalAt ? new Date(this.lastSignalAt).toISOString() : null,
       // what working a reading into its game costs this thread
@@ -632,7 +734,8 @@ export class PlayLive {
 /**
  * A recorded game put through the engine as if it were being played now: its readings in the
  * order they arrived, a read of each venue where its "k" lines say there was one, and a tick a
- * second. What the engine would have sent, to try a rule on games already on file.
+ * second. What the engine would have sent, to try a rule on games already on file. The file
+ * holds each book's best price alone, so a size here is the size at the best price.
  *
  * The record keeps how many times a venue was read in each ten seconds and the longest wait,
  * not when each read was: they are put evenly, after the longest wait, and ten seconds whose
@@ -640,9 +743,9 @@ export class PlayLive {
  * coming back is placed to within a few seconds here, where a game being played is placed to
  * the read.
  */
-export function playThrough(game: PlayGame, opts: { rules?: PlayRules; record?: (key: string, line: LiveLine) => void } = {}): { live: PlayLive; events: LiveEvent[] } {
+export function playThrough(game: PlayGame, opts: Pick<PlayLiveOptions, "rules" | "record" | "tradable" | "minUsd"> = {}): { live: PlayLive; events: LiveEvent[] } {
   let clock = 0;
-  const live = new PlayLive({ rules: opts.rules, now: () => clock, record: opts.record, ring: 1 });
+  const live = new PlayLive({ ...opts, now: () => clock, ring: 1 });
   const events: LiveEvent[] = [];
   live.listen((e) => void events.push(e));
   const head = game.head;

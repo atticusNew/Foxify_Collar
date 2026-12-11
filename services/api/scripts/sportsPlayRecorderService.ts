@@ -31,7 +31,10 @@
  *                        under PLAY_RECORDER_KEY, or under PLAY_SIGNALS_KEY, which opens these two
  *                        and nothing else. Answered from memory on the recorder's own thread, in
  *                        microseconds a reading. What is sent is written into each game's file and
- *                        graded on the page afterwards.
+ *                        graded on the page afterwards. Sent only for the venues an order can be
+ *                        placed on (PLAY_TRADABLE_VENUES: Kalshi and Polymarket US unless set) and
+ *                        only when what is on offer under the middle is worth PLAY_SIGNAL_MIN_USD
+ *                        ($10 unless set); every venue read still goes into the middle.
  *
  * A stop (a deploy, SIGTERM) writes every line still waiting before the process ends. Past
  * PLAY_RECORDER_MAX_RSS_MB it does the same and ends with code 3, for the host to start it
@@ -75,7 +78,9 @@ if (process.env.NODE_ENV !== "test") {
   server.listen(PORT, () => {
     const archive = CONFIG.play.archive;
     if (CONFIG.signalsKeyNote) log(`[play-recorder] ${CONFIG.signalsKeyNote}`);
-    log(`[play-recorder] listening on :${PORT}, keeping ${CONFIG.dataDir}/play; Kalshi ${CONFIG.play.kalshiKey ? "by stream" : "polled (no key)"}; live signals ${CONFIG.play.live ? `on, open to the recorder's key${CONFIG.signalsKey ? " and the signals key" : ""}` : "off (PLAY_RECORDER_LIVE)"}; archive ${archive ? `to ${new URL(archive.endpoint).host}/${archive.bucket}` : `off${CONFIG.play.archiveProblem ? ` (${CONFIG.play.archiveProblem})` : ": this disk holds the only copy"}`}; routes ${CONFIG.key ? "open to the key" : `shut (${CONFIG.keyNote})`}`);
+    if (CONFIG.liveNote) log(`[play-recorder] ${CONFIG.liveNote}`);
+    const sends = KEEPER.recorder.live?.sends;
+    log(`[play-recorder] listening on :${PORT}, keeping ${CONFIG.dataDir}/play; Kalshi ${CONFIG.play.kalshiKey ? "by stream" : "polled (no key)"}; live signals ${sends ? `on for ${sends.tradable.join(" and ") || "no venue"} from $${sends.minUsd}, open to the recorder's key${CONFIG.signalsKey ? " and the signals key" : ""}` : "off (PLAY_RECORDER_LIVE)"}; archive ${archive ? `to ${new URL(archive.endpoint).host}/${archive.bucket}` : `off${CONFIG.play.archiveProblem ? ` (${CONFIG.play.archiveProblem})` : ": this disk holds the only copy"}`}; routes ${CONFIG.key ? "open to the key" : `shut (${CONFIG.keyNote})`}`);
     KEEPER.start();
   });
   const minute = setInterval(() => {

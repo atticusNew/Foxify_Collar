@@ -75,6 +75,15 @@
 #               and the page grades them after: was the offer still there a
 #               quarter second, a second, two and five seconds later, where
 #               the price went, the close, and the result.
+#               SENT ONLY for the venues an order can be placed on: Kalshi and
+#               Polymarket US unless PLAY_TRADABLE_VENUES names others. Every
+#               venue read still goes into the middle. And only when what is
+#               on offer under the middle is worth PLAY_SIGNAL_MIN_USD ($10
+#               unless set): each message says how many contracts there are
+#               at prices still under it, down to which price, and the
+#               dollars under the middle of buying them all. Kalshi's is
+#               counted down its book; a venue whose book is not held, at its
+#               best price alone, and the message says which.
 #               PLAY_RECORDER_LIVE=off switches the engine off.
 #
 # THE DISK holds each game's file from ten minutes before its start. An hour
@@ -250,6 +259,10 @@ services:
       #   PLAY_RECORDER_CRYPTOCOM_SEC=1     between reads of Crypto.com's books
       #   PLAY_RECORDER_LIVE=on             gaps and stale prices found as they open and
       #                                     handed on at /api/play/stream; off switches it off
+      #   PLAY_TRADABLE_VENUES=kalshi,polymarket_us   the venues signals and gaps are sent for:
+      #                                     those an order can be placed on. A gap needs both legs
+      #   PLAY_SIGNAL_MIN_USD=10            the least worth sending: dollars under the middle of
+      #                                     everything on offer there; 0 sends every one
       #   SPORTS_PLAY_KALSHI_SEC=1, SPORTS_PLAY_NOVIG_SEC=1, SPORTS_PLAY_PROPHETX_SEC=1,
       #   SPORTS_PLAY_SCORES_SEC=5          how often each is read
       #   SPORTS_PLAY_POLY_FRESH_SEC        unset: Polymarket US's 30-second copy

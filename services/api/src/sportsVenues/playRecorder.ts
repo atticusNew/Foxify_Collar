@@ -20,7 +20,7 @@ import type { FeeTerms } from "./analytics";
 import type { BookTick } from "./bookWatch";
 import { priceOf, quantityOf } from "./lockMath";
 import { PlayArchive, type ArchiveTarget } from "./playArchive";
-import { PlayLive } from "./playLive";
+import { PlayLive, type LiveSends } from "./playLive";
 import { PlayRecord, listPlayFiles, playFileKey, type PlayHead, type PlayRecordOptions } from "./playRecord";
 import { KalshiPlay, NovigPlay, PolyUsPlay, ProphetXPlay, ScoreFeed, type PlaySink, type PlaySource } from "./playSources";
 import type { Game, Side, SideQuote, Venue } from "./types";
@@ -53,8 +53,12 @@ export interface PlayRecorderOptions {
   archive?: ArchiveTarget | null;
   /** why the archive is off though some of it was set */
   archiveProblem?: string | null;
-  /** find gaps and stale prices as the readings arrive and hand them on (playLive.ts); off when not given */
-  live?: boolean;
+  /**
+   * Find gaps and stale prices as the readings arrive and hand them on (playLive.ts); off when
+   * not given. `true`: for the venues an order can be placed on and from the least worth the
+   * engine has by itself; or those two, set.
+   */
+  live?: boolean | Partial<LiveSends>;
   /** test seam: the sources, in place of the venues' own */
   sources?: PlaySource[];
 }
@@ -109,7 +113,18 @@ export class PlayRecorder {
     this.record = new PlayRecord(opts.dir, opts.guard, { now: this.now, log: this.log, ...(opts.record ?? {}) });
     this.archive = opts.archive ? new PlayArchive(opts.archive, opts.dir, { fetchImpl: opts.fetchImpl, now: this.now, log: this.log, guard: opts.guard }) : null;
     this.archiveProblem = opts.archiveProblem ?? null;
-    this.live = opts.live ? new PlayLive({ now: this.now, record: (key, line) => this.record.sent(key, line) }) : null;
+    this.live = opts.live
+      ? new PlayLive({
+          now: this.now,
+          record: (key, line) => this.record.sent(key, line),
+          ...(opts.live === true ? {} : opts.live),
+          // what a source holds of a book below its best price, in the record's whole numbers
+          depth: (venue, key, side) => {
+            const rows = this.sources.find((s) => s.what === venue)?.asks?.(key, side);
+            return rows ? rows.map((r) => ({ ask: priceOf(r.askCents), qty: quantityOf(r.qty) })) : null;
+          },
+        })
+      : null;
     const each = { fetchImpl: opts.fetchImpl, now: this.now };
     this.sources = opts.sources ?? [
       new KalshiPlay({ ...each, everyMs: opts.everyMs?.kalshi, key: opts.kalshiKey, log: this.log }),
