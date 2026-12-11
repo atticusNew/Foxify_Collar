@@ -23,7 +23,7 @@ import type { BookTick, PriceSource } from "../src/sportsVenues/bookWatch";
 import { PLAY_CAPS, PLAY_PATHS, SportsCollector, playFromEnv } from "../src/sportsVenues/collector";
 import { PLAY_CLOSED_AFTER_MS, PlayRecord, listPlayFiles, parsePlay, playFileKey, readPlayFile, type PlayHead, type PlayQuote, type PlayScore } from "../src/sportsVenues/playRecord";
 import { PLAY_AFTER_FINAL_MS, PLAY_LEAD_MS, PlayRecorder, playHeadOf } from "../src/sportsVenues/playRecorder";
-import { PLAY_CLOCK_MAX_LATE_MS, PLAY_RULES, analysePlay, playOwnTimes, playRulesFrom, playView, summarisePlay } from "../src/sportsVenues/playReplay";
+import { PLAY_CLOCK_MAX_LATE_MS, PLAY_CLOCK_USUAL_MAX_MS, PLAY_RULES, analysePlay, playOwnTimes, playRulesFrom, playView, summarisePlay } from "../src/sportsVenues/playReplay";
 import { KalshiPlay, PolyUsPlay, ScoreFeed, scoreRowFor, scoreRowsOf, type PlaySink, type PlaySource } from "../src/sportsVenues/playSources";
 import { LEAGUE_TEMPLATES } from "../src/eventCollar/crossVenue/resolutionWhitelist";
 import type { Game, Side, SideQuote, Venue, VenueListing } from "../src/sportsVenues/types";
@@ -1090,4 +1090,13 @@ test("a stream that stamps its changes is timed by its own clock, so a moment th
   // 59 s stamped, the end of that second plus the least is past its arrival: left where it arrived, behind ProphetX
   assert.deepEqual(coarse.jumps[0].order.map((o) => [o.venue, o.ms]), [["prophetx", at(60.6)], ["kalshi", at(60.9)], ["novig", at(62.5)]]);
   assert.equal(PLAY_CLOCK_MAX_LATE_MS, 10_000);
+
+  // a venue whose stamp is not the time of the change (its last trade's, say): here every change after the first
+  // second carries a stamp four seconds older than it should. Changes that usually arrive four seconds after
+  // their stamps are not stamped when they were made: the clock is left alone, and the game is timed by arrival
+  const trails = analysePlay(parsePlay(slowOnceGame(2).replace(/("q","k","[ah]",)(\d+),(\d+)/g, (_m, head: string, ms: string, stamp: string) => `${head}${ms},${Number(ms) > T0 + 1000 && Number(stamp) > 0 ? Number(stamp) - 4000 : stamp}`)));
+  const left = trails.coverage.find((v) => v.venue === "kalshi")!;
+  assert.deepEqual([left.clock, left.clockLeft], [undefined, "its stamps are usually 4.0s older than the fastest arrival: not the time its book changed"]);
+  assert.deepEqual(trails.jumps[0].order.map((o) => [o.venue, o.ms]), [["prophetx", at(60.6)], ["kalshi", at(60.9)], ["novig", at(62.5)]]);
+  assert.equal(PLAY_CLOCK_USUAL_MAX_MS, 2_000);
 });

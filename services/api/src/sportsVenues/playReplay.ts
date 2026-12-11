@@ -25,13 +25,15 @@
  *   60 seconds after the fill against the middle of every venue and against that venue's own
  *   bid less its fee.
  *
- * WHAT A TIME MEANS. A venue read by stream that stamps its changes (Kalshi) is timed by the
- * venue's own clock, set against this machine's by the fastest arrival of the game: a change's
- * time is its own stamp plus the least any change took to get here. That least is the road and
- * the difference of the two clocks together, so the time is "when it would have arrived with
- * nothing in its way", and a moment this machine was slow to read a change (a busy process, a
- * slow packet) is not written into who moved first. It is never later than the arrival. A
- * change with no stamp, and every change of a file written before stamps were kept apart
+ * WHAT A TIME MEANS. A venue read by stream that stamps its changes (Kalshi, and Polymarket US
+ * when its stream is on) is timed by the venue's own clock, set against this machine's by the
+ * fastest arrival of the game: a change's time is its own stamp plus the least any change took
+ * to get here. That least is the road and the difference of the two clocks together, so the
+ * time is "when it would have arrived with nothing in its way", and a moment this machine was
+ * slow to read a change (a busy process, a slow packet) is not written into who moved first.
+ * It is never later than the arrival. A venue whose stamps usually trail their arrival by
+ * seconds is not stamping the change of its book: its clock is left alone, and the coverage
+ * says so (`clockLeft`). A change with no stamp, and every change of a file written before stamps were kept apart
  * (version 1), is timed when it arrived. A venue read by poll is timed at the read that first
  * saw the change, so its change happened up to one read gap earlier: its time is late by up to
  * that gap, never early. Nothing here is counted on a price that was not read again:
@@ -76,6 +78,12 @@ import { PLAY_SEEN_EVERY_MS, playFeeAt, type PlayGame, type PlayQuote } from "./
 export const PLAY_CLOCK_MIN_STAMPS = 20;
 /** a stamp that would move a change earlier than this is not believed, and the arrival stands */
 export const PLAY_CLOCK_MAX_LATE_MS = 10_000;
+/**
+ * A venue whose changes usually arrive this much later than its fastest is not stamping the
+ * moment its book changed (the stamp may be its last trade's, or its last full snapshot's):
+ * its clock is not used, and it is timed by arrival.
+ */
+export const PLAY_CLOCK_USUAL_MAX_MS = 2_000;
 import { SIDES, VENUES, VENUE_NAME, type Side, type Venue } from "./types";
 
 export interface PlayRules {
@@ -185,6 +193,8 @@ export interface PlayCoverage {
     driftMs?: number;
     lateMs: { median: number; p99: number; max: number };
   };
+  /** why a stream that stamps its changes is timed by arrival all the same */
+  clockLeft?: string;
 }
 
 export interface PlayJump {
@@ -371,6 +381,7 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES): Play
     const holes = game.holes.filter((h) => h.venue === v).map((h) => h.ms);
     // a stream that stamps its changes: its clock against this machine's, by the fastest arrivals of the game
     let clock: PlayCoverage["clock"];
+    let clockLeft: string | undefined;
     let least = 0;
     let step = 1;
     if (stream && game.version >= 2) {
@@ -387,7 +398,10 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES): Play
         stamps.sort((a, b) => a.ms - b.ms);
         const half = Math.floor(stamps.length / 2);
         const leastOf = (part: PlayQuote[]): number => quantile(part.map((q) => q.ms - q.venueMs), 0.01) as number;
-        clock = {
+        // a venue whose changes usually arrive seconds after their stamps is stamping something else than the change
+        const usual = median(took.map((t) => Math.max(0, t - least))) ?? 0;
+        if (usual > PLAY_CLOCK_USUAL_MAX_MS) clockLeft = `its stamps are usually ${(usual / 1000).toFixed(1)}s older than the fastest arrival: not the time its book changed`;
+        else clock = {
           stamped: took.length,
           leastMs: least,
           ...(step > 1 ? { stepMs: step } : {}),
@@ -405,7 +419,7 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES): Play
     };
     const span = toMs - fromMs;
     const used = live.reduce((sum, [a, b]) => sum + Math.max(0, Math.min(b, toMs) - Math.max(a, fromMs)), 0);
-    const cov: PlayCoverage = { venue: v, how: stream ? "stream" : "poll", quotes, trades, readGapMs, usedShare: span > 0 ? Math.round((used / span) * 1000) / 1000 : 0, ...(clock ? { clock } : {}) };
+    const cov: PlayCoverage = { venue: v, how: stream ? "stream" : "poll", quotes, trades, readGapMs, usedShare: span > 0 ? Math.round((used / span) * 1000) / 1000 : 0, ...(clock ? { clock } : {}), ...(clockLeft ? { clockLeft } : {}) };
     if (!seen.length) cov.leftOut = "no record of when it was read";
     else if (!live.length) cov.leftOut = `read every ${Math.round(typical / 1000)}s at best, too seldom to time anything in play`;
     coverage.push(cov);
