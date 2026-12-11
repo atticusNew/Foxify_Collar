@@ -31,8 +31,6 @@ import {
   calibrationOf,
   clubBarsOf,
   entryRows,
-  historyGameOf,
-  historyStanding,
   kalshiBarOf,
   loadPlayHistoryBars,
   loadPlayHistoryTables,
@@ -55,6 +53,7 @@ import {
   type KalshiBar,
   type PlayHistoryBars,
 } from "../src/sportsVenues/playHistory";
+import { historyGameOf, historyStanding } from "../src/sportsVenues/playHistoryGames";
 import type { Side } from "../src/sportsVenues/types";
 
 /** Nov 16, 2026, 8:00 PM EST, in seconds */
@@ -153,6 +152,10 @@ const facts = (over: Partial<NonNullable<KalshiGameFacts["game"]>> = {}, won: [b
     { ticker: `${EVENT}-BOS`, won: won[1], qty: 100 },
   ],
   game: { scheduleId: "401", startMs: START_S * 1000, tickers: { away: `${EVENT}-LAL`, home: `${EVENT}-BOS` }, names: { away: "Los Angeles Lakers", home: "Boston Celtics" }, final: true, winner: "home", ...over },
+});
+
+test("the leagues of the history are Kalshi's, with all of them together last", () => {
+  assert.deepEqual(HISTORY_LEAGUES, [...KALSHI_LEAGUES, "ALL"]);
 });
 
 test("a game of the games file: read when the schedule bears it out, a tie read with no winner, and left out when a market has no bars, ran on, or has none after the start", () => {
@@ -440,7 +443,7 @@ test("the two files: the bars and the tables written and read back the same, ano
 test("the record shipped with the code: the season's games by the minute, small enough to ship, and tables that are the bars' own when made again", () => {
   const bars = loadPlayHistoryBars();
   const tables = loadPlayHistoryTables();
-  assert.ok(bars && tables, "playHistorySeed/bars.json.gz and tables.json");
+  assert.ok(bars && tables, "playHistorySeed/bars.json.gz and playHistoryTables.json");
   assert.ok(statSync(PLAY_HISTORY_BARS_PATH).size <= 3_000_000, "the bars are at most 3 MB");
   assert.ok(statSync(PLAY_HISTORY_TABLES_PATH).size <= 100_000, "the tables are some tens of KB");
   assert.deepEqual(playHistoryTablesOf(bars), tables);

@@ -28,7 +28,9 @@
  * the book is not a price anybody would trade at. In play, 98 minutes in 100 that have both a
  * bid and an offer are inside that limit.
  *
- * THE TABLES (playHistorySeed/tables.json, small, made from the bars by `playHistoryTablesOf`).
+ * THE TABLES (playHistoryTables.json, small, made from the bars by `playHistoryTablesOf`). They
+ * sit beside the code and not with the bars: the recorder reads them, so a change to them has
+ * to redeploy it, and what is under a *Seed directory does not (render-play-recorder.yaml).
  * Each is given for every league and for all of them together ("ALL").
  *
  *   A. CALIBRATION: IS THE PRICE A FAIR CHANCE. At 60 minutes before the scheduled start, at
@@ -151,14 +153,14 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
-import { KALSHI_LEAGUES, kalshiWinner, type KalshiGameFacts, type KalshiLeague } from "./kalshiTape";
+import type { KalshiLeague } from "./kalshiTape";
 import { PAYOUT, priceOfDollars } from "./lockMath";
 import { SIDES, type Side } from "./types";
 
 export const PLAY_HISTORY_VERSION = 1;
 export const PLAY_HISTORY_DIR = fileURLToPath(new URL("./playHistorySeed", import.meta.url));
 export const PLAY_HISTORY_BARS_PATH = join(PLAY_HISTORY_DIR, "bars.json.gz");
-export const PLAY_HISTORY_TABLES_PATH = join(PLAY_HISTORY_DIR, "tables.json");
+export const PLAY_HISTORY_TABLES_PATH = fileURLToPath(new URL("./playHistoryTables.json", import.meta.url));
 
 /** minutes before the scheduled start the bars begin */
 export const HISTORY_LEAD_MIN = 60;
@@ -181,8 +183,16 @@ export const BIG_MOVE_CENTS = 10;
 /** a game's moves are counted when this many of its minutes in play were */
 export const MOVES_MIN_MINUTES = 30;
 
+/**
+ * Kalshi's leagues, as kalshiTape.ts lists them. Written out here and only its type taken from
+ * there: the recorder loads this file for the season's tables (playHedgeHistory.ts), and
+ * kalshiTape.ts and what it imports are files a change to which does not redeploy the
+ * recorder (render-play-recorder.yaml). What is made of a game of the games file is in
+ * playHistoryGames.ts, which only the build and the tests load.
+ */
+const LEAGUES = ["NFL", "NBA", "NHL", "MLB"] as const satisfies readonly KalshiLeague[];
 export type HistoryLeague = KalshiLeague | "ALL";
-export const HISTORY_LEAGUES: readonly HistoryLeague[] = [...KALSHI_LEAGUES, "ALL"];
+export const HISTORY_LEAGUES: readonly HistoryLeague[] = [...LEAGUES, "ALL"];
 
 /**
  * The minutes the calibration is read at, from the scheduled start. The ones in play sit inside
@@ -337,34 +347,6 @@ export interface HistoryLeft {
   thin: number;
 }
 
-/**
- * Whether a game of the games file is one to read bars for. A game the schedule has as final
- * with no winner, on which Kalshi paid neither club $1, is a tie: it is read, and has no
- * winner.
- */
-export function historyStanding(f: KalshiGameFacts): "asked" | "noStart" | "notBorneOut" {
-  if (!f.game) return "noStart";
-  return f.game.final && f.game.winner === kalshiWinner(f) ? "asked" : "notBorneOut";
-}
-
-/** A game of the games file with its two markets' bars, or why it is left out. */
-export function historyGameOf(f: KalshiGameFacts, barsOf: (ticker: string) => readonly KalshiBar[]): HistoryGame | "noStart" | "notBorneOut" | "noBars" | "ranOn" | "thin" {
-  const standing = historyStanding(f);
-  if (standing !== "asked") return standing;
-  const game = f.game as NonNullable<KalshiGameFacts["game"]>;
-  const startS = Math.floor(game.startMs / 60_000) * 60;
-  const clubs: Partial<Record<Side, ClubBars>> = {};
-  for (const side of SIDES) {
-    const c = clubBarsOf(barsOf(game.tickers[side]), startS);
-    if (!c) return "noBars";
-    const last = c.from + c.bid.length - 1;
-    if (last >= HISTORY_RUN_MAX_MIN - 5) return "ranOn";
-    if (last < 1) return "thin";
-    clubs[side] = c;
-  }
-  return { key: f.event, league: f.league, startMs: startS * 1000, winner: kalshiWinner(f), clubs: clubs as Record<Side, ClubBars> };
-}
-
 // ---------------------------------------------------------------------------
 // the bars' file
 // ---------------------------------------------------------------------------
@@ -427,7 +409,7 @@ export function playHistoryBarsOfFile(body: string): PlayHistoryBars | null {
     for (const w of r.games) {
       const away = clubOfWire(w.a);
       const home = clubOfWire(w.h);
-      if (!away || !home || !KALSHI_LEAGUES.includes(w.l)) return null;
+      if (!away || !home || !(LEAGUES as readonly string[]).includes(w.l)) return null;
       games.push({ key: w.k, league: w.l, startMs: w.t * 60_000, winner: w.w === "a" ? "away" : w.w === "h" ? "home" : null, clubs: { away, home } });
     }
     return { v: r.v, builtAt: String(r.builtAt ?? ""), listed: Number(r.listed) || 0, left: r.left, games };

@@ -1,10 +1,11 @@
 #!/usr/bin/env tsx
 /**
  * PLAY HISTORY, command line: read Kalshi's public one-minute bars for the game-winner markets
- * of the games file (src/sportsVenues/kalshiSeed/games.jsonl), and write the two files the
- * service and the hedge read: src/sportsVenues/playHistorySeed/bars.json.gz (every game by the
- * minute) and tables.json (what the bars say, small). What a bar is, how a game is laid out and
- * what each table means is the header of src/sportsVenues/playHistory.ts.
+ * of the games file (src/sportsVenues/kalshiSeed/games.jsonl), and write two files:
+ * src/sportsVenues/playHistorySeed/bars.json.gz (every game by the minute, read by this build
+ * and the tests) and src/sportsVenues/playHistoryTables.json (what the bars say, small, read by
+ * the service for the hedge). What a bar is, how a game is laid out and what each table means
+ * is the header of src/sportsVenues/playHistory.ts.
  *
  * It calls one host, api.elections.kalshi.com (or KALSHI_REST_BASE), with no key, GET only, and
  * writes the cache dir and the two files. It does not read the schedule and does not change the
@@ -35,7 +36,7 @@
  *   --cache <path>      where the bars read are kept (default /tmp/kalshi-bars-cache)
  *   --leagues <list>    the leagues read, with commas (default NFL,NBA,NHL,MLB)
  *   --per-second <n>    reads started a second (default 4, which is what Kalshi allows)
- *   --out <dir>         where bars.json.gz and tables.json go (default: beside the code)
+ *   --out <dir>         a directory for bars.json.gz and tables.json (default: where the code reads them)
  *   --games <path>      the games file (default: the one that ships with the code)
  *   --offline           read the cache and the games file only; a game not in the cache is an error
  *   --again             ask again for the markets neither list had bars for
@@ -46,7 +47,7 @@
  */
 
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { kalshiBase } from "../src/eventCollar/kalshiPublic";
 import { KALSHI_GAMES_PATH } from "../src/sportsVenues/kalshiRecord";
@@ -54,12 +55,11 @@ import { KALSHI_LEAGUES, kalshiFactsOfGamesFile, type KalshiGameFacts, type Kals
 import {
   HISTORY_LEAD_MIN,
   HISTORY_RUN_MAX_MIN,
-  PLAY_HISTORY_DIR,
+  PLAY_HISTORY_BARS_PATH,
+  PLAY_HISTORY_TABLES_PATH,
   PLAY_HISTORY_VERSION,
   barLine,
   barOfLine,
-  historyGameOf,
-  historyStanding,
   kalshiBarOf,
   loadPlayHistoryTables,
   playHistoryBarsFile,
@@ -73,6 +73,7 @@ import {
   type PlayHistoryBars,
   type PlayHistoryTables,
 } from "../src/sportsVenues/playHistory";
+import { historyGameOf, historyStanding } from "../src/sportsVenues/playHistoryGames";
 
 const FLAGS = ["cache", "leagues", "per-second", "out", "games", "offline", "again", "pull-only", "force"];
 const SWITCHES = new Set(["offline", "again", "pull-only", "force"]);
@@ -268,7 +269,7 @@ const kb = (path: string): string => `${n(Math.round(statSync(path).size / 1024)
 async function main(): Promise<number> {
   const f = flags(process.argv.slice(2));
   const cache = f.get("cache") || "/tmp/kalshi-bars-cache";
-  const out = f.get("out") || PLAY_HISTORY_DIR;
+  const out = f.get("out");
   const gamesPath = f.get("games") || KALSHI_GAMES_PATH;
   const offline = f.has("offline");
   gapMs = 1000 / Math.max(1, Math.min(20, Number(f.get("per-second") || 4) || 4));
@@ -343,8 +344,8 @@ async function main(): Promise<number> {
   const tables = playHistoryTablesOf(record);
 
   const line = (t: PlayHistoryTables): string => `${t.coverage.ALL.firstDay} to ${t.coverage.ALL.lastDay}: ${n(t.coverage.ALL.games)} games by the minute`;
-  const barsFile = join(out, "bars.json.gz");
-  const tablesFile = join(out, "tables.json");
+  const barsFile = out ? join(out, "bars.json.gz") : PLAY_HISTORY_BARS_PATH;
+  const tablesFile = out ? join(out, "tables.json") : PLAY_HISTORY_TABLES_PATH;
   const prev = existsSync(barsFile) ? loadPlayHistoryTables(tablesFile) : null;
   if (prev && samePlayHistory(prev, tables)) {
     console.log(`Nothing new. The record already runs ${line(prev)}.`);
@@ -352,7 +353,8 @@ async function main(): Promise<number> {
   }
   const back = playHistoryStepsBack(prev, tables);
   if (back && !f.has("force")) throw new Error(`the record was left as it is: the new one goes back (${back}). --force writes it anyway`);
-  mkdirSync(out, { recursive: true });
+  mkdirSync(dirname(barsFile), { recursive: true });
+  mkdirSync(dirname(tablesFile), { recursive: true });
   // the bars first: tables without their bars would be read as a whole record
   writeFileSync(`${barsFile}.part`, gzipSync(playHistoryBarsFile(record), { level: 9 }));
   renameSync(`${barsFile}.part`, barsFile);

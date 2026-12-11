@@ -56,7 +56,7 @@ import { renderPlayHtml } from "./playHtml";
 import { FAIR_WAYS, fairWayFrom, fairWeightsFrom } from "./playFair";
 import { PLAY_MIN_USD, PLAY_TRADABLE, type LiveSends } from "./playLive";
 import { PlayRecorder } from "./playRecorder";
-import { PLAY_LIVE_PATHS, PLAY_PATHS, PlayPages, playContractsOf, playFromEnv, type PlayContract, type PlayReplayer, type PlaySettings } from "./playService";
+import { PLAY_HEDGE_PATHS, PLAY_LIVE_PATHS, PLAY_PATHS, PlayPages, playContractsOf, playFromEnv, type PlayContract, type PlayReplayer, type PlaySettings } from "./playService";
 import { PlayThread } from "./playThread";
 import type { PlaySource } from "./playSources";
 import type { PolyUsMarkets } from "./readers";
@@ -456,7 +456,9 @@ const HEADERS = { "cache-control": "no-store", "referrer-policy": "no-referrer",
  *   /api/play/summary    every game together    /api/play/file?key=     a game's own file
  *   /api/play/stream     gaps and stale prices as they open, pushed (playStream.ts)
  *   /api/play/live       the same state, asked for
- * The last two are also opened by the signals key, which opens nothing else.
+ *   /api/play/hedge      the hedge of a position, worked on the books held now (playHedge.ts);
+ *   /play/hedge          the same as a page with a form
+ * The last four are also opened by the signals key, which opens nothing else.
  */
 export function playKeeperRoute(keeper: PlayKeeper, config: Pick<PlayKeeperConfig, "key" | "keyNote"> & Partial<Pick<PlayKeeperConfig, "signalsKey" | "signalsKeyNote" | "liveNote">>, req: Pick<IncomingMessage, "url" | "method" | "headers">, res: ServerResponse, more: () => Record<string, unknown> = () => ({})): void {
   const send = (status: number, type: string, body: string): void => {
@@ -473,7 +475,7 @@ export function playKeeperRoute(keeper: PlayKeeper, config: Pick<PlayKeeperConfi
   if (!url) return send(400, "text/plain", "bad request");
   if (req.method !== "GET" && req.method !== "HEAD") return send(405, "text/plain", "method not allowed");
   const path = url.pathname.replace(/\/+$/, "") || "/";
-  if (path === "/healthz") return send(200, "application/json", JSON.stringify({ ok: true, service: "play-recorder", ...keeper.health(), routes: config.key ? "open to the key" : `shut: ${config.keyNote}`, signalsKey: config.signalsKey ? "set: it opens the live state and stream only" : (config.signalsKeyNote ?? "not set: the live state and stream are opened by the recorder's key alone"), ...(config.liveNote ? { liveNote: config.liveNote } : {}), ...more() }));
+  if (path === "/healthz") return send(200, "application/json", JSON.stringify({ ok: true, service: "play-recorder", ...keeper.health(), routes: config.key ? "open to the key" : `shut: ${config.keyNote}`, signalsKey: config.signalsKey ? "set: it opens the live state, the stream and the hedge only" : (config.signalsKeyNote ?? "not set: the live state, the stream and the hedge are opened by the recorder's key alone"), ...(config.liveNote ? { liveNote: config.liveNote } : {}), ...more() }));
   // A key Render makes may hold "+", which a query reads as a space: the key is also taken as it was typed.
   const header = req.headers["x-play-key"];
   const typed = /[?&]k=([^&]*)/.exec(url.search)?.[1];
@@ -485,7 +487,7 @@ export function playKeeperRoute(keeper: PlayKeeper, config: Pick<PlayKeeperConfi
   }
   const given = [url.searchParams.get("k") ?? "", asTyped, typeof header === "string" ? header : ""];
   const opens = (key: string | undefined): boolean => Boolean(key) && given.some((g) => g && same(g, key as string));
-  const live = (PLAY_LIVE_PATHS as readonly string[]).includes(path);
+  const live = (PLAY_LIVE_PATHS as readonly string[]).includes(path) || (PLAY_HEDGE_PATHS as readonly string[]).includes(path);
   if (!opens(config.key) && !(live && opens(config.signalsKey))) return send(404, "text/plain", "not found");
   if ((live || (PLAY_PATHS as readonly string[]).includes(path)) && keeper.pages.serve(res, path, url, req)) return;
   if (path === "/play" || path === "/") {

@@ -747,11 +747,48 @@ test("the stream: open to the recorder's key and to the signals key, which opens
   assert.deepEqual([body.ok, body.boot, body.stream.listeners, body.games.length, body.games[0].game, body.games[0].fair.awayCents], [true, boot, 1, 1, KEY, 56]);
   assert.ok(body.open.some((o) => o.id === sent.data.id));
   assert.deepEqual(body.games[0].venues.map((v) => [v.venue, v.counted, v.away.askCents, v.away.costCents]), [["kalshi", true, 57, 58.72], ["novig", true, 51, 51], ["prophetx", true, 57, 57]]);
+  // ---- the hedge of a position, worked on the books held at this moment (playHedge.ts) ----
+  // 100 of DEN held on Kalshi at 50¢, a $50 stake. Kalshi and ProphetX are 55 bid and offer GSW at 45; Novig offers GSW at 51.
+  // Every venue is one to send for here, so each is a route: GSW bought on ProphetX (no fee) is worth 55¢ a contract of DEN,
+  // Kalshi's 55 bid 53.26 after 7% x 0.55 x 0.45 = 1.7325, up to 1.74. $50 / 55¢ = 90.9, so 91 contracts: $50.05, and 9 ride
+  const hedge = await hear(port, `/api/play/hedge?k=${SIGNALS_KEY}&key=${KEY}&venue=kalshi&side=DEN&contracts=100&cost=50`);
+  await hedge.until("the hedge", () => hedge.body.endsWith("}"));
+  const plan = JSON.parse(hedge.body) as { ok: boolean; label: string; game: { key: string; begun: boolean }; fairCents: number; now: { bidCents: number }; whatToDo: string[]; routes: Array<{ how: string; venue: string; netCents: number }>; stakeBackNow: { legs: Array<Record<string, unknown>>; ifLosesUsd: number; ifWinsUsd: number; givenUpAgainstFairUsd: number }; restInstead: { restAtCents: number; netCents: number; contracts: number }; ladder: Array<{ restAtCents: number; thereNow: boolean }> };
+  assert.deepEqual([hedge.status, plan.ok, plan.game, plan.fairCents, plan.now.bidCents], [200, true, { key: KEY, away: "DEN", home: "GSW", begun: false }, 56, 55]);
+  assert.match(plan.label, /No order is placed and no position is kept/);
+  assert.deepEqual(plan.routes.map((r) => [r.how, r.venue, r.netCents]), [["buy_other", "prophetx", 55], ["sell", "kalshi", 53.26], ["buy_other", "kalshi", 53.26], ["buy_other", "novig", 49]]);
+  assert.deepEqual(plan.stakeBackNow.legs, [{ how: "buy_other", venue: "prophetx", priceCents: 45, netCents: 55, contracts: 91 }]);
+  // against the fair price of 56 that gives up 91 x 1¢. Resting on Kalshi instead: 57 fetches 56.57 after the maker's 0.43, so 89 contracts
+  assert.deepEqual([plan.stakeBackNow.ifLosesUsd, plan.stakeBackNow.ifWinsUsd, plan.stakeBackNow.givenUpAgainstFairUsd, plan.restInstead], [0.05, 9.05, 0.91, { ...plan.restInstead, restAtCents: 57, netCents: 56.57, contracts: 89 }]);
+  // half the win kept needs 100 / 1.5 = 66.67 net: 68. A quarter needs 57.14: 58. The bid is at neither
+  assert.deepEqual(plan.ladder.map((r) => [r.restAtCents, r.thereNow]), [[58, false], [68, false], [81, false]]);
+  assert.match(plan.whatToDo.join(" "), /A sharp rests it instead: 89 contracts offered at 57¢ on Kalshi/);
+  // its page, with the form; a request that does not read is refused in words, and a game not being read is not found
+  const hedgePage = await hear(port, `/play/hedge?k=${SIGNALS_KEY}&key=${KEY}&venue=kalshi&side=DEN&contracts=100&cost=50`);
+  await hedgePage.until("the hedge page", () => hedgePage.body.endsWith("</html>"));
+  assert.equal(hedgePage.status, 200);
+  assert.match(hedgePage.body, /<h2>100 of DEN on Kalshi at 50¢<\/h2>/);
+  assert.doesNotMatch(hedgePage.body, new RegExp(RECORDER_KEY));
+  const hedgeForm = await hear(port, `/play/hedge?k=${SIGNALS_KEY}`);
+  await hedgeForm.until("the hedge form", () => hedgeForm.body.endsWith("</html>"));
+  assert.deepEqual([hedgeForm.status, /DEN at GSW/.test(hedgeForm.body), /class="bad"/.test(hedgeForm.body)], [200, true, false]);
+  for (const [path, status, error] of [
+    [`/api/play/hedge?k=${SIGNALS_KEY}&key=${KEY}&venue=kalshi&side=DEN&contracts=100&cost=0`, 400, /cost must be what one contract cost in cents/],
+    [`/api/play/hedge?k=${SIGNALS_KEY}&key=nba:LAL:BOS:2026-12-11&venue=kalshi&side=away&contracts=100&cost=50`, 404, /That game is not being read now/],
+    [`/api/play/hedge?key=${KEY}&venue=kalshi&side=DEN&contracts=100&cost=50`, 404, /^not found$/],
+  ] as Array<[string, number, RegExp]>) {
+    const r = await hear(port, path);
+    await r.until("the refusal", () => r.body.endsWith("}") || r.body === "not found");
+    assert.equal(r.status, status);
+    assert.match(r.status === 404 && r.body === "not found" ? r.body : (JSON.parse(r.body) as { error: string }).error, error);
+    r.close();
+  }
+
   // /healthz, which is open, says the engine is on and who is listening, and never a key
   const health = await hear(port, "/healthz");
   await health.until("health", () => health.body.endsWith("}"));
   const h = JSON.parse(health.body) as { live: { games: number; listeners: number; stream: { listeners: number; opened: number } }; signalsKey: string };
-  assert.deepEqual([h.live.games, h.live.listeners, h.live.stream.listeners, h.signalsKey], [1, 1, 1, "set: it opens the live state and stream only"]);
+  assert.deepEqual([h.live.games, h.live.listeners, h.live.stream.listeners, h.signalsKey], [1, 1, 1, "set: it opens the live state, the stream and the hedge only"]);
   assert.doesNotMatch(health.body, new RegExp(`${SIGNALS_KEY}|${RECORDER_KEY}`));
 
   // ---- cut off, and back with the last id it had: what it missed, and no more ----
