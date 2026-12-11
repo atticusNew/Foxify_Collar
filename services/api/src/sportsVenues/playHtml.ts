@@ -72,8 +72,8 @@ function sentRows(list: Array<LiveSignal | LiveGap>): string {
   return list
     .map((e) =>
       e.type === "signal"
-        ? `<tr><td>${esc(clock(e.at))}</td><td class="lbl">${esc(e.game)}</td><td>${esc(name(e.venue))} <small style="display:inline">${esc(e.how)}</small></td><td>${esc(e.team)} <small style="display:inline">${esc(e.kind)}</small></td><td>${num(e.askCents, 2)}¢ <small style="display:inline">${num(e.contracts)} offered</small></td><td>${num(e.costCents, 2)}¢</td><td>${num(e.fairCents, 2)}¢ <small style="display:inline">of ${num(e.others.length)}</small></td><td>${signed(e.edgeCents)}</td><td>${wait(e.ageMs)}</td><td>${num(e.listeners)}</td></tr>`
-        : `<tr><td>${esc(clock(e.at))}</td><td class="lbl">${esc(e.game)}</td><td>${esc(name(e.buyAwayOn))} and ${esc(name(e.buyHomeOn))}</td><td>both clubs <small style="display:inline">gap</small></td><td>${num(e.awayAskCents, 2)}¢ and ${num(e.homeAskCents, 2)}¢ <small style="display:inline">${num(e.contracts)} offered</small></td><td>${num(e.awayCostCents + e.homeCostCents, 2)}¢</td><td>100¢</td><td>${signed(e.edgeCents)}</td><td>${wait(Math.max(e.awayAgeMs, e.homeAgeMs))}</td><td>${num(e.listeners)}</td></tr>`,
+        ? `<tr><td>${esc(clock(e.at))}</td><td class="lbl">${esc(e.game)}</td><td>${esc(name(e.venue))} <small style="display:inline">${esc(e.how)}</small></td><td>${esc(e.team)} <small style="display:inline">${esc(e.kind)}</small></td><td>${num(e.askCents, 2)}¢ <small style="display:inline">${num(e.contracts)} offered</small></td><td>${num(e.costCents, 2)}¢</td><td>${num(e.fairCents, 2)}¢ <small style="display:inline">of ${num(e.others.length)}</small></td><td>${signed(e.edgeCents)}</td><td>${money(e.take.usd)} <small style="display:inline">${num(e.take.contracts)} to ${num(e.take.toAskCents, 2)}¢${e.take.depth === "book" ? "" : ", best price only"}</small></td><td>${wait(e.ageMs)}</td><td>${num(e.listeners)}</td></tr>`
+        : `<tr><td>${esc(clock(e.at))}</td><td class="lbl">${esc(e.game)}</td><td>${esc(name(e.buyAwayOn))} and ${esc(name(e.buyHomeOn))}</td><td>both clubs <small style="display:inline">gap</small></td><td>${num(e.awayAskCents, 2)}¢ and ${num(e.homeAskCents, 2)}¢ <small style="display:inline">${num(e.contracts)} offered</small></td><td>${num(e.awayCostCents + e.homeCostCents, 2)}¢</td><td>100¢</td><td>${signed(e.edgeCents)}</td><td>${money(e.usd)} <small style="display:inline">${num(e.contracts)} of the pair</small></td><td>${wait(Math.max(e.awayAgeMs, e.homeAgeMs))}</td><td>${num(e.listeners)}</td></tr>`,
     )
     .join("");
 }
@@ -82,18 +82,19 @@ function liveSection(v: PlayView, q: string): string {
   const sent = v.summary.sent;
   const rules = v.summary.rules;
   const now = v.live;
-  const engine = (now?.engine ?? {}) as { games?: number; sinceStart?: { signals?: number; gaps?: number }; openNow?: number; work?: { readings?: number; meanMicros?: number; maxMicros?: number } };
+  const engine = (now?.engine ?? {}) as { games?: number; sends?: { tradable?: Venue[]; minUsd?: number }; sinceStart?: { signals?: number; gaps?: number; heldBackSmall?: number }; openNow?: number; work?: { readings?: number; meanMicros?: number; maxMicros?: number } };
   const stream = (now?.stream ?? {}) as { listeners?: number; most?: number; droppedSlow?: number };
   const state = now
     ? `<div class="strip"><span>Listeners now <b${stream.listeners ? "" : ` class="warm"`}>${num(Number(stream.listeners ?? 0))}</b> <small>of ${num(Number(stream.most ?? 0))} at the most${stream.droppedSlow ? ` · ${num(stream.droppedSlow)} dropped for not keeping up` : ""}</small></span><span>Open now <b>${num(Number(engine.openNow ?? 0))}</b> <small>across ${num(Number(engine.games ?? 0))} game${engine.games === 1 ? "" : "s"}</small></span><span>Sent since the start <b>${num(Number(engine.sinceStart?.signals ?? 0))} signal${engine.sinceStart?.signals === 1 ? "" : "s"}</b> <small>${num(Number(engine.sinceStart?.gaps ?? 0))} gap${engine.sinceStart?.gaps === 1 ? "" : "s"}</small></span><span>Working a reading in <b>${num(Number(engine.work?.meanMicros ?? 0), 1)} µs</b> <small>the slowest ${num(Number(engine.work?.maxMicros ?? 0) / 1000, 2)} ms, of ${num(Number(engine.work?.readings ?? 0))}</small></span></div>
-${now.recent.length ? `<div class="tbl"><table><thead><tr><th>Sent</th><th>Game</th><th>Venue</th><th>Club</th><th>Offer</th><th>With its fee</th><th>Others' middle</th><th>Under</th><th>Book's age</th><th>Heard by</th></tr></thead><tbody>${sentRows([...now.recent].reverse())}</tbody></table></div>` : `<p class="dim">Nothing sent since this service was started.</p>`}
+${now.recent.length ? `<div class="tbl"><table><thead><tr><th>Sent</th><th>Game</th><th>Venue</th><th>Club</th><th>Offer</th><th>With its fee</th><th>Others' middle</th><th>Under</th><th>On offer under the middle</th><th>Book's age</th><th>Heard by</th></tr></thead><tbody>${sentRows([...now.recent].reverse())}</tbody></table></div>` : `<p class="dim">Nothing sent since this service was started.</p>`}
+<p>Sent only for the venues an order can be placed on: <b>${engine.sends?.tradable?.length ? esc(engine.sends.tradable.map(name).join(" and ")) : "none"}</b>. Every venue read still goes into the middle. And only from <b>${money(Number(engine.sends?.minUsd ?? 0))}</b> under the middle, counting every price on offer that is still under it: ${num(Number(engine.sinceStart?.heldBackSmall ?? 0))} held back as smaller than that since the start.</p>
 <p class="dim">Pushed as they open at <code>/api/play/stream</code> and to be asked for at <a href="${esc(v.base)}/api/play/live${q}">/api/play/live</a>, under the recorder's key or the signals key. Each carries the venue's own name for the market, the offer and its cost with the fee, the others' middle and each one's age, and the reading that set it off.</p>`
     : `<p class="dim">The live engine is off on this service: nothing is being sent from here.</p>`;
   if (!sent.signals && !sent.gaps.count) return `${state}
 <p class="dim">No game in this window holds anything sent, so there is nothing to grade yet.</p>`;
   const gaps = sent.gaps;
   return `${state}
-<p>What follows is graded from the record, not from the engine's memory: <b>${num(sent.signals)}</b> signal${sent.signals === 1 ? "" : "s"} sent in the games of this window, ${num(sent.heard)} with a listener connected, each followed from the moment it was sent, at the price in the message. The delay is from this machine making the message: the road to the listener and back to the venue is inside it.</p>
+<p>What follows is graded from the record, not from the engine's memory: <b>${num(sent.signals)}</b> signal${sent.signals === 1 ? "" : "s"} sent in the games of this window, ${num(sent.heard)} with a listener connected, each followed from the moment it was sent, at the price in the message. When they were sent, ${money(sent.atEdge.usd)} was on offer under the middle in all${sent.atEdge.medianUsd === null ? "" : `, ${money(sent.atEdge.medianUsd)} the middle one`}; ${num(sent.atEdge.fromBook)} ${sent.atEdge.fromBook === 1 ? "was" : "were"} counted down the venue's book and the rest at its best price alone. That is what was there to take, not what was made: the marks below say that. The delay is from this machine making the message: the road to the listener and back to the venue is inside it.</p>
 <h3>Sent as stale (${num(sent.stale.count)})</h3>
 ${signalTable(sent.stale, rules.horizonsMs)}
 ${heldLine("Stale", sent.held.stale)}
@@ -166,7 +167,7 @@ ${signalTable(s.signals.stale, s.rules.horizonsMs)}
 ${signalTable(s.signals.moved, s.rules.horizonsMs)}
 
 <h2>5 · What was sent as it happened</h2>
-<p>Sections 3 and 4 are found afterwards, with the whole game to look back on. This is what was found at the moment, knowing only what had been read by then, and handed on: the same rules, so it is the part of 3 and 4 that could have been acted on.</p>
+<p>Sections 3 and 4 are found afterwards, with the whole game to look back on. This is what was found at the moment, knowing only what had been read by then, and handed on: the same rules, kept to the venues an order can be placed on and to what is worth a message, so it is the part of 3 and 4 that could have been acted on.</p>
 ${liveSection(v, q)}
 
 <h2>6 · The games</h2>

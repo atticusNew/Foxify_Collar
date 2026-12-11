@@ -15,14 +15,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { renderPlayHtml, type PlayView } from "../src/sportsVenues/playHtml";
-import { KEEPER_KEY_MIN, PlayKeeper, playKeeperConfig, playKeeperRoute } from "../src/sportsVenues/playKeeper";
-import { LIVE_FAIR_STEP, PlayLive, playThrough, type LiveEvent, type LiveGap, type LiveLine, type LiveSignal } from "../src/sportsVenues/playLive";
+import { KEEPER_KEY_MIN, PlayKeeper, liveSendsFrom, playKeeperConfig, playKeeperRoute } from "../src/sportsVenues/playKeeper";
+import { LIVE_FAIR_STEP, PLAY_MIN_USD, PLAY_TRADABLE, PlayLive, playThrough, type LiveEvent, type LiveGap, type LiveLine, type LiveSignal } from "../src/sportsVenues/playLive";
 import { parsePlay, playFeeAt, playFileKey, type PlayHead } from "../src/sportsVenues/playRecord";
 import { PlayRecorder } from "../src/sportsVenues/playRecorder";
 import { PLAY_RULES, analysePlay, playView, summarisePlay } from "../src/sportsVenues/playReplay";
 import type { PlaySink, PlaySource } from "../src/sportsVenues/playSources";
 import { PlayStream, STREAM_MAX_LISTENERS, narrowFrom } from "../src/sportsVenues/playStream";
-import type { Game, Side, SideQuote, Venue, VenueListing } from "../src/sportsVenues/types";
+import { VENUES, type Game, type Side, type SideQuote, type Venue, type VenueListing } from "../src/sportsVenues/types";
 
 const T0 = Date.parse("2026-12-12T01:00:00Z");
 const KEY = "nba:DEN:GSW:2026-12-11";
@@ -37,6 +37,9 @@ const FEES: Partial<Record<Venue, number>> = { kalshi: 0.07, novig: 0.06, prophe
 // are none and 6% of p(1-p), to keep the sums short (its own are 3% and 6%)
 const listing = (venue: Venue): VenueListing => ({ venue, id: venue === "kalshi" ? TICKERS : `${venue}-1`, away: none, home: none, feeTheta: venue === "novig" ? 0 : (FEES[venue] ?? 0), ...(venue === "novig" ? { feeThetaLive: FEES.novig } : {}), awayName: "Nuggets", homeName: "Warriors" });
 const GAME: Game = { key: KEY, league: "nba", awayCode: "DEN", homeCode: "GSW", awayName: "Denver Nuggets", homeName: "Golden State Warriors", startsAt: new Date(T0).toISOString(), startSource: "venue", listings: (["kalshi", "novig", "prophetx", "polymarket_us"] as Venue[]).map(listing) };
+// the engine as it was first written: every venue one to send for, and no least worth. What it sends for by
+// itself (the venues an order can be placed on, from $10) is in its own tests below
+const EVERY = { tradable: [...VENUES], minUsd: 0 };
 const HEAD: PlayHead = { key: KEY, league: "nba", awayCode: "DEN", homeCode: "GSW", awayName: "Denver Nuggets", homeName: "Golden State Warriors", startMs: T0, venues: { kalshi: { id: TICKERS, fee: { theta: 0.07 } }, novig: { id: "novig-1", fee: { theta: 0.06 }, feePre: { theta: 0 } }, prophetx: { id: "prophetx-1", fee: { theta: 0 } }, polymarket_us: { id: "polymarket_us-1", fee: { theta: 0.095 } } } };
 
 function handSource(): PlaySource & { sink: PlaySink | null } {
@@ -59,7 +62,7 @@ function handSource(): PlaySource & { sink: PlaySink | null } {
 function recorded(dir: string, listeners: (rec: PlayRecorder) => void = () => {}): { text: string; events: LiveEvent[]; rec: PlayRecorder } {
   let now = T0 - 120 * S;
   const src = handSource();
-  const rec = new PlayRecorder({ dir, now: () => now, log: () => {}, sources: [src], live: true });
+  const rec = new PlayRecorder({ dir, now: () => now, log: () => {}, sources: [src], live: EVERY });
   const events: LiveEvent[] = [];
   listeners(rec);
   rec.live!.listen((e) => void events.push(e));
@@ -164,6 +167,8 @@ test("the live engine finds as the readings arrive what the replay finds afterwa
     costCents: 51,
     fairCents: 52,
     edgeCents: 1,
+    // the best price is all this venue's reads give: 500 contracts a cent under the middle, $5
+    take: { contracts: 500, toAskCents: 51, avgCostCents: 51, usd: 5, levels: 1, depth: "best" },
     how: "poll",
     readGapMs: 1000,
     // Novig was last asked at -60.5, half a second before Kalshi's change set this off
@@ -245,7 +250,7 @@ test("what was sent is in the game's record and is graded from it: followed from
   const { id, ...line } = first;
   assert.equal(typeof id, "string");
   // hundredths of a cent and of a contract, as the rest of the file
-  assert.deepEqual(line, { k: "x", t: "s", ms: T0 - 60_000, v: "n", s: "a", ask: 5100, qty: 50_000, cost: 5100, fair: 5200, edge: 100, kind: "stale", gap: 1000, age: 500, n: 2, by: "k", to: 1 });
+  assert.deepEqual(line, { k: "x", t: "s", ms: T0 - 60_000, v: "n", s: "a", ask: 5100, qty: 50_000, cost: 5100, fair: 5200, edge: 100, kind: "stale", gap: 1000, age: 500, n: 2, by: "k", to: 1, tq: 50_000, tto: 5100, tavg: 5100, tusd: 5_000_000, tn: 1, tbk: 0 });
 
   const game = parsePlay(text);
   assert.equal(game.unread, 0);
@@ -292,6 +297,14 @@ test("what was sent is in the game's record and is graded from it: followed from
   const sum = summarisePlay([parts]).sent;
   assert.deepEqual([sum.signals, sum.heard, sum.stale.count, sum.moved.count, sum.gaps.count, sum.gaps.heard, sum.gaps.stood], [8, 8, 4, 4, 4, 4, 3]);
   assert.deepEqual(sum.stale.byDelay, summarisePlay([parts]).signals.stale.byDelay);
+  // what was on offer under the middle as each was sent: 500 contracts one to three and a half cents under, $75.30
+  // in all. None of these venues' sources holds a book, so each is its best price alone
+  assert.deepEqual(stale.take, { qty: 50_000, toAsk: 5100, avgCost: 5100, usd: 5_000_000, levels: 1, book: false });
+  assert.deepEqual(sum.atEdge, { usd: 75.3, medianUsd: 8.13, fromBook: 0 });
+  // a line written before this was kept says nothing of it: the best price it was sent on is all there is to count
+  const older = parsePlay(text.split("\n").map((l) => (l.startsWith('{"k":"x"') ? l.replace(/,"tq":\d+,"tto":\d+,"tavg":\d+,"tusd":\d+,"tn":\d+,"tbk":\d+/, "") : l)).join("\n"));
+  assert.deepEqual([older.sent.signals.length, older.sent.signals.every((x) => x.take === null)], [8, true]);
+  assert.deepEqual(summarisePlay([analysePlay(older)]).sent, summarisePlay([parts]).sent);
   assert.deepEqual(sum.gaps.byDelay, summarisePlay([parts]).locks.byDelay);
   // stale, held: Novig's two (ProphetX's two are not known), both Denver, who won. One was sent before the start.
   //   51 before and 56.49 in play: 49 and 43.51 a contract, 100 contracts each: 46.26 give or take 2.75, $92.51.
@@ -326,7 +339,7 @@ test("what was sent is in the game's record and is graded from it: followed from
 test("only what is known at the moment is used: a venue counts once it has been read twice inside five seconds, drops out five seconds after its last read, and a signal that comes straight back is the same signal", () => {
   const lines: LiveLine[] = [];
   let now = T0;
-  const live = new PlayLive({ now: () => now, record: (_key, line) => void lines.push(line) });
+  const live = new PlayLive({ now: () => now, record: (_key, line) => void lines.push(line), ...EVERY });
   const events: LiveEvent[] = [];
   live.listen((e) => void events.push(e));
   live.games([HEAD], T0);
@@ -431,12 +444,173 @@ test("only what is known at the moment is used: a venue counts once it has been 
 test("a recorded game put through the engine sends what it would have sent as it was played", () => {
   const { text, events } = recorded(tmp("through"));
   const game = parsePlay(text);
-  const again = playThrough(game);
+  const again = playThrough(game, EVERY);
   const said = (list: LiveEvent[]): unknown[] => list.filter((e): e is LiveSignal => e.type === "signal").map((s) => [s.venue, s.side, s.at, s.kind, s.askCents, s.costCents, s.fairCents]);
   assert.deepEqual(said(again.events), said(events));
   assert.equal(again.events.filter((e) => e.type === "gap").length, events.filter((e) => e.type === "gap").length);
   // a file with no head is no game
   assert.deepEqual(playThrough(parsePlay("")).events, []);
+});
+
+test("by itself the engine sends only for the venues an order can be placed on, and only what is worth sending: every price still under the middle is counted, down the venue's book", () => {
+  const lines: LiveLine[] = [];
+  let now = T0;
+  // Kalshi's offers of Denver, best first, as its source holds them: hundredths of a cent and of a contract
+  let book: Array<{ ask: number; qty: number }> | null = null;
+  const asked: string[] = [];
+  const live = new PlayLive({ now: () => now, record: (_key, line) => void lines.push(line), depth: (venue, key, side) => (asked.push(`${venue} ${side}`), venue === "kalshi" && key === KEY && side === "away" ? book : null) });
+  assert.deepEqual(live.sends, { tradable: ["kalshi", "polymarket_us"], minUsd: 10 });
+  const events: LiveEvent[] = [];
+  live.listen((e) => void events.push(e));
+  live.games([HEAD], T0);
+  const said = (): LiveEvent[] => events.filter((e) => e.type !== "fair");
+  const held = (): number => (live.health() as { sinceStart: { heldBackSmall: number } }).sinceStart.heldBackSmall;
+  const books: Partial<Record<Venue, { bid: number; contracts: number }>> = {};
+  // a second of the game: each venue's book as it stands, and a read of it
+  const second = (sec: number, change: Partial<Record<Venue, { bid: number; contracts: number }>> = {}): void => {
+    now = T0 + sec * S;
+    Object.assign(books, change);
+    for (const [venue, b] of Object.entries(books) as Array<[Venue, { bid: number; contracts: number }]>) {
+      live.quote(venue, KEY, "away", now, 0, { bid: b.bid * 100, bidQty: b.contracts * 100, ask: (b.bid + 2) * 100, askQty: b.contracts * 100 });
+      live.quote(venue, KEY, "home", now, 0, { bid: (98 - b.bid) * 100, bidQty: b.contracts * 100, ask: (100 - b.bid) * 100, askQty: b.contracts * 100 });
+      live.read(venue, KEY, now, "p");
+    }
+  };
+
+  // Novig six cents under the other two, and ProphetX's Golden State with Novig's Denver under a dollar: with every
+  // venue one to send for this is signals and gaps (the test above). No order can be placed on either: nothing is sent
+  second(0, { kalshi: { bid: 55, contracts: 100 }, prophetx: { bid: 55, contracts: 100 }, novig: { bid: 49, contracts: 100 } });
+  second(1);
+  assert.deepEqual([said(), held(), asked], [[], 0, []]);
+  // and yet all three make the middle
+  assert.deepEqual((live.board(now) as Array<{ fair: unknown }>)[0].fair, { awayCents: 56, homeCents: 44, venues: 3 });
+
+  // Kalshi's offer of Denver comes down to 51 while the other two are at 55/57: with its fee it costs 52.75, 3.25
+  // under their middle of 56. But 30 contracts of that is 98 cents on offer: not worth a message. Held back, once
+  second(2, { novig: { bid: 55, contracts: 100 }, kalshi: { bid: 49, contracts: 30 } });
+  assert.deepEqual([said(), held()], [[], 1]);
+  // its book is asked for as soon as there is something to size, and holds more under the middle: 50 at 52 (2.25
+  // under) and 100 at 53 (1.25 under). $3.35 in all: still held back, and counted once
+  book = [{ ask: 5100, qty: 3_000 }, { ask: 5200, qty: 5_000 }, { ask: 5300, qty: 10_000 }, { ask: 5400, qty: 20_000 }];
+  second(3);
+  assert.deepEqual([said(), held(), asked.includes("kalshi away")], [[], 1, true]);
+  // ten times the size. The best price alone is $9.75, under the least; with the two prices below it that are
+  // still a cent under the middle it is $33.50. 54 costs 55.74, a quarter of a cent under: not counted
+  book = [{ ask: 5100, qty: 30_000 }, { ask: 5200, qty: 50_000 }, { ask: 5300, qty: 100_000 }, { ask: 5400, qty: 200_000 }, { ask: 5600, qty: 500_000 }];
+  second(4, { kalshi: { bid: 49, contracts: 300 } });
+  assert.deepEqual(said().map((e) => e.type), ["signal"]);
+  const first = said()[0] as LiveSignal;
+  assert.deepEqual(
+    [first.venue, first.side, first.askCents, first.contracts, first.costCents, first.fairCents, first.edgeCents, first.others.map((o) => o.venue).sort()],
+    ["kalshi", "away", 51, 300, 52.75, 56, 3.25, ["novig", "prophetx"]],
+  );
+  assert.deepEqual(first.take, { contracts: 1_800, toAskCents: 53, avgCostCents: 54.14, usd: 33.5, levels: 3, depth: "book" });
+  // in the game's record, in its units
+  const line = lines.find((l) => l.t === "s") as Record<string, unknown>;
+  assert.deepEqual([line.qty, line.tq, line.tto, line.tavg, line.tusd, line.tn, line.tbk], [30_000, 180_000, 5300, 5414, 33_500_000, 3, 1]);
+
+  // gone, and back six seconds on with 400 at 51. The book the source holds has another best price (it is a
+  // moment behind, or ahead): it is not the book this offer was read from, so the best price alone is counted
+  second(5, { kalshi: { bid: 55, contracts: 100 } });
+  for (const sec of [6, 7, 8, 9, 10]) second(sec);
+  book = [{ ask: 5200, qty: 900_000 }];
+  second(11, { kalshi: { bid: 49, contracts: 400 } });
+  assert.deepEqual(said().map((e) => e.type), ["signal", "signal_end", "signal"]);
+  assert.deepEqual((said()[2] as LiveSignal).take, { contracts: 400, toAskCents: 51, avgCostCents: 52.75, usd: 13, levels: 1, depth: "best" });
+
+  // Polymarket US read every second counts as any venue does. Its Golden State at 44 costs 46.35 and Kalshi's
+  // Denver 52.75: 0.9 of a cent under a dollar for the pair. 400 pairs of that is $3.60: held back
+  second(12, { polymarket_us: { bid: 56, contracts: 400 } });
+  second(13);
+  assert.deepEqual([said().length, held()], [3, 2]);
+  // 2,000 on each side is $18: sent, and sized at the best prices (a pair is not walked down two books)
+  second(14, { kalshi: { bid: 49, contracts: 2_000 }, polymarket_us: { bid: 56, contracts: 2_000 } });
+  assert.deepEqual(said().slice(3).map((e) => e.type), ["gap"]);
+  const gap = said()[3] as LiveGap;
+  assert.deepEqual([gap.buyAwayOn, gap.buyHomeOn, gap.awayCostCents, gap.homeCostCents, gap.edgeCents, gap.contracts, gap.usd], ["kalshi", "polymarket_us", 52.75, 46.35, 0.9, 2_000, 18]);
+  // the same books hold wider gaps with a leg no order can be placed on (Kalshi's Denver with ProphetX's Golden
+  // State at 45 is 2.25 under a dollar): none of them was sent, and nothing was sent for Novig or ProphetX at all
+  const venuesOf = (e: LiveEvent): Venue[] => (e.type === "signal" || e.type === "signal_end" ? [e.venue] : e.type === "gap" || e.type === "gap_end" ? [e.buyAwayOn, e.buyHomeOn] : []);
+  assert.deepEqual([...new Set(events.flatMap(venuesOf))].sort(), ["kalshi", "polymarket_us"]);
+
+  // what it says of itself, and of each venue on the board
+  const health = live.health() as { sends: unknown; sinceStart: { signals: number; gaps: number; heldBackSmall: number } };
+  assert.deepEqual([health.sends, health.sinceStart.signals, health.sinceStart.gaps, health.sinceStart.heldBackSmall], [{ tradable: ["kalshi", "polymarket_us"], minUsd: 10 }, 2, 1, 2]);
+  const board = live.board(now) as Array<{ venues: Array<{ venue: Venue; tradable: boolean; counted: boolean }> }>;
+  assert.deepEqual(board[0].venues.map((v) => [v.venue, v.tradable, v.counted]), [["kalshi", true, true], ["polymarket_us", true, true], ["novig", false, true], ["prophetx", false, true]]);
+
+  // a least worth of nothing sends the small ones too, and one venue can be the only one sent for
+  const all: LiveEvent[] = [];
+  const small = new PlayLive({ now: () => now, tradable: ["kalshi"], minUsd: 0 });
+  small.listen((e) => void all.push(e));
+  small.games([HEAD], T0);
+  for (const sec of [20, 21]) {
+    for (const [venue, bid] of [["kalshi", 49], ["prophetx", 55], ["novig", 55], ["polymarket_us", 56]] as Array<[Venue, number]>) {
+      small.quote(venue, KEY, "away", T0 + sec * S, 0, { bid: bid * 100, bidQty: 100, ask: (bid + 2) * 100, askQty: 100 });
+      small.quote(venue, KEY, "home", T0 + sec * S, 0, { bid: (98 - bid) * 100, bidQty: 100, ask: (100 - bid) * 100, askQty: 100 });
+      small.read(venue, KEY, T0 + sec * S, "p");
+    }
+  }
+  const one = all.filter((e): e is LiveSignal => e.type === "signal");
+  // one contract 3.25 cents under: three cents on offer. And no gap: its other leg would be on Polymarket US
+  assert.deepEqual([one.map((e) => [e.venue, e.side, e.take.contracts, e.take.usd]), all.some((e) => e.type === "gap"), small.sends], [[["kalshi", "away", 1, 0.03]], false, { tradable: ["kalshi"], minUsd: 0 }]);
+});
+
+test("the settings of what is sent, the recorder handing the engine Kalshi's book, and a recorded game put through the engine as it now sends", () => {
+  // ---- PLAY_TRADABLE_VENUES and PLAY_SIGNAL_MIN_USD ----
+  assert.deepEqual(liveSendsFrom({}), { tradable: ["kalshi", "polymarket_us"], minUsd: 10, note: null });
+  assert.deepEqual([PLAY_TRADABLE, PLAY_MIN_USD], [["kalshi", "polymarket_us"], 10]);
+  assert.deepEqual(liveSendsFrom({ PLAY_TRADABLE_VENUES: " Novig , kalshi ", PLAY_SIGNAL_MIN_USD: "25.5" }), { tradable: ["kalshi", "novig"], minUsd: 25.5, note: null });
+  assert.deepEqual(liveSendsFrom({ PLAY_SIGNAL_MIN_USD: "0" }).minUsd, 0);
+  // a name that is no venue is said and left out; with none left the engine's own are used, and said
+  assert.deepEqual(liveSendsFrom({ PLAY_TRADABLE_VENUES: "kalshi,polymarket" }), { tradable: ["kalshi"], minUsd: 10, note: 'PLAY_TRADABLE_VENUES: "polymarket" is not of kalshi, polymarket_us, novig, prophetx, cryptocom' });
+  assert.deepEqual(liveSendsFrom({ PLAY_TRADABLE_VENUES: "poly, draftkings", PLAY_SIGNAL_MIN_USD: "ten" }), {
+    tradable: ["kalshi", "polymarket_us"],
+    minUsd: 10,
+    note: 'PLAY_TRADABLE_VENUES: "poly", "draftkings" are not of kalshi, polymarket_us, novig, prophetx, cryptocom; no venue of it could be read: kalshi, polymarket_us are used; PLAY_SIGNAL_MIN_USD must be a number of dollars from 0 to 1000000: 10 is used',
+  });
+  assert.equal(liveSendsFrom({ PLAY_SIGNAL_MIN_USD: "-5" }).minUsd, 10);
+  const config = playKeeperConfig({ PLAY_RECORDER_KEY: RECORDER_KEY, PLAY_TRADABLE_VENUES: "kalshi", PLAY_SIGNAL_MIN_USD: "50" });
+  assert.deepEqual([config.play.live, config.liveNote], [{ tradable: ["kalshi"], minUsd: 50 }, null]);
+  assert.equal(playKeeperConfig({ PLAY_RECORDER_KEY: RECORDER_KEY, PLAY_TRADABLE_VENUES: "nowhere" }).liveNote, 'PLAY_TRADABLE_VENUES: "nowhere" is not of kalshi, polymarket_us, novig, prophetx, cryptocom; no venue of it could be read: kalshi, polymarket_us are used');
+
+  // ---- the recorder hands the engine the book its source holds, in the record's units ----
+  let now = T0 + 10 * S;
+  const kalshi = { ...handSource(), what: "kalshi" as const, asks: (key: string, side: Side) => (key === KEY && side === "away" ? [{ askCents: 51, qty: 300 }, { askCents: 52, qty: 500 }, { askCents: 53, qty: 1_000 }] : null) };
+  let sink: PlaySink | null = null;
+  kalshi.start = (s: PlaySink) => void (sink = s);
+  const rec = new PlayRecorder({ dir: tmp("depth"), now: () => now, log: () => {}, sources: [kalshi], live: true });
+  assert.deepEqual(rec.live!.sends, { tradable: ["kalshi", "polymarket_us"], minUsd: 10 });
+  const events: LiveEvent[] = [];
+  rec.live!.listen((e) => void events.push(e));
+  rec.watch([GAME], now);
+  rec.start();
+  for (const sec of [10, 11]) {
+    now = T0 + sec * S;
+    for (const [venue, bid, contracts] of [["prophetx", 55, 100], ["novig", 55, 100], ["kalshi", 49, 300]] as Array<[Venue, number, number]>) {
+      sink!.quote(venue, KEY, "away", now, 0, { bidCents: bid, bidQty: contracts, askCents: bid + 2, askQty: contracts });
+      sink!.quote(venue, KEY, "home", now, 0, { bidCents: 98 - bid, bidQty: contracts, askCents: 100 - bid, askQty: contracts });
+      sink!.read(venue, KEY, now, 20, "p");
+    }
+  }
+  rec.stop();
+  assert.deepEqual(events.filter((e): e is LiveSignal => e.type === "signal").map((e) => [e.venue, e.side, e.take]), [["kalshi", "away", { contracts: 1_800, toAskCents: 53, avgCostCents: 54.14, usd: 33.5, levels: 3, depth: "book" }]]);
+
+  // ---- a game on file, put through the engine as it sends by itself ----
+  const game = parsePlay(recorded(tmp("default")).text);
+  const every = playThrough(game, EVERY).events;
+  const own = playThrough(game).events;
+  const count = (list: LiveEvent[], type: string, venue?: Venue): number => list.filter((e) => e.type === type && (!venue || (e as LiveSignal).venue === venue)).length;
+  // of the eight signals, four are Novig's (left behind twice, each club) and four ProphetX's and Kalshi's; the gaps all have a leg on Novig or ProphetX
+  assert.deepEqual([count(every, "signal"), count(every, "gap"), count(every, "signal", "novig") + count(every, "signal", "prophetx") > 0], [8, 4, true]);
+  assert.deepEqual([count(own, "signal", "novig"), count(own, "signal", "prophetx"), count(own, "gap")], [0, 0, 0]);
+  // of Kalshi's two, the first was $6.25 on offer: held back. The second, $16.50, is the one message of the game
+  assert.deepEqual(every.filter((e): e is LiveSignal => e.type === "signal" && e.venue === "kalshi").map((e) => e.take.usd), [6.25, 16.5]);
+  assert.deepEqual(own.filter((e): e is LiveSignal => e.type === "signal").map((e) => [e.venue, e.side, e.edgeCents, e.take]), [["kalshi", "home", 3.3, { contracts: 500, toAskCents: 41, avgCostCents: 42.7, usd: 16.5, levels: 1, depth: "best" }]]);
+  assert.equal((playThrough(game).live.health() as { sinceStart: { heldBackSmall: number } }).sinceStart.heldBackSmall, 1);
+  // the middle is the same with either: every venue read goes into it
+  const fairs = (list: LiveEvent[]): unknown[] => list.filter((e) => e.type === "fair").map((e) => [(e as { at: number }).at, (e as { cents: number }).cents, (e as { venues: number }).venues]);
+  assert.deepEqual(fairs(own), fairs(every));
 });
 
 interface Heard {
@@ -490,7 +664,7 @@ test("the stream: open to the recorder's key and to the signals key, which opens
   const dataDir = tmp("stream");
   let now = T0 - 60 * S;
   const src = handSource();
-  const keeper = new PlayKeeper({ dataDir, play: { sources: [src], live: true }, cryptocomFee: { theta: 0, flatCents: 2 }, cryptocom: { source: null }, now: () => now, log: () => {}, board: async (_n, health) => ((health.kalshi = { ok: true }), [GAME]) });
+  const keeper = new PlayKeeper({ dataDir, play: { sources: [src], live: EVERY }, cryptocomFee: { theta: 0, flatCents: 2 }, cryptocom: { source: null }, now: () => now, log: () => {}, board: async (_n, health) => ((health.kalshi = { ok: true }), [GAME]) });
   await keeper.cycle(now);
   keeper.recorder.start();
   const config = { key: RECORDER_KEY, keyNote: null, signalsKey: SIGNALS_KEY, signalsKeyNote: null };
@@ -536,6 +710,8 @@ test("the stream: open to the recorder's key and to the signals key, which opens
   await bad.until("the refusal", () => bad.body.endsWith("}"));
   assert.deepEqual([bad.status, (JSON.parse(bad.body) as { error: string }).error], [400, 'types must be of signal, signal_end, gap, gap_end, fair; "orders" is none of them.']);
   assert.ok("error" in narrowFrom(new URLSearchParams("venue=nowhere")) && "error" in narrowFrom(new URLSearchParams("min=-1")));
+  assert.deepEqual([(narrowFrom(new URLSearchParams("usd=50")) as { minUsd: number }).minUsd, (narrowFrom(new URLSearchParams("")) as { minUsd: number }).minUsd], [50, 0]);
+  assert.deepEqual([narrowFrom(new URLSearchParams("usd=-1")), narrowFrom(new URLSearchParams("usd=lots"))], [{ error: "usd must be a number of dollars from 0 to 1000000." }, { error: "usd must be a number of dollars from 0 to 1000000." }]);
 
   // ---- a listener, from before anything has happened ----
   const ted = await hear(port, "/api/play/stream", { "x-play-key": SIGNALS_KEY });
@@ -544,6 +720,8 @@ test("the stream: open to the recorder's key and to the signals key, which opens
   const hello = ted.events[0];
   assert.deepEqual([hello.event, hello.id, hello.data.boot, hello.data.open, (hello.data.rules as { signalCents: number }).signalCents], ["hello", "", keeper.recorder.live!.boot, [], PLAY_RULES.signalCents]);
   assert.match(String(hello.data.label), /paper only/);
+  // what this engine sends for is said to each listener as it connects (here every venue, and of any size)
+  assert.deepEqual(hello.data.sends, { tradable: [...VENUES], minUsd: 0 });
 
   // two seconds of three venues at one price, then two of them up and Novig left behind. It is before the start,
   // so Novig's 51 costs 51: under the middle of Kalshi's 56 and ProphetX's 50 as soon as Kalshi has moved
@@ -559,6 +737,7 @@ test("the stream: open to the recorder's key and to the signals key, which opens
   const asked = await hear(port, `/api/play/live?k=${SIGNALS_KEY}`);
   await asked.until("the live state", () => asked.body.endsWith("}"));
   const body = JSON.parse(asked.body) as { ok: boolean; boot: number; stream: { listeners: number }; open: Array<{ id: string }>; games: Array<{ game: string; fair: { awayCents: number }; venues: Array<{ venue: string; counted: boolean; away: { askCents: number; costCents: number } }> }> };
+  assert.deepEqual((body as unknown as { sends: unknown }).sends, { tradable: [...VENUES], minUsd: 0 });
   assert.deepEqual([body.ok, body.boot, body.stream.listeners, body.games.length, body.games[0].game, body.games[0].fair.awayCents], [true, boot, 1, 1, KEY, 56]);
   assert.ok(body.open.some((o) => o.id === sent.data.id));
   assert.deepEqual(body.games[0].venues.map((v) => [v.venue, v.counted, v.away.askCents, v.away.costCents]), [["kalshi", true, 57, 58.72], ["novig", true, 51, 51], ["prophetx", true, 57, 57]]);
@@ -592,19 +771,34 @@ test("the stream: open to the recorder's key and to the signals key, which opens
   const narrow = await hear(port, `/api/play/stream?k=${SIGNALS_KEY}&types=signal&venue=novig&min=1.5`);
   await narrow.until("hello", () => narrow.events.length === 1);
   assert.deepEqual((narrow.events[0].data.open as Array<{ venue: string; side: string }>).map((o) => [o.venue, o.side]), [["novig", "away"]]);
+  // narrowed by what it is worth: Novig's 500 contracts were two cents under the middle when it was sent (Kalshi
+  // had moved and ProphetX had not yet), $10 on offer
+  assert.deepEqual((narrow.events[0].data.open as Array<{ take: { usd: number } }>).map((o) => o.take.usd), [10]);
+  const worth = await hear(port, `/api/play/stream?k=${SIGNALS_KEY}&types=signal,gap&usd=10`);
+  const more = await hear(port, `/api/play/stream?k=${SIGNALS_KEY}&types=signal,gap&usd=20`);
+  await worth.until("hello", () => worth.events.length === 1);
+  await more.until("hello", () => more.events.length === 1);
+  const dollars = (h: Heard): number[] => (h.events[0].data.open as Array<{ take?: { usd: number }; usd?: number }>).map((o) => o.take?.usd ?? (o.usd as number));
+  assert.deepEqual([dollars(worth).every((x) => x >= 10), dollars(worth).includes(10), dollars(more).every((x) => x >= 20), dollars(more).includes(10)], [true, true, true, false]);
   second({ kalshi: 61, prophetx: 61, novig: 61 });
   await narrow.until("the end of the open one", () => narrow.events.length === 2);
   assert.deepEqual(narrow.events.slice(1).map((e) => [e.event, e.data.venue]), [["signal_end", "novig"]]);
   // the one that heard everything heard the others' too
   await back.until("the others", () => back.events.filter((e) => e.event === "signal_end").length >= 4);
   assert.ok(back.events.some((e) => e.event === "fair") && back.events.some((e) => e.event === "signal" && e.data.venue === "kalshi"));
+  // the one that asked for $20 or more is not told the end of what it never heard begin
+  const novigEnd = (h: Heard): boolean => h.events.some((e) => e.event === "signal_end" && e.data.venue === "novig" && e.data.side === "away");
+  await worth.until("the end", () => novigEnd(worth));
+  assert.equal(novigEnd(more), false);
   narrow.close();
   back.close();
+  worth.close();
+  more.close();
 });
 
 test("the stream keeps to its limits: a beat when nothing is said, no more listeners than it takes, and one that does not keep up is dropped", async () => {
   let now = T0;
-  const live = new PlayLive({ now: () => now });
+  const live = new PlayLive({ now: () => now, ...EVERY });
   const stream = new PlayStream(live, { now: () => now, beatMs: 250, maxListeners: 2, maxWaitingBytes: 1024 });
   const open = (): PassThrough & { status: number; said: string } => {
     const res = new PassThrough({ highWaterMark: 256 }) as PassThrough & { status: number; said: string; writeHead: (status: number) => unknown };
@@ -645,7 +839,7 @@ test("the stream keeps to its limits: a beat when nothing is said, no more liste
 test("the settings and the page: the engine is on for the recorder that runs alone unless switched off, a signals key must be a second key of 24 characters, and the page says what was sent and how it graded", async () => {
   const base = { PLAY_RECORDER_KEY: RECORDER_KEY };
   assert.equal(KEEPER_KEY_MIN, 24);
-  assert.deepEqual([playKeeperConfig(base).play.live, playKeeperConfig({ ...base, PLAY_RECORDER_LIVE: "off" }).play.live, playKeeperConfig({ ...base, PLAY_RECORDER_LIVE: "0" }).play.live], [true, false, false]);
+  assert.deepEqual([playKeeperConfig(base).play.live, playKeeperConfig({ ...base, PLAY_RECORDER_LIVE: "off" }).play.live, playKeeperConfig({ ...base, PLAY_RECORDER_LIVE: "0" }).play.live], [{ tradable: ["kalshi", "polymarket_us"], minUsd: 10 }, false, false]);
   assert.deepEqual([playKeeperConfig(base).signalsKey, playKeeperConfig(base).signalsKeyNote], ["", null]);
   assert.deepEqual([playKeeperConfig({ ...base, PLAY_SIGNALS_KEY: SIGNALS_KEY }).signalsKey, playKeeperConfig({ ...base, PLAY_SIGNALS_KEY: SIGNALS_KEY }).signalsKeyNote], [SIGNALS_KEY, null]);
   assert.deepEqual([playKeeperConfig({ ...base, PLAY_SIGNALS_KEY: "short" }).signalsKey, playKeeperConfig({ ...base, PLAY_SIGNALS_KEY: "short" }).signalsKeyNote], ["", "PLAY_SIGNALS_KEY is under 24 characters: it opens nothing"]);
@@ -679,9 +873,12 @@ test("the settings and the page: the engine is on for the recorder that runs alo
   assert.match(html, /<h3>Sent as stale \(4\)<\/h3>/);
   assert.match(html, /<b>Stale<\/b>, bought at the soonest delay the record can speak for: 2 still there\. Against the middle as the game began \(1 sent before it\): <span class="ok">\+3¢<\/span> a contract, 100% ahead, too few to read\. Held to the end \(2 in games that are over\): 2 paid, <span class="ok">\+46\.26¢<\/span> a contract, give or take 2\.75¢, \$92\.51\. One game's result is a coin: under some hundreds this says little\./);
   assert.match(html, /<h3>Gaps sent \(4\)<\/h3>/);
+  // what it sends for, and what was there to take
+  assert.match(html, /<p>Sent only for the venues an order can be placed on: <b>Kalshi and Polymarket US and Novig and ProphetX and Crypto\.com<\/b>\. Every venue read still goes into the middle\. And only from <b>\$0\.00<\/b> under the middle, counting every price on offer that is still under it: 0 held back as smaller than that since the start\.<\/p>/);
+  assert.match(html, /When they were sent, \$75\.30 was on offer under the middle in all, \$8\.13 the middle one; 0 were counted down the venue's book and the rest at its best price alone\. That is what was there to take, not what was made: the marks below say that\./);
   // the latest sent, newest first, to the second
-  assert.match(html, /<tr><td>8:01:00 PM ET<\/td><td class="lbl">nba:DEN:GSW:2026-12-11<\/td><td>ProphetX <small style="display:inline">poll<\/small><\/td><td>GSW <small style="display:inline">moved<\/small><\/td><td>41¢ <small style="display:inline">500 offered<\/small><\/td><td>41¢<\/td><td>43¢ <small style="display:inline">of 2<\/small><\/td><td><span class="ok">\+2¢<\/span><\/td><td>0 ms<\/td><td>1<\/td><\/tr>/);
-  assert.match(html, /<td>Novig and ProphetX<\/td><td>both clubs <small style="display:inline">gap<\/small><\/td><td>55¢ and 41¢ <small style="display:inline">500 offered<\/small><\/td><td>97\.49¢<\/td><td>100¢<\/td><td><span class="ok">\+2\.51¢<\/span><\/td>/);
+  assert.match(html, /<tr><td>8:01:00 PM ET<\/td><td class="lbl">nba:DEN:GSW:2026-12-11<\/td><td>ProphetX <small style="display:inline">poll<\/small><\/td><td>GSW <small style="display:inline">moved<\/small><\/td><td>41¢ <small style="display:inline">500 offered<\/small><\/td><td>41¢<\/td><td>43¢ <small style="display:inline">of 2<\/small><\/td><td><span class="ok">\+2¢<\/span><\/td><td>\$10\.00 <small style="display:inline">500 to 41¢, best price only<\/small><\/td><td>0 ms<\/td><td>1<\/td><\/tr>/);
+  assert.match(html, /<td>Novig and ProphetX<\/td><td>both clubs <small style="display:inline">gap<\/small><\/td><td>55¢ and 41¢ <small style="display:inline">500 offered<\/small><\/td><td>97\.49¢<\/td><td>100¢<\/td><td><span class="ok">\+2\.51¢<\/span><\/td><td>\$12\.55 <small style="display:inline">500 of the pair<\/small><\/td>/);
   assert.doesNotMatch(html, /[\u2013\u2014]/);
   // with the engine off the page says so, and with nothing sent that there is nothing to grade
   const offPage = renderPlayHtml({ ...view, live: undefined, summary: summarisePlay([]) });

@@ -277,6 +277,10 @@ test("Kalshi without a key: every watched market's book in one read, an empty si
     ["q", "kalshi", KEY, "home", 0, 56, 10, 0, 0],
   ]);
   assert.deepEqual([src.health().games, src.health().everySec, src.health().booksPolled, src.health().stream], [1, 1, 2, "off: no Kalshi key (KALSHI_API_KEY_ID and KALSHI_PRIVATE_KEY_PEM)"]);
+  // what is offered below the best price, from the book last read: a bid for No at 55 is an offer of Yes at 45.
+  // A side with no offers is none, and a game not read is not known
+  assert.deepEqual(src.asks(KEY, "away"), [{ askCents: 43, qty: 40 }, { askCents: 45, qty: 80 }]);
+  assert.deepEqual([src.asks(KEY, "away", 1), src.asks(KEY, "home"), src.asks("nba:BOS:NYK:2026-11-09", "away")], [[{ askCents: 43, qty: 40 }], [], null]);
   // refused twice: the wait doubles each time; answered again: it halves back
   refuse = true;
   await src.once();
@@ -335,6 +339,10 @@ test("Kalshi with a key: the stream is the book and the trades, a line a second 
       // the order that took the price bought the home club at 58 cents
       ["t", "kalshi", KEY, "home", T0 + 700, 58, 12, true],
     ]);
+    // the offers below the best price are the stream's book as it stands
+    say({ type: "orderbook_delta", sid: 1, seq: 5, msg: { market_ticker: TICKERS[0], price_dollars: "0.5500", delta_fp: "75.00", side: "no", ts_ms: T0 + 1_300 } });
+    await until("the deeper offer", () => (src.asks(KEY, "away") ?? []).length === 2);
+    assert.deepEqual(src.asks(KEY, "away"), [{ askCents: 43, qty: 40 }, { askCents: 45, qty: 75 }]);
     // the snapshot came with no time of Kalshi's: none is written for it, and this machine's is not put in its place
     assert.deepEqual(marks[0], ["q", "kalshi", KEY, "away", 0, 41, 120, 43, 40]);
     // while the stream is up the books are not polled as well

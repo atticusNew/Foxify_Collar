@@ -18,7 +18,10 @@
  *                      a browser's EventSource does by itself, or ?after=) and is sent what it
  *                      missed, as far back as the last thousand events. Under a different
  *                      `boot` the service was started again in between: everything kept is sent.
- *                      Narrowed with ?types=signal,gap  ?venue=kalshi  ?min=1.5 (cents under).
+ *                      Narrowed with ?types=signal,gap  ?venue=kalshi  ?min=1.5 (cents under)
+ *                      ?usd=50 (dollars under the middle of all that is offered there). The
+ *                      engine sends only for the venues an order can be placed on and from
+ *                      its own least worth (`sends` in hello); a listener narrows further.
  *   /api/play/live     the same state, asked for: each game's middle and each venue's book
  *                      with its fee and its age, what is open, and the latest events.
  *
@@ -47,6 +50,7 @@ interface Narrow {
   types: Set<LiveEvent["type"]>;
   venue: Venue | null;
   minCents: number;
+  minUsd: number;
 }
 
 /** What a request asks its stream to be narrowed to; an error in words when it cannot be read. */
@@ -68,7 +72,10 @@ export function narrowFrom(params: URLSearchParams): Narrow | { error: string } 
   const min = params.get("min");
   const minCents = min === null || min === "" ? 0 : Number(min);
   if (!Number.isFinite(minCents) || minCents < 0 || minCents > 50) return { error: "min must be a number of cents from 0 to 50." };
-  return { types, venue: (venue || null) as Venue | null, minCents };
+  const usd = params.get("usd");
+  const minUsd = usd === null || usd === "" ? 0 : Number(usd);
+  if (!Number.isFinite(minUsd) || minUsd < 0 || minUsd > 1_000_000) return { error: "usd must be a number of dollars from 0 to 1000000." };
+  return { types, venue: (venue || null) as Venue | null, minCents, minUsd };
 }
 
 /** Does this listener want this event. `told` is the ids it was sent the start of, so each gets its end and no other. */
@@ -77,6 +84,7 @@ function wanted(e: LiveEvent, n: Narrow, told: Set<string>): boolean {
   if (e.type === "fair") return true;
   if (e.type === "signal_end" || e.type === "gap_end") return told.delete(e.id);
   if (e.edgeCents < n.minCents) return false;
+  if ((e.type === "signal" ? e.take.usd : e.usd) < n.minUsd) return false;
   if (n.venue && (e.type === "signal" ? e.venue !== n.venue : e.buyAwayOn !== n.venue && e.buyHomeOn !== n.venue)) return false;
   told.add(e.id);
   // a listener that never hears the end (cut off) must not grow this without end
@@ -117,6 +125,7 @@ export class PlayStream {
       now: nowMs,
       boot: this.live.boot,
       rules: this.live.rules,
+      sends: this.live.sends,
       engine: this.live.health(),
       stream: this.health(),
       games: this.live.board(nowMs),
@@ -182,7 +191,7 @@ export class PlayStream {
     // what it had been told the start of before it was cut off, so that it is sent the end of each
     if (last && Number(last[1]) === this.live.boot) for (const e of this.live.kept()) if (e.seq <= Number(last[2])) wanted(e, narrow, told);
     // tell the browser how long to wait before it comes back, then who is speaking
-    write(`retry: 1000\nevent: hello\ndata: ${JSON.stringify({ now: this.now(), boot: this.live.boot, label: STREAM_LABEL, rules: this.live.rules, beatMs: this.beatMs, ...(last ? { caughtUp: missed.length, sameRun: Number(last[1]) === this.live.boot } : {}), open: last ? [] : this.live.open().filter((e) => wanted(e, narrow, told)) })}\n\n`);
+    write(`retry: 1000\nevent: hello\ndata: ${JSON.stringify({ now: this.now(), boot: this.live.boot, label: STREAM_LABEL, rules: this.live.rules, sends: this.live.sends, beatMs: this.beatMs, ...(last ? { caughtUp: missed.length, sameRun: Number(last[1]) === this.live.boot } : {}), open: last ? [] : this.live.open().filter((e) => wanted(e, narrow, told)) })}\n\n`);
     for (const e of missed) event(e);
     stop = this.live.listen(event);
   }

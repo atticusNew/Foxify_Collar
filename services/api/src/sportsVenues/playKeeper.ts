@@ -53,12 +53,13 @@ import { newCryptocomCache, readBoard, type BoardHealth } from "./boardRead";
 import { BoardThread, type BoardAnswer } from "./boardThread";
 import { cryptocomFeeFromEnv, type CryptocomCache, type CryptocomFee } from "./cryptocom";
 import { renderPlayHtml } from "./playHtml";
+import { PLAY_MIN_USD, PLAY_TRADABLE, type LiveSends } from "./playLive";
 import { PlayRecorder } from "./playRecorder";
 import { PLAY_LIVE_PATHS, PLAY_PATHS, PlayPages, playContractsOf, playFromEnv, type PlayContract, type PlayReplayer, type PlaySettings } from "./playService";
 import { PlayThread } from "./playThread";
 import type { PlaySource } from "./playSources";
 import type { PolyUsMarkets } from "./readers";
-import type { Game } from "./types";
+import { VENUES, type Game, type Venue } from "./types";
 
 export const KEEPER_BOARD_EVERY_MS = 60_000;
 export const KEEPER_HORIZON_MS = 12 * 3_600_000;
@@ -348,11 +349,35 @@ export interface PlayKeeperConfig {
   /** what opens the live state and stream and nothing else; "" when there is none */
   signalsKey: string;
   signalsKeyNote: string | null;
+  /** what is wrong with PLAY_TRADABLE_VENUES or PLAY_SIGNAL_MIN_USD as set, when something is; the engine's own are used for that one */
+  liveNote: string | null;
   boardEveryMs: number;
   cryptocomEveryMs: number;
   maxRssMb: number;
   play: PlaySettings;
   cryptocomFee: CryptocomFee;
+}
+
+/** What the live engine sends for, as PLAY_TRADABLE_VENUES and PLAY_SIGNAL_MIN_USD give it; what cannot be read is said and the engine's own is used. */
+export function liveSendsFrom(env: NodeJS.ProcessEnv = process.env): LiveSends & { note: string | null } {
+  const notes: string[] = [];
+  let tradable: Venue[] = [...PLAY_TRADABLE];
+  const named = (env.PLAY_TRADABLE_VENUES ?? "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
+  if (named.length) {
+    const known = VENUES.filter((v) => named.includes(v));
+    const unknown = named.filter((x) => !(VENUES as readonly string[]).includes(x));
+    if (unknown.length) notes.push(`PLAY_TRADABLE_VENUES: ${unknown.map((x) => `"${x.slice(0, 20)}"`).join(", ")} ${unknown.length === 1 ? "is" : "are"} not of ${VENUES.join(", ")}`);
+    if (known.length) tradable = known;
+    else notes.push(`no venue of it could be read: ${tradable.join(", ")} ${tradable.length === 1 ? "is" : "are"} used`);
+  }
+  let minUsd = PLAY_MIN_USD;
+  const least = (env.PLAY_SIGNAL_MIN_USD ?? "").trim();
+  if (least) {
+    const n = Number(least);
+    if (Number.isFinite(n) && n >= 0 && n <= 1_000_000) minUsd = n;
+    else notes.push(`PLAY_SIGNAL_MIN_USD must be a number of dollars from 0 to 1000000: ${PLAY_MIN_USD} is used`);
+  }
+  return { tradable, minUsd, note: notes.length ? notes.join("; ") : null };
 }
 
 /**
@@ -366,6 +391,11 @@ export interface PlayKeeperConfig {
  *                                /api/play/stream and /api/play/live, unless 0, off, false or no
  *   PLAY_SIGNALS_KEY             a second key, 24 characters or more, that opens those two addresses and
  *                                nothing else: for a listener that should have the signals and not the files
+ *   PLAY_TRADABLE_VENUES         the venues an order can be placed on, by name and with commas between
+ *                                (default kalshi,polymarket_us). A signal or a gap is sent for these alone;
+ *                                every venue read still goes into the middle
+ *   PLAY_SIGNAL_MIN_USD          the least a signal or a gap must be worth to be sent: the dollars under the
+ *                                middle of everything offered there (default 10; 0 sends every one)
  * and the recorder's own: SPORTS_PLAY_*, KALSHI_API_KEY_ID with KALSHI_PRIVATE_KEY_PEM, and
  * PLAY_ARCHIVE_* (playService.ts, playArchive.ts). SPORTS_PLAY=off is not honoured here: this
  * service is the recorder.
@@ -376,12 +406,14 @@ export function playKeeperConfig(env: NodeJS.ProcessEnv = process.env): PlayKeep
   const signalsKey = (env.PLAY_SIGNALS_KEY ?? "").trim();
   const play = playFromEnv({ ...env, SPORTS_PLAY: "on" });
   if (!play) throw new Error("the play record's settings could not be read");
-  play.live = !/^(0|off|false|no)$/i.test((env.PLAY_RECORDER_LIVE ?? "").trim());
+  const sends = liveSendsFrom(env);
+  play.live = /^(0|off|false|no)$/i.test((env.PLAY_RECORDER_LIVE ?? "").trim()) ? false : { tradable: sends.tradable, minUsd: sends.minUsd };
   return {
     dataDir: (env.PLAY_RECORDER_DIR ?? "").trim() || "/var/data",
     key: key.length >= KEEPER_KEY_MIN ? key : "",
     keyNote: key.length >= KEEPER_KEY_MIN ? null : key ? `PLAY_RECORDER_KEY is under ${KEEPER_KEY_MIN} characters: the page and the record's routes are shut` : "PLAY_RECORDER_KEY is not set: the page and the record's routes are shut",
     signalsKey: signalsKey.length >= KEEPER_KEY_MIN && signalsKey !== key ? signalsKey : "",
+    liveNote: sends.note,
     signalsKeyNote: !signalsKey ? null : signalsKey.length < KEEPER_KEY_MIN ? `PLAY_SIGNALS_KEY is under ${KEEPER_KEY_MIN} characters: it opens nothing` : signalsKey === key ? "PLAY_SIGNALS_KEY is the same as PLAY_RECORDER_KEY: it is not a second key" : null,
     boardEveryMs: positive(env.PLAY_RECORDER_BOARD_SEC, KEEPER_BOARD_EVERY_MS / 1000) * 1000,
     cryptocomEveryMs: positive(env.PLAY_RECORDER_CRYPTOCOM_SEC, 1) * 1000,
@@ -411,7 +443,7 @@ const HEADERS = { "cache-control": "no-store", "referrer-policy": "no-referrer",
  *   /api/play/live       the same state, asked for
  * The last two are also opened by the signals key, which opens nothing else.
  */
-export function playKeeperRoute(keeper: PlayKeeper, config: Pick<PlayKeeperConfig, "key" | "keyNote"> & Partial<Pick<PlayKeeperConfig, "signalsKey" | "signalsKeyNote">>, req: Pick<IncomingMessage, "url" | "method" | "headers">, res: ServerResponse, more: () => Record<string, unknown> = () => ({})): void {
+export function playKeeperRoute(keeper: PlayKeeper, config: Pick<PlayKeeperConfig, "key" | "keyNote"> & Partial<Pick<PlayKeeperConfig, "signalsKey" | "signalsKeyNote" | "liveNote">>, req: Pick<IncomingMessage, "url" | "method" | "headers">, res: ServerResponse, more: () => Record<string, unknown> = () => ({})): void {
   const send = (status: number, type: string, body: string): void => {
     res.writeHead(status, { "content-type": `${type}; charset=utf-8`, ...HEADERS });
     res.end(body);
@@ -426,7 +458,7 @@ export function playKeeperRoute(keeper: PlayKeeper, config: Pick<PlayKeeperConfi
   if (!url) return send(400, "text/plain", "bad request");
   if (req.method !== "GET" && req.method !== "HEAD") return send(405, "text/plain", "method not allowed");
   const path = url.pathname.replace(/\/+$/, "") || "/";
-  if (path === "/healthz") return send(200, "application/json", JSON.stringify({ ok: true, service: "play-recorder", ...keeper.health(), routes: config.key ? "open to the key" : `shut: ${config.keyNote}`, signalsKey: config.signalsKey ? "set: it opens the live state and stream only" : (config.signalsKeyNote ?? "not set: the live state and stream are opened by the recorder's key alone"), ...more() }));
+  if (path === "/healthz") return send(200, "application/json", JSON.stringify({ ok: true, service: "play-recorder", ...keeper.health(), routes: config.key ? "open to the key" : `shut: ${config.keyNote}`, signalsKey: config.signalsKey ? "set: it opens the live state and stream only" : (config.signalsKeyNote ?? "not set: the live state and stream are opened by the recorder's key alone"), ...(config.liveNote ? { liveNote: config.liveNote } : {}), ...more() }));
   // A key Render makes may hold "+", which a query reads as a space: the key is also taken as it was typed.
   const header = req.headers["x-play-key"];
   const typed = /[?&]k=([^&]*)/.exec(url.search)?.[1];

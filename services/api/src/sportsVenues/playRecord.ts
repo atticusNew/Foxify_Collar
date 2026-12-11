@@ -45,13 +45,18 @@
  *                                               known to have stood.
  *   ["h",v,ms,why]                              the venue's book is not known from here to its
  *                                               next "q" (a stream that dropped).
- *   {"k":"x","t":"s","id",ms,v,s,ask,qty,cost,fair,edge,kind,gap,age,n,by,to}
+ *   {"k":"x","t":"s","id",ms,v,s,ask,qty,cost,fair,edge,kind,gap,age,n,by,to,tq,tto,tavg,tusd,tn,tbk}
  *                                               a stale price sent as it was seen (playLive.ts):
  *                                               the offer, its cost with the fee, the middle of
  *                                               the `n` other venues, the venue's usual wait
  *                                               between reads and the age of its book then, the
  *                                               venue whose reading set it off, and how many
- *                                               listeners it was handed `to`.
+ *                                               listeners it was handed `to`. Then what was
+ *                                               there to take: `tq` contracts at prices still
+ *                                               under the middle, down to `tto`, `tavg` each
+ *                                               with the fee, `tusd` micro-dollars under the
+ *                                               middle in all, over `tn` prices; `tbk` 1 when
+ *                                               counted down the book, 0 at the best price only.
  *   {"k":"x","t":"g","id",ms,a,h,edge,qty,gap,to}
  *                                               a gap sent as it was seen: away bought on `a`,
  *                                               home on `h`.
@@ -181,6 +186,13 @@ export interface PlaySentSignal {
   ageMs: number;
   /** listeners it was handed to */
   to: number;
+  /**
+   * What was there to take when it was sent: the contracts at prices still under the middle,
+   * down to `toAsk`, what one cost on average with the fee, the micro-dollars under the middle
+   * of buying them all, over how many prices, and whether that was counted down the book or at
+   * the best price alone. Null in a line written before this was kept.
+   */
+  take: { qty: number; toAsk: number; avgCost: number; usd: number; levels: number; book: boolean } | null;
   /** when it ended; null when the record has no end for it (the service stopped short) */
   endMs: number | null;
 }
@@ -257,7 +269,7 @@ export function parsePlay(text: string): PlayGame {
         const venue = (c: unknown): Venue | undefined => VENUE_OF_CODE.get(String(c));
         const side = sideOf(x.s);
         if (x.t === "s" && id && venue(x.v) && side && !sentById.has(id)) {
-          const made: PlaySentSignal = { id, ms: int(x.ms), venue: venue(x.v) as Venue, side, ask: int(x.ask), askQty: int(x.qty), cost: int(x.cost), fair: Number(x.fair) || 0, edge: Number(x.edge) || 0, kind: x.kind === "moved" ? "moved" : "stale", gapMs: int(x.gap), ageMs: int(x.age), to: int(x.to), endMs: null };
+          const made: PlaySentSignal = { id, ms: int(x.ms), venue: venue(x.v) as Venue, side, ask: int(x.ask), askQty: int(x.qty), cost: int(x.cost), fair: Number(x.fair) || 0, edge: Number(x.edge) || 0, kind: x.kind === "moved" ? "moved" : "stale", gapMs: int(x.gap), ageMs: int(x.age), to: int(x.to), take: x.tq === undefined ? null : { qty: int(x.tq), toAsk: int(x.tto), avgCost: int(x.tavg), usd: Number(x.tusd) || 0, levels: int(x.tn), book: x.tbk === 1 }, endMs: null };
           g.sent.signals.push(made);
           sentById.set(id, made);
         } else if (x.t === "g" && id && venue(x.a) && venue(x.h) && !sentById.has(id)) {

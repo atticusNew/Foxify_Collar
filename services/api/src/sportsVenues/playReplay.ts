@@ -257,6 +257,13 @@ export interface PlayGradedSignal extends PlaySignal {
   /** listeners it was handed to */
   heardBy: number;
   /**
+   * What was there to take when it was sent: the contracts at prices still under the middle,
+   * down to `toAsk`, their average cost with the fee, and the micro-dollars under the middle
+   * of buying them all; `book` when that was counted down the venue's book. For a line written
+   * before this was kept it is the best price alone.
+   */
+  take: { qty: number; toAsk: number; avgCost: number; usd: number; levels: number; book: boolean };
+  /**
    * Bought at the soonest delay the record can speak for, when the offer was still there: what
    * was paid, the close less that (null when it was sent after the game began, or the close is
    * not known), and the result less that (null until the game is over).
@@ -655,7 +662,7 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES): Play
   const closeOf: Record<Side, number | null> = { away: closeAtMs === null ? null : middleAt("away", closeAtMs, 2), home: closeAtMs === null ? null : middleAt("home", closeAtMs, 2) };
   const sentSignals = game.sent.signals.map((x): PlayGradedSignal => {
     const lifeMs = Math.max(0, (x.endMs ?? toMs) - x.ms);
-    const made: PlayGradedSignal = { key, venue: x.venue, side: x.side, ms: x.ms, ask: x.ask, cost: x.cost, fair: x.fair, edge: x.edge, askQty: x.askQty, kind: x.kind, needMs: tracks.has(x.venue) ? gapAt(x.venue, x.ms) : x.gapMs, lifeMs, fills: [], id: x.id, ageMs: x.ageMs, heardBy: x.to, held: null };
+    const made: PlayGradedSignal = { key, venue: x.venue, side: x.side, ms: x.ms, ask: x.ask, cost: x.cost, fair: x.fair, edge: x.edge, askQty: x.askQty, kind: x.kind, needMs: tracks.has(x.venue) ? gapAt(x.venue, x.ms) : x.gapMs, lifeMs, fills: [], id: x.id, ageMs: x.ageMs, heardBy: x.to, take: x.take ?? { qty: x.askQty, toAsk: x.ask, avgCost: x.cost, usd: x.edge * x.askQty, levels: 1, book: false }, held: null };
     followSignal(made);
     const d = made.fills.findIndex((f) => f !== "unknown");
     const fill = d < 0 ? null : made.fills[d];
@@ -758,6 +765,12 @@ export interface PlaySentSum {
   signals: number;
   /** of those, sent with at least one listener connected */
   heard: number;
+  /**
+   * What was on offer under the middle when each was sent, every price still under it counted:
+   * the dollars of them all, the middle one, and how many were counted down the venue's book
+   * and not at its best price alone. What was there to take, not what was made: the marks below say that.
+   */
+  atEdge: { usd: number; medianUsd: number | null; fromBook: number };
   stale: PlaySignalSum;
   moved: PlaySignalSum;
   /** each kind bought at the soonest delay the record can speak for, and held */
@@ -940,6 +953,7 @@ export function summarisePlay(parts: PlayParts[], rules: PlayRules = PLAY_RULES)
     sent: {
       signals: sentSignals.length,
       heard: sentSignals.filter((x) => x.heardBy > 0).length,
+      atEdge: { usd: usd(sentSignals.reduce((sum, x) => sum + x.take.usd, 0)), medianUsd: sentSignals.length ? usd(median(sentSignals.map((x) => x.take.usd)) as number) : null, fromBook: sentSignals.filter((x) => x.take.book).length },
       stale: signalSum(sentOf("stale")),
       moved: signalSum(sentOf("moved")),
       held: { stale: heldSum(sentOf("stale")), moved: heldSum(sentOf("moved")) },
@@ -1027,6 +1041,7 @@ export function playView(p: PlayParts, rules: PlayRules = PLAY_RULES, most = 25)
         othersMiddleCents: cents(s.fair),
         underCents: cents(s.edge),
         contracts: s.askQty / 100,
+        take: { contracts: s.take.qty / 100, toAskCents: cents(s.take.toAsk), avgCostCents: cents(s.take.avgCost), usd: usd(s.take.usd), levels: s.take.levels, depth: s.take.book ? "book" : "best" },
         bookAgeMs: s.ageMs,
         heardBy: s.heardBy,
         lifeMs: s.lifeMs,
