@@ -617,7 +617,7 @@ export class OpticOddsPlay {
     this.booksHeard.add(o.book);
     if (price > 0) this.counts.prices += 1;
     else this.counts.offTheBoard += 1;
-    this.to.price(key, o.book, side, { ms: atMs, bookMs: o.bookMs, price });
+    this.to.price(key, o.book, side, { ms: atMs, bookMs: o.bookMs, price, ...(from === "check" ? { read: true as const } : {}) });
   }
 
   private event(league: string, e: SseEvent, atMs: number): void {
@@ -736,7 +736,7 @@ export class OpticOddsPlay {
               this.held.set(id, { price: 0, bookMs: had.bookMs, atMs });
               this.counts.offTheBoard += 1;
               this.counts.laterAtTheCheck += 1;
-              this.to.price(key, book, side as Side, { ms: atMs, bookMs: 0, price: 0 });
+              this.to.price(key, book, side as Side, { ms: atMs, bookMs: 0, price: 0, read: true });
             }
           }
         } catch (err) {

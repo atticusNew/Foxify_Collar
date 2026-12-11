@@ -63,7 +63,7 @@
  *   {"k":"x","t":"se"|"ge","id",ms}             that signal or gap ended.
  *                                               These lines are what was SAID at the time; the
  *                                               replay grades them against the "q" lines after.
- *   ["r",book,s,ms,bookMs,price]                a sportsbook's price of that club as the
+ *   ["r",book,s,ms,bookMs,price(,1)]            a sportsbook's price of that club as the
  *                                               reference feed gave it (opticOdds.ts): what $1
  *                                               paid on the club costs at that book, the book's
  *                                               margin in it; 0 while the book has the bet off
@@ -71,7 +71,12 @@
  *                                               ("pinnacle"), `bookMs` the feed's stamp of when
  *                                               it took the price in (not the book's clock; it
  *                                               reads some books only every 5 to 10 seconds).
- *                                               Written when the price changes.
+ *                                               Written when the price changes. A seventh
+ *                                               element, 1, says the price came from the read
+ *                                               of the prices as they stand and not from the
+ *                                               stream: `ms` is then when it was read, up to a
+ *                                               minute after it changed, and no measure of
+ *                                               when the book moved.
  *                                               A sportsbook is NOT a venue here: it is in no
  *                                               signal, gap or fair price. It is kept so that
  *                                               the replay can ask whether it moved first.
@@ -240,6 +245,8 @@ export interface PlayRefPrice {
   bookMs: number;
   /** what $1 paid on the club costs at the book, hundredths of a cent, its margin in it; 0 while the bet is off its board */
   price: number;
+  /** from the read of the prices as they stand, not from the stream: `ms` is when it was read, not when it changed */
+  read?: true;
 }
 
 /** What the record holds of the sportsbooks' prices of a game. They are a reference: no venue, in no signal, gap or fair price. */
@@ -343,7 +350,7 @@ export function parsePlay(text: string): PlayGame {
     if (kind === "r" && line.length >= 6) {
       const book = typeof line[1] === "string" ? playBookId(line[1]) : null;
       const side = sideOf(line[2]);
-      if (book && side) ((g.ref.prices[book] ??= { away: [], home: [] })[side]).push({ ms: int(line[3]), bookMs: int(line[4]), price: Math.max(0, int(line[5])) });
+      if (book && side) ((g.ref.prices[book] ??= { away: [], home: [] })[side]).push({ ms: int(line[3]), bookMs: int(line[4]), price: Math.max(0, int(line[5])), ...(line[6] === 1 ? { read: true as const } : {}) });
       else g.unread += 1;
       continue;
     }
@@ -588,7 +595,7 @@ export class PlayRecord {
     const price = Math.max(0, Math.round(p.price));
     if (this.refWritten.get(id) === price) return;
     this.refWritten.set(id, price);
-    this.put(key, ["r", name, sideCode(side), p.ms, p.bookMs, price]);
+    this.put(key, p.read ? ["r", name, sideCode(side), p.ms, p.bookMs, price, 1] : ["r", name, sideCode(side), p.ms, p.bookMs, price]);
   }
 
   /** The reference feed's stream of a game was heard from: a frame of it, or its ping. */

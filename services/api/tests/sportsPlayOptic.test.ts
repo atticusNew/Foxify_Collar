@@ -171,7 +171,7 @@ function catcher(): RefSink & { got: unknown[][] } {
   return {
     got,
     game: (key, f) => void got.push(["game", key, f.id, f.away, f.home, f.startMs]),
-    price: (key, book, side, p) => void got.push(["price", key, book, side, p.bookMs, p.price]),
+    price: (key, book, side, p) => void got.push(["price", key, book, side, p.bookMs, p.price, ...(p.read ? ["read"] : [])]),
     heard: (key) => {
       if (got[got.length - 1]?.[0] !== "heard") got.push(["heard", key]);
     },
@@ -293,7 +293,8 @@ test("a price taken off the board is written as none; the check beside the strea
     src.watch([GAME]);
     src.start();
     await until("the prices as they stood", () => prices(to).length === 2);
-    assert.deepEqual(prices(to), [["pinnacle", "away", now - 5 * S, 5652], ["pinnacle", "home", now - 5 * S, 4651]]);
+    // and each is marked as read, not heard on the stream: when it arrived is no measure of when the book moved
+    assert.deepEqual(prices(to), [["pinnacle", "away", now - 5 * S, 5652, "read"], ["pinnacle", "home", now - 5 * S, 4651, "read"]]);
     assert.equal((src.health() as Record<string, any>).laterAtTheCheck, 0);
 
     // in play the book takes both off its board, then posts them again
@@ -309,7 +310,7 @@ test("a price taken off the board is written as none; the check beside the strea
     now += 15 * S;
     feed.standing = [odd("Pinnacle", "CLE", -150, posted - 1), odd("Pinnacle", "CHA", 150, posted + 4 * S)];
     await src.check();
-    assert.deepEqual(prices(to).slice(6), [["pinnacle", "home", posted + 4 * S, 4000]]);
+    assert.deepEqual(prices(to).slice(6), [["pinnacle", "home", posted + 4 * S, 4000, "read"]]);
     assert.equal((src.health() as Record<string, any>).laterAtTheCheck, 1);
     // the stream then sends that same change: it is the price held, and an older one after it is passed over
     feed.say("odds", { data: [odd("Pinnacle", "CHA", 150, posted + 4 * S), odd("Pinnacle", "CHA", 140, posted)] }, "2-2");
@@ -323,7 +324,7 @@ test("a price taken off the board is written as none; the check beside the strea
     assert.equal(prices(to).length, 8 - 1 + 1);
     feed.standing = [odd("Pinnacle", "CHA", 150, posted + 4 * S)];
     await src.check();
-    assert.deepEqual(prices(to).slice(8), [["pinnacle", "away", 0, 0]]);
+    assert.deepEqual(prices(to).slice(8), [["pinnacle", "away", 0, 0, "read"]]);
     // and one the stream gave a moment ago is not taken as gone: the read may be the older of the two
     feed.say("odds", { data: [odd("Pinnacle", "CLE", -155, now - 50)] }, "2-3");
     await until("Cleveland posted again", () => prices(to).length === 10);
@@ -353,7 +354,7 @@ test("a stream that closes or goes silent is a hole and is opened again, with th
     assert.deepEqual(to.got.find((g) => g[0] === "hole"), ["hole", KEY, "the reference feed's stream: the feed closed the stream"]);
     // opened again, and the price as it stands is written again though it is the price it was
     await until("the second stream and its read", () => feed.streams.length === 2 && prices(to).length === 2);
-    assert.deepEqual(prices(to)[1], ["pinnacle", "away", now - S, 5652]);
+    assert.deepEqual(prices(to)[1], ["pinnacle", "away", now - S, 5652, "read"]);
 
     // 21 seconds with nothing, not even a ping: dropped, and opened again
     now += 21 * S;
@@ -440,6 +441,10 @@ test("the recorder with the reference feed: the books' prices are lines of the g
     assert.deepEqual(game.ref.fixture, { ms: T0 + 10 * S, id: FIX, away: "Cleveland Cavaliers", home: "Charlotte Hornets", startMs: T0 });
     assert.deepEqual(game.ref.prices, { pinnacle: { away: [{ ms: T0 + 11 * S, bookMs: T0 + 11 * S - 150, price: 8000 }], home: [{ ms: T0 + 11 * S, bookMs: T0 + 11 * S - 150, price: 2381 }] } });
     assert.equal(game.ref.seen.length >= 1 && game.ref.holes.length === 1, true);
+    // a price that came from the read of the prices as they stand carries a seventh element, and is read back as such
+    const withRead = parsePlay(`${text.trimEnd()}\n${JSON.stringify(["r", "pinnacle", "a", T0 + 80 * S, T0 + 30 * S, 7500, 1])}\n`);
+    assert.equal(withRead.unread, 0);
+    assert.deepEqual(withRead.ref.prices.pinnacle.away.at(-1), { ms: T0 + 80 * S, bookMs: T0 + 30 * S, price: 7500, read: true });
     assert.deepEqual(Object.keys(game.quotes).sort(), ["kalshi", "novig", "polymarket_us"]);
 
     // nothing was sent, and the replay finds what it finds without the books' lines
