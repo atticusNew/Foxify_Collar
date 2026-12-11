@@ -81,7 +81,7 @@ function catcher(): PlaySink & { got: unknown[][] } {
   };
 }
 
-test("the head of a game's file: each venue's own id and the fee a taker pays in play", () => {
+test("the head of a game's file: each venue's own id, the fee a taker pays in play, and the fee before the start where it is another", () => {
   assert.equal(playFileKey(KEY), "nba_CLE_CHA_2026-11-09");
   assert.equal(playFileKey("../etc/passwd"), null);
   assert.deepEqual(HEAD, {
@@ -95,8 +95,9 @@ test("the head of a game's file: each venue's own id and the fee a taker pays in
     venues: {
       kalshi: { id: TICKERS.join("|"), fee: { theta: 0.07 } },
       polymarket_us: { id: SLUG, fee: { theta: 0.095 } },
-      // Novig charges more once the game is live: that is the fee of a trade in play
-      novig: { id: "nv-1", fee: { theta: 0.06 } },
+      // Novig charges more once the game is live: that is the fee of a trade in play, and the one it charges until
+      // the start is kept beside it
+      novig: { id: "nv-1", fee: { theta: 0.06 }, feePre: { theta: 0.03 } },
       prophetx: { id: "17:219", fee: { theta: 0, gain: 0.02 } },
       cryptocom: { id: "NBA-00002-261109-M", fee: { theta: 0, flat: 2 } },
     },
@@ -931,7 +932,7 @@ test("the service: a game about to start is read by every source and by the Cryp
   assert.equal(src.stopped, true);
   const lines = linesOf(join(dir, "data", "play"));
   assert.deepEqual(lines.slice(1), [["q", "n", "a", now, 0, 4850, 50_000, 5100, 50_000], ["q", "c", "h", now + 5, 0, 4700, 30_000, 5000, 20_000], ["k", "n", now, 1, 0, 30, "p"]]);
-  assert.deepEqual((lines[0] as PlayHead).venues, { kalshi: { id: TICKERS.join("|"), fee: { theta: 0.07 } }, novig: { id: "nv-1", fee: { theta: 0.06 } }, cryptocom: { id: EVENT, fee: { theta: 0, flat: 2 } } });
+  assert.deepEqual((lines[0] as PlayHead).venues, { kalshi: { id: TICKERS.join("|"), fee: { theta: 0.07 } }, novig: { id: "nv-1", fee: { theta: 0.06 }, feePre: { theta: 0.03 } }, cryptocom: { id: EVENT, fee: { theta: 0, flat: 2 } } });
 
   // the list
   const list = JSON.parse((await ask(collector, "/api/play")).body) as { ok: boolean; label: string; games: Array<{ key: string; gzipped: boolean }>; recording: { files: number } };

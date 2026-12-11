@@ -20,6 +20,7 @@ import type { FeeTerms } from "./analytics";
 import type { BookTick } from "./bookWatch";
 import { priceOf, quantityOf } from "./lockMath";
 import { PlayArchive, type ArchiveTarget } from "./playArchive";
+import { PlayLive } from "./playLive";
 import { PlayRecord, listPlayFiles, playFileKey, type PlayHead, type PlayRecordOptions } from "./playRecord";
 import { KalshiPlay, NovigPlay, PolyUsPlay, ProphetXPlay, ScoreFeed, type PlaySink, type PlaySource } from "./playSources";
 import type { Game, Side, SideQuote, Venue } from "./types";
@@ -52,16 +53,20 @@ export interface PlayRecorderOptions {
   archive?: ArchiveTarget | null;
   /** why the archive is off though some of it was set */
   archiveProblem?: string | null;
+  /** find gaps and stale prices as the readings arrive and hand them on (playLive.ts); off when not given */
+  live?: boolean;
   /** test seam: the sources, in place of the venues' own */
   sources?: PlaySource[];
 }
 
-/** The game as its file's head holds it: each venue's id of the market and the fee a taker pays in play. */
+/** The game as its file's head holds it: each venue's id of the market, the fee a taker pays in play, and before the start where that is another. */
 export function playHeadOf(g: Game): PlayHead {
   const venues: PlayHead["venues"] = {};
   for (const l of g.listings) {
-    const fee: FeeTerms = { theta: l.feeThetaLive ?? l.feeTheta, ...(l.feeGain ? { gain: l.feeGain } : {}), ...(l.feeFlatCents ? { flat: l.feeFlatCents } : {}) };
-    venues[l.venue] = { id: l.id, fee };
+    const rest = { ...(l.feeGain ? { gain: l.feeGain } : {}), ...(l.feeFlatCents ? { flat: l.feeFlatCents } : {}) };
+    const fee: FeeTerms = { theta: l.feeThetaLive ?? l.feeTheta, ...rest };
+    // a venue that names a fee for play apart from the one it charges now is charging its fee before the start
+    venues[l.venue] = { id: l.id, fee, ...(l.feeThetaLive !== undefined && l.feeThetaLive !== l.feeTheta ? { feePre: { theta: l.feeTheta, ...rest } } : {}) };
   }
   return { key: g.key, league: g.league, awayCode: g.awayCode, homeCode: g.homeCode, awayName: g.awayName, homeName: g.homeName, startMs: Date.parse(g.startsAt), venues };
 }
@@ -76,6 +81,8 @@ const unitsOf = (q: SideQuote): { bid: number; bidQty: number; ask: number; askQ
 export class PlayRecorder {
   readonly record: PlayRecord;
   readonly archive: PlayArchive | null;
+  /** the gaps and stale prices of the games being read, as they open; null when it is off */
+  readonly live: PlayLive | null;
   private readonly archiveProblem: string | null;
   private archiveSeen: { at: number; health: Record<string, unknown> } | null = null;
   private readonly sources: PlaySource[];
@@ -102,6 +109,7 @@ export class PlayRecorder {
     this.record = new PlayRecord(opts.dir, opts.guard, { now: this.now, log: this.log, ...(opts.record ?? {}) });
     this.archive = opts.archive ? new PlayArchive(opts.archive, opts.dir, { fetchImpl: opts.fetchImpl, now: this.now, log: this.log, guard: opts.guard }) : null;
     this.archiveProblem = opts.archiveProblem ?? null;
+    this.live = opts.live ? new PlayLive({ now: this.now, record: (key, line) => this.record.sent(key, line) }) : null;
     const each = { fetchImpl: opts.fetchImpl, now: this.now };
     this.sources = opts.sources ?? [
       new KalshiPlay({ ...each, everyMs: opts.everyMs?.kalshi, key: opts.kalshiKey, log: this.log }),
@@ -112,19 +120,28 @@ export class PlayRecorder {
     ];
     this.sink = {
       quote: (venue, key, side, ms, venueMs, q) => {
-        if (this.open.has(key)) this.record.quote(venue, key, side, { ms, venueMs, ...unitsOf(q) });
+        if (!this.open.has(key)) return;
+        const units = unitsOf(q);
+        this.record.quote(venue, key, side, { ms, venueMs, ...units });
+        this.live?.quote(venue, key, side, ms, venueMs, units);
       },
       read: (venue, key, ms, rtMs, how) => {
-        if (this.open.has(key)) this.record.read(venue, key, ms, rtMs, how);
+        if (!this.open.has(key)) return;
+        this.record.read(venue, key, ms, rtMs, how);
+        this.live?.read(venue, key, ms, how);
       },
       trade: (venue, key, side, ms, priceCents, qty, buy) => {
         if (this.open.has(key)) this.record.trade(key, { venue, side, ms, price: priceOf(priceCents), qty: quantityOf(qty), buy });
       },
       hole: (venue, key, ms, why) => {
-        if (this.open.has(key)) this.record.hole(venue, key, ms, why);
+        if (!this.open.has(key)) return;
+        this.record.hole(venue, key, ms, why);
+        this.live?.hole(venue, key, ms);
       },
       score: (key, s) => {
-        if (this.open.has(key)) this.record.score(key, s);
+        if (!this.open.has(key)) return;
+        this.record.score(key, s);
+        this.live?.score(key, s);
       },
     };
   }
@@ -171,6 +188,8 @@ export class PlayRecorder {
       if (over !== undefined && nowMs - over > this.afterFinalMs) continue;
       next.set(key, g);
     }
+    // what was open on a game that is let go is ended in its record before the record forgets it
+    this.live?.games([...next.values()].map(playHeadOf), nowMs);
     for (const key of this.open.keys()) if (!next.has(key)) this.record.forget(key);
     // a game off the board and no longer read is forgotten whole; one still on it stays known as over
     for (const key of [...this.finalAt.keys()]) if (!listed.has(key) && !next.has(key)) this.finalAt.delete(key);
@@ -190,8 +209,12 @@ export class PlayRecorder {
   tick(venue: Venue, key: string, side: Side, tick: BookTick): void {
     if (!this.open.has(key)) return;
     this.record.quote(venue, key, side, { ms: tick.t, venueMs: 0, bid: tick.bid, bidQty: tick.bidQty, ask: tick.ask, askQty: tick.askQty });
+    this.live?.quote(venue, key, side, tick.t, 0, tick);
     // one read of a game is both of its contracts: counted once, on the away side
-    if (side === "away") this.record.read(venue, key, tick.t, 0, "p");
+    if (side === "away") {
+      this.record.read(venue, key, tick.t, 0, "p");
+      this.live?.read(venue, key, tick.t, "p");
+    }
   }
 
   /**
@@ -209,7 +232,12 @@ export class PlayRecorder {
     const fromMs = nowMs - lateMs;
     const why = `this recorder did nothing for ${(lateMs / 1000).toFixed(1)}s`;
     const heard = new Set<string>(this.sources.filter((s) => s.streaming).map((s) => s.what));
-    for (const g of this.open.values()) for (const l of g.listings) if (heard.has(l.venue) || lateMs >= PLAY_STALL_POLLED_MS) this.record.hole(l.venue, g.key, fromMs, why);
+    for (const g of this.open.values()) for (const l of g.listings) {
+      if (!heard.has(l.venue) && lateMs < PLAY_STALL_POLLED_MS) continue;
+      this.record.hole(l.venue, g.key, fromMs, why);
+      // what was sent on a book this process was not reading is ended now, not at the moment it stopped looking
+      this.live?.hole(l.venue, g.key, nowMs);
+    }
     if (heard.size) this.resendDue = true;
   }
 
@@ -230,7 +258,11 @@ export class PlayRecorder {
     if (this.started) return;
     this.started = true;
     for (const s of this.sources) s.start(this.sink);
-    this.timer = setInterval(() => this.record.flush(), 1_000);
+    this.timer = setInterval(() => {
+      // a venue whose reads have stopped drops out of what is sent, whether or not anything else arrives
+      this.live?.tick();
+      this.record.flush();
+    }, 1_000);
     this.timer.unref();
   }
 
@@ -239,6 +271,7 @@ export class PlayRecorder {
     for (const s of this.sources) s.stop();
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    this.live?.stop();
     for (const key of this.open.keys()) this.record.forget(key);
     this.record.flush();
   }
@@ -293,6 +326,7 @@ export class PlayRecorder {
       games: [...this.open.keys()],
       ...this.record.health(),
       archive: this.archiveHealth(),
+      ...(this.live ? { live: this.live.health() } : {}),
       feeds: Object.fromEntries(this.sources.map((s) => [s.what, s.health()])),
     };
   }
