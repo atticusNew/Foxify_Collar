@@ -6,7 +6,8 @@
  * a model, and no order was placed.
  */
 
-import type { PlaySignalSum, PlaySummary } from "./playReplay";
+import type { LiveGap, LiveSignal } from "./playLive";
+import type { PlayHeldSum, PlaySignalSum, PlaySummary } from "./playReplay";
 import { esc, et, num } from "./replayHtml";
 import { SPORTS_PAGE_STYLE } from "./reportHtml";
 import { VENUE_NAME, type Venue } from "./types";
@@ -31,6 +32,8 @@ export interface PlayView {
   summary: PlaySummary;
   games: PlayPageGame[];
   leftOut?: string;
+  /** the live engine as it stands; not there when it is off on this host */
+  live?: { engine: Record<string, unknown>; stream: Record<string, unknown>; open: Array<LiveSignal | LiveGap>; recent: Array<LiveSignal | LiveGap> };
 }
 
 const name = (v: Venue): string => VENUE_NAME[v] ?? v;
@@ -54,6 +57,58 @@ function signalTable(s: PlaySignalSum, horizons: number[]): string {
 <p class="dim">By venue, at the shortest delay its reads can speak for: ${s.byVenue.map((v) => `${esc(name(v.venue))} ${num(v.count)} signal${v.count === 1 ? "" : "s"}${v.atDelayMs === null ? "" : `, ${num(v.filled)} still there ${delay(v.atDelayMs)}${v.toFairCents === null ? "" : ` (${v.toFairCents > 0 ? "+" : "−"}${num(Math.abs(v.toFairCents), 2)}¢)`}`}`).join(" · ")}.</p>`;
 }
 
+function heldLine(what: string, h: PlayHeldSum): string {
+  if (!h.bought) return "";
+  const close = h.close.count ? `Against the middle as the game began (${num(h.close.count)} sent before it): ${signed(h.close.meanCents)} a contract, ${num((h.close.aheadShare ?? 0) * 100)}% ahead${h.close.count < FEW ? ", too few to read" : ""}.` : "None was sent before its game began, so there is no close to mark against.";
+  const r = h.result;
+  const result = r.count ? `Held to the end (${num(r.count)} in games that are over): ${num(r.won)} paid, ${signed(r.meanCents)} a contract${r.seCents === null ? "" : `, give or take ${num(r.seCents, 2)}¢`}, ${money(r.usd)}${r.count < 300 ? ". One game's result is a coin: under some hundreds this says little" : ""}.` : "No game they were sent in is over yet.";
+  return `<p><b>${esc(what)}</b>, bought at the soonest delay the record can speak for: ${num(h.bought)} still there. ${close} ${result}</p>`;
+}
+
+/** An instant to the second, Eastern: a signal is over in seconds. */
+const clock = (ms: number): string => `${new Date(ms).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit", second: "2-digit" })} ET`;
+
+function sentRows(list: Array<LiveSignal | LiveGap>): string {
+  return list
+    .map((e) =>
+      e.type === "signal"
+        ? `<tr><td>${esc(clock(e.at))}</td><td class="lbl">${esc(e.game)}</td><td>${esc(name(e.venue))} <small style="display:inline">${esc(e.how)}</small></td><td>${esc(e.team)} <small style="display:inline">${esc(e.kind)}</small></td><td>${num(e.askCents, 2)}¢ <small style="display:inline">${num(e.contracts)} offered</small></td><td>${num(e.costCents, 2)}¢</td><td>${num(e.fairCents, 2)}¢ <small style="display:inline">of ${num(e.others.length)}</small></td><td>${signed(e.edgeCents)}</td><td>${wait(e.ageMs)}</td><td>${num(e.listeners)}</td></tr>`
+        : `<tr><td>${esc(clock(e.at))}</td><td class="lbl">${esc(e.game)}</td><td>${esc(name(e.buyAwayOn))} and ${esc(name(e.buyHomeOn))}</td><td>both clubs <small style="display:inline">gap</small></td><td>${num(e.awayAskCents, 2)}¢ and ${num(e.homeAskCents, 2)}¢ <small style="display:inline">${num(e.contracts)} offered</small></td><td>${num(e.awayCostCents + e.homeCostCents, 2)}¢</td><td>100¢</td><td>${signed(e.edgeCents)}</td><td>${wait(Math.max(e.awayAgeMs, e.homeAgeMs))}</td><td>${num(e.listeners)}</td></tr>`,
+    )
+    .join("");
+}
+
+function liveSection(v: PlayView, q: string): string {
+  const sent = v.summary.sent;
+  const rules = v.summary.rules;
+  const now = v.live;
+  const engine = (now?.engine ?? {}) as { games?: number; sinceStart?: { signals?: number; gaps?: number }; openNow?: number; work?: { readings?: number; meanMicros?: number; maxMicros?: number } };
+  const stream = (now?.stream ?? {}) as { listeners?: number; most?: number; droppedSlow?: number };
+  const state = now
+    ? `<div class="strip"><span>Listeners now <b${stream.listeners ? "" : ` class="warm"`}>${num(Number(stream.listeners ?? 0))}</b> <small>of ${num(Number(stream.most ?? 0))} at the most${stream.droppedSlow ? ` · ${num(stream.droppedSlow)} dropped for not keeping up` : ""}</small></span><span>Open now <b>${num(Number(engine.openNow ?? 0))}</b> <small>across ${num(Number(engine.games ?? 0))} game${engine.games === 1 ? "" : "s"}</small></span><span>Sent since the start <b>${num(Number(engine.sinceStart?.signals ?? 0))} signal${engine.sinceStart?.signals === 1 ? "" : "s"}</b> <small>${num(Number(engine.sinceStart?.gaps ?? 0))} gap${engine.sinceStart?.gaps === 1 ? "" : "s"}</small></span><span>Working a reading in <b>${num(Number(engine.work?.meanMicros ?? 0), 1)} µs</b> <small>the slowest ${num(Number(engine.work?.maxMicros ?? 0) / 1000, 2)} ms, of ${num(Number(engine.work?.readings ?? 0))}</small></span></div>
+${now.recent.length ? `<div class="tbl"><table><thead><tr><th>Sent</th><th>Game</th><th>Venue</th><th>Club</th><th>Offer</th><th>With its fee</th><th>Others' middle</th><th>Under</th><th>Book's age</th><th>Heard by</th></tr></thead><tbody>${sentRows([...now.recent].reverse())}</tbody></table></div>` : `<p class="dim">Nothing sent since this service was started.</p>`}
+<p class="dim">Pushed as they open at <code>/api/play/stream</code> and to be asked for at <a href="${esc(v.base)}/api/play/live${q}">/api/play/live</a>, under the recorder's key or the signals key. Each carries the venue's own name for the market, the offer and its cost with the fee, the others' middle and each one's age, and the reading that set it off.</p>`
+    : `<p class="dim">The live engine is off on this service: nothing is being sent from here.</p>`;
+  if (!sent.signals && !sent.gaps.count) return `${state}
+<p class="dim">No game in this window holds anything sent, so there is nothing to grade yet.</p>`;
+  const gaps = sent.gaps;
+  return `${state}
+<p>What follows is graded from the record, not from the engine's memory: <b>${num(sent.signals)}</b> signal${sent.signals === 1 ? "" : "s"} sent in the games of this window, ${num(sent.heard)} with a listener connected, each followed from the moment it was sent, at the price in the message. The delay is from this machine making the message: the road to the listener and back to the venue is inside it.</p>
+<h3>Sent as stale (${num(sent.stale.count)})</h3>
+${signalTable(sent.stale, rules.horizonsMs)}
+${heldLine("Stale", sent.held.stale)}
+<h3>Sent as moved (${num(sent.moved.count)})</h3>
+${signalTable(sent.moved, rules.horizonsMs)}
+${heldLine("Moved", sent.held.moved)}
+${
+  gaps.count
+    ? `<h3>Gaps sent (${num(gaps.count)})</h3>
+<p>${num(gaps.stood)} stood through a later read of both venues; ${num(gaps.heard)} were sent with a listener connected.</p>
+<div class="tbl"><table><thead><tr><th>Order arrives</th><th>Gaps known then</th><th>Still a gap</th><th>${num(rules.size)} contracts sent to every one, whatever was left</th><th>Sent only to those still there, at the books' size</th></tr></thead><tbody>${gaps.byDelay.map((r) => `<tr><td class="lbl">${delay(r.delayMs)}</td><td>${num(r.known)} of ${num(gaps.count)}</td><td>${num(r.stillThere)}</td><td>${r.known ? money(r.sentAnywayUsd) : "n/a"}</td><td>${r.known ? money(r.stillThereAtBookUsd) : "n/a"}</td></tr>`).join("")}</tbody></table></div>`
+    : ""
+}`;
+}
+
 export function renderPlayHtml(v: PlayView): string {
   const q = `?k=${encodeURIComponent(v.key)}`;
   const s = v.summary;
@@ -73,7 +128,7 @@ export function renderPlayHtml(v: PlayView): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><title>In play</title>
 <style>${SPORTS_PAGE_STYLE}</style></head><body><main>
 ${v.nav}<h1>In play</h1>
-<p class="lead">Every venue's book of the games being played, read as fast as each venue gives it out, with the score beside it. Then three questions of that record: who moves first, how long a gap between two venues lives, and what a stale price is worth to an order that arrives late.</p>
+<p class="lead">Every venue's book of the games being played, read as fast as each venue gives it out, with the score beside it. Then three questions of that record: who moves first, how long a gap between two venues lives, and what a stale price is worth to an order that arrives late. And what was sent as it happened, graded against what followed.</p>
 <p class="dim">${esc(v.label)}</p>
 <div class="strip"><span>Games being read <b>${num(Number(v.recording.gamesBeingRead ?? 0))}</b></span><span>Games on file <b>${num(Number(v.recording.files ?? 0))}</b> <small>${num(Number(v.recording.mb ?? 0), 1)} MB · kept ${Number(v.recording.keepDays) > 0 ? `${num(Number(v.recording.keepDays))} days` : "for good"}</small></span><span>Written today <b>${num(Number(v.recording.writtenTodayMb ?? 0), 1)} MB</b> <small>of ${num(Number(v.recording.maxMbADay ?? 0))} a day${v.recording.stoppedForTheDay ? " · <b class=\"bad\">stopped for the day</b>" : ""}</small></span><span>Kalshi <b>${esc(kalshiHow)}</b></span>${copy}</div>
 ${kept && typeof kept === "object" && kept.lastError ? `<p class="bad">The copy elsewhere: ${esc(String(kept.lastError))}. No file leaves this disk until its copy is held.</p>` : ""}
@@ -110,7 +165,11 @@ ${signalTable(s.signals.stale, s.rules.horizonsMs)}
 <p class="dim">The venue that moved, with the others behind it. Buying it is buying after the move.</p>
 ${signalTable(s.signals.moved, s.rules.horizonsMs)}
 
-<h2>5 · The games</h2>
+<h2>5 · What was sent as it happened</h2>
+<p>Sections 3 and 4 are found afterwards, with the whole game to look back on. This is what was found at the moment, knowing only what had been read by then, and handed on: the same rules, so it is the part of 3 and 4 that could have been acted on.</p>
+${liveSection(v, q)}
+
+<h2>6 · The games</h2>
 ${v.leftOut ? `<p class="dim">${esc(v.leftOut)}.</p>` : ""}
 ${
   v.games.length

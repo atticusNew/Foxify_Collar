@@ -57,6 +57,25 @@
 #               And /api/play, /api/play/game, /api/play/summary,
 #               /api/play/file, the same record as data and as files. All
 #               under PLAY_RECORDER_KEY; without it a plain 404.
+#   /api/play/stream   LIVE: each gap between two venues and each stale price,
+#               pushed the moment it is found (Server-Sent Events), with the
+#               venue's own name for the market, the offer and its cost with
+#               the fee, the others' middle, how old each book in it is, and
+#               the reading that set it off. Then its end. A listener that was
+#               cut off sends the last id it had and is sent what it missed.
+#   /api/play/live     the same state to ask for: each game's middle, each
+#               venue's book with its fee and its age, what is open now.
+#               Both open to PLAY_RECORDER_KEY, and to PLAY_SIGNALS_KEY when
+#               that is set: a second key that opens these two and nothing
+#               else, for a listener who should have the signals and not the
+#               files. Give a listener that one. The key goes in the
+#               x-play-key header (or ?k=). Read-only: an event says what
+#               the books showed; nothing here places an order.
+#               Every signal and gap sent is written into its game's file,
+#               and the page grades them after: was the offer still there a
+#               quarter second, a second, two and five seconds later, where
+#               the price went, the close, and the result.
+#               PLAY_RECORDER_LIVE=off switches the engine off.
 #
 # THE DISK holds each game's file from ten minutes before its start. An hour
 # after a game's last line its file is gzipped and sent to the bucket; it
@@ -212,6 +231,8 @@ services:
       - key: PLAY_ARCHIVE_REGION
         value: auto
       # Set in the dashboard (the service's Environment tab), not here:
+      # - key: PLAY_SIGNALS_KEY          (24 characters or more, not the recorder's key)
+      #   sync: false
       # - key: PLAY_ARCHIVE_ENDPOINT
       #   sync: false
       # - key: PLAY_ARCHIVE_BUCKET
@@ -227,6 +248,8 @@ services:
       # Optional, each with its default (src/sportsVenues/playKeeper.ts, playService.ts):
       #   PLAY_RECORDER_BOARD_SEC=60        between reads of the board
       #   PLAY_RECORDER_CRYPTOCOM_SEC=1     between reads of Crypto.com's books
+      #   PLAY_RECORDER_LIVE=on             gaps and stale prices found as they open and
+      #                                     handed on at /api/play/stream; off switches it off
       #   SPORTS_PLAY_KALSHI_SEC=1, SPORTS_PLAY_NOVIG_SEC=1, SPORTS_PLAY_PROPHETX_SEC=1,
       #   SPORTS_PLAY_SCORES_SEC=5          how often each is read
       #   SPORTS_PLAY_POLY_FRESH_SEC        unset: Polymarket US's 30-second copy

@@ -9,19 +9,21 @@
  */
 
 import { createReadStream } from "node:fs";
-import type { ServerResponse } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename } from "node:path";
 import { streamKeyFromEnv } from "../btcCurve/macro/stream";
 import { archiveFromEnv } from "./playArchive";
 import type { PlayView } from "./playHtml";
+import type { LiveGap, LiveSignal } from "./playLive";
 import { listPlayFiles, playFileKey, type PlayFile } from "./playRecord";
 import type { PlayRecorder, PlayRecorderOptions } from "./playRecorder";
+import { PLAY_LIVE_PATHS, PlayStream } from "./playStream";
 import { PLAY_CAPS, PLAY_LABEL, PlayWork, type PlayAnswer } from "./playWork";
 import { SIDES, type Game, type Side } from "./types";
 
 /** The play record's addresses under a mount: its JSON, and a game's own file. */
 export const PLAY_PATHS = ["/api/play", "/api/play/game", "/api/play/summary", "/api/play/file"] as const;
-export { PLAY_CAPS, PLAY_LABEL };
+export { PLAY_CAPS, PLAY_LABEL, PLAY_LIVE_PATHS };
 
 /** Somewhere else the replay is worked: the recorder's own thread is not held up by it (playThread.ts). */
 export interface PlayReplayer {
@@ -54,6 +56,8 @@ const NO_STORE = { "cache-control": "no-store", "referrer-policy": "no-referrer"
 
 export class PlayPages {
   private readonly work: PlayWork | null;
+  /** the live engine's stream; null when the record or the engine is off on this host */
+  readonly stream: PlayStream | null;
 
   /**
    * `recorder` null: the record is off on this host. `moreFeeds`: reads the host makes for the
@@ -67,6 +71,7 @@ export class PlayPages {
     private readonly elsewhere: PlayReplayer | null = null,
   ) {
     this.work = recorder ? new PlayWork(recorder.record.dir) : null;
+    this.stream = recorder?.live ? new PlayStream(recorder.live) : null;
   }
 
   /**
@@ -99,13 +104,23 @@ export class PlayPages {
     return this.work.answer(path, params, nowMs);
   }
 
-  /** The play record's JSON and a game's own file, when `path` is one of them (PLAY_PATHS). */
-  serve(res: ServerResponse, path: string, url: URL): boolean {
-    if (!(PLAY_PATHS as readonly string[]).includes(path)) return false;
+  /**
+   * The play record's JSON and a game's own file, when `path` is one of them (PLAY_PATHS), and
+   * the live engine's state and stream (PLAY_LIVE_PATHS), which are answered from memory on
+   * this thread: they are what speed is for. `req` is needed by the stream alone.
+   */
+  serve(res: ServerResponse, path: string, url: URL, req?: Pick<IncomingMessage, "headers" | "method">): boolean {
     const json = (status: number, body: unknown): void => {
       res.writeHead(status, { "content-type": "application/json; charset=utf-8", ...NO_STORE });
       res.end(JSON.stringify(body));
     };
+    if ((PLAY_LIVE_PATHS as readonly string[]).includes(path)) {
+      if (!this.stream) json(404, { ok: false, error: "Live signals are off on this service (PLAY_RECORDER_LIVE)." });
+      else if (path === "/api/play/live") json(200, this.stream.state());
+      else this.stream.serve(req ?? { headers: {}, method: "GET" }, res, url);
+      return true;
+    }
+    if (!(PLAY_PATHS as readonly string[]).includes(path)) return false;
     if (path === "/api/play/file") {
       // a game's own lines, to keep a copy of or to replay elsewhere
       const name = playFileKey(url.searchParams.get("key") ?? "");
@@ -134,12 +149,22 @@ export class PlayPages {
     if (r.status !== 200 || !this.recorder) return { error: String(r.body.error ?? "The play record is off on this service.") };
     const body = r.body as unknown as Pick<PlayView, "label" | "days" | "summary" | "games" | "leftOut">;
     const recording = this.recorder.health() as Record<string, unknown> & { feeds: Record<string, unknown> };
-    return { ...at, label: body.label, days: body.days, summary: body.summary, games: body.games, leftOut: body.leftOut, recording: { ...recording, feeds: { ...recording.feeds, ...this.moreFeeds() } } };
+    const live = this.recorder.live;
+    return {
+      ...at,
+      label: body.label,
+      days: body.days,
+      summary: body.summary,
+      games: body.games,
+      leftOut: body.leftOut,
+      recording: { ...recording, feeds: { ...recording.feeds, ...this.moreFeeds() } },
+      ...(live && this.stream ? { live: { engine: live.health(), stream: this.stream.health(), open: live.open(), recent: live.recent(12) as Array<LiveSignal | LiveGap> } } : {}),
+    };
   }
 }
 
 /** What a host passes to its recorder from the environment; `dir`, the disk guard and the log are the host's own. */
-export type PlaySettings = Pick<PlayRecorderOptions, "kalshiKey" | "everyMs" | "polyFreshMs" | "leadMs" | "record" | "archive" | "archiveProblem">;
+export type PlaySettings = Pick<PlayRecorderOptions, "kalshiKey" | "everyMs" | "polyFreshMs" | "leadMs" | "record" | "archive" | "archiveProblem" | "live">;
 
 /**
  * The play record as SPORTS_PLAY_* sets it; null when SPORTS_PLAY is off.

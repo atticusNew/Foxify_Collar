@@ -13,8 +13,10 @@
  * c Crypto.com), `s` the side (a away, h home).
  *
  *   {"k":"g",...}                               the game: its key, clubs, scheduled start, and for
- *                                               each venue its own id of the market and the fee a
- *                                               taker pays in play. Written again when it changes.
+ *                                               each venue its own id of the market, the fee a
+ *                                               taker pays in play, and the fee before the start
+ *                                               where that is another. Written again when it
+ *                                               changes.
  *   ["q",v,s,ms,venueMs,bid,bidQty,ask,askQty]  the best bid and ask of that side on that venue as
  *                                               read here at `ms`. `venueMs` is the venue's own
  *                                               stamp of that book when it gives one, else 0.
@@ -43,6 +45,19 @@
  *                                               known to have stood.
  *   ["h",v,ms,why]                              the venue's book is not known from here to its
  *                                               next "q" (a stream that dropped).
+ *   {"k":"x","t":"s","id",ms,v,s,ask,qty,cost,fair,edge,kind,gap,age,n,by,to}
+ *                                               a stale price sent as it was seen (playLive.ts):
+ *                                               the offer, its cost with the fee, the middle of
+ *                                               the `n` other venues, the venue's usual wait
+ *                                               between reads and the age of its book then, the
+ *                                               venue whose reading set it off, and how many
+ *                                               listeners it was handed `to`.
+ *   {"k":"x","t":"g","id",ms,a,h,edge,qty,gap,to}
+ *                                               a gap sent as it was seen: away bought on `a`,
+ *                                               home on `h`.
+ *   {"k":"x","t":"se"|"ge","id",ms}             that signal or gap ended.
+ *                                               These lines are what was SAID at the time; the
+ *                                               replay grades them against the "q" lines after.
  *
  * A read that finds the book as it was writes no "q": the "k" lines say the venue was read, so a
  * quiet book and a venue that was not read are told apart.
@@ -89,8 +104,23 @@ export interface PlayHead {
   awayName: string;
   homeName: string;
   startMs: number;
-  /** for each venue that lists the game: its own id of the market, and the fee a taker pays in play */
-  venues: Partial<Record<Venue, { id: string; fee: FeeTerms }>>;
+  /**
+   * For each venue that lists the game: its own id of the market, the fee a taker pays in play,
+   * and the fee before the start when the venue charges another then (Novig's rate before the start is half its rate in play).
+   */
+  venues: Partial<Record<Venue, { id: string; fee: FeeTerms; feePre?: FeeTerms }>>;
+}
+
+/**
+ * The fee a taker pays on a venue at a moment: its fee before the start until the game's
+ * scheduled start, when it has one, and its fee in play from then. A game seldom starts on
+ * the minute, so between the scheduled start and the real one a venue that charges less
+ * before the start is counted at the dearer fee: never too cheap.
+ */
+export function playFeeAt(head: PlayHead | null, venue: Venue, ms: number): FeeTerms {
+  const of = head?.venues[venue];
+  if (!of) return { theta: 0 };
+  return of.feePre && ms < head.startMs ? of.feePre : of.fee;
 }
 
 export interface PlayQuote {
@@ -133,6 +163,42 @@ export interface PlaySeen {
   how: "p" | "s";
 }
 
+/** A stale price sent as it was seen (playLive.ts), as its "x" line holds it. Prices in hundredths of a cent, sizes in hundredths of a contract. */
+export interface PlaySentSignal {
+  id: string;
+  ms: number;
+  venue: Venue;
+  side: Side;
+  ask: number;
+  askQty: number;
+  /** the ask with its fee, the middle of the other venues, and the difference */
+  cost: number;
+  fair: number;
+  edge: number;
+  kind: "stale" | "moved";
+  /** the venue's usual wait between reads when it was sent, and how long before that its book was last read */
+  gapMs: number;
+  ageMs: number;
+  /** listeners it was handed to */
+  to: number;
+  /** when it ended; null when the record has no end for it (the service stopped short) */
+  endMs: number | null;
+}
+
+/** A gap sent as it was seen, as its "x" line holds it. */
+export interface PlaySentGap {
+  id: string;
+  ms: number;
+  /** the venue the away club is bought on, and the venue the home club is bought on */
+  away: Venue;
+  home: Venue;
+  edge: number;
+  qty: number;
+  gapMs: number;
+  to: number;
+  endMs: number | null;
+}
+
 /** One game's file read back. */
 export interface PlayGame {
   /** the version its head was written under, the oldest when it has heads of more than one; 0 with no head */
@@ -143,6 +209,8 @@ export interface PlayGame {
   scores: PlayScore[];
   seen: Partial<Record<Venue, PlaySeen[]>>;
   holes: Array<{ venue: Venue; ms: number; why: string }>;
+  /** what was sent as it happened, when the live engine was on */
+  sent: { signals: PlaySentSignal[]; gaps: PlaySentGap[] };
   /** lines that were not one of the kinds above: a line cut short by a full disk, or a later version's */
   unread: number;
 }
@@ -158,7 +226,8 @@ const int = (x: unknown): number => (typeof x === "number" && Number.isFinite(x)
 
 /** The lines of one game's file as a game. Lines it cannot read are counted, not thrown. */
 export function parsePlay(text: string): PlayGame {
-  const g: PlayGame = { version: 0, head: null, quotes: {}, trades: [], scores: [], seen: {}, holes: [], unread: 0 };
+  const g: PlayGame = { version: 0, head: null, quotes: {}, trades: [], scores: [], seen: {}, holes: [], sent: { signals: [], gaps: [] }, unread: 0 };
+  const sentById = new Map<string, { endMs: number | null }>();
   for (const raw of text.split("\n")) {
     if (!raw) continue;
     let line: unknown;
@@ -171,10 +240,33 @@ export function parsePlay(text: string): PlayGame {
     if (!Array.isArray(line)) {
       const h = line as Partial<PlayHead> & { k?: string };
       if (h && h.k === "g" && typeof h.key === "string" && h.venues && typeof h.venues === "object") {
+        const was = g.head;
         g.head = { key: h.key, league: String(h.league ?? ""), awayCode: String(h.awayCode ?? ""), homeCode: String(h.homeCode ?? ""), awayName: String(h.awayName ?? ""), homeName: String(h.homeName ?? ""), startMs: int(h.startMs), venues: h.venues };
+        // once a game is on, its venues stop saying what they charged before it: the earlier head's word is kept
+        for (const v of VENUES) {
+          const now = g.head.venues[v];
+          const pre = was?.venues[v]?.feePre;
+          if (now && pre && !now.feePre) g.head.venues[v] = { ...now, feePre: pre };
+        }
         // a file begun under one version and gone on under another is read as the older throughout
         const v = int((h as { v?: unknown }).v);
         g.version = g.version ? Math.min(g.version, v) : v;
+      } else if (h && h.k === "x") {
+        const x = line as Record<string, unknown>;
+        const id = String(x.id ?? "");
+        const venue = (c: unknown): Venue | undefined => VENUE_OF_CODE.get(String(c));
+        const side = sideOf(x.s);
+        if (x.t === "s" && id && venue(x.v) && side && !sentById.has(id)) {
+          const made: PlaySentSignal = { id, ms: int(x.ms), venue: venue(x.v) as Venue, side, ask: int(x.ask), askQty: int(x.qty), cost: int(x.cost), fair: Number(x.fair) || 0, edge: Number(x.edge) || 0, kind: x.kind === "moved" ? "moved" : "stale", gapMs: int(x.gap), ageMs: int(x.age), to: int(x.to), endMs: null };
+          g.sent.signals.push(made);
+          sentById.set(id, made);
+        } else if (x.t === "g" && id && venue(x.a) && venue(x.h) && !sentById.has(id)) {
+          const made: PlaySentGap = { id, ms: int(x.ms), away: venue(x.a) as Venue, home: venue(x.h) as Venue, edge: int(x.edge), qty: int(x.qty), gapMs: int(x.gap), to: int(x.to), endMs: null };
+          g.sent.gaps.push(made);
+          sentById.set(id, made);
+        } else if ((x.t === "se" || x.t === "ge") && sentById.has(id)) {
+          (sentById.get(id) as { endMs: number | null }).endMs = int(x.ms);
+        } else g.unread += 1;
       } else g.unread += 1;
       continue;
     }
@@ -394,6 +486,11 @@ export class PlayRecord {
       this.held.delete(`${venue}|${key}|${side}`);
     }
     this.put(key, ["h", VENUE_CODE[venue], ms, why.slice(0, 80)]);
+  }
+
+  /** A signal or a gap sent as it was seen, or its end (playLive.ts): kept with the game so it can be graded against what followed. */
+  sent(key: string, line: Record<string, string | number | null>): void {
+    this.put(key, { k: "x", ...line });
   }
 
   /** A game no longer being read: what was held of it is written, and it is forgotten. */

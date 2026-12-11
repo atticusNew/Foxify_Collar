@@ -51,6 +51,16 @@
  * (its "k" lines). A venue read less often than that (Polymarket US's 30-second copy) is in the
  * coverage table and left out of every timed figure: a price that old would look like a gap.
  *
+ * WHAT WAS SENT. With the live engine on (playLive.ts) the record also holds each stale price
+ * and each gap as it was said at the time. Those are graded here by the same following as the
+ * replay's own, from the moment each was sent: an order that many milliseconds after the
+ * message, at the price in the message. Two marks are added that only a sent signal has a use
+ * for. THE CLOSE: for a signal sent before the game began, the middle of every venue when the
+ * scoreboard first showed the game under way, less what was paid: was the price beaten by the
+ * time the game started. THE RESULT: what the contract paid when the game ended, less what was
+ * paid. One game's result is a coin; it is given with its standard error and means little
+ * under some hundreds of signals. The close says the same thing sooner.
+ *
  * Paper only: what the books showed, after published fees. No order was placed, no queue is
  * modelled, and a size shown is the size at the best price when it was read.
  *
@@ -60,7 +70,7 @@
 
 import type { FeeTerms } from "./analytics";
 import { buyFee, sellFee } from "./lockMath";
-import { PLAY_SEEN_EVERY_MS, type PlayGame, type PlayQuote } from "./playRecord";
+import { PLAY_SEEN_EVERY_MS, playFeeAt, type PlayGame, type PlayQuote } from "./playRecord";
 
 /** changes a stream must have stamped in a game before its clock is set against this machine's */
 export const PLAY_CLOCK_MIN_STAMPS = 20;
@@ -239,6 +249,27 @@ export interface PlaySignal {
   fills: Array<PlayFill | "gone" | "unknown">;
 }
 
+/** A stale price that was sent as it was seen, followed from the moment it was sent. */
+export interface PlayGradedSignal extends PlaySignal {
+  id: string;
+  /** how long before it was sent its venue's book was last read */
+  ageMs: number;
+  /** listeners it was handed to */
+  heardBy: number;
+  /**
+   * Bought at the soonest delay the record can speak for, when the offer was still there: what
+   * was paid, the close less that (null when it was sent after the game began, or the close is
+   * not known), and the result less that (null until the game is over).
+   */
+  held: { delayMs: number; cost: number; qty: number; close: number | null; result: number | null } | null;
+}
+
+/** A gap that was sent as it was seen, followed from the moment it was sent. */
+export interface PlayGradedGap extends PlayLock {
+  id: string;
+  heardBy: number;
+}
+
 /** One game's findings, as lists the summary adds up. */
 export interface PlayParts {
   key: string;
@@ -252,10 +283,13 @@ export interface PlayParts {
   jumps: PlayJump[];
   locks: PlayLock[];
   signals: PlaySignal[];
+  /** what the live engine sent while the game was read, graded; empty lists when it was off */
+  sent: { signals: PlayGradedSignal[]; locks: PlayGradedGap[]; closeAtMs: number | null; winner: Side | null };
   notes: string[];
 }
 
-const NO_FEE: FeeTerms = { theta: 0 };
+/** the scoreboard's words for a game that has not begun */
+const NOT_BEGUN = /^(SCHEDULED|PRE|POSTPONED|CANCELED|CANCELLED|DELAYED|SUSPENDED|TBD)/;
 
 /**
  * The time of each change of one side of a stamped stream's book, in the file's order: the
@@ -395,7 +429,8 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES): Play
     if (at >= seen.length) return gapOf.get(v) ?? 0;
     return Math.max(seen[at].gap, seen[at + 1]?.gap ?? 0);
   };
-  const feeOf = (v: Venue): FeeTerms => head?.venues[v]?.fee ?? NO_FEE;
+  /** the fee a taker pays on a venue at a moment: its fee before the start until the scheduled start, where it has one */
+  const feeOf = (v: Venue, t: number): FeeTerms => playFeeAt(head, v, t);
   for (const v of venues) if (!head?.venues[v]) notes.push(`${VENUE_NAME[v]}: its fee is not in the record; counted as none`);
 
   const isLive = (v: Venue, t: number): boolean => {
@@ -465,7 +500,7 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES): Play
       const qa = (q.get(a) as Record<Side, ReturnType<typeof quoteAt>>).away;
       const qb = (q.get(b) as Record<Side, ReturnType<typeof quoteAt>>).home;
       const known = qa !== null && qb !== null && qa.ask > 0 && qb.ask > 0;
-      const edge = known ? 10_000 - (qa.ask + buyFee(feeOf(a), qa.ask) + qb.ask + buyFee(feeOf(b), qb.ask)) : -Infinity;
+      const edge = known ? 10_000 - (qa.ask + buyFee(feeOf(a, t), qa.ask) + qb.ask + buyFee(feeOf(b, t), qb.ask)) : -Infinity;
       const open = openLocks.get(id);
       if (edge >= minEdge) {
         if (open) open.peak = Math.max(open.peak, edge);
@@ -490,7 +525,7 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES): Play
       let cost = 0;
       let fair = 0;
       if (own && own.ask > 0 && others.length >= rules.minOthers) {
-        cost = own.ask + buyFee(feeOf(v), own.ask);
+        cost = own.ask + buyFee(feeOf(v, t), own.ask);
         fair = median(others) as number;
         on = fair - cost >= theta;
       }
@@ -520,26 +555,28 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES): Play
   const knownAt = (d: number, needMs: number, lifeMs: number): boolean => d >= needMs || d + needMs < lifeMs;
 
   // ---- what was left of each gap at each delay ----
-  for (const lock of locks) {
+  const followLock = (lock: PlayLock): void => {
     lock.stood = lock.lifeMs > lock.needMs;
     lock.after = rules.delaysMs.map((d) => {
-      if (!knownAt(d, lock.needMs, lock.lifeMs)) return null;
+      if (!knownAt(d, lock.needMs, lock.lifeMs) || !tracks.has(lock.away) || !tracks.has(lock.home)) return null;
       const qa = quoteAt(lock.away, "away", lock.openMs + d);
       const qb = quoteAt(lock.home, "home", lock.openMs + d);
       if (!qa || !qb || qa.ask <= 0 || qb.ask <= 0 || lock.openMs + d > toMs) return null;
-      return { edge: 10_000 - (qa.ask + buyFee(feeOf(lock.away), qa.ask) + qb.ask + buyFee(feeOf(lock.home), qb.ask)), qty: Math.min(qa.askQty, qb.askQty) };
+      const at = lock.openMs + d;
+      return { edge: 10_000 - (qa.ask + buyFee(feeOf(lock.away, at), qa.ask) + qb.ask + buyFee(feeOf(lock.home, at), qb.ask)), qty: Math.min(qa.askQty, qb.askQty) };
     });
-  }
+  };
+  for (const lock of locks) followLock(lock);
 
   // ---- each signal at each delay: filled or not, and where the price went ----
-  for (const s of signals) {
+  const followSignal = (s: PlaySignal): void => {
     s.fills = rules.delaysMs.map((d): PlayFill | "gone" | "unknown" => {
       const at = s.ms + d;
-      if (!knownAt(d, s.needMs, s.lifeMs) || at > toMs || !isLive(s.venue, at)) return "unknown";
+      if (!tracks.has(s.venue) || !knownAt(d, s.needMs, s.lifeMs) || at > toMs || !isLive(s.venue, at)) return "unknown";
       const q = quoteAt(s.venue, s.side, at);
       // an order at the price seen: filled only if the offer is still at that price or better
       if (!q || q.ask <= 0 || q.ask > s.ask) return "gone";
-      const cost = q.ask + buyFee(feeOf(s.venue), q.ask);
+      const cost = q.ask + buyFee(feeOf(s.venue, at), q.ask);
       const toFair: Array<number | null> = [];
       const toExit: Array<number | null> = [];
       for (const h of rules.horizonsMs) {
@@ -547,11 +584,12 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES): Play
         const fair = later > toMs ? null : middleAt(s.side, later, 2);
         toFair.push(fair === null ? null : fair - cost);
         const out = later > toMs ? null : quoteAt(s.venue, s.side, later);
-        toExit.push(out && out.bid > 0 ? out.bid - sellFee(feeOf(s.venue), out.bid) - cost : null);
+        toExit.push(out && out.bid > 0 ? out.bid - sellFee(feeOf(s.venue, later), out.bid) - cost : null);
       }
       return { cost, qty: q.askQty, toFair, toExit };
     });
-  }
+  };
+  for (const s of signals) followSignal(s);
 
   // ---- jumps: the middle moved and stayed moved; who was past halfway first ----
   const consAt = (t: number): number | null => {
@@ -609,6 +647,31 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES): Play
     jumps.push({ key, ms: first, fromCents: cents(ref), toCents: cents(end), order, ...(tied ? { score: { away: tied.away, home: tied.home, note: tied.note, boardLagMs: tied.ms - first } } : {}) });
   }
 
+  // ---- what was sent as it happened, followed from when it was sent ----
+  const begun = scores.find((x) => x.status === "IN_PROGRESS" || (x.period >= 1 && !NOT_BEGUN.test(x.status)));
+  const ended = scores[scores.length - 1];
+  const winner: Side | null = ended && ended.status.startsWith("FINAL") && ended.away !== ended.home ? (ended.away > ended.home ? "away" : "home") : null;
+  const closeAtMs = begun && begun.ms <= toMs ? begun.ms : null;
+  const closeOf: Record<Side, number | null> = { away: closeAtMs === null ? null : middleAt("away", closeAtMs, 2), home: closeAtMs === null ? null : middleAt("home", closeAtMs, 2) };
+  const sentSignals = game.sent.signals.map((x): PlayGradedSignal => {
+    const lifeMs = Math.max(0, (x.endMs ?? toMs) - x.ms);
+    const made: PlayGradedSignal = { key, venue: x.venue, side: x.side, ms: x.ms, ask: x.ask, cost: x.cost, fair: x.fair, edge: x.edge, askQty: x.askQty, kind: x.kind, needMs: tracks.has(x.venue) ? gapAt(x.venue, x.ms) : x.gapMs, lifeMs, fills: [], id: x.id, ageMs: x.ageMs, heardBy: x.to, held: null };
+    followSignal(made);
+    const d = made.fills.findIndex((f) => f !== "unknown");
+    const fill = d < 0 ? null : made.fills[d];
+    if (fill && typeof fill === "object") {
+      const close = closeAtMs !== null && x.ms < closeAtMs ? closeOf[x.side] : null;
+      made.held = { delayMs: rules.delaysMs[d], cost: fill.cost, qty: fill.qty, close: close === null ? null : close - fill.cost, result: winner === null ? null : (winner === x.side ? 10_000 : 0) - fill.cost };
+    }
+    return made;
+  });
+  const sentLocks = game.sent.gaps.map((x): PlayGradedGap => {
+    const known = tracks.has(x.away) && tracks.has(x.home);
+    const made: PlayGradedGap = { key, away: x.away, home: x.home, openMs: x.ms, lifeMs: Math.max(0, (x.endMs ?? toMs) - x.ms), openEnded: x.endMs === null, edge: x.edge, peak: x.edge, qty: x.qty, needMs: known ? Math.max(gapAt(x.away, x.ms), gapAt(x.home, x.ms)) : x.gapMs, stood: false, after: [], id: x.id, heardBy: x.to };
+    followLock(made);
+    return made;
+  });
+
   if (!venues.length) notes.push("No venue was read often enough in this record to time anything.");
   if (game.unread) notes.push(`${game.unread} line${game.unread === 1 ? "" : "s"} of the file could not be read and ${game.unread === 1 ? "was" : "were"} passed over.`);
   const last = scores[scores.length - 1];
@@ -624,6 +687,7 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES): Play
     jumps,
     locks,
     signals,
+    sent: { signals: sentSignals, locks: sentLocks, closeAtMs, winner },
     notes,
   };
 }
@@ -686,6 +750,28 @@ export interface PlaySummary {
     /** this venue's own offer came down into it: the venue that moved */
     moved: PlaySignalSum;
   };
+  /** what the live engine sent as it happened, graded from the moment each was sent */
+  sent: PlaySentSum;
+}
+
+export interface PlaySentSum {
+  signals: number;
+  /** of those, sent with at least one listener connected */
+  heard: number;
+  stale: PlaySignalSum;
+  moved: PlaySignalSum;
+  /** each kind bought at the soonest delay the record can speak for, and held */
+  held: Record<"stale" | "moved", PlayHeldSum>;
+  gaps: { count: number; heard: number; stood: number; byDelay: PlaySummary["locks"]["byDelay"] };
+}
+
+export interface PlayHeldSum {
+  /** signals whose offer was still there at the soonest delay known */
+  bought: number;
+  /** against the middle of every venue as the game began; only signals sent before then */
+  close: { count: number; meanCents: number | null; aheadShare: number | null };
+  /** against what the contract paid; only games that are over */
+  result: { count: number; won: number; meanCents: number | null; seCents: number | null; usd: number };
 }
 
 export interface PlaySignalSum {
@@ -763,7 +849,7 @@ export function summarisePlay(parts: PlayParts[], rules: PlayRules = PLAY_RULES)
   const pairIds = [...new Set(locks.map((l) => `${l.away}|${l.home}`))];
   const stood = locks.filter((l) => l.stood);
   const lockUsd = (l: PlayLock): number => l.edge * l.qty;
-  const byDelayLocks = rules.delaysMs.map((delayMs, d) => {
+  const lockDelays = (locks: PlayLock[]): PlaySummary["locks"]["byDelay"] => rules.delaysMs.map((delayMs, d) => {
     let known = 0;
     let stillThere = 0;
     let sent = 0;
@@ -780,6 +866,7 @@ export function summarisePlay(parts: PlayParts[], rules: PlayRules = PLAY_RULES)
     }
     return { delayMs, known, stillThere, sentAnywayUsd: usd(sent), stillThereAtBookUsd: usd(there) };
   });
+  const byDelayLocks = lockDelays(locks);
 
   // signals
   const second = Math.min(1, rules.horizonsMs.length - 1);
@@ -812,6 +899,24 @@ export function summarisePlay(parts: PlayParts[], rules: PlayRules = PLAY_RULES)
     };
   };
 
+  // what was sent
+  const sentSignals = parts.flatMap((p) => p.sent.signals);
+  const sentLocks = parts.flatMap((p) => p.sent.locks);
+  const heldSum = (signals: PlayGradedSignal[]): PlayHeldSum => {
+    const held = signals.flatMap((x) => (x.held ? [x.held] : []));
+    const close = held.flatMap((h) => (h.close === null ? [] : [h.close]));
+    const result = held.filter((h) => h.result !== null);
+    const marks = result.map((h) => h.result as number);
+    const m = mean(marks);
+    const sd = marks.length > 1 ? Math.sqrt(marks.reduce((sum, x) => sum + (x - (m as number)) ** 2, 0) / (marks.length - 1)) : null;
+    return {
+      bought: held.length,
+      close: { count: close.length, meanCents: close.length ? cents(mean(close) as number) : null, aheadShare: close.length ? Math.round((close.filter((x) => x > 0).length / close.length) * 1000) / 1000 : null },
+      result: { count: result.length, won: marks.filter((x) => x > 0).length, meanCents: m === null ? null : cents(m), seCents: sd === null ? null : cents(sd / Math.sqrt(marks.length)), usd: usd(result.reduce((sum, h) => sum + (h.result as number) * Math.min(sizeUnits, h.qty), 0)) },
+    };
+  };
+  const sentOf = (kind: "stale" | "moved"): PlayGradedSignal[] => sentSignals.filter((x) => x.kind === kind);
+
   return {
     games: parts.length,
     rules,
@@ -832,12 +937,29 @@ export function summarisePlay(parts: PlayParts[], rules: PlayRules = PLAY_RULES)
         .sort((a, b) => b.atBookUsd - a.atBookUsd || b.count - a.count),
     },
     signals: { count: allSignals.length, stale: signalSum(allSignals.filter((x) => x.kind === "stale")), moved: signalSum(allSignals.filter((x) => x.kind === "moved")) },
+    sent: {
+      signals: sentSignals.length,
+      heard: sentSignals.filter((x) => x.heardBy > 0).length,
+      stale: signalSum(sentOf("stale")),
+      moved: signalSum(sentOf("moved")),
+      held: { stale: heldSum(sentOf("stale")), moved: heldSum(sentOf("moved")) },
+      gaps: { count: sentLocks.length, heard: sentLocks.filter((l) => l.heardBy > 0).length, stood: sentLocks.filter((l) => l.stood).length, byDelay: lockDelays(sentLocks) },
+    },
   };
+}
+
+/** A signal's fills for a reader. `filled` null: the venue had not been read again by then, so it is not known. */
+function fillsViewOf(rules: PlayRules, s: PlaySignal): Array<{ delayMs: number; filled: boolean | null; toFairCents: Array<number | null> | null }> {
+  return rules.delaysMs.map((delayMs, d) => {
+    const f = s.fills[d];
+    return typeof f === "object" ? { delayMs, filled: true, toFairCents: f.toFair.map((x) => (x === null ? null : cents(x))) } : { delayMs, filled: f === "gone" ? false : null, toFairCents: null };
+  });
 }
 
 /** One game for a reader: its coverage, its summary, and the largest of each list in cents and dollars. */
 export function playView(p: PlayParts, rules: PlayRules = PLAY_RULES, most = 25): Record<string, unknown> {
   const iso = (ms: number): string => new Date(ms).toISOString();
+  const fillsView = (s: PlaySignal): ReturnType<typeof fillsViewOf> => fillsViewOf(rules, s);
   return {
     key: p.key,
     game: p.label,
@@ -888,12 +1010,44 @@ export function playView(p: PlayParts, rules: PlayRules = PLAY_RULES, most = 25)
         contracts: s.askQty / 100,
         lifeMs: s.lifeMs,
         readGapMs: s.needMs,
-        fills: rules.delaysMs.map((delayMs, d) => {
-          const f = s.fills[d];
-          // filled null: the venue had not been read again by then, so it is not known
-          return typeof f === "object" ? { delayMs, filled: true, toFairCents: f.toFair.map((x) => (x === null ? null : cents(x))) } : { delayMs, filled: f === "gone" ? false : null, toFairCents: null };
-        }),
+        fills: fillsView(s),
       })),
+    sent: {
+      closeAt: p.sent.closeAtMs === null ? null : iso(p.sent.closeAtMs),
+      winner: p.sent.winner,
+      // the latest, as they were said: the time is when each was sent
+      signals: p.sent.signals.slice(-most).map((s) => ({
+        id: s.id,
+        at: iso(s.ms),
+        venue: s.venue,
+        side: s.side,
+        kind: s.kind,
+        askCents: cents(s.ask),
+        costCents: cents(s.cost),
+        othersMiddleCents: cents(s.fair),
+        underCents: cents(s.edge),
+        contracts: s.askQty / 100,
+        bookAgeMs: s.ageMs,
+        heardBy: s.heardBy,
+        lifeMs: s.lifeMs,
+        readGapMs: s.needMs,
+        fills: fillsView(s),
+        held: s.held ? { delayMs: s.held.delayMs, costCents: cents(s.held.cost), closeCents: s.held.close === null ? null : cents(s.held.close), resultCents: s.held.result === null ? null : cents(s.held.result) } : null,
+      })),
+      gaps: p.sent.locks.slice(-most).map((l) => ({
+        id: l.id,
+        at: iso(l.openMs),
+        buyAwayOn: l.away,
+        buyHomeOn: l.home,
+        edgeCents: cents(l.edge),
+        contracts: l.qty / 100,
+        heardBy: l.heardBy,
+        lifeMs: l.lifeMs,
+        stood: l.stood,
+        readGapMs: l.needMs,
+        after: rules.delaysMs.map((delayMs, d) => ({ delayMs, edgeCents: l.after[d] ? cents((l.after[d] as { edge: number }).edge) : null })),
+      })),
+    },
   };
 }
 
