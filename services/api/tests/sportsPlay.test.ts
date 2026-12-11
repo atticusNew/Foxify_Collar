@@ -231,7 +231,7 @@ test("the hourly pass: a game that is over is gzipped and still reads the same, 
   put("nba_LAL_DEN_2026-12-01", PLAY_CLOSED_AFTER_MS / 2);
   put("nba_OLD_OLD_2026-11-01", 15 * 86_400_000);
   const rec = new PlayRecord(dir, undefined, { log: () => {} });
-  assert.deepEqual(await rec.maintain(now, new Set(["nba:BOS:NYK:2026-11-30"])), { removed: 1, gzipped: 1 });
+  assert.deepEqual(await rec.maintain(now, new Set(["nba:BOS:NYK:2026-11-30"])), { removed: 1, gzipped: 1, kept: 0 });
   const files = listPlayFiles(dir);
   assert.deepEqual(
     files.map((f) => [f.name, f.gz]).sort(),

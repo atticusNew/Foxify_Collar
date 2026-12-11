@@ -1,0 +1,226 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# render-play-recorder.yaml: the PLAY RECORDER, one small service
+#
+#   atticus-play-recorder   Every venue's book of the games being played
+#                           (Kalshi, Polymarket US, Novig, ProphetX,
+#                           Crypto.com), read as fast as each venue gives it,
+#                           with the score, on a machine of its own in the
+#                           east of the United States, and a copy of every
+#                           finished game sent to a bucket.
+#
+# NOT CREATED BY ANYTHING ELSE. This file does nothing until a Blueprint is
+# made from it in the Render dashboard. It is a new paid service: a starter
+# instance and a 10 GB disk (Render's price list, November 2026: $7 a month
+# and $0.25 a gigabyte a month, so about $9.50 a month). The bucket is the
+# founder's own account with a storage provider and is billed there. Create
+# it only on the founder's word.
+#
+# WHY IT IS A SERVICE OF ITS OWN. Until now the record was kept inside
+# atticus-btc-curve (SPORTS_PLAY there), which gave it three faults:
+#   where    that service is in Singapore and the venues are in the east of
+#            the United States. Every read crosses the Pacific and back
+#            before it is stamped, and which of two venues moved first is
+#            the first thing that hides. This one is in Virginia.
+#   alone    there it shares one process with the board, the replays and
+#            every page. A deploy or a restart of any of it is a hole in
+#            every game being played, and a busy second of the board's work
+#            is a second every read is stamped late. Here nothing else runs.
+#   a copy   there the files are on one disk and go after 14 days. Here each
+#            finished game is gzipped and sent to a bucket, the bucket is
+#            asked what it holds before the game is counted as held, and a
+#            file leaves this disk only once the bucket holds it.
+#
+# READ ONLY. It reads public market data. With KALSHI_API_KEY_ID and
+# KALSHI_PRIVATE_KEY_PEM it also opens Kalshi's stream (every change of the
+# book and every trade, as they happen); without them Kalshi is polled once
+# a second. The stream needs a key and no trading permission: make a key
+# for this service alone, read-only if Kalshi's key page offers that, and
+# never Ted's order-entry login. No route, timer or setting here places an
+# order. (The venue library it loads is shared with the services that do
+# hold order code; nothing in this process calls it.)
+#
+# WHAT IT ANSWERS
+#   /healthz    open, never a key. "state" is one word: starting, keeping
+#               (games are being read), idle (none is in its window), blind
+#               (the board has not been read for five minutes) or failing
+#               (the disk is refusing writes, or the day's limit is
+#               reached). Then the board's last read, every feed, the
+#               archive (held, waiting, last failure), stalls, memory, the
+#               event loop's lag and the disk.
+#   /play?k=    the page: what is being read, who moves first, how long a
+#               gap between two venues lives, what a stale price is worth.
+#               And /api/play, /api/play/game, /api/play/summary,
+#               /api/play/file, the same record as data and as files. All
+#               under PLAY_RECORDER_KEY; without it a plain 404.
+#
+# THE DISK holds each game's file from ten minutes before its start. An hour
+# after a game's last line its file is gzipped and sent to the bucket; it
+# stays here SPORTS_PLAY_KEEP_DAYS days more for the page, and is removed
+# only if the bucket holds it. With no bucket set the disk is the only copy
+# and files go at their days, as before. /healthz says which.
+#
+# A RESTART (a deploy, or the recorder stopping itself at
+# PLAY_RECORDER_MAX_RSS_MB) writes every line still waiting first. The games
+# on the board are taken up again within about a minute; the stretch in
+# between is missing from each game being played, and the replay counts
+# nothing across it. So: merge what changes this service in the morning,
+# Eastern time, not during games.
+# The filter under buildFilter keeps merges that do not touch it from
+# deploying it.
+#
+# TO CREATE IT
+#   1. Render dashboard, New, Blueprint, this repository, branch
+#      cursor/tier2-cross-venue-2bfa, blueprint file
+#      render-play-recorder.yaml. Nothing is asked for. Open /healthz on the
+#      service's address: "state" should leave "starting" within a minute.
+#   2. The bucket. Any store that speaks the S3 API. With Cloudflare R2:
+#      create a bucket, then an API token with "Object Read & Write" on that
+#      bucket alone. In the service's Environment tab add
+#        PLAY_ARCHIVE_ENDPOINT            https://<account id>.r2.cloudflarestorage.com
+#        PLAY_ARCHIVE_BUCKET              the bucket's name
+#        PLAY_ARCHIVE_ACCESS_KEY_ID       the token's access key id
+#        PLAY_ARCHIVE_SECRET_ACCESS_KEY   the token's secret
+#      (Amazon S3: the endpoint is https://s3.<region>.amazonaws.com and
+#      PLAY_ARCHIVE_REGION is that region.) /healthz then shows "archive"
+#      with "held" rising as games finish.
+#   3. Kalshi's stream. In the Environment tab add KALSHI_API_KEY_ID and
+#      KALSHI_PRIVATE_KEY_PEM (line breaks may be written as \n). /healthz
+#      shows play.feeds.kalshi.stream as connected.
+#   4. The page: the service's address, /play?k= and the value of
+#      PLAY_RECORDER_KEY from the Environment tab.
+#   5. Then, on atticus-btc-curve, set SPORTS_PLAY=off in its Environment
+#      tab, so there is one recorder and one Kalshi stream connection. Its
+#      In play page then says the record is off there; this service's page
+#      is the one to read.
+# SECRETS live only in the Render dashboard, never in git.
+# ─────────────────────────────────────────────────────────────────────────────
+
+services:
+  - type: web
+    name: atticus-play-recorder
+    runtime: node
+    plan: starter
+    region: virginia
+    branch: cursor/tier2-cross-venue-2bfa
+    autoDeploy: true
+    buildCommand: npm ci
+    # Started with node itself, not through npm and the tsx command: those two
+    # wrappers hold about 135 MB between them for as long as the service runs.
+    startCommand: cd services/api && node --max-old-space-size=300 --import tsx scripts/sportsPlayRecorderService.ts
+    healthCheckPath: /healthz
+    # Same rule as render-event-demos.yaml: only ignoredPaths, so a new file always
+    # deploys. Ignored: what no service reads, the records shipped with the code,
+    # and the source and scripts of the other lanes and pages that this start
+    # script does not import. Each deploy during games is a hole in every game
+    # being played, so this list is long on purpose.
+    # services/api/tests/eventDeployFilters.test.ts checks it against what the
+    # start script really imports.
+    buildFilter:
+      ignoredPaths:
+        - docs/**
+        - "**/*.md"
+        - services/api/tests/**
+        - .github/**
+        - demo/**
+        - services/api/src/onchainVenues/**
+        - services/api/src/pilot/**
+        - services/api/src/singleSide/**
+        - services/api/src/volumeCover/**
+        - services/api/src/eventCollar/lab/**
+        - services/api/src/btcCurve/partner/**
+        - services/api/src/btcCurve/brand*.ts
+        - services/api/src/btcCurve/pairs*.ts
+        - services/api/src/btcCurve/scorecard*.ts
+        - services/api/src/btcCurve/report*.ts
+        - services/api/src/sportsVenues/*Seed/**
+        - services/api/src/sportsVenues/brief*.ts
+        - services/api/src/sportsVenues/combos*.ts
+        - services/api/src/sportsVenues/cross*.ts
+        - services/api/src/sportsVenues/dkex*.ts
+        - services/api/src/sportsVenues/kalshi*.ts
+        - services/api/src/sportsVenues/novig*.ts
+        - services/api/src/sportsVenues/rothera*.ts
+        - services/api/src/sportsVenues/standing*.ts
+        - services/api/src/sportsVenues/underdog*.ts
+        - services/api/src/sportsVenues/audiences.ts
+        - services/api/src/sportsVenues/collector.ts
+        - services/api/src/sportsVenues/draftkingsHtml.ts
+        - services/api/src/sportsVenues/firstLookHtml.ts
+        - services/api/src/sportsVenues/lockNow.ts
+        - services/api/src/sportsVenues/prospectHtml.ts
+        - services/api/src/sportsVenues/report.ts
+        - services/api/src/sportsVenues/robinhoodHtml.ts
+        - services/api/src/sportsVenues/store.ts
+        - services/api/src/sportsVenues/tape.ts
+        - services/api/scripts/assets/**
+        - services/api/scripts/btc*.ts
+        - services/api/scripts/event*.ts
+        - services/api/scripts/memberApp*.ts
+        - services/api/scripts/onchain*.ts
+        - services/api/scripts/sports*Build.ts
+        - services/api/scripts/sportsCombos*.ts
+        - services/api/scripts/sportsCrossReplay.ts
+        - services/api/scripts/sportsVenuesReportService.ts
+        - render-event-demos.yaml
+        - render-onchain.yaml
+        - render-combos-keeper.yaml
+    # The disk. A game's file is its lines as they are written, then gzipped an hour
+    # after its last one. Sized on the first evening's files (10 December 2026: six
+    # games, eighteen minutes, 0.86 MB with every venue polled); a full slate with
+    # Kalshi by stream has not been measured yet. /healthz gives the megabytes on
+    # file, written today and free, and Render disks only grow: raise sizeGB if
+    # "disk.freeGb" falls under 3.
+    disk:
+      name: play-record
+      mountPath: /var/data
+      sizeGB: 10
+    envVars:
+      - key: NODE_ENV
+        value: production
+      # Fewer memory pools for the C library: the same work in less resident memory.
+      - key: MALLOC_ARENA_MAX
+        value: "2"
+      # The record is kept under play/ in this directory.
+      - key: PLAY_RECORDER_DIR
+        value: /var/data
+      # Opens /play and /api/play*. Render makes it. Under 24 characters, they stay shut.
+      - key: PLAY_RECORDER_KEY
+        generateValue: true
+      # Megabytes written in one UTC day before writing stops until the next
+      # (/healthz then says "failing" and why). 250 inside atticus-btc-curve, where
+      # the disk is shared; this disk is the record's own.
+      - key: SPORTS_PLAY_MAX_MB_A_DAY
+        value: "500"
+      # Days a finished game stays on this disk for the page. With a bucket set it is
+      # removed only once the bucket holds it; with none it is removed at its days.
+      - key: SPORTS_PLAY_KEEP_DAYS
+        value: "60"
+      # Memory at which the recorder writes what it holds and stops, for Render to
+      # start it again (the instance has 512 MB).
+      - key: PLAY_RECORDER_MAX_RSS_MB
+        value: "440"
+      # The region the archive's signature names: "auto" is Cloudflare R2's. Amazon S3
+      # needs the bucket's own region here.
+      - key: PLAY_ARCHIVE_REGION
+        value: auto
+      # Set in the dashboard (the service's Environment tab), not here:
+      # - key: PLAY_ARCHIVE_ENDPOINT
+      #   sync: false
+      # - key: PLAY_ARCHIVE_BUCKET
+      #   sync: false
+      # - key: PLAY_ARCHIVE_ACCESS_KEY_ID
+      #   sync: false
+      # - key: PLAY_ARCHIVE_SECRET_ACCESS_KEY
+      #   sync: false
+      # - key: KALSHI_API_KEY_ID
+      #   sync: false
+      # - key: KALSHI_PRIVATE_KEY_PEM
+      #   sync: false
+      # Optional, each with its default (src/sportsVenues/playKeeper.ts, playService.ts):
+      #   PLAY_RECORDER_BOARD_SEC=60        between reads of the board
+      #   PLAY_RECORDER_CRYPTOCOM_SEC=1     between reads of Crypto.com's books
+      #   SPORTS_PLAY_KALSHI_SEC=1, SPORTS_PLAY_NOVIG_SEC=1, SPORTS_PLAY_PROPHETX_SEC=1,
+      #   SPORTS_PLAY_SCORES_SEC=5          how often each is read
+      #   SPORTS_PLAY_POLY_FRESH_SEC        unset: Polymarket US's 30-second copy
+      #   SPORTS_PLAY_LEAD_MIN=10           minutes before a start its reading begins
+      #   PLAY_ARCHIVE_PREFIX=play          what every object's name starts with

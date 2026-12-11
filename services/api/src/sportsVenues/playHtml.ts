@@ -65,12 +65,18 @@ export function renderPlayHtml(v: PlayView): string {
     .join("");
   const jumps = s.jumps;
   const locks = s.locks;
+  const kept = v.recording.archive as { held?: number; waiting?: number; lastError?: string } | string | undefined;
+  const copy =
+    kept && typeof kept === "object"
+      ? `<span>Copy elsewhere <b>${num(Number(kept.held ?? 0))} game${kept.held === 1 ? "" : "s"}</b> <small>${num(Number(kept.waiting ?? 0))} waiting${kept.lastError ? ` · <b class="bad">last send failed</b>` : ""}</small></span>`
+      : `<span>Copy elsewhere <b class="warm">none</b> <small>this disk holds the only copy</small></span>`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><title>In play</title>
 <style>${SPORTS_PAGE_STYLE}</style></head><body><main>
 ${v.nav}<h1>In play</h1>
 <p class="lead">Every venue's book of the games being played, read as fast as each venue gives it out, with the score beside it. Then three questions of that record: who moves first, how long a gap between two venues lives, and what a stale price is worth to an order that arrives late.</p>
 <p class="dim">${esc(v.label)}</p>
-<div class="strip"><span>Games being read <b>${num(Number(v.recording.gamesBeingRead ?? 0))}</b></span><span>Games on file <b>${num(Number(v.recording.files ?? 0))}</b> <small>${num(Number(v.recording.mb ?? 0), 1)} MB · kept ${Number(v.recording.keepDays) > 0 ? `${num(Number(v.recording.keepDays))} days` : "for good"}</small></span><span>Written today <b>${num(Number(v.recording.writtenTodayMb ?? 0), 1)} MB</b> <small>of ${num(Number(v.recording.maxMbADay ?? 0))} a day${v.recording.stoppedForTheDay ? " · <b class=\"bad\">stopped for the day</b>" : ""}</small></span><span>Kalshi <b>${esc(kalshiHow)}</b></span></div>
+<div class="strip"><span>Games being read <b>${num(Number(v.recording.gamesBeingRead ?? 0))}</b></span><span>Games on file <b>${num(Number(v.recording.files ?? 0))}</b> <small>${num(Number(v.recording.mb ?? 0), 1)} MB · kept ${Number(v.recording.keepDays) > 0 ? `${num(Number(v.recording.keepDays))} days` : "for good"}</small></span><span>Written today <b>${num(Number(v.recording.writtenTodayMb ?? 0), 1)} MB</b> <small>of ${num(Number(v.recording.maxMbADay ?? 0))} a day${v.recording.stoppedForTheDay ? " · <b class=\"bad\">stopped for the day</b>" : ""}</small></span><span>Kalshi <b>${esc(kalshiHow)}</b></span>${copy}</div>
+${kept && typeof kept === "object" && kept.lastError ? `<p class="bad">The copy elsewhere: ${esc(String(kept.lastError))}. No file leaves this disk until its copy is held.</p>` : ""}
 ${v.recording.linesNotWritten ? `<p class="bad">${num(Number(v.recording.linesNotWritten))} lines could not be written (a full disk, or the day's limit).</p>` : ""}
 
 <h2>1 · What is being read</h2>

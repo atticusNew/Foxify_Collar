@@ -18,7 +18,8 @@ import type { StreamKey } from "../btcCurve/macro/stream";
 import type { FeeTerms } from "./analytics";
 import type { BookTick } from "./bookWatch";
 import { priceOf, quantityOf } from "./lockMath";
-import { PlayRecord, playFileKey, type PlayHead, type PlayRecordOptions } from "./playRecord";
+import { PlayArchive, type ArchiveTarget } from "./playArchive";
+import { PlayRecord, listPlayFiles, playFileKey, type PlayHead, type PlayRecordOptions } from "./playRecord";
 import { KalshiPlay, NovigPlay, PolyUsPlay, ProphetXPlay, ScoreFeed, type PlaySink, type PlaySource } from "./playSources";
 import type { Game, Side, SideQuote, Venue } from "./types";
 
@@ -42,6 +43,10 @@ export interface PlayRecorderOptions {
   afterMs?: number;
   afterFinalMs?: number;
   record?: PlayRecordOptions;
+  /** where each finished game's file is copied to (playArchive.ts); with none the files on this disk are the only copy */
+  archive?: ArchiveTarget | null;
+  /** why the archive is off though some of it was set */
+  archiveProblem?: string | null;
   /** test seam: the sources, in place of the venues' own */
   sources?: PlaySource[];
 }
@@ -65,6 +70,9 @@ const unitsOf = (q: SideQuote): { bid: number; bidQty: number; ask: number; askQ
 
 export class PlayRecorder {
   readonly record: PlayRecord;
+  readonly archive: PlayArchive | null;
+  private readonly archiveProblem: string | null;
+  private archiveSeen: { at: number; health: Record<string, unknown> } | null = null;
   private readonly sources: PlaySource[];
   private readonly now: () => number;
   private readonly log: (line: string) => void;
@@ -86,6 +94,8 @@ export class PlayRecorder {
     this.afterMs = Math.max(60_000, opts.afterMs ?? PLAY_AFTER_MS);
     this.afterFinalMs = Math.max(0, opts.afterFinalMs ?? PLAY_AFTER_FINAL_MS);
     this.record = new PlayRecord(opts.dir, opts.guard, { now: this.now, log: this.log, ...(opts.record ?? {}) });
+    this.archive = opts.archive ? new PlayArchive(opts.archive, opts.dir, { fetchImpl: opts.fetchImpl, now: this.now, log: this.log, guard: opts.guard }) : null;
+    this.archiveProblem = opts.archiveProblem ?? null;
     const each = { fetchImpl: opts.fetchImpl, now: this.now };
     this.sources = opts.sources ?? [
       new KalshiPlay({ ...each, everyMs: opts.everyMs?.kalshi, key: opts.kalshiKey, log: this.log }),
@@ -123,13 +133,18 @@ export class PlayRecorder {
     return this.open.has(key);
   }
 
+  /** The games being read now, each as the board last listed it. */
+  games(): Game[] {
+    return [...this.open.values()];
+  }
+
   /** Is the game of this file name being read now. */
   watchingFile(name: string): boolean {
     for (const key of this.open.keys()) if (playFileKey(key) === name) return true;
     return false;
   }
 
-  /** The board as the last cycle read it: the games being played are read from now on, the rest are let go. */
+  /** The board as the last cycle read it: the games being played are read from now on; a game is let go when it is over. */
   watch(games: Game[], nowMs = this.now()): void {
     const next = new Map<string, Game>();
     for (const g of games) {
@@ -140,10 +155,19 @@ export class PlayRecorder {
       if (over !== undefined && nowMs - over > this.afterFinalMs) continue;
       next.set(g.key, g);
     }
-    for (const key of this.open.keys()) if (!next.has(key)) this.record.forget(key);
-    // a game off the board is forgotten whole; one still on it stays known as over
+    // A game being read that the board has stopped listing is read on, as it was last listed,
+    // until it is over: the board lists a game by its Eastern date, and a late game is still
+    // being played when that date has passed.
     const listed = new Set(games.map((g) => g.key));
-    for (const key of [...this.finalAt.keys()]) if (!listed.has(key)) this.finalAt.delete(key);
+    for (const [key, g] of this.open) {
+      if (listed.has(key) || nowMs > Date.parse(g.startsAt) + this.afterMs) continue;
+      const over = this.finalAt.get(key);
+      if (over !== undefined && nowMs - over > this.afterFinalMs) continue;
+      next.set(key, g);
+    }
+    for (const key of this.open.keys()) if (!next.has(key)) this.record.forget(key);
+    // a game off the board and no longer read is forgotten whole; one still on it stays known as over
+    for (const key of [...this.finalAt.keys()]) if (!listed.has(key) && !next.has(key)) this.finalAt.delete(key);
     this.open = next;
     for (const g of next.values()) this.record.head(playHeadOf(g));
     const list = [...next.values()];
@@ -181,14 +205,43 @@ export class PlayRecorder {
     this.record.flush();
   }
 
-  /** The hourly pass: old files go, finished games are gzipped. Never throws. */
+  /**
+   * The hourly pass: old files go, finished games are gzipped, and with an archive the gzipped
+   * games it does not hold yet are sent. With an archive a file whose days are up goes only
+   * once the archive holds it. Never throws.
+   */
   async maintain(nowMs = this.now()): Promise<void> {
+    const archive = this.archive;
     try {
-      const r = await this.record.maintain(nowMs, new Set(this.open.keys()));
+      const r = await this.record.maintain(nowMs, new Set(this.open.keys()), 8, archive ? (f) => archive.holds(f) : undefined);
       if (r.removed || r.gzipped) this.log(`[sports-venues] play record: ${r.removed} file${r.removed === 1 ? "" : "s"} older than ${this.record.keepDays} days removed, ${r.gzipped} gzipped`);
+      if (r.kept) this.log(`[sports-venues] play record: ${r.kept} file${r.kept === 1 ? "" : "s"} past ${this.record.keepDays} days kept, because the archive does not hold ${r.kept === 1 ? "it" : "them"} yet`);
     } catch (err) {
       this.log(`[sports-venues] play record: the hourly pass failed (${(err as Error).message.slice(0, 120)})`);
     }
+    if (!archive) return;
+    try {
+      await archive.pass(listPlayFiles(this.record.dir));
+      this.archiveSeen = null;
+    } catch (err) {
+      this.log(`[sports-venues] play record: the archive pass failed (${(err as Error).message.slice(0, 120)})`);
+    }
+  }
+
+  private archiveHealth(): unknown {
+    if (this.archive) {
+      // /healthz is asked every few seconds: the directory is read for this at most once in ten
+      const nowMs = this.now();
+      if (!this.archiveSeen || Math.abs(nowMs - this.archiveSeen.at) >= 10_000) {
+        try {
+          this.archiveSeen = { at: nowMs, health: this.archive.health(listPlayFiles(this.record.dir)) };
+        } catch {
+          this.archiveSeen = { at: nowMs, health: this.archive.health() };
+        }
+      }
+      return this.archiveSeen.health;
+    }
+    return this.archiveProblem ? `off: ${this.archiveProblem}` : "off: no PLAY_ARCHIVE_* is set, so the files on this disk are the only copy";
   }
 
   health(): Record<string, unknown> {
@@ -196,6 +249,7 @@ export class PlayRecorder {
       gamesBeingRead: this.open.size,
       games: [...this.open.keys()],
       ...this.record.health(),
+      archive: this.archiveHealth(),
       feeds: Object.fromEntries(this.sources.map((s) => [s.what, s.health()])),
     };
   }

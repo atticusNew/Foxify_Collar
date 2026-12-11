@@ -141,12 +141,17 @@ async function withKalshiDepth(games: KalshiGame[], fetchImpl: typeof fetch, con
   await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, worker));
 }
 
-/** Every game on Kalshi's board for the covered leagues, with depth, within `horizonMs` of now (by ET date). */
-export async function readKalshiGames(opts: { fetchImpl?: typeof fetch; nowMs?: number; horizonMs?: number } = {}): Promise<KalshiGame[]> {
+/**
+ * Every game on Kalshi's board for the covered leagues, with depth, within `horizonMs` of now
+ * (by ET date). `backMs` reaches that far back for the first date: a game of yesterday's date
+ * that Kalshi still has open is one still being played past midnight Eastern, which the play
+ * record wants and the board does not.
+ */
+export async function readKalshiGames(opts: { fetchImpl?: typeof fetch; nowMs?: number; horizonMs?: number; backMs?: number } = {}): Promise<KalshiGame[]> {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const nowMs = opts.nowMs ?? Date.now();
   const horizonMs = opts.horizonMs ?? 3 * 86_400_000;
-  const today = etDate(nowMs);
+  const today = etDate(nowMs - Math.max(0, opts.backMs ?? 0));
   const out: KalshiGame[] = [];
   await Promise.all(
     LEAGUES.map(async (league) => {

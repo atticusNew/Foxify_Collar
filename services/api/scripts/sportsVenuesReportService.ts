@@ -65,8 +65,17 @@
  *                                   its live book that often, past its cache; that venue may
  *                                   refuse an address that does it.)
  *       SPORTS_PLAY_MAX_MB_A_DAY    (default 250; writing stops for the day past it)
+ *       SPORTS_PLAY_LEAD_MIN        (default 10; minutes before a game's start its reading begins)
  *       SPORTS_PLAY_KEEP_DAYS       (default 14; a game's file older than that is deleted, 0 keeps
  *                                   every file. A game not written to for an hour is gzipped.)
+ *       PLAY_ARCHIVE_ENDPOINT, PLAY_ARCHIVE_BUCKET, PLAY_ARCHIVE_ACCESS_KEY_ID,
+ *       PLAY_ARCHIVE_SECRET_ACCESS_KEY, PLAY_ARCHIVE_REGION, PLAY_ARCHIVE_PREFIX
+ *                                   (optional; a bucket each gzipped game is copied to. With it a
+ *                                   file is deleted at its days only once the bucket holds it:
+ *                                   src/sportsVenues/playArchive.ts. The record is meant to be
+ *                                   kept by scripts/sportsPlayRecorderService.ts, alone on a
+ *                                   machine in the east of the United States; with that running,
+ *                                   set SPORTS_PLAY=off here.)
  *       NOVIG_PUBLIC_HOST           (default https://api.novig.com)
  *       POLY_US_REST_BASE / KALSHI_REST_BASE (relays)
  */

@@ -21,7 +21,7 @@ import { MEDIA_FILES } from "../src/eventCollar/crossVenue/mediaFiles";
 const API_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_ROOT = resolve(API_DIR, "../..");
 /** The event lane's services, and the on-chain lane's one, which is kept in a blueprint of its own. */
-const BLUEPRINTS = ["render-event-demos.yaml", "render-onchain.yaml", "render-combos-keeper.yaml"];
+const BLUEPRINTS = ["render-event-demos.yaml", "render-onchain.yaml", "render-combos-keeper.yaml", "render-play-recorder.yaml"];
 /** startCommand runs in the services/api workspace, so its script path is relative to this. */
 const WORKSPACE = "services/api";
 
