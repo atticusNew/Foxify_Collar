@@ -90,6 +90,12 @@ export interface BookTop {
   askQty: number;
 }
 
+/** One price of a book's offers and the size resting there. */
+export interface BookLevel {
+  askCents: number;
+  qty: number;
+}
+
 const centsOf = (dollars: unknown): number => Math.round(Number(dollars) * 10_000) / 100;
 const qtyOf = (v: unknown): number => Math.round(Number(v) * 100) / 100;
 
@@ -124,6 +130,14 @@ export class OrderBook {
     const [bid, bidQty] = best(this.yes);
     const [noBid, noQty] = best(this.no);
     return { bidCents: bid, bidQty, askCents: noBid > 0 ? Math.round((100 - noBid) * 100) / 100 : 100, askQty: noQty };
+  }
+
+  /** The offers for Yes from the best up, at most `most` prices: each resting bid for No, as the offer it is. */
+  asks(most = 10): BookLevel[] {
+    return [...this.no.entries()]
+      .sort((a, b) => b[0] - a[0])
+      .slice(0, Math.max(0, most))
+      .map(([noBid, qty]) => ({ askCents: Math.round((100 - noBid) * 100) / 100, qty }));
   }
 }
 
@@ -212,6 +226,11 @@ export class KalshiStream {
   /** A contract's book as it stands now; null when none is held for it (not yet sent, or the connection is down). */
   top(ticker: string): BookTop | null {
     return this.books.get(ticker)?.top() ?? null;
+  }
+
+  /** A contract's offers from the best up as they stand now; null when no book is held for it. */
+  asks(ticker: string, most = 10): BookLevel[] | null {
+    return this.books.get(ticker)?.asks(most) ?? null;
   }
 
   /** The contracts to hold a book for. A connection is opened when there is one to watch and closed when there is none. */

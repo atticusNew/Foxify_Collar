@@ -39,7 +39,7 @@
  */
 
 import { fetchJsonOnce, kalshiBase } from "../eventCollar/kalshiPublic";
-import { KalshiStream, OrderBook, type StreamEvent, type StreamKey, type StreamOptions } from "../btcCurve/macro/stream";
+import { KalshiStream, OrderBook, type BookLevel, type StreamEvent, type StreamKey, type StreamOptions } from "../btcCurve/macro/stream";
 import { LEAGUE_TEMPLATES, type LeagueTemplate } from "../eventCollar/crossVenue/resolutionWhitelist";
 import { clubNamed } from "../eventCollar/crossVenue/venueBooks";
 import { VenueApiError } from "../eventCollar/crossVenue/venuePositions";
@@ -75,6 +75,12 @@ export interface PlaySource {
    * after a hole a quiet book would stay unknown; a polled source reads again by itself.
    */
   resend?(): void;
+  /**
+   * The offers of one club of a game from the best price up, as the source holds them now, for
+   * a source that is given more of the book than its best price; null when it holds none.
+   * Asked for when a signal opens, so that it can say how much is there below the best price.
+   */
+  asks?(key: string, side: Side, most?: number): BookLevel[] | null;
 }
 
 export const PLAY_POLL_MIN_MS = 250;
@@ -222,6 +228,8 @@ function kalshiQuote(top: { bidCents: number; bidQty: number; askCents: number; 
 export class KalshiPlay extends Polled {
   readonly what = "kalshi" as const;
   private byTicker = new Map<string, { key: string; side: Side }>();
+  /** each book as the last poll read it, for its offers below the best while the stream is not the book */
+  private readonly polledBooks = new Map<string, OrderBook>();
   private readonly stream: KalshiStream | null;
   private beat: NodeJS.Timeout | null = null;
   private polled = 0;
@@ -251,7 +259,18 @@ export class KalshiPlay extends Polled {
       next.set(home, { key: g.key, side: "home" });
     }
     this.byTicker = next;
+    for (const ticker of [...this.polledBooks.keys()]) if (!next.has(ticker)) this.polledBooks.delete(ticker);
     if (this.sink) this.stream?.watch(next.keys());
+  }
+
+  /** The stream's book while it is up, the last poll's while it is not. An offer at or past $1 is no offer. */
+  asks(key: string, side: Side, most = 10): BookLevel[] | null {
+    for (const [ticker, at] of this.byTicker) {
+      if (at.key !== key || at.side !== side) continue;
+      const rows = this.stream?.connected ? this.stream.asks(ticker, most) : (this.polledBooks.get(ticker)?.asks(most) ?? null);
+      return rows ? rows.filter((r) => r.askCents > 0 && r.askCents < 100 && r.qty > 0) : null;
+    }
+    return null;
   }
 
   start(sink: PlaySink): void {
@@ -321,6 +340,7 @@ export class KalshiPlay extends Polled {
         if (!at) continue;
         const book = new OrderBook();
         book.snapshot(row.orderbook_fp?.yes_dollars ?? undefined, row.orderbook_fp?.no_dollars ?? undefined);
+        this.polledBooks.set(row.ticker as string, book);
         this.sink?.quote("kalshi", at.key, at.side, ms, 0, kalshiQuote(book.top()));
         this.polled += 1;
         // one read of a game is both of its markets: counted once, on the away market

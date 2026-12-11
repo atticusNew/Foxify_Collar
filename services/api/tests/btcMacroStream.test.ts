@@ -61,12 +61,15 @@ test("a book: bids for Yes and bids for No, and the offer for Yes is a dollar le
     ],
   );
   assert.deepEqual(book.top(), { bidCents: 41, bidQty: 120.5, askCents: 43, askQty: 40 });
+  // every offer for Yes, best first: each bid for No is one, a dollar less its price
+  assert.deepEqual([book.asks(), book.asks(1), book.asks(0)], [[{ askCents: 43, qty: 40 }, { askCents: 45, qty: 80 }], [{ askCents: 43, qty: 40 }], []]);
   book.delta("no", 57, -40);
   assert.deepEqual(book.top(), { bidCents: 41, bidQty: 120.5, askCents: 45, askQty: 80 });
   book.delta("yes", 42.5, 10);
   assert.deepEqual(book.top(), { bidCents: 42.5, bidQty: 10, askCents: 45, askQty: 80 });
   book.snapshot(undefined, undefined);
   assert.deepEqual(book.top(), { bidCents: 0, bidQty: 0, askCents: 100, askQty: 0 });
+  assert.deepEqual(book.asks(), []);
 });
 
 interface Stand {
