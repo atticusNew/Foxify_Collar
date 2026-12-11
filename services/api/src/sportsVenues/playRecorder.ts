@@ -132,13 +132,18 @@ export class PlayRecorder {
     return this.open.has(key);
   }
 
+  /** The games being read now, each as the board last listed it. */
+  games(): Game[] {
+    return [...this.open.values()];
+  }
+
   /** Is the game of this file name being read now. */
   watchingFile(name: string): boolean {
     for (const key of this.open.keys()) if (playFileKey(key) === name) return true;
     return false;
   }
 
-  /** The board as the last cycle read it: the games being played are read from now on, the rest are let go. */
+  /** The board as the last cycle read it: the games being played are read from now on; a game is let go when it is over. */
   watch(games: Game[], nowMs = this.now()): void {
     const next = new Map<string, Game>();
     for (const g of games) {
@@ -149,10 +154,19 @@ export class PlayRecorder {
       if (over !== undefined && nowMs - over > this.afterFinalMs) continue;
       next.set(g.key, g);
     }
-    for (const key of this.open.keys()) if (!next.has(key)) this.record.forget(key);
-    // a game off the board is forgotten whole; one still on it stays known as over
+    // A game being read that the board has stopped listing is read on, as it was last listed,
+    // until it is over: the board lists a game by its Eastern date, and a late game is still
+    // being played when that date has passed.
     const listed = new Set(games.map((g) => g.key));
-    for (const key of [...this.finalAt.keys()]) if (!listed.has(key)) this.finalAt.delete(key);
+    for (const [key, g] of this.open) {
+      if (listed.has(key) || nowMs > Date.parse(g.startsAt) + this.afterMs) continue;
+      const over = this.finalAt.get(key);
+      if (over !== undefined && nowMs - over > this.afterFinalMs) continue;
+      next.set(key, g);
+    }
+    for (const key of this.open.keys()) if (!next.has(key)) this.record.forget(key);
+    // a game off the board and no longer read is forgotten whole; one still on it stays known as over
+    for (const key of [...this.finalAt.keys()]) if (!listed.has(key) && !next.has(key)) this.finalAt.delete(key);
     this.open = next;
     for (const g of next.values()) this.record.head(playHeadOf(g));
     const list = [...next.values()];
