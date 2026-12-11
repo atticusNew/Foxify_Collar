@@ -16,13 +16,16 @@
  * What it answers:
  *   /healthz             open, never a key: whether the record is being kept (state: starting,
  *                        keeping, idle, blind or failing), the board's last read and the thread
- *                        it was made on, every feed, the archive, stalls (pauses of 300 ms or
+ *                        it was made on, the replay's thread, every feed, the archive and the
+ *                        test of its bucket made at the start, stalls (pauses of 300 ms or
  *                        more), memory, the event loop's lag and the disk.
  *                        Always 200 once it is listening: a restart does not bring back a
  *                        venue that is not answering.
  *   /play                the page, and /api/play, /api/play/game, /api/play/summary,
  *                        /api/play/file: under PLAY_RECORDER_KEY as ?k= (or the x-play-key
- *                        header). Without it, a plain 404.
+ *                        header). Without it, a plain 404. The page's figures are worked on a
+ *                        thread of their own, so opening it during a game does not pause the
+ *                        record.
  *
  * A stop (a deploy, SIGTERM) writes every line still waiting before the process ends. Past
  * PLAY_RECORDER_MAX_RSS_MB it does the same and ends with code 3, for the host to start it
@@ -44,7 +47,7 @@ const PORT = Number(process.env.PLAY_RECORDER_PORT || process.env.PORT || 8797);
 const CONFIG = playKeeperConfig(process.env);
 // eslint-disable-next-line no-console
 const log = (line: string): void => console.log(line);
-const KEEPER = new PlayKeeper({ dataDir: CONFIG.dataDir, play: CONFIG.play, cryptocomFee: CONFIG.cryptocomFee, boardEveryMs: CONFIG.boardEveryMs, cryptocom: { everyMs: CONFIG.cryptocomEveryMs }, log });
+const KEEPER = new PlayKeeper({ dataDir: CONFIG.dataDir, play: CONFIG.play, cryptocomFee: CONFIG.cryptocomFee, boardEveryMs: CONFIG.boardEveryMs, maxRssMb: CONFIG.maxRssMb, cryptocom: { everyMs: CONFIG.cryptocomEveryMs }, log });
 
 const LAG = monitorEventLoopDelay({ resolution: 20 });
 const mb = (bytes: number): number => Math.round(bytes / 1_048_576);

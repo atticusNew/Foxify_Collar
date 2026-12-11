@@ -20,9 +20,11 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { gzipSync } from "node:zlib";
 import type { BookTick, PriceSource } from "../src/sportsVenues/bookWatch";
-import { ARCHIVE_MANIFEST, ARCHIVE_RETRY_MIN_MS, PlayArchive, archiveFromEnv, archiveObjectOf, s3Encode, signV4, type ArchiveTarget } from "../src/sportsVenues/playArchive";
+import { ARCHIVE_CHECK_OBJECT, ARCHIVE_MANIFEST, ARCHIVE_RETRY_MIN_MS, PlayArchive, archiveFromEnv, archiveObjectOf, s3Encode, signV4, type ArchiveTarget } from "../src/sportsVenues/playArchive";
 import { BoardThread, type BoardAnswer } from "../src/sportsVenues/boardThread";
-import { KEEPER_KEY_MIN, KEEPER_STALL_MS, PlayKeeper, playKeeperConfig, playKeeperRoute, type BoardReader } from "../src/sportsVenues/playKeeper";
+import { KEEPER_KEY_MIN, KEEPER_STALL_MS, PlayKeeper, playKeeperConfig, playKeeperRoute, type BoardReader, type ReplayReader } from "../src/sportsVenues/playKeeper";
+import { PlayThread } from "../src/sportsVenues/playThread";
+import { PlayWork } from "../src/sportsVenues/playWork";
 import { PLAY_CLOSED_AFTER_MS, listPlayFiles, parsePlay } from "../src/sportsVenues/playRecord";
 import { PLAY_AFTER_FINAL_MS, PLAY_AFTER_MS, PLAY_LEAD_MS, PLAY_STALL_POLLED_MS, PlayRecorder } from "../src/sportsVenues/playRecorder";
 import { playContractsOf } from "../src/sportsVenues/playService";
@@ -241,7 +243,7 @@ test("the archive: a finished game is sent once and counted as held only when th
   const files = (): ReturnType<typeof listPlayFiles> => listPlayFiles(dir);
   const done = files().find((f) => f.gz)!;
   assert.equal(archive.holds(done), false);
-  assert.deepEqual(archive.health(files()), { to: `${new URL(b.target.endpoint).host}/games-bucket/play`, held: 0, waiting: 1, sentThisRun: 0, failedThisRun: 0, lastLandedAt: null });
+  assert.deepEqual(archive.health(files()), { to: `${new URL(b.target.endpoint).host}/games-bucket/play`, check: "not made yet", held: 0, waiting: 1, sentThisRun: 0, failedThisRun: 0, lastLandedAt: null });
 
   // asked first (it is not there), sent, asked again
   assert.deepEqual(await archive.pass(files()), { sent: 1, found: 0, failed: 0 });
@@ -343,9 +345,11 @@ test("the hourly pass with an archive: a finished game is gzipped and sent, and 
   writeFileSync(plain, LINES);
   utimesSync(plain, (now - 2 * PLAY_CLOSED_AFTER_MS) / 1000, (now - 2 * PLAY_CLOSED_AFTER_MS) / 1000);
 
-  // the store is down: the old game stays, past its days, and the pass says so
-  b.failPuts = { left: 1, status: 500 };
+  // the store is down: the test of the bucket fails, the old game stays, past its days, and the pass says so
+  b.failPuts = { left: 2, status: 500 };
   await rec.maintain(now);
+  assert.deepEqual((rec.health() as { archive: { check: unknown } }).archive.check, { ok: false, at: new Date(now).toISOString(), problem: "PUT answered 500", again: "at the next pass" });
+  assert.match(logs.join("\n"), /the test of the bucket failed \(PUT answered 500\): a game cannot be sent while the bucket answers so/);
   assert.deepEqual(readdirSync(dir).filter((f) => f.endsWith(".gz")).sort(), ["nba_DEN_GSW_2026-12-29.play.jsonl.gz", "nba_OLD_OLD_2026-12-01.play.jsonl.gz"]);
   assert.match(logs.join("\n"), /1 file past 14 days kept, because the archive does not hold it yet/);
   const h = rec.health() as { keptPastTheirDays: number; archive: { held: number; waiting: number; lastError: string } };
@@ -356,7 +360,9 @@ test("the hourly pass with an archive: a finished game is gzipped and sent, and 
   const later = now + ARCHIVE_RETRY_MIN_MS;
   const rec2 = new PlayRecorder({ dir, log: (l) => logs.push(l), now: () => later, sources: [handSource()], archive: b.target });
   await rec2.maintain(later);
-  assert.equal(b.objects.size, 2);
+  // the test object, and the two games
+  assert.deepEqual([...b.objects.keys()].sort(), ["play/2026-12-01/nba_OLD_OLD_2026-12-01.play.jsonl.gz", "play/2026-12-29/nba_DEN_GSW_2026-12-29.play.jsonl.gz", `play/${ARCHIVE_CHECK_OBJECT}`]);
+  assert.deepEqual((rec2.health() as { archive: { check: unknown } }).archive.check, { ok: true, at: new Date(later).toISOString(), what: "a test object was written and read back" });
   assert.equal(existsSync(join(dir, "nba_OLD_OLD_2026-12-01.play.jsonl.gz")), true, "sent in this pass, removed in the next");
   await rec2.maintain(later + 3_600_000);
   assert.deepEqual(readdirSync(dir).sort(), [ARCHIVE_MANIFEST, "nba_DEN_GSW_2026-12-29.play.jsonl.gz"]);
@@ -878,4 +884,166 @@ test("Polymarket US's market of a game is looked up once in fifteen minutes when
 test("the Eastern date of an instant is the same however often it is asked", () => {
   // 03:00 UTC is 22:00 the evening before in New York in winter, 23:00 in summer; 05:00 UTC in winter is midnight
   assert.deepEqual([etDate(Date.parse("2026-12-11T03:00:00Z")), etDate(Date.parse("2026-12-11T05:00:00Z")), etDate(Date.parse("2026-07-04T03:59:59Z")), etDate(Date.parse("2026-07-04T04:00:00Z"))], ["2026-12-10", "2026-12-11", "2026-07-03", "2026-07-04"]);
+});
+
+// ---------------------------------------------------------------------------
+// the replay off the recorder's thread, and the bucket proved at the start
+// ---------------------------------------------------------------------------
+
+/** A short game on file: enough lines for the replay to have something to say. */
+function shortGame(dir: string, name = "nba_DEN_GSW_2026-12-10"): void {
+  mkdirSync(dir, { recursive: true });
+  const lines: unknown[] = [{ k: "g", v: 2, key: KEY, league: "nba", awayCode: "DEN", homeCode: "GSW", awayName: "Denver Nuggets", homeName: "Golden State Warriors", startMs: T0, venues: { novig: { id: "n", fee: { theta: 0.06 } }, prophetx: { id: "x", fee: { theta: 0 } } } }];
+  for (let i = 0; i < 40; i += 1) {
+    for (const v of ["n", "x"]) lines.push(["q", v, "a", T0 + i * 1000, 0, 4800 + (i % 3) * 100, 500, 5000 + (i % 3) * 100, 500]);
+    if (i % 10 === 9) for (const v of ["n", "x"]) lines.push(["k", v, T0 + i * 1000, 10, 1000, 40, "p"]);
+  }
+  writeFileSync(join(dir, `${name}.play.jsonl`), `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`);
+}
+
+test("the replay's thread: the real worker works a request from the files as the pages would, a bad request is refused in words, and a thread asked nothing is ended and started again by the next request", async () => {
+  const dir = join(tmp("replay-thread"), "play");
+  shortGame(dir);
+  const now = Date.now();
+  const thread = new PlayThread({ dir, idleMs: 150, log: () => {} });
+  after(() => thread.stop());
+  const here = new PlayWork(dir);
+  const days = new URLSearchParams({ days: "3" });
+  const summary = await thread.answer("/api/play/summary", days, now);
+  assert.equal(summary.status, 200);
+  assert.deepEqual(summary, JSON.parse(JSON.stringify(await here.answer("/api/play/summary", days, now))));
+  assert.equal((summary.body.games as unknown[]).length, 1);
+  const game = await thread.answer("/api/play/game", new URLSearchParams({ key: KEY }), now);
+  assert.deepEqual([game.status, game.body.game], [200, "Denver Nuggets at Golden State Warriors"]);
+  assert.deepEqual(await thread.answer("/api/play/summary", new URLSearchParams({ jump: "900" }), now), { status: 400, body: { ok: false, error: 'jump must be a number from 0.5 to 50; it was "900".' } });
+  assert.deepEqual((await thread.answer("/api/play/game", new URLSearchParams({ key: "nba:AAA:BBB:2026-01-01" }), now)).status, 404);
+  const h = thread.health() as { running: boolean; starts: number; requests: number; failed: number; lastCpuMs: number };
+  assert.deepEqual([h.running, h.starts, h.requests, h.failed, typeof h.lastCpuMs], [true, 1, 4, 0, "number"]);
+
+  // nothing asked for a while: the thread is ended and its memory given back; the next request starts another
+  await new Promise((r) => setTimeout(r, 400));
+  assert.equal(thread.health().running, false);
+  assert.equal((await thread.answer("/api/play/summary", days, now)).status, 200);
+  assert.deepEqual([thread.health().starts, thread.health().failed], [2, 0]);
+
+  // the process is close to the memory at which the service is started again: the thread is not begun, and says why
+  let held = 250;
+  const tight = new PlayThread({ dir, maxRssMb: 440, rssMb: () => held, log: () => {} });
+  after(() => tight.stop());
+  await assert.rejects(tight.answer("/api/play/summary", days, now), /^Error: memory is short: the service holds 250 MB and is started again past 440, and a replay can take 220 more$/);
+  assert.deepEqual([tight.health().running, tight.health().starts, tight.health().refusedForMemory], [false, 0, 1]);
+  held = 180;
+  assert.equal((await tight.answer("/api/play/summary", days, now)).status, 200);
+  // once it is running it holds what it holds: a further request is not turned away
+  held = 400;
+  assert.equal((await tight.answer("/api/play/summary", days, now)).status, 200);
+});
+
+test("a request works new games for a set time, answers with what it has and says how many are left; the next goes on from there", async () => {
+  const dir = join(tmp("replay-budget"), "play");
+  for (const name of ["nba_DEN_GSW_2026-12-10", "nba_HOU_LAC_2026-12-10", "nba_MIN_SAC_2026-12-10"]) shortGame(dir, name);
+  // each look at the clock is ten seconds on: the first game of a request is always worked, the next finds its 5 seconds spent
+  let at = 0;
+  const work = new PlayWork(dir, { budgetMs: 5_000, clock: () => (at += 10_000) });
+  const ask = async (): Promise<[number, string | undefined]> => {
+    const r = await work.answer("/api/play/summary", new URLSearchParams({ days: "3" }), Date.now());
+    return [(r.body.games as unknown[]).length, r.body.leftOut as string | undefined];
+  };
+  assert.deepEqual(await ask(), [1, "2 games are not worked yet and not in these figures: a request works for 5 seconds and keeps what it worked, so ask again and the rest are added"]);
+  assert.deepEqual(await ask(), [2, "1 game is not worked yet and not in these figures: a request works for 5 seconds and keeps what it worked, so ask again and the rest are added"]);
+  assert.deepEqual(await ask(), [3, undefined]);
+  // all held now: no time is needed
+  assert.deepEqual(await ask(), [3, undefined]);
+});
+
+test("the keeper works the page and the record's data on the replay's thread; should it fail while a game is being read the request is refused and not worked here, and with no game being read it is worked here", async () => {
+  const dataDir = tmp("keeper-replay");
+  shortGame(join(dataDir, "play"));
+  let now = T0 - PLAY_LEAD_MS;
+  let fails = "";
+  let stopped = 0;
+  const asked: string[] = [];
+  const replay: ReplayReader = {
+    answer: async (path, params) => {
+      asked.push(`${path}?${params}`);
+      if (fails) throw new Error(fails);
+      return { status: 200, body: { ok: true, from: "the thread" } };
+    },
+    stop: async () => void (stopped += 1),
+    health: () => ({ running: true, starts: 1, requests: asked.length, failed: 0 }),
+  };
+  let board: Game[] = [gameAt(T0)];
+  const keeper = new PlayKeeper({ dataDir, play: { sources: [handSource()] }, cryptocomFee: { theta: 0, flatCents: 2 }, cryptocom: { source: null }, now: () => now, log: () => {}, replay, board: async (_n, health) => ((health.kalshi = { ok: true, ms: 5 }), board) });
+  await keeper.cycle(now);
+  assert.equal(keeper.state(now).state, "keeping");
+
+  // worked on the thread, and what is being read now is answered here without it
+  const summary = await ask(keeper, KEEPER_KEY, `/api/play/summary?k=${KEEPER_KEY}&days=2`);
+  assert.deepEqual([summary.status, JSON.parse(summary.body), asked], [200, { ok: true, from: "the thread" }, ["/api/play/summary?k=a-recorder-key-0123456789&days=2"]]);
+  const list = await ask(keeper, KEEPER_KEY, `/api/play?k=${KEEPER_KEY}`);
+  assert.deepEqual([list.status, asked.length, (JSON.parse(list.body) as { games: unknown[] }).games.length], [200, 1, 1]);
+  assert.deepEqual((keeper.health(now) as { replay: unknown }).replay, { workedOn: "a thread of its own", running: true, starts: 1, requests: 1, failed: 0 });
+
+  // the thread fails while a game is being read: refused in words, never worked on the recorder's own thread
+  fails = "the replay's thread stopped: Worker terminated due to reaching memory limit: JS heap out of memory";
+  const refused = await ask(keeper, KEEPER_KEY, `/api/play/summary?k=${KEEPER_KEY}`);
+  assert.equal(refused.status, 503);
+  assert.match((JSON.parse(refused.body) as { error: string }).error, /^The replay could not be worked \(the replay's thread stopped: .*memory.*\)\. It is not worked on the recorder's own thread while a game is being read; ask again\.$/);
+  const page = await ask(keeper, KEEPER_KEY, `/play?k=${KEEPER_KEY}`);
+  assert.match(page.body, /The replay could not be worked/);
+
+  // no game being read: nothing to hold up, so it is worked here
+  board = [];
+  now = T0 + 7 * 3_600_000;
+  await keeper.cycle(now);
+  assert.equal(keeper.state(now).state, "idle");
+  const here = await ask(keeper, KEEPER_KEY, `/api/play/summary?k=${KEEPER_KEY}&days=14`);
+  assert.equal(here.status, 200);
+  assert.equal((JSON.parse(here.body) as { summary: { games: number } }).summary.games, 1);
+
+  keeper.stop();
+  assert.equal(stopped, 1);
+  // a keeper given no thread says where the replay is worked
+  const plain = new PlayKeeper({ dataDir: tmp("keeper-plain"), play: { sources: [handSource()] }, cryptocomFee: { theta: 0, flatCents: 2 }, cryptocom: { source: null }, now: () => now, log: () => {}, board: async () => [] });
+  assert.deepEqual((plain.health(now) as { replay: unknown }).replay, { workedOn: "the recorder's own thread" });
+});
+
+test("the archive is proved at the start: a few bytes written and read back; a key the bucket refuses is said at once, once, and tested again at each pass", async (t) => {
+  const b = await bucket();
+  t.after(() => b.close());
+  let now = T0;
+  const logs: string[] = [];
+  const good = new PlayArchive(b.target, tmp("prove"), { now: () => now, log: (l) => logs.push(l) });
+  assert.equal(good.unproven(), true);
+  assert.equal(await good.prove(), true);
+  const object = `play/${ARCHIVE_CHECK_OBJECT}`;
+  assert.deepEqual(b.calls, [`PUT /games-bucket/${object}`, `HEAD /games-bucket/${object}`]);
+  assert.equal(b.objects.get(object)!.body.toString(), `the play recorder's test of this bucket, ${new Date(T0).toISOString()}\n`);
+  assert.deepEqual([good.unproven(), good.health().check], [false, { ok: true, at: new Date(T0).toISOString(), what: "a test object was written and read back" }]);
+  assert.match(logs.join("\n"), /the bucket took a test object and gave it back: 127\.0\.0\.1:\d+\/games-bucket\/play\/_check\/recorder\.txt/);
+  // the test object is not a game: nothing is held
+  assert.equal(good.health().held, 0);
+
+  // the wrong secret: refused, with what that most often means, and never the secret itself
+  const bad = new PlayArchive({ ...b.target, secretAccessKey: "not-the-secret" }, tmp("prove-bad"), { now: () => now, log: (l) => logs.push(l) });
+  assert.equal(await bad.prove(), false);
+  assert.deepEqual(bad.health().check, { ok: false, at: new Date(T0).toISOString(), problem: "PUT answered 403 (the key is refused for this bucket, or this machine's clock is off)", again: "at the next pass" });
+  assert.doesNotMatch(JSON.stringify(bad.health()) + logs.join("\n"), /not-the-secret|stand-in-secret/);
+  // still to be proved: the next pass tests it again, and the same answer is not logged a second time
+  assert.equal(bad.unproven(), true);
+  now += 600_000;
+  assert.equal(await bad.prove(), false);
+  assert.equal((bad.health().check as { at: string }).at, new Date(now).toISOString());
+  assert.equal(logs.filter((l) => /the test of the bucket failed/.test(l)).length, 1);
+
+  // a bucket that is not there
+  const nowhere = new PlayArchive({ ...b.target, bucket: "no-such-bucket" }, tmp("prove-nowhere"), { now: () => now, log: () => {} });
+  assert.equal(await nowhere.prove(), false);
+  assert.equal((nowhere.health().check as { problem: string }).problem, "PUT answered 404 (no bucket of that name at this address)");
+
+  // a store that keeps less than it was sent does not pass
+  b.truncate = true;
+  const short = new PlayArchive(b.target, tmp("prove-short"), { now: () => now, log: () => {} });
+  assert.equal(await short.prove(), false);
+  assert.match((short.health().check as { problem: string }).problem, /after the PUT the bucket holds \d+ bytes, not the \d+ sent/);
 });

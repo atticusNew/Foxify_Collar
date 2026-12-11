@@ -14,16 +14,19 @@ import { basename } from "node:path";
 import { streamKeyFromEnv } from "../btcCurve/macro/stream";
 import { archiveFromEnv } from "./playArchive";
 import type { PlayView } from "./playHtml";
-import { listPlayFiles, playFileKey, readPlayFile, type PlayFile } from "./playRecord";
+import { listPlayFiles, playFileKey, type PlayFile } from "./playRecord";
 import type { PlayRecorder, PlayRecorderOptions } from "./playRecorder";
-import { analysePlay, playRulesFrom, playView, summarisePlay, type PlayParts, type PlayRules } from "./playReplay";
+import { PLAY_CAPS, PLAY_LABEL, PlayWork, type PlayAnswer } from "./playWork";
 import { SIDES, type Game, type Side } from "./types";
 
 /** The play record's addresses under a mount: its JSON, and a game's own file. */
 export const PLAY_PATHS = ["/api/play", "/api/play/game", "/api/play/summary", "/api/play/file"] as const;
-/** What one /api/play/summary request may ask: games written in the last `maxDays` days, `maxGames` of them at the most. */
-export const PLAY_CAPS = { maxDays: 14, maxGames: 60 } as const;
-export const PLAY_LABEL = "paper only: what the venues' books showed in play, after published taker fees; no orders placed, no queue modelled. A polled venue's time is late by up to its read gap.";
+export { PLAY_CAPS, PLAY_LABEL };
+
+/** Somewhere else the replay is worked: the recorder's own thread is not held up by it (playThread.ts). */
+export interface PlayReplayer {
+  answer(path: string, params: URLSearchParams, nowMs: number): Promise<PlayAnswer>;
+}
 
 /** One Crypto.com contract of a game being read: which game, and which club's. */
 export interface PlayContract {
@@ -50,28 +53,20 @@ export function playContractsOf(games: Game[], pairOf: (event: string) => Record
 const NO_STORE = { "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow" };
 
 export class PlayPages {
-  /** one recorded game's findings, kept until its file is written again */
-  private readonly worked = new Map<string, { stamp: string; parts: PlayParts }>();
+  private readonly work: PlayWork | null;
 
   /**
    * `recorder` null: the record is off on this host. `moreFeeds`: reads the host makes for the
    * record by another road (Crypto.com's book), for the page's list of what is being read.
+   * `elsewhere`: where the replay is worked, for a host that must not be held up by it; with
+   * none it is worked here.
    */
   constructor(
     private readonly recorder: PlayRecorder | null,
     private readonly moreFeeds: () => Record<string, unknown> = () => ({}),
-  ) {}
-
-  /** One recorded game's findings, worked again only when its file has been written since. */
-  private parts(f: PlayFile, rules: PlayRules): PlayParts | null {
-    const stamp = `${f.bytes}|${f.mtimeMs}|${JSON.stringify(rules)}`;
-    const held = this.worked.get(f.name);
-    if (held && held.stamp === stamp) return held.parts;
-    const game = readPlayFile(f);
-    if (!game) return null;
-    const parts = analysePlay(game, rules);
-    this.worked.set(f.name, { stamp, parts });
-    return parts;
+    private readonly elsewhere: PlayReplayer | null = null,
+  ) {
+    this.work = recorder ? new PlayWork(recorder.record.dir) : null;
   }
 
   /**
@@ -79,54 +74,29 @@ export class PlayPages {
    * disk. `/api/play/game?key=`: one game's replay. `/api/play/summary?days=`: every game
    * written in the last `days` days added up. `jump`, `edge`, `signal` and `size` change the
    * rules of a replay (playReplay.ts). Read-only.
+   *
+   * With somewhere else to work a replay, it is worked there. Should that fail, it is worked
+   * here only when no game is being read: a replay is seconds of work, and while games are
+   * being played those are seconds of the record.
    */
-  async request(path: string, params: URLSearchParams, nowMs = Date.now()): Promise<{ status: number; body: Record<string, unknown> }> {
-    const refuse = (status: number, error: string) => ({ status, body: { ok: false, error } });
+  async request(path: string, params: URLSearchParams, nowMs = Date.now()): Promise<PlayAnswer> {
+    const refuse = (status: number, error: string): PlayAnswer => ({ status, body: { ok: false, error } });
     const recorder = this.recorder;
-    if (!recorder) return refuse(404, "The play record is off on this service (SPORTS_PLAY).");
-    const files = listPlayFiles(recorder.record.dir);
-    // a game whose file is gone is not held on to
-    if (this.worked.size > files.length) {
-      const names = new Set(files.map((f) => f.name));
-      for (const name of [...this.worked.keys()]) if (!names.has(name)) this.worked.delete(name);
+    if (!recorder || !this.work) return refuse(404, "The play record is off on this service (SPORTS_PLAY).");
+    if (path === "/api/play") {
+      const row = (f: PlayFile) => ({ key: f.name, mb: Math.round((f.bytes / 1_048_576) * 100) / 100, gzipped: f.gz, lastWritten: new Date(f.mtimeMs).toISOString(), beingRead: recorder.watchingFile(f.name) });
+      return { status: 200, body: { ok: true, label: PLAY_LABEL, recording: recorder.health(), games: listPlayFiles(recorder.record.dir).map(row) } };
     }
-    const row = (f: PlayFile) => ({ key: f.name, mb: Math.round((f.bytes / 1_048_576) * 100) / 100, gzipped: f.gz, lastWritten: new Date(f.mtimeMs).toISOString(), beingRead: recorder.watchingFile(f.name) });
-    if (path === "/api/play") return { status: 200, body: { ok: true, label: PLAY_LABEL, recording: recorder.health(), games: files.map(row) } };
-    let rules: PlayRules;
-    try {
-      rules = playRulesFrom((name) => params.get(name));
-    } catch (err) {
-      return refuse(400, (err as Error).message);
+    if (this.elsewhere) {
+      try {
+        return await this.elsewhere.answer(path, params, nowMs);
+      } catch (err) {
+        const why = String((err as Error)?.message ?? err).slice(0, 160);
+        const reading = recorder.games().length;
+        if (reading) return refuse(503, `The replay could not be worked (${why}). It is not worked on the recorder's own thread while ${reading === 1 ? "a game is" : `${reading} games are`} being read; ask again.`);
+      }
     }
-    if (path === "/api/play/game") {
-      const name = playFileKey(params.get("key") ?? "");
-      const f = name ? files.find((x) => x.name === name) : undefined;
-      if (!f) return refuse(404, "No game of that key is recorded. Use key= from /api/play, as league:AWAY:HOME:date or with underscores.");
-      const parts = this.parts(f, rules);
-      return parts ? { status: 200, body: { ok: true, label: PLAY_LABEL, ...playView(parts, rules) } } : refuse(404, "That game's file is gone.");
-    }
-    const days = params.get("days") === null ? 3 : Number(params.get("days"));
-    if (!Number.isFinite(days) || days <= 0 || days > PLAY_CAPS.maxDays) return refuse(400, `days must be a number above 0 and at most ${PLAY_CAPS.maxDays}.`);
-    const recent = files.filter((f) => nowMs - f.mtimeMs <= days * 86_400_000);
-    const taken = recent.slice(0, PLAY_CAPS.maxGames);
-    const parts: PlayParts[] = [];
-    for (const f of taken) {
-      const p = this.parts(f, rules);
-      if (p) parts.push(p);
-      // a game is a few megabytes of lines: the loop is given back between games
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    }
-    return {
-      status: 200,
-      body: {
-        ok: true,
-        label: PLAY_LABEL,
-        days,
-        ...(recent.length > taken.length ? { leftOut: `${recent.length - taken.length} older games: at most ${PLAY_CAPS.maxGames} are added up in one request` } : {}),
-        summary: summarisePlay(parts, rules),
-        games: parts.map((p) => ({ key: p.key, game: p.label, lastScore: p.lastScore, coverage: p.coverage.map((c) => ({ venue: c.venue, how: c.how, readGapMs: c.readGapMs, usedShare: c.usedShare, ...(c.leftOut ? { leftOut: c.leftOut } : {}) })), jumps: p.jumps.length, gaps: p.locks.length, signals: p.signals.length })),
-      },
-    };
+    return this.work.answer(path, params, nowMs);
   }
 
   /** The play record's JSON and a game's own file, when `path` is one of them (PLAY_PATHS). */

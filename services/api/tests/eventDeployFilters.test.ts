@@ -200,6 +200,8 @@ const READ_AT_RUNTIME: Readonly<Record<string, readonly string[]>> = {
     .map((name) => `services/api/src/sportsVenues/tapeSeed/${name}`),
   // the recorder's read of the board, started as a thread of its own from this file
   "services/api/src/sportsVenues/boardThread.ts": ["services/api/src/sportsVenues/boardWorker.ts"],
+  // the recorder's page and data, worked from the files on a thread of its own, started from this file
+  "services/api/src/sportsVenues/playThread.ts": ["services/api/src/sportsVenues/playWorker.ts", "services/api/src/sportsVenues/playWork.ts"],
   // DKeX's season replayed from its daily files, read on start-up
   "services/api/src/sportsVenues/dkexRecord.ts": ["services/api/src/sportsVenues/dkexSeed/record.json"],
   // the combos bought on Crypto.com's exchange, replayed from the record kept of them, read on start-up

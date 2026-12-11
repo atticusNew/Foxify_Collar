@@ -15,7 +15,7 @@ export interface PlayPageGame {
   key: string;
   game: string;
   lastScore: { away: number; home: number; status: string } | null;
-  coverage: Array<{ venue: Venue; how: string; readGapMs: number; usedShare: number; leftOut?: string }>;
+  coverage: Array<{ venue: Venue; how: string; readGapMs: number; usedShare: number; leftOut?: string; clock?: { stepMs?: number; lateMs: { p99: number } } }>;
   jumps: number;
   gaps: number;
   signals: number;
@@ -65,10 +65,10 @@ export function renderPlayHtml(v: PlayView): string {
     .join("");
   const jumps = s.jumps;
   const locks = s.locks;
-  const kept = v.recording.archive as { held?: number; waiting?: number; lastError?: string } | string | undefined;
+  const kept = v.recording.archive as { held?: number; waiting?: number; lastError?: string; check?: { ok?: boolean; problem?: string } } | string | undefined;
   const copy =
     kept && typeof kept === "object"
-      ? `<span>Copy elsewhere <b>${num(Number(kept.held ?? 0))} game${kept.held === 1 ? "" : "s"}</b> <small>${num(Number(kept.waiting ?? 0))} waiting${kept.lastError ? ` · <b class="bad">last send failed</b>` : ""}</small></span>`
+      ? `<span>Copy elsewhere <b>${num(Number(kept.held ?? 0))} game${kept.held === 1 ? "" : "s"}</b> <small>${num(Number(kept.waiting ?? 0))} waiting${kept.lastError ? ` · <b class="bad">last send failed</b>` : ""}${kept.check && kept.check.ok === false ? ` · <b class="bad">the bucket refused the test</b>` : ""}</small></span>`
       : `<span>Copy elsewhere <b class="warm">none</b> <small>this disk holds the only copy</small></span>`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><title>In play</title>
 <style>${SPORTS_PAGE_STYLE}</style></head><body><main>
@@ -77,11 +77,12 @@ ${v.nav}<h1>In play</h1>
 <p class="dim">${esc(v.label)}</p>
 <div class="strip"><span>Games being read <b>${num(Number(v.recording.gamesBeingRead ?? 0))}</b></span><span>Games on file <b>${num(Number(v.recording.files ?? 0))}</b> <small>${num(Number(v.recording.mb ?? 0), 1)} MB · kept ${Number(v.recording.keepDays) > 0 ? `${num(Number(v.recording.keepDays))} days` : "for good"}</small></span><span>Written today <b>${num(Number(v.recording.writtenTodayMb ?? 0), 1)} MB</b> <small>of ${num(Number(v.recording.maxMbADay ?? 0))} a day${v.recording.stoppedForTheDay ? " · <b class=\"bad\">stopped for the day</b>" : ""}</small></span><span>Kalshi <b>${esc(kalshiHow)}</b></span>${copy}</div>
 ${kept && typeof kept === "object" && kept.lastError ? `<p class="bad">The copy elsewhere: ${esc(String(kept.lastError))}. No file leaves this disk until its copy is held.</p>` : ""}
+${kept && typeof kept === "object" && kept.check && kept.check.ok === false ? `<p class="bad">The copy elsewhere, tested at the start: ${esc(String(kept.check.problem ?? "it failed"))}. A game cannot be sent while the bucket answers so; no file leaves this disk meanwhile. It is tested again every ten minutes, and at once when the service is started.</p>` : ""}
 ${v.recording.linesNotWritten ? `<p class="bad">${num(Number(v.recording.linesNotWritten))} lines could not be written (a full disk, or the day's limit).</p>` : ""}
 
 <h2>1 · What is being read</h2>
 <div class="tbl"><table><thead><tr><th>Venue</th><th>How</th><th>Games</th><th>Read</th><th>Reads that failed</th><th>Last failure</th></tr></thead><tbody>${feedRows || `<tr><td colspan="6" class="dim">Nothing is being read.</td></tr>`}</tbody></table></div>
-<p class="dim">A venue read by poll is timed at the read that first saw a change: late by up to its read gap, never early. Nothing below is counted on a price that was not read again. A venue read less often than every five seconds is left out of everything timed.</p>
+<p class="dim">A stream that stamps its changes (Kalshi) is timed by its own clock, set against this machine's by the fastest arrival of the game, so a moment this machine was slow is not read as the venue being slow. A venue read by poll is timed at the read that first saw a change: late by up to its read gap, never early. Nothing below is counted on a price that was not read again. A venue read less often than every five seconds is left out of everything timed.</p>
 
 <h2>2 · Who moves first</h2>
 <p>${num(s.games)} game${s.games === 1 ? "" : "s"} in the last ${num(v.days)} day${v.days === 1 ? "" : "s"}. A jump is the middle price across the venues moving ${num(s.rules.jumpCents, 1)}¢ or more inside ${s.rules.jumpWithinMs / 1000} seconds and staying moved: <b>${num(jumps.count)}</b> so far.${jumps.boardBehindSec === null ? "" : ` The public scoreboard showed the score that went with a jump a middle <b>${num(jumps.boardBehindSec, 1)} seconds after</b> the first price moved (${num(jumps.withScore)} jumps with a score).`}</p>
@@ -117,7 +118,7 @@ ${
         .map((g) => {
           const timed = g.coverage.filter((c) => !c.leftOut);
           const out = g.coverage.filter((c) => c.leftOut && c.how !== "none");
-          return `<tr><td class="lbl">${esc(g.game)}<small>${esc(g.key)}</small></td><td>${g.lastScore ? `${num(g.lastScore.away)} to ${num(g.lastScore.home)}<small>${esc(g.lastScore.status.toLowerCase().replace(/_/g, " "))}</small>` : "n/a"}</td><td style="white-space:normal">${timed.map((c) => `${esc(name(c.venue))} <small style="display:inline">${c.how === "stream" ? "stream" : `every ${num(c.readGapMs / 1000, 1)} s`}, ${num(c.usedShare * 100)}%</small>`).join(" · ") || "none"}${out.length ? `<small>left out: ${out.map((c) => `${esc(name(c.venue))} (${esc(c.leftOut ?? "")})`).join("; ")}</small>` : ""}</td><td>${num(g.jumps)}</td><td>${num(g.gaps)}</td><td>${num(g.signals)}</td><td><a href="${esc(v.base)}/api/play/game${q}&amp;key=${encodeURIComponent(g.key)}">replay</a> · <a href="${esc(v.base)}/api/play/file${q}&amp;key=${encodeURIComponent(g.key)}">file</a></td></tr>`;
+          return `<tr><td class="lbl">${esc(g.game)}<small>${esc(g.key)}</small></td><td>${g.lastScore ? `${num(g.lastScore.away)} to ${num(g.lastScore.home)}<small>${esc(g.lastScore.status.toLowerCase().replace(/_/g, " "))}</small>` : "n/a"}</td><td style="white-space:normal">${timed.map((c) => `${esc(name(c.venue))} <small style="display:inline">${c.how === "stream" ? (c.clock ? `stream, by its own clock${c.clock.stepMs ? ` in steps of ${num(c.clock.stepMs)} ms` : ""} (99 in 100 changes arrived within ${num(c.clock.lateMs.p99)} ms of the fastest)` : "stream, by arrival") : `every ${num(c.readGapMs / 1000, 1)} s`}, ${num(c.usedShare * 100)}%</small>`).join(" · ") || "none"}${out.length ? `<small>left out: ${out.map((c) => `${esc(name(c.venue))} (${esc(c.leftOut ?? "")})`).join("; ")}</small>` : ""}</td><td>${num(g.jumps)}</td><td>${num(g.gaps)}</td><td>${num(g.signals)}</td><td><a href="${esc(v.base)}/api/play/game${q}&amp;key=${encodeURIComponent(g.key)}">replay</a> · <a href="${esc(v.base)}/api/play/file${q}&amp;key=${encodeURIComponent(g.key)}">file</a></td></tr>`;
         })
         .join("")}</tbody></table></div>`
     : `<p class="dim">No game recorded in the last ${num(v.days)} day${v.days === 1 ? "" : "s"}. A game is read from ten minutes before the start a venue publishes for it.</p>`
