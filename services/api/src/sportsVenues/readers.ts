@@ -215,14 +215,51 @@ export function polyUsListingFrom(
   };
 }
 
-async function fetchPolyUsBook(slug: string, fetchImpl: typeof fetch): Promise<{ bidCents: number; askCents: number; bidQty: number; askQty: number }> {
-  const data = (await fetchJsonWithRetry(`${polyUsBase()}/v1/markets/${encodeURIComponent(slug)}/book`, fetchImpl)) as {
-    marketData?: { bids?: Array<{ px: { value?: string }; qty: string }>; offers?: Array<{ px: { value?: string }; qty: string }> };
-  };
-  const md = data.marketData;
+export interface PolyUsTop {
+  bidCents: number;
+  askCents: number;
+  bidQty: number;
+  askQty: number;
+  /** the venue's own stamp of this book (`transactTime`), ms; 0 when it gives none */
+  venueMs: number;
+}
+
+/** The best bid and offer of a Polymarket US book as the venue sends it, for the long side. Exported for tests. */
+export function polyUsTopOf(data: unknown): PolyUsTop {
+  const md = (data as { marketData?: { bids?: Array<{ px: { value?: string }; qty: string }>; offers?: Array<{ px: { value?: string }; qty: string }>; transactTime?: string } } | null)?.marketData;
   const bids = (md?.bids ?? []).map((l) => ({ px: moneyCents(l.px as never), qty: Number(l.qty) })).sort((a, b) => b.px - a.px);
   const offers = (md?.offers ?? []).map((l) => ({ px: moneyCents(l.px as never), qty: Number(l.qty) })).sort((a, b) => a.px - b.px);
-  return { bidCents: bids[0]?.px ?? 0, askCents: offers[0]?.px ?? 0, bidQty: bids[0]?.qty ?? 0, askQty: offers[0]?.qty ?? 0 };
+  const venueMs = Date.parse(md?.transactTime ?? "");
+  return { bidCents: bids[0]?.px ?? 0, askCents: offers[0]?.px ?? 0, bidQty: bids[0]?.qty ?? 0, askQty: offers[0]?.qty ?? 0, venueMs: Number.isFinite(venueMs) ? venueMs : 0 };
+}
+
+/**
+ * One market's book. The venue's public address hands out a copy up to 30 seconds old
+ * (`cache-control: max-age=30`); `fresh` adds a query that is new each time, which the venue
+ * answers with the book as it stands. Only the play record's reader asks for that, and only
+ * when it is switched on (playSources.ts). `get` is how the address is read: with retries for
+ * the board, once for a reader that comes back a moment later.
+ */
+export async function fetchPolyUsBook(slug: string, fetchImpl: typeof fetch, fresh?: number, get: typeof fetchJsonWithRetry = fetchJsonWithRetry): Promise<PolyUsTop> {
+  return polyUsTopOf(await get(`${polyUsBase()}/v1/markets/${encodeURIComponent(slug)}/book${fresh === undefined ? "" : `?t=${fresh}`}`, fetchImpl));
+}
+
+/** A game's winner market on Polymarket US, found by its slug; null when it lists none. */
+export async function findPolyUsMarket(g: Game, fetchImpl: typeof fetch = fetch): Promise<{ market: PolyUsMarket; startTime?: string } | null> {
+  const t = templateOf(g.league);
+  if (!t) return null;
+  for (const slug of polyUsSlugs(g, t)) {
+    try {
+      const data = (await fetchJsonWithRetry(`${polyUsBase()}/v1/events?slug=${encodeURIComponent(slug)}`, fetchImpl)) as { events?: PolyUsEvent[] };
+      const ev = (data.events ?? [])[0];
+      if (!ev) continue;
+      const market = polyUsWinnerMarket(ev);
+      return market ? { market, startTime: ev.startTime } : null;
+    } catch {
+      // not listed under this slug, or unreachable: the next alias, else no listing
+    }
+  }
+  return null;
 }
 
 /** Polymarket US's listing for each game, by slug; a game it does not list gets none. Concurrency bounded. */
@@ -233,23 +270,15 @@ export async function readPolyUsListings(games: Game[], fetchImpl: typeof fetch 
     for (let g = queue.shift(); g; g = queue.shift()) {
       const t = templateOf(g.league);
       if (!t) continue;
-      for (const slug of polyUsSlugs(g, t)) {
-        try {
-          const data = (await fetchJsonWithRetry(`${polyUsBase()}/v1/events?slug=${encodeURIComponent(slug)}`, fetchImpl)) as { events?: PolyUsEvent[] };
-          const ev = (data.events ?? [])[0];
-          if (!ev) continue;
-          const m = polyUsWinnerMarket(ev);
-          if (!m) break;
-          const book = await fetchPolyUsBook(m.slug, fetchImpl);
-          const listing = polyUsListingFrom(m, book, g, t);
-          if (listing) {
-            if (!listing.startsAt && ev.startTime) listing.startsAt = ev.startTime;
-            out.set(g.key, listing);
-          }
-          break;
-        } catch {
-          // not listed under this slug, or unreachable: the next alias, else no listing
-        }
+      try {
+        const found = await findPolyUsMarket(g, fetchImpl);
+        if (!found) continue;
+        const listing = polyUsListingFrom(found.market, await fetchPolyUsBook(found.market.slug, fetchImpl), g, t);
+        if (!listing) continue;
+        if (!listing.startsAt && found.startTime) listing.startsAt = found.startTime;
+        out.set(g.key, listing);
+      } catch {
+        // the book did not answer: no listing this cycle
       }
     }
   };

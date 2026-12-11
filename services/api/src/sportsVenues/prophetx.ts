@@ -36,7 +36,7 @@
  * A game whose fee model cannot be read is left off the board rather than shown at a guessed fee.
  */
 
-import { fetchJsonWithRetry } from "../eventCollar/kalshiPublic";
+import { fetchJsonOnce, fetchJsonWithRetry } from "../eventCollar/kalshiPublic";
 import { LEAGUE_TEMPLATES, type LeagueTemplate } from "../eventCollar/crossVenue/resolutionWhitelist";
 import { codesFor } from "../eventCollar/crossVenue/venueBooks";
 import { etDate } from "./readers";
@@ -80,6 +80,8 @@ export interface ProphetXLevel {
   odds?: number;
   value?: number;
   stake?: number;
+  /** when the venue last changed this level, nanoseconds */
+  updatedAt?: number;
 }
 export interface ProphetXMarket {
   id: number;
@@ -248,21 +250,23 @@ async function postJson(url: string, body: unknown, fetchImpl: typeof fetch): Pr
 
 const chunks = <T>(xs: T[], n: number): T[][] => Array.from({ length: Math.ceil(xs.length / n) }, (_, i) => xs.slice(i * n, i * n + n));
 
+/** A game and the venue's event for it. */
+export interface ProphetXMatch {
+  game: Game;
+  ev: ProphetXEvent;
+  template: LeagueTemplate;
+  tournamentId: number;
+}
+
 /**
- * ProphetX's listing for each game: one events read per league, each game matched by both clubs
- * and the ET date of the venue's start, then one books read and one fee read for the games
- * matched. A game it does not list gets none. `notes` receives, in words, anything left off the
- * board for a reason other than "not listed".
+ * The venue's event for each game: one events read per league, each game matched by both clubs
+ * and the ET date of the venue's start. A game it does not list, or lists twice, gets none.
  */
-export async function readProphetXListings(
-  games: Game[],
-  opts: { fetchImpl?: typeof fetch; host?: string; notes?: string[] } = {},
-): Promise<Map<string, VenueListing>> {
+export async function matchProphetXEvents(games: Game[], opts: { fetchImpl?: typeof fetch; host?: string; notes?: string[] } = {}): Promise<ProphetXMatch[]> {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const host = opts.host ?? prophetxHost();
   const note = (line: string) => opts.notes?.push(line);
-  const out = new Map<string, VenueListing>();
-  const matched: Array<{ game: Game; ev: ProphetXEvent; template: LeagueTemplate; tournamentId: number }> = [];
+  const matched: ProphetXMatch[] = [];
   const leagues = [...new Set(games.map((g) => g.league))];
   await Promise.all(
     leagues.map(async (league) => {
@@ -287,18 +291,81 @@ export async function readProphetXListings(
       }
     }),
   );
-  if (!matched.length) return out;
+  return matched;
+}
 
+/** The winner market of each event as the venue sends it, by event id: one read for every fifty events. */
+async function fetchWinnerMarkets(matched: ProphetXMatch[], host: string, fetchImpl: typeof fetch, get: typeof fetchJsonWithRetry = fetchJsonWithRetry): Promise<Map<number, ProphetXMarket[]>> {
   const markets = new Map<number, ProphetXMarket[]>();
-  const commission = new Map<number, number>();
-  const estimates = new Map<number, [FeeEstimate | undefined, FeeEstimate | undefined]>();
-  await Promise.all([
-    ...chunks(matched, 50).map(async (part) => {
+  await Promise.all(
+    chunks(matched, 50).map(async (part) => {
       const ids = part.map((m) => m.ev.id).join(",");
-      const data = (await fetchJsonWithRetry(`${host}/partner/v2/public/get_multiple_markets?event_ids=${ids}&market_types=moneyline`, fetchImpl)) as {
+      const data = (await get(`${host}/partner/v2/public/get_multiple_markets?event_ids=${ids}&market_types=moneyline`, fetchImpl)) as {
         data?: Array<{ eventId: number; markets?: ProphetXMarket[] }>;
       };
       for (const row of data.data ?? []) markets.set(Number(row.eventId), row.markets ?? []);
+    }),
+  );
+  return markets;
+}
+
+const winnerOf = (markets: ProphetXMarket[] | undefined): ProphetXMarket | null => {
+  const own = (markets ?? []).filter((x) => x.type === "moneyline" && (x.subType ?? "moneyline") === "moneyline");
+  return own.length === 1 ? own[0] : null;
+};
+
+/**
+ * The books alone, for games already matched and whose fee is already known: one read for every
+ * fifty games, nothing else asked. What the play record reads every second (playSources.ts).
+ * `venueMs` is the newest `updatedAt` among the market's levels: the venue's stamp of the last
+ * change to that book it still shows (a level that was taken whole leaves no stamp behind).
+ */
+export async function readProphetXBooks(
+  matched: ProphetXMatch[],
+  feeOf: (key: string) => ProphetXFee | null,
+  opts: { fetchImpl?: typeof fetch; host?: string } = {},
+): Promise<Map<string, { listing: VenueListing; venueMs: number }>> {
+  const out = new Map<string, { listing: VenueListing; venueMs: number }>();
+  if (!matched.length) return out;
+  // asked again a second later: one attempt, no retry
+  const markets = await fetchWinnerMarkets(matched, opts.host ?? prophetxHost(), opts.fetchImpl ?? fetch, fetchJsonOnce);
+  for (const m of matched) {
+    const market = winnerOf(markets.get(m.ev.id));
+    const fee = feeOf(m.game.key);
+    if (!market || !fee) continue;
+    const listing = prophetxListingFrom(m.ev, market, fee, m.game, m.template);
+    if (!listing) continue;
+    let stamp = 0;
+    for (const sel of market.selections ?? []) for (const l of sel) if (typeof l.updatedAt === "number" && l.updatedAt > stamp) stamp = l.updatedAt;
+    // the venue stamps in nanoseconds
+    out.set(m.game.key, { listing, venueMs: stamp > 0 ? Math.floor(stamp / 1e6) : 0 });
+  }
+  return out;
+}
+
+/**
+ * ProphetX's listing for each game: one events read per league, each game matched by both clubs
+ * and the ET date of the venue's start, then one books read and one fee read for the games
+ * matched. A game it does not list gets none. `notes` receives, in words, anything left off the
+ * board for a reason other than "not listed".
+ */
+export async function readProphetXListings(
+  games: Game[],
+  opts: { fetchImpl?: typeof fetch; host?: string; notes?: string[] } = {},
+): Promise<Map<string, VenueListing>> {
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  const host = opts.host ?? prophetxHost();
+  const note = (line: string) => opts.notes?.push(line);
+  const out = new Map<string, VenueListing>();
+  const matched = await matchProphetXEvents(games, { fetchImpl, host, notes: opts.notes });
+  if (!matched.length) return out;
+
+  let markets = new Map<number, ProphetXMarket[]>();
+  const commission = new Map<number, number>();
+  const estimates = new Map<number, [FeeEstimate | undefined, FeeEstimate | undefined]>();
+  await Promise.all([
+    fetchWinnerMarkets(matched, host, fetchImpl).then((m) => {
+      markets = m;
     }),
     ...chunks(matched, 50).map(async (part) => {
       const items = part.flatMap((m) =>
@@ -325,15 +392,15 @@ export async function readProphetXListings(
 
   let feeUnread = 0;
   for (const m of matched) {
-    const market = (markets.get(m.ev.id) ?? []).filter((x) => x.type === "moneyline" && (x.subType ?? "moneyline") === "moneyline");
-    if (market.length !== 1) continue;
+    const market = winnerOf(markets.get(m.ev.id));
+    if (!market) continue;
     const est = estimates.get(m.ev.id);
     const fee = prophetxFeeFrom(est?.[0], est?.[1], commission.get(m.ev.id));
     if (!fee) {
       feeUnread += 1;
       continue;
     }
-    const listing = prophetxListingFrom(m.ev, market[0], fee, m.game, m.template);
+    const listing = prophetxListingFrom(m.ev, market, fee, m.game, m.template);
     if (listing) out.set(m.game.key, listing);
   }
   if (feeUnread) {

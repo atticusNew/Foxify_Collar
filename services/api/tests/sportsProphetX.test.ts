@@ -21,6 +21,8 @@ import {
   prophetxFeeFrom,
   prophetxListingFrom,
   prophetxSides,
+  matchProphetXEvents,
+  readProphetXBooks,
   readProphetXListings,
   type ProphetXEvent,
   type ProphetXLevel,
@@ -381,4 +383,39 @@ test("page and health: a ProphetX column on the board, its fee in its own words,
   assert.deepEqual(h.venueNotes, ["prophetx: 1 game left off: the venue's fee for them was not understood"]);
   assert.deepEqual(h.venuesNotAnswering, []);
   collector.stop();
+});
+
+test("the books alone: the games matched once, then one read with no fee asked, and the venue's newest stamp of the book", async () => {
+  const venue = fakeVenue();
+  const matched = await matchProphetXEvents([GAME, HOCKEY_GAME], { fetchImpl: venue.fetchImpl, host: "https://px.test" });
+  assert.deepEqual(matched.map((m) => [m.game.key, m.ev.id]).sort(), [[GAME.key, EVENT.id], [HOCKEY_GAME.key, 1704712460]]);
+  venue.asked.length = 0;
+  // the venue stamps each level in nanoseconds; the book's stamp is the newest of them
+  const stamped = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const res = await venue.fetchImpl(input, init);
+    if (!String(input).includes("get_multiple_markets")) return res;
+    const body = (await res.json()) as { data: Array<{ eventId: number; markets: ProphetXMarket[] }> };
+    for (const row of body.data) if (row.eventId === EVENT.id) row.markets[0].selections!.forEach((sel, i) => sel.forEach((l, j) => (l.updatedAt = 1_796_958_000_000_000_000 + (i * 10 + j) * 1_000_000)));
+    return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  const fees: Record<string, { theta: number; gain: number }> = { [GAME.key]: { theta: 0, gain: 0.02 } };
+  const books = await readProphetXBooks(matched, (key) => fees[key] ?? null, { fetchImpl: stamped, host: "https://px.test" });
+  // one read, and neither the fee nor the events asked again
+  assert.equal(venue.asked.length, 1);
+  assert.ok(venue.asked[0].includes("get_multiple_markets"));
+  // a game whose fee is not known is not priced
+  assert.deepEqual([...books.keys()], [GAME.key]);
+  const book = books.get(GAME.key)!;
+  // the second selection's second level carries the newest stamp: 11 ms past the first
+  assert.equal(book.venueMs, 1_796_958_000_011);
+  const whole = (await readProphetXListings([GAME], { fetchImpl: venue.fetchImpl, host: "https://px.test" })).get(GAME.key)!;
+  assert.deepEqual([book.listing.away, book.listing.home, book.listing.feeGain], [whole.away, whole.home, whole.feeGain]);
+  // a read that fails is not tried again: the next second's read is the retry
+  let tries = 0;
+  const down = (async () => {
+    tries += 1;
+    return new Response("{}", { status: 503 });
+  }) as typeof fetch;
+  await assert.rejects(readProphetXBooks(matched, (key) => fees[key] ?? null, { fetchImpl: down, host: "https://px.test" }), /HTTP 503/);
+  assert.equal(tries, 1);
 });

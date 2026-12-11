@@ -45,6 +45,16 @@ export async function fetchJsonWithRetry(
   throw lastErr;
 }
 
+/**
+ * One attempt and no retry, for a read that is made again a moment later anyway: retrying a
+ * venue that has just refused only asks it for more. A refusal carries its HTTP status.
+ */
+export async function fetchJsonOnce(url: string, fetchImpl: typeof fetch = fetch, timeoutMs = 5000): Promise<unknown> {
+  const res = await fetchImpl(url, { headers: { accept: "application/json", "user-agent": "atticus-event-demo" }, signal: AbortSignal.timeout(timeoutMs) });
+  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+  return res.json();
+}
+
 /** Exact dollars-string ("0.4100") to integer cents, no float math. */
 export function dollarsToCents(dollars: string | undefined): number {
   if (!dollars) return 0;
