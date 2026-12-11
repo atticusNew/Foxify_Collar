@@ -63,6 +63,32 @@
  *   {"k":"x","t":"se"|"ge","id",ms}             that signal or gap ended.
  *                                               These lines are what was SAID at the time; the
  *                                               replay grades them against the "q" lines after.
+ *   ["r",book,s,ms,bookMs,price(,1)]            a sportsbook's price of that club as the
+ *                                               reference feed gave it (opticOdds.ts): what $1
+ *                                               paid on the club costs at that book, the book's
+ *                                               margin in it; 0 while the book has the bet off
+ *                                               its board. `book` is the feed's id of the book
+ *                                               ("pinnacle"), `bookMs` the feed's stamp of when
+ *                                               it took the price in (not the book's clock; it
+ *                                               reads some books only every 5 to 10 seconds).
+ *                                               Written when the price changes. A seventh
+ *                                               element, 1, says the price came from the read
+ *                                               of the prices as they stand and not from the
+ *                                               stream: `ms` is then when it was read, up to a
+ *                                               minute after it changed, and no measure of
+ *                                               when the book moved.
+ *                                               A sportsbook is NOT a venue here: it is in no
+ *                                               signal, gap or fair price. It is kept so that
+ *                                               the replay can ask whether it moved first.
+ *   ["rk",ms,heard,maxGapMs]                    the reference feed's stream of this game was
+ *                                               heard from `heard` times since its last such
+ *                                               line, the longest silence between two.
+ *   ["rh",ms,why]                               the books' prices of this game are not known
+ *                                               from here to their next "r".
+ *   {"k":"r","ms","fixture","away","home","startMs"}
+ *                                               the game as the reference feed lists it, which
+ *                                               the "r" lines are prices of: its id there, the
+ *                                               two clubs in its words, and its start.
  *
  * A read that finds the book as it was writes no "q": the "k" lines say the venue was read, so a
  * quiet book and a venue that was not read are told apart.
@@ -211,6 +237,34 @@ export interface PlaySentGap {
   endMs: number | null;
 }
 
+/** A sportsbook's price of one club as the reference feed gave it. */
+export interface PlayRefPrice {
+  /** when it arrived here */
+  ms: number;
+  /** the feed's own stamp of the price, 0 when it gave none */
+  bookMs: number;
+  /** what $1 paid on the club costs at the book, hundredths of a cent, its margin in it; 0 while the bet is off its board */
+  price: number;
+  /** from the read of the prices as they stand, not from the stream: `ms` is when it was read, not when it changed */
+  read?: true;
+}
+
+/** What the record holds of the sportsbooks' prices of a game. They are a reference: no venue, in no signal, gap or fair price. */
+export interface PlayRef {
+  /** the game as the feed lists it; null when the record does not say */
+  fixture: { ms: number; id: string; away: string; home: string; startMs: number } | null;
+  /** by the feed's id of the book */
+  prices: Record<string, Record<Side, PlayRefPrice[]>>;
+  seen: Array<{ ms: number; heard: number; maxGapMs: number }>;
+  holes: Array<{ ms: number; why: string }>;
+}
+
+/** a book's id as the record keeps it: the feed's own, lower case */
+export const playBookId = (name: string): string | null => {
+  const id = name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+  return id && id.length <= 32 ? id : null;
+};
+
 /** One game's file read back. */
 export interface PlayGame {
   /** the version its head was written under, the oldest when it has heads of more than one; 0 with no head */
@@ -223,6 +277,8 @@ export interface PlayGame {
   holes: Array<{ venue: Venue; ms: number; why: string }>;
   /** what was sent as it happened, when the live engine was on */
   sent: { signals: PlaySentSignal[]; gaps: PlaySentGap[] };
+  /** the sportsbooks' prices beside it, when the reference feed was on; empty lists when it was not */
+  ref: PlayRef;
   /** lines that were not one of the kinds above: a line cut short by a full disk, or a later version's */
   unread: number;
 }
@@ -238,7 +294,7 @@ const int = (x: unknown): number => (typeof x === "number" && Number.isFinite(x)
 
 /** The lines of one game's file as a game. Lines it cannot read are counted, not thrown. */
 export function parsePlay(text: string): PlayGame {
-  const g: PlayGame = { version: 0, head: null, quotes: {}, trades: [], scores: [], seen: {}, holes: [], sent: { signals: [], gaps: [] }, unread: 0 };
+  const g: PlayGame = { version: 0, head: null, quotes: {}, trades: [], scores: [], seen: {}, holes: [], sent: { signals: [], gaps: [] }, ref: { fixture: null, prices: {}, seen: [], holes: [] }, unread: 0 };
   const sentById = new Map<string, { endMs: number | null }>();
   for (const raw of text.split("\n")) {
     if (!raw) continue;
@@ -263,6 +319,10 @@ export function parsePlay(text: string): PlayGame {
         // a file begun under one version and gone on under another is read as the older throughout
         const v = int((h as { v?: unknown }).v);
         g.version = g.version ? Math.min(g.version, v) : v;
+      } else if (h && h.k === "r") {
+        const r = line as Record<string, unknown>;
+        if (typeof r.fixture === "string" && r.fixture) g.ref.fixture = { ms: int(r.ms), id: r.fixture, away: String(r.away ?? ""), home: String(r.home ?? ""), startMs: int(r.startMs) };
+        else g.unread += 1;
       } else if (h && h.k === "x") {
         const x = line as Record<string, unknown>;
         const id = String(x.id ?? "");
@@ -285,6 +345,21 @@ export function parsePlay(text: string): PlayGame {
     const kind = line[0];
     if (kind === "s" && line.length >= 7) {
       g.scores.push({ ms: int(line[1]), away: int(line[2]), home: int(line[3]), period: int(line[4]), clock: String(line[5] ?? ""), status: String(line[6] ?? ""), note: String(line[7] ?? ""), situation: String(line[8] ?? "") });
+      continue;
+    }
+    if (kind === "r" && line.length >= 6) {
+      const book = typeof line[1] === "string" ? playBookId(line[1]) : null;
+      const side = sideOf(line[2]);
+      if (book && side) ((g.ref.prices[book] ??= { away: [], home: [] })[side]).push({ ms: int(line[3]), bookMs: int(line[4]), price: Math.max(0, int(line[5])), ...(line[6] === 1 ? { read: true as const } : {}) });
+      else g.unread += 1;
+      continue;
+    }
+    if (kind === "rk" && line.length >= 4) {
+      g.ref.seen.push({ ms: int(line[1]), heard: int(line[2]), maxGapMs: int(line[3]) });
+      continue;
+    }
+    if (kind === "rh" && line.length >= 3) {
+      g.ref.holes.push({ ms: int(line[1]), why: String(line[2] ?? "") });
       continue;
     }
     const venue = VENUE_OF_CODE.get(String(line[1]));
@@ -390,6 +465,10 @@ export class PlayRecord {
   private readonly held = new Map<string, { venue: Venue; key: string; side: Side; q: PlayQuote }>();
   private readonly tallies = new Map<string, Tally>();
   private readonly scores = new Map<string, string>();
+  /** the reference feed: each book's last written price of a club, the game as the feed lists it, and how often it was heard */
+  private readonly refWritten = new Map<string, number>();
+  private readonly refGames = new Map<string, string>();
+  private readonly refTallies = new Map<string, { heard: number; maxGapMs: number; lastMs: number; lastLineMs: number }>();
   private made = false;
   private day = { day: "", bytes: 0, full: false };
   private lines = 0;
@@ -500,6 +579,51 @@ export class PlayRecord {
     this.put(key, ["h", VENUE_CODE[venue], ms, why.slice(0, 80)]);
   }
 
+  /** The game as the reference feed lists it: written when it is new to this run or has changed. */
+  refGame(key: string, f: { ms: number; id: string; away: string; home: string; startMs: number }): void {
+    const said = `${f.id}|${f.away}|${f.home}|${f.startMs}`;
+    if (this.refGames.get(key) === said) return;
+    this.refGames.set(key, said);
+    this.put(key, { k: "r", ms: f.ms, fixture: f.id, away: f.away.slice(0, 60), home: f.home.slice(0, 60), startMs: f.startMs });
+  }
+
+  /** A sportsbook's price of one club of a game (PlayRefPrice): written when it is not the price last written. */
+  ref(key: string, book: string, side: Side, p: PlayRefPrice): void {
+    const name = playBookId(book);
+    if (!name) return;
+    const id = `${key}|${name}|${side}`;
+    const price = Math.max(0, Math.round(p.price));
+    if (this.refWritten.get(id) === price) return;
+    this.refWritten.set(id, price);
+    this.put(key, p.read ? ["r", name, sideCode(side), p.ms, p.bookMs, price, 1] : ["r", name, sideCode(side), p.ms, p.bookMs, price]);
+  }
+
+  /** The reference feed's stream of a game was heard from: a frame of it, or its ping. */
+  refHeard(key: string, ms: number): void {
+    let t = this.refTallies.get(key);
+    if (!t) {
+      t = { heard: 0, maxGapMs: 0, lastMs: ms, lastLineMs: ms };
+      this.refTallies.set(key, t);
+    } else t.maxGapMs = Math.max(t.maxGapMs, ms - t.lastMs);
+    t.heard += 1;
+    t.lastMs = ms;
+    if (ms - t.lastLineMs >= this.seenEveryMs) this.refSeenLine(key, t, ms);
+  }
+
+  private refSeenLine(key: string, t: { heard: number; maxGapMs: number; lastMs: number; lastLineMs: number }, ms: number): void {
+    if (!t.heard) return;
+    this.put(key, ["rk", ms, t.heard, t.maxGapMs]);
+    t.heard = 0;
+    t.maxGapMs = 0;
+    t.lastLineMs = ms;
+  }
+
+  /** The books' prices of a game are no longer known: said in the file, and the next price of each is written whatever it is. */
+  refHole(key: string, ms: number, why: string): void {
+    for (const id of [...this.refWritten.keys()]) if (id.startsWith(`${key}|`)) this.refWritten.delete(id);
+    this.put(key, ["rh", ms, why.slice(0, 80)]);
+  }
+
   /** A signal or a gap sent as it was seen, or its end (playLive.ts): kept with the game so it can be graded against what followed. */
   sent(key: string, line: Record<string, string | number | null>): void {
     this.put(key, { k: "x", ...line });
@@ -518,6 +642,11 @@ export class PlayRecord {
       this.tallies.delete(`${venue}|${key}`);
       for (const side of ["away", "home"] as Side[]) this.written.delete(`${venue}|${key}|${side}`);
     }
+    const heard = this.refTallies.get(key);
+    if (heard) this.refSeenLine(key, heard, heard.lastMs);
+    this.refTallies.delete(key);
+    this.refGames.delete(key);
+    for (const id of [...this.refWritten.keys()]) if (id.startsWith(`${key}|`)) this.refWritten.delete(id);
     this.heads.delete(key);
     this.scores.delete(key);
   }

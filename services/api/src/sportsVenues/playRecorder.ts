@@ -19,6 +19,7 @@ import type { PolyUsMarket, PolyUsSigner } from "../eventCollar/crossVenue/polym
 import type { FeeTerms } from "./analytics";
 import type { BookTick } from "./bookWatch";
 import { priceOf, quantityOf } from "./lockMath";
+import { OpticOddsPlay, type OpticSettings, type RefSink } from "./opticOdds";
 import { PlayArchive, type ArchiveTarget } from "./playArchive";
 import { PlayLive, type LiveSends } from "./playLive";
 import { PlayRecord, listPlayFiles, playFileKey, type PlayHead, type PlayRecordOptions } from "./playRecord";
@@ -61,6 +62,12 @@ export interface PlayRecorderOptions {
    * engine has by itself; or those two, set.
    */
   live?: boolean | Partial<LiveSends>;
+  /**
+   * The reference feed (opticOdds.ts): the sportsbooks' prices of each game, kept in the record
+   * beside the venues' books and nowhere else. Off with no key. `base` is a test seam: the
+   * feed's address.
+   */
+  optic?: OpticSettings & { base?: string };
   /** test seam: the sources, in place of the venues' own */
   sources?: PlaySource[];
 }
@@ -105,6 +112,8 @@ export class PlayRecorder {
   private started = false;
   private resendDue = false;
   private readonly sink: PlaySink;
+  /** why the reference feed is off; null when it is on */
+  private readonly opticOff: string | null;
 
   constructor(opts: PlayRecorderOptions) {
     this.now = opts.now ?? Date.now;
@@ -128,12 +137,33 @@ export class PlayRecorder {
         })
       : null;
     const each = { fetchImpl: opts.fetchImpl, now: this.now };
-    this.sources = opts.sources ?? [
-      new KalshiPlay({ ...each, everyMs: opts.everyMs?.kalshi, key: opts.kalshiKey, log: this.log }),
-      new NovigPlay({ ...each, everyMs: opts.everyMs?.novig }),
-      new ProphetXPlay({ ...each, everyMs: opts.everyMs?.prophetx }),
-      new PolyUsPlay({ ...each, freshMs: opts.polyFreshMs, marketOf: opts.polyUsMarketOf, signer: opts.polyUs?.signer, keyProblem: opts.polyUs?.problem, log: this.log }),
-      new ScoreFeed({ ...each, everyMs: opts.everyMs?.scores, onFinal: (key, ms) => this.final(key, ms) }),
+    // The sportsbooks' prices go to the record and to nothing else: this sink has no road to
+    // the live engine, so a book's price cannot be in a signal, a gap or a fair price.
+    const ref: RefSink = {
+      game: (key, f) => {
+        if (this.open.has(key)) this.record.refGame(key, f);
+      },
+      price: (key, book, side, p) => {
+        if (this.open.has(key)) this.record.ref(key, book, side, p);
+      },
+      heard: (key, ms) => {
+        if (this.open.has(key)) this.record.refHeard(key, ms);
+      },
+      hole: (key, ms, why) => {
+        if (this.open.has(key)) this.record.refHole(key, ms, why);
+      },
+    };
+    const optic = opts.optic?.key ? new OpticOddsPlay({ ...each, key: opts.optic.key, books: opts.optic.books, base: opts.optic.base, to: ref, log: this.log }) : null;
+    this.opticOff = optic ? null : (opts.optic?.problem ?? "no OPTIC_ODDS_KEY is set");
+    this.sources = [
+      ...(opts.sources ?? [
+        new KalshiPlay({ ...each, everyMs: opts.everyMs?.kalshi, key: opts.kalshiKey, log: this.log }),
+        new NovigPlay({ ...each, everyMs: opts.everyMs?.novig }),
+        new ProphetXPlay({ ...each, everyMs: opts.everyMs?.prophetx }),
+        new PolyUsPlay({ ...each, freshMs: opts.polyFreshMs, marketOf: opts.polyUsMarketOf, signer: opts.polyUs?.signer, keyProblem: opts.polyUs?.problem, log: this.log }),
+        new ScoreFeed({ ...each, everyMs: opts.everyMs?.scores, onFinal: (key, ms) => this.final(key, ms) }),
+      ]),
+      ...(optic ? [optic] : []),
     ];
     this.sink = {
       quote: (venue, key, side, ms, venueMs, q) => {
@@ -248,7 +278,8 @@ export class PlayRecorder {
   stalled(nowMs: number, lateMs: number): void {
     const fromMs = nowMs - lateMs;
     const why = `this recorder did nothing for ${(lateMs / 1000).toFixed(1)}s`;
-    const heard = new Set<string>(this.sources.filter((s) => s.streaming).map((s) => s.what));
+    // the venues heard on a stream. The reference feed is no venue: a pause delays its prices' arrival and loses none, and each carries the feed's own time
+    const heard = new Set<string>(this.sources.filter((s) => s.streaming && s.what !== "reference").map((s) => s.what));
     for (const g of this.open.values()) for (const l of g.listings) {
       if (!heard.has(l.venue) && lateMs < PLAY_STALL_POLLED_MS) continue;
       this.record.hole(l.venue, g.key, fromMs, why);
@@ -344,7 +375,7 @@ export class PlayRecorder {
       ...this.record.health(),
       archive: this.archiveHealth(),
       ...(this.live ? { live: this.live.health() } : {}),
-      feeds: Object.fromEntries(this.sources.map((s) => [s.what, s.health()])),
+      feeds: { ...Object.fromEntries(this.sources.map((s) => [s.what, s.health()])), ...(this.opticOff ? { reference: `off: ${this.opticOff}` } : {}) },
     };
   }
 }
