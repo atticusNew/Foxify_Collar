@@ -71,7 +71,9 @@
  *                               SPORTS_PLAY_KALSHI_STREAM=off keeps it off Kalshi's stream, which
  *                               it otherwise opens as a second connection on the same Kalshi key
  *                               as the index page's. Its page is /lockin/play, under
- *                               LOCK_IN_INTERNAL_KEY; BTC_CURVE_TOKEN does not open it. The
+ *                               LOCK_IN_INTERNAL_KEY; BTC_CURVE_TOKEN does not open it. With
+ *                               the recorder of render-play-recorder.yaml running, set
+ *                               SPORTS_PLAY=off here: one recorder, one stream connection. The
  *                               rest: scripts/sportsVenuesReportService.ts)
  *       PROSPECT_PAGE_KEY       (optional; the key of the page made for one reader at /prospect.
  *                               Unset, shorter than 16 characters, or equal to BTC_CURVE_TOKEN:
