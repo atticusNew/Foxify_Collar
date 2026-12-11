@@ -451,6 +451,8 @@ export class OpticOddsPlay {
   private readonly keyOfFixture = new Map<string, string>();
   private readonly held = new Map<string, { price: number; bookMs: number; atMs: number }>();
   private readonly streams = new Map<string, OpticStream>();
+  /** the books a price has come from. The feed drops a book it does not know without a word, so silence is the only sign of a misspelt one */
+  private readonly booksHeard = new Set<string>();
   private timer: NodeJS.Timeout | null = null;
   private running = false;
   private looking = false;
@@ -596,6 +598,7 @@ export class OpticOddsPlay {
       return;
     }
     this.held.set(id, { price, bookMs: Math.max(o.bookMs, had?.bookMs ?? 0), atMs });
+    this.booksHeard.add(o.book);
     if (price > 0) this.counts.prices += 1;
     else this.counts.offTheBoard += 1;
     this.to.price(key, o.book, side, { ms: atMs, bookMs: o.bookMs, price });
@@ -746,9 +749,11 @@ export class OpticOddsPlay {
 
   health(): Record<string, unknown> {
     const notFound = this.games.filter((g) => !this.matched.has(g.key)).map((g) => g.key);
+    const noPrice = this.books.filter((b) => !this.booksHeard.has(playBookId(b) ?? ""));
     return {
       feed: "OpticOdds: the sportsbooks' prices of each game's winner, by stream. A reference only: in no signal, gap or fair price",
       books: this.books,
+      ...(this.counts.checks > this.counts.checksFailed && noPrice.length ? { noPriceYetFrom: noPrice } : {}),
       games: this.games.length,
       found: this.matched.size,
       ...(notFound.length ? { notFoundInTheFeed: notFound.slice(0, 12) } : {}),

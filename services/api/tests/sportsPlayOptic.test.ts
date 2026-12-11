@@ -249,6 +249,8 @@ test("with a key: the key in a header and in no address, the game found by its c
     feed.say("odds", { data: [odd("Pinnacle", "CLE", -130, stamp), odd("Pinnacle", "CHA", 115, stamp)], entry_id: "1-0", type: "odds" }, "1-0");
     await until("the first prices", () => prices(to).length === 2);
     assert.deepEqual(prices(to), [["pinnacle", "away", stamp, 5652], ["pinnacle", "home", stamp, 4651]]);
+    // the feed drops a book it does not know without a word: the book asked for that has given no price is named
+    assert.deepEqual((src.health() as Record<string, any>).noPriceYetFrom, ["Circa Sports"]);
     // left: another game, a book not asked for, another bet, an alternate line; a ping says only that the stream is up
     feed.say("ping", "2026-11-10T00:25:05Z");
     feed.say("odds", { data: [odd("Pinnacle", "CLE", -140, stamp + 10, { fixture_id: "OTHERGAME" }), odd("BetMGM", "CLE", -140, stamp + 10), odd("Pinnacle", "CLE", -140, stamp + 10, { market: "1st Half Moneyline" }), odd("Circa Sports", "CLE", -125, stamp + 20)] }, "1-1");
@@ -257,6 +259,7 @@ test("with a key: the key in a header and in no address, the game found by its c
     await until("Circa's price", () => prices(to).length === 3);
     assert.deepEqual(prices(to)[2], ["circa_sports", "away", stamp + 20, 5556]);
     const h = src.health() as Record<string, any>;
+    assert.equal(h.noPriceYetFrom, undefined);
     assert.deepEqual([h.games, h.found, h.pricesHeld, h.prices, h.notAGameRead, h.notABookAsked, h.otherEvents, h.lastOtherEvent, h.streams.nba.state], [1, 1, 3, 3, 1, 1, 1, "something-new", "live"]);
     assert.ok(to.got.some((g) => g[0] === "heard"));
     assert.ok(!JSON.stringify(h).includes(SECRET) && !logs.join("\n").includes(SECRET));
