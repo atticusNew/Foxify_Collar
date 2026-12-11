@@ -10,7 +10,7 @@
  */
 
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { after } from "node:test";
 import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
@@ -21,11 +21,13 @@ import { PassThrough } from "node:stream";
 import { gzipSync } from "node:zlib";
 import type { BookTick, PriceSource } from "../src/sportsVenues/bookWatch";
 import { ARCHIVE_MANIFEST, ARCHIVE_RETRY_MIN_MS, PlayArchive, archiveFromEnv, archiveObjectOf, s3Encode, signV4, type ArchiveTarget } from "../src/sportsVenues/playArchive";
-import { KEEPER_KEY_MIN, PlayKeeper, playKeeperConfig, playKeeperRoute } from "../src/sportsVenues/playKeeper";
+import { BoardThread, type BoardAnswer } from "../src/sportsVenues/boardThread";
+import { KEEPER_KEY_MIN, KEEPER_STALL_MS, PlayKeeper, playKeeperConfig, playKeeperRoute, type BoardReader } from "../src/sportsVenues/playKeeper";
 import { PLAY_CLOSED_AFTER_MS, listPlayFiles, parsePlay } from "../src/sportsVenues/playRecord";
-import { PLAY_AFTER_FINAL_MS, PLAY_AFTER_MS, PLAY_LEAD_MS, PlayRecorder } from "../src/sportsVenues/playRecorder";
+import { PLAY_AFTER_FINAL_MS, PLAY_AFTER_MS, PLAY_LEAD_MS, PLAY_STALL_POLLED_MS, PlayRecorder } from "../src/sportsVenues/playRecorder";
 import { playContractsOf } from "../src/sportsVenues/playService";
 import type { PlaySink, PlaySource } from "../src/sportsVenues/playSources";
+import { POLY_US_MARKET_TTL_MS, POLY_US_MISSING_TTL_MS, etDate, readPolyUsListings, type PolyUsMarkets } from "../src/sportsVenues/readers";
 import type { Game, SideQuote, Venue, VenueListing } from "../src/sportsVenues/types";
 
 const T0 = Date.parse("2026-12-11T03:00:00Z");
@@ -509,7 +511,7 @@ test("the keeper: the board's games are given to the recorder and their Crypto.c
     ["h", "n", T0 + 97_600, "this recorder did nothing for 2.4s"],
     ["h", "c", T0 + 97_600, "this recorder did nothing for 2.4s"],
   ]);
-  assert.deepEqual(keeper.health(now).stalls, { count: 1, longestMs: 2400, lastAt: new Date(T0 + 100_000).toISOString() });
+  assert.deepEqual(keeper.health(now).stalls, { countedFromMs: 300, count: 1, longestMs: 2400, lastAt: new Date(T0 + 100_000).toISOString() });
 
   // the board again, the game over: nothing in its window is "idle"
   now = T0 + 3 * 3_600_000;
@@ -654,4 +656,226 @@ test("the keeper's settings: the recorder is always on here, the key must be 24 
   assert.deepEqual([set.key, set.keyNote, set.dataDir, set.boardEveryMs, set.cryptocomEveryMs, set.maxRssMb], [KEEPER_KEY, null, "/tmp/somewhere", 30_000, 2000, 400]);
   assert.deepEqual([set.play.record, set.play.leadMs, set.play.archive?.bucket, set.play.archive?.region], [{ maxMbADay: 500, keepDays: 60 }, 30 * 60_000, "atticus-play", "auto"]);
   assert.match(String(playKeeperConfig({ PLAY_ARCHIVE_BUCKET: "atticus-play" }).play.archiveProblem), /stays off/);
+});
+
+// ---------------------------------------------------------------------------
+// the pause the board's read was, and what is left of one
+// ---------------------------------------------------------------------------
+
+test("a short pause of the recorder is a hole only in a book heard on a stream, which is written again once the recorder is steady; a second or more is a hole in every book", () => {
+  const dataDir = tmp("stall");
+  const now = T0;
+  const kalshi = Object.assign(handSource("kalshi"), {
+    streaming: true,
+    resent: 0,
+    resend() {
+      kalshi.resent += 1;
+      kalshi.sink!.quote("kalshi", KEY, "away", T0 + 5_460, 0, { bidCents: 41, bidQty: 9, askCents: 43, askQty: 9 });
+    },
+  });
+  const novig = handSource("novig");
+  const recorder = new PlayRecorder({ dir: join(dataDir, "play"), sources: [kalshi, novig], now: () => now, log: () => {} });
+  mkdirSync(join(dataDir, "play"), { recursive: true });
+  recorder.watch([gameAt(T0, KEY, ["kalshi", "novig"])], now);
+  recorder.start();
+  const q = { bidCents: 41, bidQty: 9, askCents: 43, askQty: 9 };
+  kalshi.sink!.quote("kalshi", KEY, "away", T0 + 1_000, T0 + 990, q);
+  novig.sink!.quote("novig", KEY, "away", T0 + 1_000, 0, q);
+
+  // nothing to write again while there has been no pause
+  recorder.steady();
+  assert.equal(kalshi.resent, 0);
+
+  // 400 ms of nothing, seen at T0+5.4s: the stream's book is unknown from T0+5.0s. The polled book is left: its next read carries the longer gap
+  recorder.stalled(T0 + 5_400, 400);
+  assert.equal(kalshi.resent, 0);
+  novig.sink!.quote("novig", KEY, "away", T0 + 5_450, 0, q);
+  recorder.steady();
+  recorder.steady();
+  assert.equal(kalshi.resent, 1);
+
+  // the stream down, its books asked for like the others: a short pause writes nothing
+  kalshi.streaming = false;
+  recorder.stalled(T0 + 9_000, PLAY_STALL_POLLED_MS - 1);
+  recorder.steady();
+  assert.equal(kalshi.resent, 1);
+
+  // a pause of a second: every book, heard or asked
+  recorder.stalled(T0 + 12_000, PLAY_STALL_POLLED_MS);
+  recorder.record.flush(T0 + 12_001);
+  recorder.stop();
+  const lines = readFileSync(join(dataDir, "play", "nba_DEN_GSW_2026-12-10.play.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as unknown[]);
+  assert.deepEqual(lines.slice(1), [
+    ["q", "k", "a", T0 + 1_000, T0 + 990, 4100, 900, 4300, 900],
+    ["q", "n", "a", T0 + 1_000, 0, 4100, 900, 4300, 900],
+    ["h", "k", T0 + 5_000, "this recorder did nothing for 0.4s"],
+    // the same price as before the pause, written because the hole left it unknown; Novig's same price is not written twice
+    ["q", "k", "a", T0 + 5_460, 0, 4100, 900, 4300, 900],
+    ["h", "k", T0 + 11_000, "this recorder did nothing for 1.0s"],
+    ["h", "n", T0 + 11_000, "this recorder did nothing for 1.0s"],
+  ]);
+  assert.equal(KEEPER_STALL_MS, 300);
+});
+
+const answerOf = (games: Game[] | null, more: Partial<BoardAnswer> = {}): BoardAnswer => ({ id: 1, games, health: { kalshi: { ok: true, ms: 9 } }, pairs: [[EVENT, PAIR]], polyUsMarkets: [], tookMs: 20, cpuMs: 15, ...more });
+
+test("the keeper reads the board on a thread of its own, takes what the thread learnt, and reads it itself the once the thread fails", async () => {
+  const src = handSource();
+  const feed = handFeed();
+  const logged: string[] = [];
+  let now = T0 - PLAY_LEAD_MS;
+  let fails = "";
+  let stopped = 0;
+  let readHere = 0;
+  const market = { slug: "nba-den-gsw", marketSides: [{ long: true, team: { abbreviation: "den" } }] };
+  const thread: BoardReader = {
+    read: async () => {
+      if (fails) throw new Error(fails);
+      return answerOf([gameAt(T0)], { polyUsMarkets: [[KEY, { atMs: now, found: { market } }]] });
+    },
+    stop: async () => void (stopped += 1),
+    health: () => ({ running: true, starts: 1 }),
+  };
+  const keeper = new PlayKeeper({
+    dataDir: tmp("keeper-thread"),
+    play: { sources: [src] },
+    cryptocomFee: { theta: 0, flatCents: 2 },
+    cryptocom: { source: feed },
+    now: () => now,
+    log: (line) => logged.push(line),
+    thread,
+    board: async (_n, health, cache) => {
+      readHere += 1;
+      health.kalshi = { ok: true, ms: 30 };
+      cache.pairs.set(EVENT, PAIR);
+      return [gameAt(T0)];
+    },
+  });
+  await keeper.cycle(now);
+  // the games, Crypto.com's two contracts and Polymarket US's market all came from the thread
+  assert.deepEqual([src.games, feed.watched, readHere], [[KEY], ["NBAWIN-DEN", "NBAWIN-GSW"], 0]);
+  assert.deepEqual((keeper as unknown as { polyUsMarkets: PolyUsMarkets }).polyUsMarkets.get(KEY)?.found?.market, market);
+  let board = keeper.health(now).board as { readOn: string; thread: unknown; sources: { kalshi: { ms: number } } };
+  assert.deepEqual([board.readOn, board.thread, board.sources.kalshi.ms], ["a thread of its own", { running: true, starts: 1 }, 9]);
+
+  // the thread fails: the board is read here that once, the games are still found, and /healthz says so
+  fails = "the board's thread ended (code 1)";
+  now += 60_000;
+  await keeper.cycle(now);
+  assert.deepEqual([src.games, readHere, (keeper.health(now).board as { sources: { kalshi: { ms: number } } }).sources.kalshi.ms], [[KEY], 1, 30]);
+  board = keeper.health(now).board as typeof board;
+  assert.equal(board.readOn, "the recorder's own thread, the last time (the board's thread ended (code 1))");
+  assert.equal(keeper.state(now).state, "keeping");
+  assert.match(logged.join("\n"), /the board's thread ended \(code 1\); the board is read on the recorder's own thread this once/);
+
+  // and the thread is used again the next time
+  fails = "";
+  now += 60_000;
+  await keeper.cycle(now);
+  assert.deepEqual([src.games, readHere, (keeper.health(now).board as typeof board).readOn], [[KEY], 1, "a thread of its own"]);
+
+  // a read the thread made and could not finish is a failed read, not one to make again here
+  thread.read = async () => answerOf(null, { error: "the board broke" });
+  await keeper.cycle(now);
+  assert.deepEqual([readHere, (keeper.health(now).board as unknown as { lastError: string }).lastError], [1, "board: the board broke"]);
+  keeper.stop();
+  assert.equal(stopped, 1);
+});
+
+test("the board's thread: a TypeScript worker answers, one that hangs or dies is ended and the next read starts another, and a stop ends it", async () => {
+  const settings = { horizonMs: 1, backMs: 2, deadlineMs: 3, cryptocomFee: { theta: 0, flatCents: 2 } };
+  const logged: string[] = [];
+  const thread = new BoardThread({ settings, timeoutMs: 400, file: new URL("./fixtures/boardWorkerStub.ts", import.meta.url), log: (line) => logged.push(line) });
+  after(() => thread.stop());
+  // the stub answers with the settings it was started with, so the worker is known to have been given them
+  const first = await thread.read(1);
+  assert.deepEqual([first.games?.length, first.health.kalshi, first.pairs, first.error], [1, { ok: true, ms: 3 }, [["E", { away: "A", home: "H" }]], undefined]);
+  const second = await thread.read(1);
+  assert.deepEqual([second.id > first.id, thread.health().starts, thread.health().reads], [true, 1, 2]);
+
+  // no answer in time: the read fails, the thread is ended, and the next read is made on a new one
+  await assert.rejects(thread.read(2), /gave no answer in 0s/);
+  assert.match(logged.join("\n"), /gave no answer/);
+  assert.equal(thread.health().running, false);
+  assert.equal((await thread.read(1)).games?.length, 1);
+  assert.equal(thread.health().starts, 2);
+
+  // the worker dies in the middle of a read
+  await assert.rejects(thread.read(3), /the board's thread (stopped|ended)/);
+  assert.equal((await thread.read(1)).games?.length, 1);
+  assert.deepEqual([thread.health().starts, thread.health().failed], [3, 2]);
+
+  await thread.stop();
+  await assert.rejects(thread.read(1), /stopped/);
+
+  // a worker that cannot be loaded fails the read and does not take the process with it
+  const missing = new BoardThread({ settings, timeoutMs: 5_000, file: new URL("./fixtures/noSuchWorker.ts", import.meta.url), log: () => {} });
+  await assert.rejects(missing.read(1), /the board's thread (stopped|ended)/);
+  await missing.stop();
+});
+
+test("Polymarket US's market of a game is looked up once in fifteen minutes when kept between reads, no book is read when only the listings are wanted, and a lookup that fails does not unlist the game", async () => {
+  const asked: string[] = [];
+  let listed = true;
+  const event = {
+    slug: "nba-den-gsw-2026-12-10",
+    startTime: new Date(T0).toISOString(),
+    // the venue sends every market of the game; only the winner's is kept, and of it only what a listing is built from
+    markets: [
+      { slug: "aec-nba-den-gsw-2026-12-10", sportsMarketType: "basketball_full_game_winner", active: true, closed: false, feeCoefficient: 0.05, outcomes: "x".repeat(2000), marketSides: [{ long: true, description: "Nuggets", team: { abbreviation: "den", name: "Denver", ordering: "away" } }, { long: false, description: "Warriors", team: { abbreviation: "gsw", name: "Golden State" } }] },
+    ],
+  };
+  const fetchImpl = (async (url: string) => {
+    asked.push(String(url).includes("/v1/events") ? "events" : "book");
+    if (String(url).includes("/v1/events")) return new Response(JSON.stringify({ events: listed ? [event] : [] }), { status: 200, headers: { "content-type": "application/json" } });
+    return new Response(JSON.stringify({ marketData: { bids: [{ px: { value: "0.41" }, qty: "10" }], offers: [{ px: { value: "0.43" }, qty: "12" }] } }), { status: 200, headers: { "content-type": "application/json" } });
+  }) as unknown as typeof fetch;
+  const games = [gameAt(T0, KEY, ["kalshi"])];
+  const markets: PolyUsMarkets = new Map();
+
+  const first = await readPolyUsListings(games, fetchImpl, 6, { markets, books: false, nowMs: T0 });
+  assert.deepEqual(asked, ["events"]);
+  const l = first.get(KEY)!;
+  assert.deepEqual([l.venue, l.id, l.feeTheta, l.awayName, l.homeName, l.away.askCents, l.startsAt], ["polymarket_us", "aec-nba-den-gsw-2026-12-10", 0.05, "Nuggets", "Warriors", 0, new Date(T0).toISOString()]);
+  assert.deepEqual(markets.get(KEY)?.found?.market, { slug: "aec-nba-den-gsw-2026-12-10", feeCoefficient: 0.05, marketSides: [{ long: true, description: "Nuggets", team: { abbreviation: "den" } }, { long: false, description: "Warriors", team: { abbreviation: "gsw" } }] });
+
+  // a minute on: nothing is asked, and the listing is the same
+  const again = await readPolyUsListings(games, fetchImpl, 6, { markets, books: false, nowMs: T0 + 60_000 });
+  assert.deepEqual([asked.length, again.get(KEY)?.id], [1, "aec-nba-den-gsw-2026-12-10"]);
+
+  // with the books wanted the kept market still spares the lookup
+  const priced = await readPolyUsListings(games, fetchImpl, 6, { markets, nowMs: T0 + 120_000 });
+  assert.deepEqual([asked.slice(1), priced.get(KEY)?.away.askCents], [["book"], 43]);
+
+  // fifteen minutes: looked up again. The venue has nothing to say this time: the market found before stands
+  listed = false;
+  const later = await readPolyUsListings(games, fetchImpl, 6, { markets, books: false, nowMs: T0 + POLY_US_MARKET_TTL_MS });
+  assert.equal(asked.filter((a) => a === "events").length > 1, true);
+  assert.equal(later.get(KEY)?.id, "aec-nba-den-gsw-2026-12-10");
+
+  // a game never found is looked for again after two minutes, not every read
+  const other = [gameAt(T0, "nba:SAS:BOS:2026-12-11", ["kalshi"])];
+  const fresh: PolyUsMarkets = new Map();
+  await readPolyUsListings(other, fetchImpl, 6, { markets: fresh, books: false, nowMs: T0 });
+  const n = asked.length;
+  await readPolyUsListings(other, fetchImpl, 6, { markets: fresh, books: false, nowMs: T0 + 60_000 });
+  assert.equal(asked.length, n);
+  await readPolyUsListings(other, fetchImpl, 6, { markets: fresh, books: false, nowMs: T0 + POLY_US_MISSING_TTL_MS });
+  assert.equal(asked.length > n, true);
+  // and a game off the board is dropped from what is kept
+  assert.deepEqual([...fresh.keys()], ["nba:SAS:BOS:2026-12-11"]);
+  await readPolyUsListings(games, fetchImpl, 6, { markets: fresh, books: false, nowMs: T0 });
+  assert.deepEqual([...fresh.keys()], [KEY]);
+
+  // with nothing kept every read looks the game up, as the board's own page does
+  listed = true;
+  const before = asked.length;
+  await readPolyUsListings(games, fetchImpl);
+  await readPolyUsListings(games, fetchImpl);
+  assert.deepEqual(asked.slice(before), ["events", "book", "events", "book"]);
+});
+
+test("the Eastern date of an instant is the same however often it is asked", () => {
+  // 03:00 UTC is 22:00 the evening before in New York in winter, 23:00 in summer; 05:00 UTC in winter is midnight
+  assert.deepEqual([etDate(Date.parse("2026-12-11T03:00:00Z")), etDate(Date.parse("2026-12-11T05:00:00Z")), etDate(Date.parse("2026-07-04T03:59:59Z")), etDate(Date.parse("2026-07-04T04:00:00Z"))], ["2026-12-10", "2026-12-11", "2026-07-03", "2026-07-04"]);
 });

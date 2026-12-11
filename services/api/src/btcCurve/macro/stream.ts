@@ -204,6 +204,11 @@ export class KalshiStream {
     return this.wanted.size;
   }
 
+  /** A contract's book as it stands now; null when none is held for it (not yet sent, or the connection is down). */
+  top(ticker: string): BookTop | null {
+    return this.books.get(ticker)?.top() ?? null;
+  }
+
   /** The contracts to hold a book for. A connection is opened when there is one to watch and closed when there is none. */
   watch(tickers: Iterable<string>): void {
     this.wanted = new Set(tickers);
