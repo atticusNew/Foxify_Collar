@@ -61,7 +61,7 @@ test("against OpticOdds: every game it lists in our leagues names two clubs we k
   const watch = games.slice(0, 20);
   assert.ok(watch.length > 0, "the feed lists no game of ours in the next day and a half: nothing to listen to");
 
-  const got: Array<{ key: string; book: string; side: string; ms: number; bookMs: number; price: number }> = [];
+  const got: Array<{ key: string; book: string; side: string; ms: number; bookMs: number; price: number; read?: true }> = [];
   const holes: string[] = [];
   let heard = 0;
   const to: RefSink = {
@@ -95,8 +95,9 @@ test("against OpticOdds: every game it lists in our leagues names two clubs we k
   const books = [...new Set(got.map((g) => g.book))].sort();
   for (const book of books) {
     const of = got.filter((g) => g.book === book);
-    const late = of.filter((g) => g.bookMs > 0).map((g) => g.ms - g.bookMs);
-    say(`${book}: ${of.length} prices over ${new Set(of.map((g) => g.key)).size} games, ${of.filter((g) => g.price === 0).length} off the board; arrival less the feed's stamp, ms: least ${Math.min(...late)}, middle ${quantile(late, 0.5)}, 90th in 100 ${quantile(late, 0.9)}`);
+    // only a price heard on the stream says how late it reached us: one read as it stood may be minutes old
+    const late = of.filter((g) => !g.read && g.bookMs > 0).map((g) => g.ms - g.bookMs);
+    say(`${book}: ${of.length} prices over ${new Set(of.map((g) => g.key)).size} games (${of.filter((g) => !g.read).length} heard on the stream, ${of.filter((g) => g.read).length} read as they stood), ${of.filter((g) => g.price === 0).length} off the board; ${late.length ? `on the stream, arrival less the feed's stamp, ms: least ${Math.min(...late)}, middle ${quantile(late, 0.5)}, 90th in 100 ${quantile(late, 0.9)}` : "none heard on the stream, so no measure of delay"}`);
   }
   // one game as written, both clubs at each book: the two prices add to a little over $1, the book's margin
   const first = watch.find((g) => got.some((x) => x.key === g.key));
