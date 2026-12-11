@@ -538,139 +538,198 @@ const sourceRank = (s: string): number => {
   return i >= 0 ? i : s.startsWith("book:") ? 200 : 100;
 };
 
+const fold = (into: MarkSums, m: MarkSums): void => {
+  into.n += m.n;
+  into.s += m.s;
+  into.ss += m.ss;
+};
+
+/** One horizon of a cell as it adds up: the games' sums about their own means, and what the give or take over the games is made of. */
+interface FairAt {
+  n: number;
+  sxx: number;
+  sxy: number;
+  syy: number;
+  tn: number;
+  ts: number;
+  /** the games with a moment in it, and over them the squares and the product of each game's own two sums */
+  games: number;
+  xx2: number;
+  xyxx: number;
+  xy2: number;
+  /** the same of the games in which the way stood apart */
+  apartGames: number;
+  ts2: number;
+  tstn: number;
+  tn2: number;
+}
+
+/**
+ * The games' tests added up a game at a time: a game is handed in and let go, and what is
+ * kept is one set of sums for each row of the tables, however many games there are. So a
+ * season can be added up from the cards kept of its games (playCard.ts) without being held.
+ *
+ * The give or take of a slope over the games is the root of the sum of each game's
+ * (xy - slope * xx) squared, over the sum of xx. The slope is not known until the last game,
+ * so that square is kept opened out: the sums of xy squared, of xy times xx and of xx squared.
+ */
+export class FairAdder {
+  private games = 0;
+  private rules: PlayFairParts["rules"] | null = null;
+  private readonly moments: Record<FairPhase, number> = { before: 0, play: 0 };
+  private readonly cells = new Map<string, { source: string; target: string; phase: FairPhase; games: number; at: FairAt[] }>();
+  private readonly results = new Map<string, { source: string; target: string; games: number; moments: number; way: number; own: number; less: MarkSums }>();
+  private readonly trades = new Map<string, { source: string; kind: FairTrade["kind"]; count: number; byDelay: Array<{ known: number; filled: number; toFair: MarkSums[]; toExit: MarkSums[] }>; result: MarkSums }>();
+
+  add(g: PlayFairParts | null | undefined): void {
+    if (!g) return;
+    this.games += 1;
+    this.rules ??= g.rules;
+    const rules = this.rules;
+    this.moments.before += g.moments.before;
+    this.moments.play += g.moments.play;
+
+    // ---- first form: inside each game, its sums about its own means ----
+    for (const c of g.cells) {
+      const id = `${c.source}|${c.target}|${c.phase}`;
+      let cell = this.cells.get(id);
+      if (!cell) {
+        cell = { source: c.source, target: c.target, phase: c.phase, games: 0, at: rules.horizonsMs.map((): FairAt => ({ n: 0, sxx: 0, sxy: 0, syy: 0, tn: 0, ts: 0, games: 0, xx2: 0, xyxx: 0, xy2: 0, apartGames: 0, ts2: 0, tstn: 0, tn2: 0 })) };
+        this.cells.set(id, cell);
+      }
+      cell.games += 1;
+      cell.at.forEach((at, h) => {
+        const s = c.sums[h];
+        if (!s || !s.n) return;
+        const xx = s.sxx - (s.sx * s.sx) / s.n;
+        const xy = s.sxy - (s.sx * s.sy) / s.n;
+        at.sxx += xx;
+        at.sxy += xy;
+        at.syy += s.syy - (s.sy * s.sy) / s.n;
+        at.n += s.n;
+        at.tn += s.tn;
+        at.ts += s.ts;
+        at.games += 1;
+        at.xx2 += xx * xx;
+        at.xyxx += xy * xx;
+        at.xy2 += xy * xy;
+        if (s.tn > 0) {
+          at.apartGames += 1;
+          at.ts2 += s.ts * s.ts;
+          at.tstn += s.ts * s.tn;
+          at.tn2 += s.tn * s.tn;
+        }
+      });
+    }
+
+    // ---- second form: each game counted once ----
+    for (const r of g.results) {
+      const id = `${r.source}|${r.target}`;
+      let row = this.results.get(id);
+      if (!row) {
+        row = { source: r.source, target: r.target, games: 0, moments: 0, way: 0, own: 0, less: noMark() };
+        this.results.set(id, row);
+      }
+      row.moments += r.n;
+      if (r.n <= 0) continue;
+      const way = r.way / r.n;
+      const own = r.own / r.n;
+      row.games += 1;
+      row.way += way;
+      row.own += own;
+      mark(row.less, way - own);
+    }
+
+    // ---- third form: over every venue an order can be placed on ----
+    for (const t of g.trades) {
+      const id = `${t.source}|${t.kind}`;
+      let row = this.trades.get(id);
+      if (!row) {
+        row = { source: t.source, kind: t.kind, count: 0, byDelay: rules.delaysMs.map(() => ({ known: 0, filled: 0, toFair: rules.markHorizonsMs.map(noMark), toExit: rules.markHorizonsMs.map(noMark) })), result: noMark() };
+        this.trades.set(id, row);
+      }
+      row.count += t.count;
+      fold(row.result, t.result);
+      row.byDelay.forEach((into, d) => {
+        const from = t.byDelay[d];
+        if (!from) return;
+        into.known += from.known;
+        into.filled += from.filled;
+        into.toFair.forEach((m, h) => from.toFair[h] && fold(m, from.toFair[h]));
+        into.toExit.forEach((m, h) => from.toExit[h] && fold(m, from.toExit[h]));
+      });
+    }
+  }
+
+  sum(): PlayFairSum {
+    const rules = this.rules;
+    const rows: FairRow[] = [...this.cells.values()].map(
+      (cell): FairRow => ({
+        source: cell.source,
+        target: cell.target,
+        phase: cell.phase,
+        games: cell.games,
+        at: (rules?.horizonsMs ?? []).map((horizonMs, h) => {
+          const at = cell.at[h];
+          const closed = at.sxx > 0 ? at.sxy / at.sxx : null;
+          const closedSe = closed !== null && at.games >= 2 ? Math.sqrt(Math.max(0, at.xy2 - 2 * closed * at.xyxx + closed * closed * at.xx2)) / at.sxx : null;
+          const toward = at.tn ? at.ts / at.tn : null;
+          const towardSe = toward !== null && at.apartGames >= 2 ? Math.sqrt(Math.max(0, at.ts2 - 2 * toward * at.tstn + toward * toward * at.tn2)) / at.tn : null;
+          return {
+            horizonMs,
+            moments: at.n,
+            closed: r2(closed, 3),
+            closedSe: r2(closedSe, 3),
+            explains: closed !== null && at.syy > 0 ? r2((closed * at.sxy) / at.syy, 3) : null,
+            apart: at.tn,
+            towardCents: r2(toward === null ? null : toward / 100, 3),
+            towardSe: r2(towardSe === null ? null : towardSe / 100, 3),
+          };
+        }),
+      }),
+    );
+    rows.sort((a, b) => Number(a.target.startsWith("book:")) - Number(b.target.startsWith("book:")) || a.target.localeCompare(b.target) || (a.phase === b.phase ? 0 : a.phase === "play" ? -1 : 1) || sourceRank(a.source) - sourceRank(b.source) || a.source.localeCompare(b.source));
+
+    const results: FairResultRow[] = [...this.results.values()].map(
+      (row): FairResultRow => ({
+        source: row.source,
+        target: row.target,
+        games: row.games,
+        moments: row.moments,
+        way: r2(row.games ? row.way / row.games : null, 4),
+        own: r2(row.games ? row.own / row.games : null, 4),
+        less: r2(meanOf(row.less), 5),
+        lessSe: r2(seOf(row.less), 5),
+      }),
+    );
+    results.sort((a, b) => a.target.localeCompare(b.target) || sourceRank(a.source) - sourceRank(b.source) || a.source.localeCompare(b.source));
+
+    const cents = (m: MarkSums): number | null => r2(meanOf(m) === null ? null : (meanOf(m) as number) / 100);
+    const centsSe = (m: MarkSums): number | null => r2(seOf(m) === null ? null : (seOf(m) as number) / 100);
+    const trades: FairTradeRow[] = [...this.trades.values()].map(
+      (row): FairTradeRow => ({
+        source: row.source,
+        kind: row.kind,
+        count: row.count,
+        byDelay: (rules?.delaysMs ?? []).map((delayMs, d) => {
+          const at = row.byDelay[d];
+          return { delayMs, known: at.known, filled: at.filled, toFairCents: at.toFair.map(cents), toFairSe: at.toFair.map(centsSe), toExitCents: at.toExit.map(cents), toExitSe: at.toExit.map(centsSe) };
+        }),
+        result: { count: row.result.n, meanCents: cents(row.result), seCents: centsSe(row.result) },
+      }),
+    );
+    const kindRank = { stale: 0, moved: 1, level: 2 } as const;
+    trades.sort((a, b) => sourceRank(a.source) - sourceRank(b.source) || a.source.localeCompare(b.source) || kindRank[a.kind] - kindRank[b.kind]);
+
+    return { games: this.games, rules, moments: { ...this.moments }, rows, results, trades, reading: readingOf(this.games, rows, trades) };
+  }
+}
+
 /** Add the games' tests up. */
 export function summariseFair(parts: Array<{ fair?: PlayFairParts | null }>): PlayFairSum {
-  const games = parts.map((p) => p.fair).filter((f): f is PlayFairParts => !!f);
-  const rules = games[0]?.rules ?? null;
-  const moments: Record<FairPhase, number> = { before: 0, play: 0 };
-  for (const g of games) {
-    moments.before += g.moments.before;
-    moments.play += g.moments.play;
-  }
-
-  // ---- first form ----
-  const byCell = new Map<string, FairCell[]>();
-  for (const g of games) for (const c of g.cells) {
-    const id = `${c.source}|${c.target}|${c.phase}`;
-    byCell.set(id, [...(byCell.get(id) ?? []), c]);
-  }
-  const rows: FairRow[] = [...byCell.values()].map((list): FairRow => {
-    const { source, target, phase } = list[0];
-    const horizons = rules?.horizonsMs ?? [];
-    return {
-      source,
-      target,
-      phase,
-      games: list.length,
-      at: horizons.map((horizonMs, h) => {
-        // inside each game: its sums about its own means
-        let sxx = 0;
-        let sxy = 0;
-        let syy = 0;
-        let n = 0;
-        let tn = 0;
-        let ts = 0;
-        const per: Array<{ xx: number; xy: number; tn: number; ts: number }> = [];
-        for (const c of list) {
-          const s = c.sums[h];
-          if (!s || !s.n) continue;
-          const xx = s.sxx - (s.sx * s.sx) / s.n;
-          const xy = s.sxy - (s.sx * s.sy) / s.n;
-          sxx += xx;
-          sxy += xy;
-          syy += s.syy - (s.sy * s.sy) / s.n;
-          n += s.n;
-          tn += s.tn;
-          ts += s.ts;
-          per.push({ xx, xy, tn: s.tn, ts: s.ts });
-        }
-        const closed = sxx > 0 ? sxy / sxx : null;
-        const closedSe = closed !== null && per.length >= 2 ? Math.sqrt(per.reduce((a, g) => a + (g.xy - closed * g.xx) ** 2, 0)) / sxx : null;
-        const toward = tn ? ts / tn : null;
-        const withApart = per.filter((g) => g.tn > 0);
-        const towardSe = toward !== null && withApart.length >= 2 ? Math.sqrt(withApart.reduce((a, g) => a + (g.ts - toward * g.tn) ** 2, 0)) / tn : null;
-        return {
-          horizonMs,
-          moments: n,
-          closed: r2(closed, 3),
-          closedSe: r2(closedSe, 3),
-          explains: closed !== null && syy > 0 ? r2((closed * sxy) / syy, 3) : null,
-          apart: tn,
-          towardCents: r2(toward === null ? null : toward / 100, 3),
-          towardSe: r2(towardSe === null ? null : towardSe / 100, 3),
-        };
-      }),
-    };
-  });
-  rows.sort((a, b) => Number(a.target.startsWith("book:")) - Number(b.target.startsWith("book:")) || a.target.localeCompare(b.target) || (a.phase === b.phase ? 0 : a.phase === "play" ? -1 : 1) || sourceRank(a.source) - sourceRank(b.source) || a.source.localeCompare(b.source));
-
-  // ---- second form: each game counted once ----
-  const byResult = new Map<string, FairResult[]>();
-  for (const g of games) for (const r of g.results) {
-    const id = `${r.source}|${r.target}`;
-    byResult.set(id, [...(byResult.get(id) ?? []), r]);
-  }
-  const results: FairResultRow[] = [...byResult.values()].map((list): FairResultRow => {
-    const each = list.filter((r) => r.n > 0).map((r) => ({ way: r.way / r.n, own: r.own / r.n }));
-    const less: MarkSums = noMark();
-    for (const e of each) mark(less, e.way - e.own);
-    return {
-      source: list[0].source,
-      target: list[0].target,
-      games: each.length,
-      moments: list.reduce((n, r) => n + r.n, 0),
-      way: r2(each.length ? each.reduce((a, e) => a + e.way, 0) / each.length : null, 4),
-      own: r2(each.length ? each.reduce((a, e) => a + e.own, 0) / each.length : null, 4),
-      less: r2(meanOf(less), 5),
-      lessSe: r2(seOf(less), 5),
-    };
-  });
-  results.sort((a, b) => a.target.localeCompare(b.target) || sourceRank(a.source) - sourceRank(b.source) || a.source.localeCompare(b.source));
-
-  // ---- third form: over every venue an order can be placed on ----
-  const byTrade = new Map<string, FairTrade[]>();
-  for (const g of games) for (const t of g.trades) {
-    const id = `${t.source}|${t.kind}`;
-    byTrade.set(id, [...(byTrade.get(id) ?? []), t]);
-  }
-  const cents = (m: MarkSums): number | null => r2(meanOf(m) === null ? null : (meanOf(m) as number) / 100);
-  const centsSe = (m: MarkSums): number | null => r2(seOf(m) === null ? null : (seOf(m) as number) / 100);
-  const fold = (into: MarkSums, m: MarkSums): void => {
-    into.n += m.n;
-    into.s += m.s;
-    into.ss += m.ss;
-  };
-  const trades: FairTradeRow[] = [...byTrade.values()].map((list): FairTradeRow => {
-    const delays = rules?.delaysMs ?? [];
-    const horizons = rules?.markHorizonsMs ?? [];
-    const result = noMark();
-    for (const t of list) fold(result, t.result);
-    return {
-      source: list[0].source,
-      kind: list[0].kind,
-      count: list.reduce((n, t) => n + t.count, 0),
-      byDelay: delays.map((delayMs, d) => {
-        const toFair = horizons.map(noMark);
-        const toExit = horizons.map(noMark);
-        let known = 0;
-        let filled = 0;
-        for (const t of list) {
-          const row = t.byDelay[d];
-          if (!row) continue;
-          known += row.known;
-          filled += row.filled;
-          row.toFair.forEach((m, h) => fold(toFair[h], m));
-          row.toExit.forEach((m, h) => fold(toExit[h], m));
-        }
-        return { delayMs, known, filled, toFairCents: toFair.map(cents), toFairSe: toFair.map(centsSe), toExitCents: toExit.map(cents), toExitSe: toExit.map(centsSe) };
-      }),
-      result: { count: result.n, meanCents: cents(result), seCents: centsSe(result) },
-    };
-  });
-  const kindRank = { stale: 0, moved: 1, level: 2 } as const;
-  trades.sort((a, b) => sourceRank(a.source) - sourceRank(b.source) || a.source.localeCompare(b.source) || kindRank[a.kind] - kindRank[b.kind]);
-
-  return { games: games.length, rules, moments, rows, results, trades, reading: readingOf(games.length, rows, trades) };
+  const adder = new FairAdder();
+  for (const p of parts) adder.add(p.fair);
+  return adder.sum();
 }
 
 /** A venue, a book or a way as a sentence names it. */

@@ -459,101 +459,183 @@ export interface PlayRefSum {
 const round = (x: number | null, places = 2): number | null => (x === null ? null : Math.round(x * 10 ** places) / 10 ** places);
 const cents = (units: number | null): number | null => (units === null ? null : Math.round(units) / 100);
 
-/** Add the games' books up. `parts` are the games' replays, each with its `ref` when its record held one. */
-export function summariseRef(parts: Array<Pick<PlayParts, "jumps"> & { ref?: PlayRefParts | null }>, rules: RefRules = REF_RULES): PlayRefSum {
-  const with_ = parts.filter((p) => p.ref);
-  const names = [...new Set(with_.flatMap((p) => (p.ref as PlayRefParts).books.map((x) => x.book)))];
-  // the sharp books first, then by name
-  names.sort((a, b) => (rules.sharp.indexOf(a) < 0 ? 99 : rules.sharp.indexOf(a)) - (rules.sharp.indexOf(b) < 0 ? 99 : rules.sharp.indexOf(b)) || a.localeCompare(b));
-  const usual = new Map<Venue, { windows: number; moved: number }>();
-  for (const p of with_) for (const u of (p.ref as PlayRefParts).usual) {
-    const at = usual.get(u.venue) ?? { windows: 0, moved: 0 };
-    at.windows += u.windows;
-    at.moved += u.moved;
-    usual.set(u.venue, at);
+/** What the sum reads of a game: its jumps (their times, and each venue's), and its books when its record held any. */
+export interface RefGame {
+  jumps: ReadonlyArray<Pick<PlayJump, "ms" | "order">>;
+  ref?: PlayRefParts | null;
+}
+
+interface RefBookAcc {
+  games: number;
+  prices: number;
+  stream: number;
+  gaps: number[];
+  onBoard: number[];
+  margins: number[];
+  waysApart: number | null;
+  vs: number[];
+  vsAbs: number[];
+  j: { seen: number; made: number; timed: number; first: number; firstClear: number; offFirst: number };
+  behind: number[];
+  offAhead: number[];
+  pair: Map<Venue, { both: number; bookFirst: number; venueFirst: number; tooClose: number; waits: number[] }>;
+  offs: number;
+  lives: number[];
+  cameBack: number;
+  cameBackMoved: number;
+  venues: Map<Venue, { known: number; movedBefore: number; movedAfter: number }>;
+}
+
+/**
+ * The games' books added up a game at a time: a game is handed in and let go, and what is
+ * kept of it is a few counts and the numbers a middle is taken of. So a season of games can
+ * be added up from the cards kept of them (playCard.ts) without being held.
+ */
+export class RefAdder {
+  private of = 0;
+  private games = 0;
+  private how: NoVig | null = null;
+  private readonly usual = new Map<Venue, { windows: number; moved: number }>();
+  private readonly books = new Map<string, RefBookAcc>();
+
+  constructor(private readonly rules: RefRules = REF_RULES) {}
+
+  private book(name: string): RefBookAcc {
+    let at = this.books.get(name);
+    if (!at) {
+      at = { games: 0, prices: 0, stream: 0, gaps: [], onBoard: [], margins: [], waysApart: null, vs: [], vsAbs: [], j: { seen: 0, made: 0, timed: 0, first: 0, firstClear: 0, offFirst: 0 }, behind: [], offAhead: [], pair: new Map(), offs: 0, lives: [], cameBack: 0, cameBackMoved: 0, venues: new Map() };
+      this.books.set(name, at);
+    }
+    return at;
   }
-  const books = names.map((book): RefBookSum => {
-    const rows = with_.map((p) => (p.ref as PlayRefParts).books.find((x) => x.book === book)).filter((x): x is PlayRefParts["books"][number] => !!x);
-    const j = { seen: 0, made: 0, timed: 0, first: 0, firstClear: 0, offFirst: 0 };
-    const behind: number[] = [];
-    const offAhead: number[] = [];
-    const pair = new Map<Venue, { both: number; bookFirst: number; venueFirst: number; tooClose: number; waits: number[] }>();
-    for (const p of with_) {
-      const ref = p.ref as PlayRefParts;
-      ref.jumps.forEach((rj, i) => {
-        const jump = p.jumps[i];
-        if (!jump || !rj.seen.includes(book)) return;
+
+  add(p: RefGame): void {
+    this.of += 1;
+    const ref = p.ref;
+    if (!ref) return;
+    this.games += 1;
+    this.how ??= ref.how;
+    for (const u of ref.usual) {
+      const at = this.usual.get(u.venue) ?? { windows: 0, moved: 0 };
+      at.windows += u.windows;
+      at.moved += u.moved;
+      this.usual.set(u.venue, at);
+    }
+    for (const r of ref.books) {
+      const at = this.book(r.book);
+      at.games += 1;
+      at.prices += r.stream + r.read;
+      at.stream += r.stream;
+      if (r.gapKnown) at.gaps.push(r.gapMs);
+      at.onBoard.push(r.onBoardShare);
+      if (r.margin !== null) at.margins.push(r.margin);
+      if (r.waysApart !== null) at.waysApart = Math.max(at.waysApart ?? 0, r.waysApart);
+      if (r.vsVenues.median !== null) at.vs.push(r.vsVenues.median);
+      if (r.vsVenues.medianAbs !== null) at.vsAbs.push(r.vsVenues.medianAbs);
+    }
+    ref.jumps.forEach((rj, i) => {
+      const jump = p.jumps[i];
+      if (!jump) return;
+      for (const name of new Set(rj.seen)) {
+        const at = this.book(name);
+        const j = at.j;
         j.seen += 1;
-        const m = rj.made.find((x) => x.book === book);
-        if (!m) return;
+        const m = rj.made.find((x) => x.book === name);
+        if (!m) continue;
         j.made += 1;
         if (m.offMs !== null && m.offMs < jump.ms) {
           j.offFirst += 1;
-          offAhead.push(jump.ms - m.offMs);
+          at.offAhead.push(jump.ms - m.offMs);
         }
-        if (m.ms === null) return;
+        if (m.ms === null) continue;
         j.timed += 1;
-        behind.push(m.ms - jump.ms);
+        at.behind.push(m.ms - jump.ms);
         if (m.ms < jump.ms) {
           j.first += 1;
           if (jump.ms - m.ms > jump.order[0].readGapMs) j.firstClear += 1;
         }
         for (const o of jump.order) {
-          if (!rules.tradable.includes(o.venue)) continue;
-          const at = pair.get(o.venue) ?? { both: 0, bookFirst: 0, venueFirst: 0, tooClose: 0, waits: [] };
-          at.both += 1;
+          if (!this.rules.tradable.includes(o.venue)) continue;
+          const pair = at.pair.get(o.venue) ?? { both: 0, bookFirst: 0, venueFirst: 0, tooClose: 0, waits: [] };
+          pair.both += 1;
           const wait = o.ms - m.ms;
-          at.waits.push(wait);
+          pair.waits.push(wait);
           // the book's time is late by up to its gap and the venue's by up to its own: a lead is one longer than the gap that could explain it
-          if (wait > o.readGapMs) at.bookFirst += 1;
-          else if (-wait > m.gapMs) at.venueFirst += 1;
-          else at.tooClose += 1;
-          pair.set(o.venue, at);
+          if (wait > o.readGapMs) pair.bookFirst += 1;
+          else if (-wait > m.gapMs) pair.venueFirst += 1;
+          else pair.tooClose += 1;
+          at.pair.set(o.venue, pair);
         }
-      });
+      }
+    });
+    for (const o of ref.offs) {
+      if (!o.inPlay) continue;
+      const at = this.book(o.book);
+      at.offs += 1;
+      if (o.lifeMs !== null) at.lives.push(o.lifeMs);
+      if (o.moved !== null) {
+        at.cameBack += 1;
+        if (Math.abs(o.moved) >= REF_OFF_MOVE) at.cameBackMoved += 1;
+      }
+      for (const venue of this.rules.tradable) {
+        const x = o.venues.find((v) => v.venue === venue);
+        if (!x || x.before === null || x.after === null) continue;
+        const v = at.venues.get(venue) ?? { known: 0, movedBefore: 0, movedAfter: 0 };
+        v.known += 1;
+        if (Math.abs(x.before) >= REF_OFF_MOVE) v.movedBefore += 1;
+        if (Math.abs(x.after) >= REF_OFF_MOVE) v.movedAfter += 1;
+        at.venues.set(venue, v);
+      }
     }
-    const offs = with_.flatMap((p) => (p.ref as PlayRefParts).offs.filter((o) => o.book === book && o.inPlay));
-    const back = offs.filter((o) => o.moved !== null);
-    const gaps = rows.filter((r) => r.gapKnown).map((r) => r.gapMs);
-    const venues = rules.tradable
-      .map((venue) => {
-        const known = offs.map((o) => o.venues.find((x) => x.venue === venue)).filter((x): x is RefOff["venues"][number] => !!x && x.before !== null && x.after !== null);
-        const u = usual.get(venue);
-        return {
-          venue,
-          known: known.length,
-          movedBefore: known.filter((x) => Math.abs(x.before as number) >= REF_OFF_MOVE).length,
-          movedAfter: known.filter((x) => Math.abs(x.after as number) >= REF_OFF_MOVE).length,
-          usualShare: u && u.windows ? round(u.moved / u.windows, 3) : null,
-        };
-      })
-      .filter((x) => x.known > 0);
-    return {
-      book,
-      games: rows.length,
-      prices: rows.reduce((n, r) => n + r.stream + r.read, 0),
-      stream: rows.reduce((n, r) => n + r.stream, 0),
-      gapMs: median(gaps),
-      onBoardShare: round(median(rows.map((r) => r.onBoardShare)), 3),
-      marginCents: cents(median(rows.filter((r) => r.margin !== null).map((r) => r.margin as number))),
-      waysApartCents: cents(rows.reduce((m: number | null, r) => (r.waysApart === null ? m : Math.max(m ?? 0, r.waysApart)), null)),
-      vsVenuesCents: cents(median(rows.filter((r) => r.vsVenues.median !== null).map((r) => r.vsVenues.median as number))),
-      vsVenuesAbsCents: cents(median(rows.filter((r) => r.vsVenues.medianAbs !== null).map((r) => r.vsVenues.medianAbs as number))),
-      jumps: { ...j, behindFirstMs: round(median(behind), 0), offAheadMs: round(median(offAhead), 0) },
-      pairs: [...pair.entries()].map(([venue, x]) => ({ venue, both: x.both, bookFirst: x.bookFirst, venueFirst: x.venueFirst, tooClose: x.tooClose, venueBehindMs: round(median(x.waits), 0) })),
-      off: {
-        count: offs.length,
-        lifeMs: round(median(offs.filter((o) => o.lifeMs !== null).map((o) => o.lifeMs as number)), 0),
-        cameBack: back.length,
-        cameBackMoved: back.filter((o) => Math.abs(o.moved as number) >= REF_OFF_MOVE).length,
-        venues,
-      },
-    };
-  });
-  const notes: string[] = [];
-  if (!with_.length) notes.push("No game in these holds a sportsbook price: the reference feed was off, or these games were recorded before it was on.");
-  else notes.push("A book's time is when the feed's stream brought its price here: late by the feed's reading of the book, never early. A lead is called only when it is longer than the gap that could explain it.");
-  return { games: with_.length, of: parts.length, how: with_.length ? (with_[0].ref as PlayRefParts).how : rules.how, windowMs: REF_OFF_WINDOW_MS, books, notes };
+  }
+
+  sum(): PlayRefSum {
+    const rules = this.rules;
+    // a book is named by a game that had it on its list; the sharp books first, then by name
+    const names = [...this.books.keys()].filter((name) => (this.books.get(name) as RefBookAcc).games > 0);
+    names.sort((a, b) => (rules.sharp.indexOf(a) < 0 ? 99 : rules.sharp.indexOf(a)) - (rules.sharp.indexOf(b) < 0 ? 99 : rules.sharp.indexOf(b)) || a.localeCompare(b));
+    const books = names.map((book): RefBookSum => {
+      const at = this.books.get(book) as RefBookAcc;
+      return {
+        book,
+        games: at.games,
+        prices: at.prices,
+        stream: at.stream,
+        gapMs: median(at.gaps),
+        onBoardShare: round(median(at.onBoard), 3),
+        marginCents: cents(median(at.margins)),
+        waysApartCents: cents(at.waysApart),
+        vsVenuesCents: cents(median(at.vs)),
+        vsVenuesAbsCents: cents(median(at.vsAbs)),
+        jumps: { ...at.j, behindFirstMs: round(median(at.behind), 0), offAheadMs: round(median(at.offAhead), 0) },
+        pairs: [...at.pair.entries()].map(([venue, x]) => ({ venue, both: x.both, bookFirst: x.bookFirst, venueFirst: x.venueFirst, tooClose: x.tooClose, venueBehindMs: round(median(x.waits), 0) })),
+        off: {
+          count: at.offs,
+          lifeMs: round(median(at.lives), 0),
+          cameBack: at.cameBack,
+          cameBackMoved: at.cameBackMoved,
+          venues: rules.tradable
+            .map((venue) => {
+              const v = at.venues.get(venue) ?? { known: 0, movedBefore: 0, movedAfter: 0 };
+              const u = this.usual.get(venue);
+              return { venue, known: v.known, movedBefore: v.movedBefore, movedAfter: v.movedAfter, usualShare: u && u.windows ? round(u.moved / u.windows, 3) : null };
+            })
+            .filter((x) => x.known > 0),
+        },
+      };
+    });
+    const notes: string[] = [];
+    if (!this.games) notes.push("No game in these holds a sportsbook price: the reference feed was off, or these games were recorded before it was on.");
+    else notes.push("A book's time is when the feed's stream brought its price here: late by the feed's reading of the book, never early. A lead is called only when it is longer than the gap that could explain it.");
+    return { games: this.games, of: this.of, how: this.how ?? rules.how, windowMs: REF_OFF_WINDOW_MS, books, notes };
+  }
+}
+
+/** Add the games' books up. `parts` are the games' replays, each with its `ref` when its record held one. */
+export function summariseRef(parts: RefGame[], rules: RefRules = REF_RULES): PlayRefSum {
+  const adder = new RefAdder(rules);
+  for (const p of parts) adder.add(p);
+  return adder.sum();
 }
 
 /** One game's books for a reader: each book's row, each jump with the books' times beside the venues', and the latest spells off the board. */
