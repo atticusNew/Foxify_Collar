@@ -49,6 +49,7 @@ import { runTicket, type EngineRun, type FinishedSide, type RunAsk } from "./sta
 import { SnapshotStore } from "./store";
 import { PlayRecorder } from "./playRecorder";
 import type { PlaySource } from "./playSources";
+import { renderPlayCardHtml } from "./playCardHtml";
 import { renderPlayHtml } from "./playHtml";
 import { PLAY_HEDGE_PATHS, PLAY_PATHS, PlayPages, playContractsOf, playFromEnv, type PlayContract, type PlaySettings } from "./playService";
 import { SIDES, VENUES, type Game, type Side, type Snapshot } from "./types";
@@ -629,6 +630,16 @@ export class SportsCollector {
       if (sub === "/play") {
         void this.playPages.page(url, { base: state.base, key: state.key, nav: nav("play") }).then(
           (view) => ("error" in view ? send(view.error.startsWith("days") ? 400 : 404, "text/plain", view.error) : send(200, "text/html", renderPlayHtml(view))),
+          () => {
+            if (!res.headersSent) send(500, "text/plain", "This page failed on this request.");
+          },
+        );
+        return true;
+      }
+      // the finished games' cards added up (playCard.ts)
+      if (sub === "/play/scorecard") {
+        void this.playPages.scorecard(url, { base: state.base, key: state.key, nav: nav("play") }).then(
+          (view) => ("error" in view ? send(view.error.startsWith("days") || view.error.startsWith("league") ? 400 : 404, "text/plain", view.error) : send(200, "text/html", renderPlayCardHtml(view))),
           () => {
             if (!res.headersSent) send(500, "text/plain", "This page failed on this request.");
           },

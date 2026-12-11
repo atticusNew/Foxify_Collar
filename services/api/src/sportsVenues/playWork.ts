@@ -6,11 +6,13 @@
  *
  * A game is worked whole (playFair.ts): its replay, the sportsbooks beside its venues when its
  * record holds any (playRef.ts), and the fair prices tested. Its findings are kept until its
- * file is written again.
+ * file is written again. The scorecard is worked here too (playCard.ts): a finished game is
+ * given a card, and the cards are added up.
  *
  * Read-only: nothing here can place an order.
  */
 
+import { PLAY_CARD_PATHS, PlayCards } from "./playCard";
 import { FAIR_RULES, PLAY_WHOLE_RULES, fairView, fairWeightsFrom, playWhole, summariseFair, type FairWeights, type PlayWholeRules } from "./playFair";
 import { listPlayFiles, playFileKey, readPlayFile, type PlayFile } from "./playRecord";
 import { refView, summariseRef } from "./playRef";
@@ -27,8 +29,8 @@ export const PLAY_CAPS = { maxDays: 14, maxGames: 60 } as const;
 export const PLAY_WORK_BUDGET_MS = 20_000;
 export const PLAY_LABEL = "paper only: what the venues' books showed in play, after published taker fees; no orders placed, no queue modelled. A polled venue's time is late by up to its read gap.";
 
-/** The two addresses that are worked from the files. */
-export const PLAY_WORK_PATHS = ["/api/play/game", "/api/play/summary"] as const;
+/** The addresses that are worked from the files: a game, the summary, the scorecard, and a pass of making cards (the keeper's own: no page serves it). */
+export const PLAY_WORK_PATHS = ["/api/play/game", "/api/play/summary", PLAY_CARD_PATHS.scorecard, PLAY_CARD_PATHS.build] as const;
 
 export interface PlayAnswer {
   status: number;
@@ -38,11 +40,15 @@ export interface PlayAnswer {
 export class PlayWork {
   /** one recorded game's findings, kept until its file is written again */
   private readonly worked = new Map<string, { stamp: string; parts: PlayParts }>();
+  /** the finished games' cards, and their sum */
+  private readonly cards: PlayCards;
 
   constructor(
     private readonly dir: string,
     private readonly more: { budgetMs?: number; clock?: () => number; weights?: FairWeights | null } = {},
-  ) {}
+  ) {
+    this.cards = new PlayCards(dir, more);
+  }
 
   private static stamp(f: PlayFile, rules: PlayRules, whole: PlayWholeRules): string {
     return `${f.bytes}|${f.mtimeMs}|${JSON.stringify(rules)}|${JSON.stringify(whole.fair.weights ?? null)}`;
@@ -80,7 +86,9 @@ export class PlayWork {
    * `/api/play/game?key=`: one game's replay. `/api/play/summary?days=`: every game written in
    * the last `days` days added up. `jump`, `edge`, `signal` and `size` change the rules of a
    * replay (playReplay.ts); `weights` gives the fair price's test a set of weights to try
-   * (playFair.ts).
+   * (playFair.ts). `/api/play/scorecard?days=&league=`: the cards of the finished games added
+   * up, and `/api/play/cards/build`: a pass of making them (playCard.ts); both are graded under
+   * the rules as they stand, whatever the request says.
    */
   async answer(path: string, params: URLSearchParams, nowMs = Date.now()): Promise<PlayAnswer> {
     const refuse = (status: number, error: string): PlayAnswer => ({ status, body: { ok: false, error } });
@@ -90,6 +98,7 @@ export class PlayWork {
       const names = new Set(files.map((f) => f.name));
       for (const name of [...this.worked.keys()]) if (!names.has(name)) this.worked.delete(name);
     }
+    if (path === PLAY_CARD_PATHS.scorecard || path === PLAY_CARD_PATHS.build) return this.cards.answer(path, params, files, nowMs);
     let rules: PlayRules;
     let whole: PlayWholeRules;
     try {

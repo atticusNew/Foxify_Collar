@@ -16,7 +16,11 @@
  *   2. it reads Crypto.com's two contracts of each game being read, once a second (inside the
  *      collector the standing engine's book watch does this);
  *   3. every ten minutes it gzips the games that are over and sends them to the archive
- *      (playArchive.ts), and removes a file past its days once the archive holds it.
+ *      (playArchive.ts), and removes a file past its days once the archive holds it;
+ *   4. in the same pass it asks for a card of each game that is over and has none
+ *      (playCard.ts), which the scorecard is added up from. The asking is all that is done
+ *      here: the card is made on the replay's thread, a few games a pass, and only when a
+ *      look at the folder says there is a game to card.
  *
  * And one thing with what it reads: each gap between two venues and each stale price is found
  * as the reading that makes it arrives, and handed on at once to whoever is listening
@@ -52,9 +56,12 @@ import { PolledBooks, type BookTick, type PriceSource } from "./bookWatch";
 import { newCryptocomCache, readBoard, type BoardHealth } from "./boardRead";
 import { BoardThread, type BoardAnswer } from "./boardThread";
 import { cryptocomFeeFromEnv, type CryptocomCache, type CryptocomFee } from "./cryptocom";
+import { PLAY_CARD_PATHS, listCardFiles, type CardsBuilt } from "./playCard";
+import { renderPlayCardHtml } from "./playCardHtml";
 import { renderPlayHtml } from "./playHtml";
 import { FAIR_WAYS, fairWayFrom, fairWeightsFrom } from "./playFair";
 import { PLAY_MIN_USD, PLAY_TRADABLE, type LiveSends } from "./playLive";
+import { PLAY_CLOSED_AFTER_MS, listPlayFiles } from "./playRecord";
 import { PlayRecorder } from "./playRecorder";
 import { PLAY_HEDGE_PATHS, PLAY_LIVE_PATHS, PLAY_PATHS, PlayPages, playContractsOf, playFromEnv, type PlayContract, type PlayReplayer, type PlaySettings } from "./playService";
 import { PlayThread } from "./playThread";
@@ -140,6 +147,9 @@ export class PlayKeeper {
   private lastError = "";
   private lastMaintainAt = 0;
   private maintaining = false;
+  /** the last pass of making cards: when, what the folder held then, what was answered, and what went wrong in words */
+  private cards: { at: number; seen: string; last: CardsBuilt | null; failure: string; passes: number } = { at: 0, seen: "", last: null, failure: "", passes: 0 };
+  private cardsSeen: { at: number; onFile: number; latest: { game: string; at: string } | null } | null = null;
   private stalls = { count: 0, longestMs: 0, lastAt: 0 };
   private diskFailure: { what: string; at: string; reason: string; count: number } | null = null;
 
@@ -228,10 +238,71 @@ export class PlayKeeper {
     if (nowMs - this.lastMaintainAt >= this.maintainEveryMs && !this.maintaining) {
       this.lastMaintainAt = nowMs;
       this.maintaining = true;
-      void this.recorder.maintain(nowMs).finally(() => {
-        this.maintaining = false;
-      });
+      void this.recorder
+        .maintain(nowMs)
+        .then(() => this.cardsPass(nowMs))
+        .finally(() => {
+          this.maintaining = false;
+        });
     }
+  }
+
+  /**
+   * A card for each game that is over and has none (playCard.ts), a few a pass. All that is
+   * done on this thread is one listing of the folder and the asking: the replay of a game is
+   * worked where the page's is. The thread is not woken when the folder holds nothing new to
+   * card, and with no thread to ask, nothing is made while a game is being read: the
+   * scorecard makes what is missing when it is asked for. Never throws.
+   */
+  private async cardsPass(nowMs: number): Promise<void> {
+    try {
+      const over = listPlayFiles(this.dir).filter((f) => !this.recorder.watchingFile(f.name));
+      // a game not yet said to be over becomes so once its file is an hour old: that is a change too
+      const seen = over.map((f) => `${f.name}:${f.bytes}:${f.mtimeMs}:${nowMs - f.mtimeMs >= PLAY_CLOSED_AFTER_MS ? 1 : 0}`).join(",");
+      if (!over.length || (seen === this.cards.seen && !this.cards.failure && !this.cards.last?.waiting)) return;
+      const reading = this.recorder.games().length;
+      if (!this.replay && reading) {
+        this.cards.failure = `no card was made at the last pass: there is no thread to make it on while ${reading === 1 ? "a game is" : `${reading} games are`} being read`;
+        return;
+      }
+      const r = await this.pages.request(PLAY_CARD_PATHS.build, new URLSearchParams(), nowMs);
+      this.cards.at = nowMs;
+      this.cards.passes += 1;
+      this.cardsSeen = null;
+      if (r.status !== 200 || r.body.ok !== true) {
+        this.cards.failure = `the last pass was refused: ${String(r.body.error ?? r.status).slice(0, 200)}`;
+        return;
+      }
+      const made = r.body as unknown as CardsBuilt;
+      this.cards = { ...this.cards, seen, last: made, failure: "" };
+      if (made.built.length) this.log(`[play-keeper] scorecard: ${made.built.length} card${made.built.length === 1 ? "" : "s"} made (${made.built.map((b) => `${b.game} ${b.tookMs} ms`).join(", ")}), ${made.onFile} on file${made.waiting ? `, ${made.waiting} still to make` : ""}`);
+      for (const said of made.failures) this.log(`[play-keeper] scorecard: no card for ${said}`);
+    } catch (err) {
+      this.cards.failure = `the last pass failed: ${String((err as Error)?.message ?? err).slice(0, 160)}`;
+      this.log(`[play-keeper] scorecard: ${this.cards.failure}`);
+    }
+  }
+
+  /** The cards as /healthz tells them: how many are on file, the latest, and any failure in words. The folder is listed for it at most once in ten seconds. */
+  private cardsHealth(nowMs: number): Record<string, unknown> {
+    if (!this.cardsSeen || Math.abs(nowMs - this.cardsSeen.at) >= 10_000) {
+      try {
+        const files = listCardFiles(this.dir);
+        this.cardsSeen = { at: nowMs, onFile: files.length, latest: files.length ? { game: files[0].name, at: new Date(files[0].mtimeMs).toISOString() } : null };
+      } catch (err) {
+        return { failure: `the cards' folder could not be read: ${String((err as Error)?.message ?? err).slice(0, 160)}` };
+      }
+    }
+    const last = this.cards.last;
+    const failures = [this.cards.failure, ...(last?.failures.length ? [`${last.failures.length} ${last.failures.length === 1 ? "game" : "games"} could not be given a card: ${last.failures.slice(0, 3).join("; ")}`] : [])].filter(Boolean);
+    return {
+      onFile: this.cardsSeen.onFile,
+      latest: this.cardsSeen.latest,
+      lastPassAt: this.cards.at ? new Date(this.cards.at).toISOString() : null,
+      passes: this.cards.passes,
+      ...(last ? { madeAtLastPass: last.built.length, stillToMake: last.waiting } : {}),
+      ...(failures.length ? { failure: failures.join(". ") } : {}),
+    };
   }
 
   private onTick(tick: BookTick): void {
@@ -329,6 +400,7 @@ export class PlayKeeper {
       play: { ...play, feeds: { ...((play.feeds ?? {}) as Record<string, unknown>), ...(this.books ? { cryptocom: this.books.health() } : {}) } },
       live: this.recorder.live && this.pages.stream ? { ...this.recorder.live.health(), stream: this.pages.stream.health() } : "off (PLAY_RECORDER_LIVE)",
       replay: this.replay ? { workedOn: "a thread of its own", ...this.replay.health() } : { workedOn: "the recorder's own thread" },
+      cards: this.cardsHealth(nowMs),
       stalls: { countedFromMs: KEEPER_STALL_MS, count: this.stalls.count, ...(this.stalls.count ? { longestMs: this.stalls.longestMs, lastAt: new Date(this.stalls.lastAt).toISOString() } : {}) },
       ...(disk ? { disk } : {}),
       ...(this.diskFailure ? { diskFailure: this.diskFailure } : {}),
@@ -454,6 +526,8 @@ const HEADERS = { "cache-control": "no-store", "referrer-policy": "no-referrer",
  *                        what a stale price is worth
  *   /api/play            the games on file      /api/play/game?key=     one game replayed
  *   /api/play/summary    every game together    /api/play/file?key=     a game's own file
+ *   /play/scorecard      the page of the finished games' cards added up (playCard.ts)
+ *   /api/play/scorecard  the same as data, ?days= up to a season and ?league=
  *   /api/play/stream     gaps and stale prices as they open, pushed (playStream.ts)
  *   /api/play/live       the same state, asked for
  *   /api/play/hedge      the hedge of a position, worked on the books held now (playHedge.ts);
@@ -493,6 +567,13 @@ export function playKeeperRoute(keeper: PlayKeeper, config: Pick<PlayKeeperConfi
   if (path === "/play" || path === "/") {
     void keeper.pages.page(url, { base: "", key: config.key, nav: "" }).then(
       (view) => ("error" in view ? send(view.error.startsWith("days") ? 400 : 404, "text/plain", view.error) : send(200, "text/html", renderPlayHtml(view))),
+      (err) => send(500, "text/plain", `the page could not be built: ${String((err as Error)?.message ?? err).slice(0, 160)}`),
+    );
+    return;
+  }
+  if (path === "/play/scorecard") {
+    void keeper.pages.scorecard(url, { base: "", key: config.key, nav: "" }).then(
+      (view) => ("error" in view ? send(view.error.startsWith("days") || view.error.startsWith("league") ? 400 : 404, "text/plain", view.error) : send(200, "text/html", renderPlayCardHtml(view))),
       (err) => send(500, "text/plain", `the page could not be built: ${String((err as Error)?.message ?? err).slice(0, 160)}`),
     );
     return;
