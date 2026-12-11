@@ -13,6 +13,12 @@
  * replaces the object. An object found already there with the same SHA-256 (the manifest was
  * lost with a disk) is not sent again.
  *
+ * The card of each finished game (playCard.ts) is copied the same way, as
+ * <prefix>/cards/<the game's date>/<file name>.card.json: a card is what is left of a game
+ * once its file has gone, so it should not live on one disk either. A card made again is sent
+ * again and replaces the object. Nothing waits on a card being held: no file's removal
+ * depends on it.
+ *
  * Requests are signed by hand (AWS Signature Version 4, path-style addresses) so the service
  * takes on no package for it. The key is never logged and never in a health line.
  *
@@ -165,6 +171,8 @@ export class PlayArchive {
   private readonly timeoutMs: number;
   private readonly host: string;
   private entries = new Map<string, ArchiveEntry>();
+  /** the cards the bucket holds, each with when the file sent was written */
+  private cards = new Map<string, ArchiveEntry & { mtimeMs: number }>();
   private loaded = false;
   private busy = false;
   private sent = 0;
@@ -201,9 +209,12 @@ export class PlayArchive {
     const path = join(this.dir, ARCHIVE_MANIFEST);
     if (!existsSync(path)) return;
     try {
-      const raw = JSON.parse(readFileSync(path, "utf8")) as { files?: Record<string, ArchiveEntry> };
+      const raw = JSON.parse(readFileSync(path, "utf8")) as { files?: Record<string, ArchiveEntry>; cards?: Record<string, ArchiveEntry & { mtimeMs: number }> };
       for (const [name, e] of Object.entries(raw.files ?? {})) {
         if (e && typeof e.object === "string" && Number.isFinite(e.bytes) && typeof e.sha256 === "string") this.entries.set(name, e);
+      }
+      for (const [name, e] of Object.entries(raw.cards ?? {})) {
+        if (e && typeof e.object === "string" && Number.isFinite(e.bytes) && Number.isFinite(e.mtimeMs) && typeof e.sha256 === "string") this.cards.set(name, e);
       }
     } catch (err) {
       // a manifest that cannot be read holds nothing: each object is asked for again and found there
@@ -212,7 +223,8 @@ export class PlayArchive {
   }
 
   private save(): void {
-    const body = JSON.stringify({ v: 1, bucket: this.target.bucket, files: Object.fromEntries([...this.entries].sort(([a], [b]) => (a < b ? -1 : 1))) });
+    const sorted = <T>(m: Map<string, T>): Record<string, T> => Object.fromEntries([...m].sort(([a], [b]) => (a < b ? -1 : 1)));
+    const body = JSON.stringify({ v: 1, bucket: this.target.bucket, files: sorted(this.entries), ...(this.cards.size ? { cards: sorted(this.cards) } : {}) });
     this.manifestUnsaved = !this.guard(`play/${ARCHIVE_MANIFEST}`, () => writeFileSync(join(this.dir, ARCHIVE_MANIFEST), body));
   }
 
@@ -285,23 +297,76 @@ export class PlayArchive {
     }
   }
 
-  private async one(f: PlayFile): Promise<"sent" | "found"> {
-    const body = readFileSync(f.path);
+  /** Put a file in the bucket under `object` unless it is there already, and have the bucket say it holds those bytes. */
+  private async put(path: string, object: string, contentType: string): Promise<{ how: "sent" | "found"; entry: ArchiveEntry }> {
+    const body = readFileSync(path);
     const sha256 = sha256Hex(body);
-    const object = archiveObjectOf(this.target.prefix, f);
     let how: "sent" | "found" = "found";
     let there = await this.stored(object);
     if (differs(there, body.length, sha256)) {
-      const res = await this.call("PUT", object, body, { "content-type": "application/gzip", "x-amz-meta-sha256": sha256 });
+      const res = await this.call("PUT", object, body, { "content-type": contentType, "x-amz-meta-sha256": sha256 });
       if (!res.ok) throw new Error(`PUT answered ${res.status}${hint(res.status, true)}`);
       how = "sent";
       there = await this.stored(object);
       const wrong = differs(there, body.length, sha256);
       if (wrong) throw new Error(`after the PUT the bucket ${wrong}`);
     }
-    this.entries.set(f.name, { object, bytes: body.length, sha256, at: new Date(this.now()).toISOString() });
+    return { how, entry: { object, bytes: body.length, sha256, at: new Date(this.now()).toISOString() } };
+  }
+
+  private async one(f: PlayFile): Promise<"sent" | "found"> {
+    const { how, entry } = await this.put(f.path, archiveObjectOf(this.target.prefix, f), "application/gzip");
+    this.entries.set(f.name, entry);
     this.save();
     return how;
+  }
+
+  /**
+   * Send the cards the bucket does not hold as they stand (playCard.ts), `most` a pass at the
+   * most. A card is held when the bucket said it holds the file of that size written at that
+   * time; one made again since is sent again. Shares the games' wait after a failure, never
+   * overlaps a pass and never throws.
+   */
+  async passCards(cards: Array<{ name: string; path: string; bytes: number; mtimeMs: number }>, most = 12): Promise<{ sent: number; found: number; failed: number }> {
+    const done = { sent: 0, found: 0, failed: 0 };
+    if (this.busy) return done;
+    this.load();
+    if (this.now() < this.notBefore) return done;
+    const due = cards.filter((c) => {
+      const e = this.cards.get(c.name);
+      return !e || e.bytes !== c.bytes || e.mtimeMs !== c.mtimeMs;
+    });
+    if (!due.length) return done;
+    this.busy = true;
+    try {
+      for (const c of due.sort((a, b) => a.mtimeMs - b.mtimeMs).slice(0, most)) {
+        try {
+          const date = /_(\d{4}-\d{2}-\d{2})$/.exec(c.name)?.[1] ?? "undated";
+          const { how, entry } = await this.put(c.path, `${this.target.prefix}/cards/${date}/${basename(c.path)}`, "application/json");
+          // written again between the listing and the read: not held as listed, and sent again by the next pass
+          if (entry.bytes === c.bytes) this.cards.set(c.name, { ...entry, mtimeMs: c.mtimeMs });
+          done[how] += 1;
+          this.waitMs = 0;
+          this.notBefore = 0;
+        } catch (err) {
+          done.failed += 1;
+          this.failed += 1;
+          this.lastError = `the card of ${c.name}: ${told(err)}`;
+          this.waitMs = this.waitMs ? Math.min(ARCHIVE_RETRY_MAX_MS, this.waitMs * 2) : ARCHIVE_RETRY_MIN_MS;
+          this.notBefore = this.now() + this.waitMs;
+          this.log(`[play-archive] ${this.lastError}; the next try is in ${Math.round(this.waitMs / 60_000)} min`);
+          break;
+        }
+      }
+      if (done.sent || done.found) {
+        if (this.lastError.startsWith("the card of ")) this.lastError = "";
+        this.save();
+      }
+    } finally {
+      this.busy = false;
+    }
+    if (done.sent || done.found) this.log(`[play-archive] ${done.sent} card${done.sent === 1 ? "" : "s"} sent${done.found ? `, ${done.found} found already there` : ""}; the bucket holds ${this.cards.size}`);
+    return done;
   }
 
   /**
@@ -360,6 +425,7 @@ export class PlayArchive {
           : { ok: false, at: new Date(this.check.at).toISOString(), problem: this.check.problem, again: "at the next pass" },
       held: this.entries.size,
       waiting,
+      ...(this.cards.size ? { cardsHeld: this.cards.size } : {}),
       sentThisRun: this.sent,
       ...(this.found ? { foundAlreadyThere: this.found } : {}),
       failedThisRun: this.failed,

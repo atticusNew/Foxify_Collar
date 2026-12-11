@@ -15,6 +15,8 @@ import { streamKeyFromEnv } from "../btcCurve/macro/stream";
 import { opticFromEnv } from "./opticOdds";
 import { polyUsStreamKeyFromEnv } from "./polyUsStream";
 import { archiveFromEnv } from "./playArchive";
+import { PLAY_CARD_PATHS } from "./playCard";
+import type { PlayCardView } from "./playCardHtml";
 import { HEDGE_LABEL, hedgeOf, hedgeRequestFrom, hedgeView, type HedgeHistory, type HedgePlan } from "./playHedge";
 import { hedgeHistory } from "./playHedgeHistory";
 import { renderHedgeHtml, type HedgeView } from "./playHedgeHtml";
@@ -26,8 +28,8 @@ import { PLAY_LIVE_PATHS, PlayStream } from "./playStream";
 import { PLAY_CAPS, PLAY_LABEL, PlayWork, type PlayAnswer } from "./playWork";
 import { SIDES, type Game, type Side } from "./types";
 
-/** The play record's addresses under a mount: its JSON, and a game's own file. */
-export const PLAY_PATHS = ["/api/play", "/api/play/game", "/api/play/summary", "/api/play/file"] as const;
+/** The play record's addresses under a mount: its JSON, the scorecard, and a game's own file. */
+export const PLAY_PATHS = ["/api/play", "/api/play/game", "/api/play/summary", "/api/play/scorecard", "/api/play/file"] as const;
 /** The hedge of a position, worked on the prices being read: its JSON and its page. Answered from memory, as the live state is. */
 export const PLAY_HEDGE_PATHS = ["/api/play/hedge", "/play/hedge"] as const;
 export { PLAY_CAPS, PLAY_LABEL, PLAY_LIVE_PATHS };
@@ -120,7 +122,12 @@ export class PlayPages {
    * The play record for a reader. `/api/play`: what is being recorded now and the games on
    * disk. `/api/play/game?key=`: one game's replay. `/api/play/summary?days=`: every game
    * written in the last `days` days added up. `jump`, `edge`, `signal` and `size` change the
-   * rules of a replay (playReplay.ts). Read-only.
+   * rules of a replay (playReplay.ts). `/api/play/scorecard?days=&league=`: the stored cards of
+   * the finished games added up (playCard.ts). Read-only.
+   *
+   * The scorecard, and the pass that makes cards, are told here which games are being read
+   * (a card is for a game that is over) and which venues an order can be placed on: the
+   * host's word, whatever the request said.
    *
    * With somewhere else to work a replay, it is worked there. Should that fail, it is worked
    * here only when no game is being read: a replay is seconds of work, and while games are
@@ -133,6 +140,12 @@ export class PlayPages {
     if (path === "/api/play") {
       const row = (f: PlayFile) => ({ key: f.name, mb: Math.round((f.bytes / 1_048_576) * 100) / 100, gzipped: f.gz, lastWritten: new Date(f.mtimeMs).toISOString(), beingRead: recorder.watchingFile(f.name) });
       return { status: 200, body: { ok: true, label: PLAY_LABEL, recording: recorder.health(), games: listPlayFiles(recorder.record.dir).map(row) } };
+    }
+    if (path === PLAY_CARD_PATHS.scorecard || path === PLAY_CARD_PATHS.build) {
+      params = new URLSearchParams(params);
+      params.set("open", recorder.games().map((g) => playFileKey(g.key) ?? "").filter(Boolean).join(","));
+      if (recorder.live) params.set("tradable", recorder.live.sends.tradable.join(","));
+      else params.delete("tradable");
     }
     if (this.elsewhere) {
       try {
@@ -219,6 +232,20 @@ export class PlayPages {
       recording: { ...recording, feeds: { ...recording.feeds, ...this.moreFeeds() } },
       ...(live && this.stream ? { live: { engine: live.health(), stream: this.stream.health(), open: live.open(), recent: live.recent(12) as Array<LiveSignal | LiveGap> } } : {}),
     };
+  }
+
+  /**
+   * What the scorecard's page shows: the cards of the last `days` Eastern dates added up. An
+   * error in words, with the status the data would have been refused with, when the record is
+   * off, the request cannot be read, or it could not be worked while games are being read.
+   */
+  async scorecard(url: URL, at: { base: string; key: string; nav: string }): Promise<PlayCardView | { error: string; status: number }> {
+    const asked = new URLSearchParams();
+    for (const name of ["days", "league"]) if (url.searchParams.get(name)) asked.set(name, url.searchParams.get(name) as string);
+    const r = await this.request(PLAY_CARD_PATHS.scorecard, asked);
+    if (r.status !== 200) return { error: String(r.body.error ?? "The play record is off on this service."), status: r.status };
+    const body = r.body as unknown as Pick<PlayCardView, "label" | "days" | "league" | "cards" | "leftOut" | "scorecard" | "games">;
+    return { ...at, label: body.label, days: body.days, league: body.league, cards: body.cards, leftOut: body.leftOut, scorecard: body.scorecard, games: body.games, show: { origin: url.searchParams.get("origin"), venues: url.searchParams.get("venues") } };
   }
 }
 
