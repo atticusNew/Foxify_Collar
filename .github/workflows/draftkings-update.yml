@@ -1,0 +1,185 @@
+name: Update the DraftKings page
+
+# WHAT THIS IS. The page made for DraftKings (/draftkings on atticus-btc-curve) shows
+# Lock in replayed on the trades DraftKings' exchange publishes in its daily files.
+# The service does not read those files itself: it reads one record that ships with
+# the code (services/api/src/sportsVenues/dkexSeed/record.json), so the page stands
+# still until that record is rebuilt. This workflow rebuilds it. Nobody needs the
+# code on their own computer.
+#
+# HOW TO RUN IT. On GitHub: Actions, "Update the DraftKings page" in the list on the
+# left, "Run workflow", "Run workflow" again. Leave the branch as it is. A few
+# minutes later the run's page says what happened, in words, under "Summary".
+#
+# WHAT IT DOES, IN ORDER.
+#   1. Reads the days the exchange has published since the last run (the rows kept
+#      from earlier runs come back from GitHub's cache; with no cache it reads the
+#      whole season, about 11 GB, which takes a few minutes more).
+#   2. Rebuilds the record. With no new day published the record is left alone and
+#      the run ends there: no commit, no deploy.
+#   3. Runs the same tests as every pull request, with the new record in place.
+#   4. Commits the record, and only the record, to the branch the services deploy
+#      from. Render then redeploys atticus-btc-curve on its own: the record is on
+#      no other service's deploy list (render-event-demos.yaml, buildFilter).
+#
+# WHAT IT WILL NOT DO. Put a record on the page that reads fewer days or counts
+# fewer games than the one there now (the builder refuses and the run fails), or
+# commit anything when a test fails. It changes no file but the record.
+#
+# IT COMMITS WITHOUT A PULL REQUEST, on purpose: the change is one derived data
+# file, checked by the tests in step 3, and the point is one button. The commit is
+# made with this run's own token, so "Event lane tests" does not start for it
+# (GitHub does not start a workflow from another workflow's push), which is why
+# step 3 runs the lane here first.
+#
+# The exchange publishes a day's files the day after, and not all three at once.
+# A day with a file still to come is skipped and the summary says which.
+#
+# It has no schedule. To run it every day without the button, add under `on:`
+#     schedule:
+#       - cron: "40 14 * * *"
+# (any hour will do: a day that is not whole yet is picked up by the next run).
+# Each run that finds a new day restarts atticus-btc-curve once.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# One at a time: two runs would both try to commit the same file.
+concurrency:
+  group: draftkings-update
+  cancel-in-progress: false
+
+env:
+  DEPLOY_BRANCH: cursor/tier2-cross-venue-2bfa
+  RECORD: services/api/src/sportsVenues/dkexSeed/record.json
+
+jobs:
+  update:
+    name: Read the new days and publish the record
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      # Always the branch the services deploy from, whatever branch the button was pressed on.
+      - name: Checkout the deploy branch
+        uses: actions/checkout@v5
+        with:
+          ref: cursor/tier2-cross-venue-2bfa
+
+      - name: Setup Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # The rows about game-winner contracts kept by earlier runs, about 500 MB for a
+      # season. A cache key is written once, so each run saves under its own and
+      # restores the latest. GitHub drops a cache nobody has read for seven days; the
+      # next run then reads the whole season again and nothing else changes.
+      - name: Bring back the rows kept by earlier runs
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/dkex-cache
+          key: dkex-rows-${{ github.run_id }}
+          restore-keys: |
+            dkex-rows-
+
+      - name: Read the exchange's files and rebuild the record
+        id: build
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/dkex-cache"
+          ls "$RUNNER_TEMP/dkex-cache" | wc -l > "$RUNNER_TEMP/files-before"
+          npx tsx services/api/scripts/sportsDkexBuild.ts --cache "$RUNNER_TEMP/dkex-cache" 2>&1 | tee "$RUNNER_TEMP/build.txt"
+          if git diff --quiet -- "$RECORD"; then
+            echo "changed=no" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=yes" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Also after a failed build, so the files it did read are not read again.
+      - name: Did this run read new files
+        id: rows
+        if: always()
+        run: |
+          before=$(cat "$RUNNER_TEMP/files-before" 2>/dev/null || echo 0)
+          after=$(ls "$RUNNER_TEMP/dkex-cache" 2>/dev/null | wc -l)
+          echo "files in the cache: $before before, $after after"
+          if [ "$after" -gt "$before" ]; then echo "new=yes" >> "$GITHUB_OUTPUT"; else echo "new=no" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Keep the rows for the next run
+        if: always() && steps.rows.outputs.new == 'yes'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/dkex-cache
+          key: dkex-rows-${{ github.run_id }}
+
+      # The same command as "Event lane tests". The record is read by the sports tests.
+      - name: Run the lane's tests with the new record
+        if: steps.build.outputs.changed == 'yes'
+        working-directory: services/api
+        run: npx tsx --test tests/event*.test.ts tests/btc*.test.ts tests/sports*.test.ts tests/onchain*.test.ts
+
+      - name: Commit the record to the deploy branch
+        id: publish
+        if: steps.build.outputs.changed == 'yes'
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          day=$(node -p "require('./$RECORD').lastDay")
+          git add -- "$RECORD"
+          # nothing but the record may be in this commit
+          if [ "$(git diff --cached --name-only)" != "$RECORD" ]; then
+            echo "more than the record is staged:"; git diff --cached --name-only; exit 1
+          fi
+          git commit -m "DKeX record through $day" -m "Rebuilt from the exchange's public daily files by the \"Update the DraftKings page\" workflow, run $GITHUB_RUN_NUMBER. Only the record changes; Render redeploys atticus-btc-curve."
+          # the branch may have moved while this ran: put the commit on top of it and try again
+          pushed=no
+          for attempt in 1 2 3; do
+            if git push origin "HEAD:$DEPLOY_BRANCH"; then pushed=yes; break; fi
+            echo "the branch moved; taking its new commits (attempt $attempt)"
+            git pull --rebase origin "$DEPLOY_BRANCH"
+          done
+          [ "$pushed" = yes ]
+          echo "day=$day" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Say what happened
+        if: always()
+        env:
+          BUILD: ${{ steps.build.outcome }}
+          CHANGED: ${{ steps.build.outputs.changed }}
+          PUBLISHED_DAY: ${{ steps.publish.outputs.day }}
+          PUBLISHED_COMMIT: ${{ steps.publish.outputs.commit }}
+          JOB: ${{ job.status }}
+        run: |
+          {
+            if [ -n "$PUBLISHED_DAY" ]; then
+              echo "## Updated: the DraftKings page now runs through $PUBLISHED_DAY"
+              echo
+              echo "The record is committed ($PUBLISHED_COMMIT). Render redeploys \`atticus-btc-curve\` on its own, which takes a few minutes; the page shows the new figures after that. Nothing else to do."
+              echo
+              echo "To check: open \`/healthz\` on that service and look for \`dkexThrough\`. It should read \`$PUBLISHED_DAY\`."
+            elif [ "$BUILD" = success ] && [ "$CHANGED" = no ]; then
+              echo "## Nothing to update"
+              echo
+              echo "The exchange has published no whole new day since the last update. Nothing was committed and nothing redeploys."
+            else
+              echo "## Not updated"
+              echo
+              echo "The page is unchanged: nothing was committed. The step marked with a red cross on this run's page says why (the exchange's site not answering, a record that would go back, or a failed test)."
+            fi
+            echo
+            echo "### What the builder said"
+            echo
+            echo '```'
+            grep -v '^read ' "$RUNNER_TEMP/build.txt" 2>/dev/null || echo "(it did not run)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

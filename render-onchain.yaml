@@ -1,0 +1,149 @@
+# ─────────────────────────────────────────────────────────────────────────
+# render-onchain.yaml: the ON-CHAIN lane, one service
+#
+#   atticus-onchain-venues   One read-only page: the same game's winner market
+#                            on Polymarket International, SX Bet and Limitless,
+#                            side by side with each venue's fee in, what a
+#                            holder gets for leaving on their own venue, and
+#                            what a cover on the best of the three would lock.
+#
+# KEPT APART from the regulated event lane (render-event-demos.yaml): its own
+# service, its own key, its own blueprint. The only source it shares with that
+# lane is the aggregation partner's client
+# (services/api/src/eventCollar/crossVenue/aggregatorMarkets.ts).
+#
+# READ ONLY. It reads the partner's catalog and book stream. It places no
+# order: it loads no order code, and its feed key is the partner's DATA key,
+# which the partner does not let call order paths. Never set the event lane's
+# TRADE key (AGGREGATOR_TRADE_*, the key of the pod that holds the Kalshi and
+# ProphetX cash) on this service, under any name.
+#
+# THE ONE TRADE KEY THIS SERVICE MAY HOLD (the founder's decision, 21 November
+# 2026): ONCHAIN_LIMITLESS_KEY_ID and ONCHAIN_LIMITLESS_PRIVATE_KEY_HEX. The
+# partner gives its Limitless market list only to a trade key (its answer on
+# the 403, 21 November), so that one list may be asked with a trade key made
+# for this alone. The service signs three reads with it and nothing else: the
+# partner's clock, GET /v1/limitless/markets and, only when that list is
+# refused, GET /v1/whoami (so /healthz can say, under catalog.notes, what kind
+# of key the partner takes it for). But the partner lets whoever
+# holds a trade key place orders with what is in its pod, so:
+#   - make it in a pod of its own with no money in it and no venue account
+#     tied to it, never in the event pod;
+#   - revoke it on the partner's trading platform before any money goes into
+#     that pod, and make a new one for the service that will trade.
+# Unset, the page works as before: Limitless's game markets come from its own
+# public list. /healthz says "limitlessKey": set, unusable or not set (never
+# the key), and under "limitless" what the partner's list added.
+# WHAT IT GAVE (21 November 2026, a trade key of the event pod, since the
+# founder could not make a second pod): the list answered, 815 markets the
+# venue's football list does not carry, 141 of them sports, none tied. The
+# partner's list names a game market "Bucks vs. 76ers" with outcomes Yes and
+# No, no start and no side. Limitless's own public list carries the same NBA,
+# NFL and UFC games with the side of each token and the start, and the service
+# reads those with no key (limitless.sided on /healthz). So the key adds
+# nothing here: the founder's decision that day was to take it off. Leave both
+# unset.
+#
+# NO DISK. The page shows the last read and keeps no history.
+#
+# SECRETS live only in the Render dashboard, never in git.
+#
+# TO CREATE IT: Render dashboard, New, Blueprint, this repository, branch
+# cursor/tier2-cross-venue-2bfa, blueprint file render-onchain.yaml. Render asks
+# for the two AGGREGATOR values; they are the same two that atticus-event-shadow
+# holds under those names. Render makes ONCHAIN_VENUES_KEY itself: read it on
+# the service's Environment tab. The page is then at
+#   https://<the service's address>/?k=<ONCHAIN_VENUES_KEY>
+# and /healthz (open, no key) says whether the feed key is set, when the last
+# read was and how many games and books it found: counts only, no game, team
+# or market is named there. The names, for checking how the feed was read, are
+# at /api/diagnostics?k=<ONCHAIN_VENUES_KEY>.
+# ─────────────────────────────────────────────────────────────────────────
+
+services:
+  - type: web
+    name: atticus-onchain-venues
+    runtime: node
+    plan: starter
+    region: oregon
+    branch: cursor/tier2-cross-venue-2bfa
+    autoDeploy: true
+    buildCommand: npm ci
+    startCommand: npm --workspace services/api exec tsx scripts/onchainVenuesService.ts
+    healthCheckPath: /healthz
+    # Same rule as render-event-demos.yaml: only ignoredPaths, so a new file always
+    # deploys. Ignored: what no service reads, and the source and scripts of the
+    # other lanes that this start script does not import.
+    # services/api/tests/eventDeployFilters.test.ts checks this list against what
+    # the start script really imports.
+    buildFilter:
+      ignoredPaths:
+        - docs/**
+        - "**/*.md"
+        - services/api/tests/**
+        - .github/**
+        - demo/**
+        - services/api/src/btcCurve/**
+        - services/api/src/sportsVenues/**
+        - services/api/scripts/btc*.ts
+        - services/api/scripts/event*.ts
+        - services/api/scripts/memberApp*.ts
+        - services/api/scripts/sportsVenuesReportService.ts
+        - services/api/src/eventCollar/lab/**
+        - render-event-demos.yaml
+    envVars:
+      - key: NODE_ENV
+        value: production
+      # The partner's DATA key: discovery and the book stream. Set by hand.
+      - key: AGGREGATOR_KEY_ID
+        sync: false
+      - key: AGGREGATOR_PRIVATE_KEY_HEX
+        sync: false
+      # Optional, set by hand: a trade key for the partner's Limitless list only.
+      # Read the rules at the top of this file before setting it. A blueprint sync
+      # does not add these to a service that already exists: add both on the
+      # service's Environment tab.
+      - key: ONCHAIN_LIMITLESS_KEY_ID
+        sync: false
+      - key: ONCHAIN_LIMITLESS_PRIVATE_KEY_HEX
+        sync: false
+      # The page's key. Render makes it. 16 characters or more, or the page is off.
+      - key: ONCHAIN_VENUES_KEY
+        generateValue: true
+      # The open demo at /demo (a positions list with Lock in on every row and two
+      # rules to set, stake back and a stop loss; amounts only, no book and no venue
+      # named but the host). "off" takes it away.
+      - key: ONCHAIN_DEMO
+        value: "on"
+      # Seconds between book reads, minutes between catalog reads, and how far ahead
+      # a game may start. The catalog is read at a set pace: three requests side by
+      # side (ONCHAIN_VENUES_PARALLEL), their starts 250 ms apart or more
+      # (ONCHAIN_VENUES_PACE_MS), so 4 a second at the most, and up to 600 games a
+      # pass (ONCHAIN_VENUES_READS_PER_PASS). Those three are the code's defaults and
+      # are not set here. The partner allows 10 requests a second (its answer of 30
+      # November 2026) and that budget is shared with the event services. When it
+      # asks for fewer (a 429) the catalog rests for the wait it names, a minute at
+      # the least, and /healthz says until when (catalog.restingUntil).
+      # An empty board says why on /healthz (catalog.state): no_list (the partner's
+      # answer carried no list of competitions), no_competitions, no_games_in_window,
+      # reading, none_on_these_venues, or ok; catalog.gamesLastSeenAt is the last read
+      # that found a game inside the window.
+      # When the partner's competition list comes back missing or empty, the answer
+      # is kept as received (the address asked, the status, the first 2,000
+      # characters of the body) with when that began and when the list came back,
+      # at /api/diagnostics?k= under emptyCatalog. It stays there after the list is
+      # back, until the service restarts; one line in the log, with the first 300
+      # characters, outlasts a restart. That is what the partner's support asks for.
+      - key: ONCHAIN_VENUES_INTERVAL_SEC
+        value: "60"
+      - key: ONCHAIN_VENUES_DISCOVER_MIN
+        value: "10"
+      - key: ONCHAIN_VENUES_HORIZON_HOURS
+        value: "48"
+      # The most games on the board. Games on two or more of the venues take their
+      # places first (those are the ones that compare), then games on one venue,
+      # the three venues in turn, soonest first. 240 since 13 November 2026: 159
+      # games were on two venues that day and 120 left 39 of them off. /healthz
+      # says the limit in force (catalog.boardLimit) and how many are left off.
+      - key: ONCHAIN_VENUES_MAX_GAMES
+        value: "240"

@@ -1,0 +1,640 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta name="robots" content="noindex, nofollow">
+<title>Atticus fair value feed: user manual</title>
+<style>
+  :root { --ink: #14181f; --soft: #56606e; --line: #d9dee5; --tint: #f4f6f9; --mark: #0b5cad; --warn: #8a4b00; }
+  * { box-sizing: border-box; }
+  html { font-size: 15px; }
+  body { margin: 0; color: var(--ink); background: #fff; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.5; }
+  main { max-width: 820px; margin: 0 auto; padding: 28px 28px 60px; }
+  h1 { font-size: 1.9rem; line-height: 1.2; margin: 0 0 4px; letter-spacing: -0.01em; }
+  h2 { font-size: 1.25rem; margin: 34px 0 8px; padding-top: 14px; border-top: 2px solid var(--ink); }
+  h3 { font-size: 1rem; margin: 20px 0 6px; }
+  p { margin: 8px 0; }
+  ul, ol { margin: 8px 0; padding-left: 22px; }
+  li { margin: 4px 0; }
+  .sub { color: var(--soft); margin: 0 0 18px; }
+  code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; font-size: 0.87rem; }
+  code { background: var(--tint); padding: 1px 5px; border-radius: 4px; }
+  pre { background: var(--tint); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin: 10px 0; white-space: pre-wrap; word-break: break-word; line-height: 1.45; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; margin: 10px 0 14px; font-size: 0.9rem; }
+  th, td { text-align: left; vertical-align: top; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+  th { font-weight: 600; color: var(--soft); border-bottom: 1px solid var(--ink); }
+  table.fields td:first-child { white-space: nowrap; width: 1%; }
+  .box { border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin: 14px 0; background: #fff; }
+  .box.rule { border-color: var(--ink); border-width: 2px; }
+  .box.rule h3 { margin-top: 0; }
+  .box.keys { background: var(--tint); }
+  .box.keys h3 { margin-top: 0; }
+  .note { color: var(--soft); font-size: 0.9rem; }
+  .warn { color: var(--warn); }
+  .k { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.87rem; word-break: break-all; }
+  .k.blank { color: var(--mark); }
+  .controls { background: #fffbea; border-bottom: 1px solid #e5d58a; }
+  .controls .in { max-width: 820px; margin: 0 auto; padding: 14px 28px 12px; }
+  .controls h2 { border: 0; padding: 0; margin: 0 0 6px; font-size: 1rem; }
+  .controls label { display: block; font-size: 0.85rem; font-weight: 600; margin-top: 8px; }
+  .controls input { width: 100%; padding: 7px 9px; border: 1px solid #b9b08a; border-radius: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.87rem; background: #fff; }
+  .controls .row { display: flex; gap: 10px; margin-top: 12px; align-items: center; flex-wrap: wrap; }
+  .controls button { padding: 8px 14px; border-radius: 6px; border: 1px solid var(--ink); background: var(--ink); color: #fff; font-size: 0.9rem; cursor: pointer; }
+  .controls button.plain { background: #fff; color: var(--ink); }
+  .controls p { font-size: 0.85rem; margin: 6px 0 0; }
+  .controls p.warn { background: #fde8e8; border: 1px solid #b42318; border-radius: 6px; padding: 8px 10px; margin-top: 10px; }
+  .steps td:first-child { white-space: nowrap; font-weight: 600; }
+  @media print {
+    html { font-size: 11.5px; }
+    .controls { display: none; }
+    main { max-width: none; padding: 0; }
+    h2 { break-after: avoid; }
+    h3 { break-after: avoid; }
+    pre, .box, tr { break-inside: avoid; }
+    a { color: inherit; text-decoration: none; }
+  }
+  @page { margin: 16mm 15mm; }
+</style>
+</head>
+<body>
+
+<div class="controls" id="controls">
+  <div class="in">
+    <h2>Put the two keys into this copy</h2>
+    <p>Paste a key into a box and it appears in the "Your keys" box and in every example in the manual. Leave a box empty and the manual says that key is sent separately. This yellow panel is not part of the saved copy.</p>
+    <label for="feedKey">Feed key (the value after k= in the Cerious page link, or paste the whole link and the key is taken from it). Opened from its own link, this box is already filled.</label>
+    <input id="feedKey" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="leave empty to send it separately">
+    <label for="fillsKey">Fills key (the new one, for sending fills)</label>
+    <input id="fillsKey" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="leave empty to send it separately">
+    <div class="row">
+      <button type="button" id="save">Save as PDF</button>
+      <button type="button" id="clear" class="plain">Clear the keys</button>
+      <span class="note" id="state">If you can read this line, this window is not running the page and the boxes will not work. Open the manual in Chrome or Safari itself, not in a preview.</span>
+    </div>
+    <p class="warn" id="hint" hidden>No print window opened, so this window is not allowed to print. Press Ctrl+P (Cmd+P on a Mac). If that does nothing either, open the manual in Chrome or Safari itself, not in a preview, and press the button again.</p>
+    <p>The button opens the print window. Choose "Save as PDF" as the printer there. To send the manual with no key in it, leave both boxes empty and save it the same way.</p>
+    <p>Nothing typed here leaves this page. It is not stored and not sent anywhere: the page makes no network calls. A saved copy with the keys in it opens the feed for whoever holds it, so send it the way you would send a password.</p>
+  </div>
+</div>
+
+<main>
+
+<h1>Atticus fair value feed</h1>
+<p class="sub">User manual for Kalshi's S&amp;P 500, Nasdaq 100, gold and oil ladders. Prepared for Cerious Systems. Manual version 1.0, 30 November 2026.</p>
+
+<p>The feed gives a fair price and a band for each Kalshi contract on these four markets, in a form your platform can read at its own speed. It is plain JSON over HTTPS, read with GET. It places no order and holds no key to a trading account. Your platform shows the numbers and does the trading.</p>
+
+<div class="box keys">
+  <h3>Your keys</h3>
+  <table>
+    <tr><td>Address</td><td><code>https://atticus-btc-curve.onrender.com</code></td></tr>
+    <tr><td>Feed key</td><td><span class="k k-feed-shown">Sent to you separately.</span></td></tr>
+    <tr><td>Fills key</td><td><span class="k k-fills-shown">Sent to you separately.</span></td></tr>
+  </table>
+  <p class="note">The feed key reads the feed. The fills key sends your fills and opens nothing else. Keep both out of addresses, logs and screenshots. If one is ever exposed, tell us and it is changed.</p>
+</div>
+
+<h2>1. Start in five minutes</h2>
+<ol>
+  <li>Send the feed key in a header on every call. Either of these works:
+<pre><code>Authorization: Bearer <span class="k k-feed">&lt;feed key&gt;</span>
+x-api-key: <span class="k k-feed">&lt;feed key&gt;</span></code></pre>
+  </li>
+  <li>Test the key:
+<pre><code>curl -H "Authorization: Bearer <span class="k k-feed">&lt;feed key&gt;</span>" \
+  https://atticus-btc-curve.onrender.com/cerious/feed</code></pre>
+  You get the list of calls back.</li>
+  <li>Get today's ladders:
+<pre><code>curl --compressed -H "Authorization: Bearer <span class="k k-feed">&lt;feed key&gt;</span>" \
+  https://atticus-btc-curve.onrender.com/cerious/feed/indexes</code></pre>
+  </li>
+  <li>Get one ladder with its table, using an <code>event</code> from that list:
+<pre><code>curl --compressed -H "Authorization: Bearer <span class="k k-feed">&lt;feed key&gt;</span>" \
+  "https://atticus-btc-curve.onrender.com/cerious/feed/indexes/ladder?event=KXINXU-26DEC01H1600"</code></pre>
+  </li>
+</ol>
+<p class="note">A key in the address is refused. A wrong key gets the same 404 as an address that does not exist.</p>
+
+<h2>2. How to wire it into your platform</h2>
+<p>There are two layers, and they run at different speeds. The list of ladders changes slowly and suits a scheduled pull. The prices are good for seconds and must be read live.</p>
+
+<table class="steps">
+  <tr><th>When</th><th>What your platform does</th><th>Call</th></tr>
+  <tr><td>On a schedule</td><td>Pull the list of ladders into your staging area. For example at 6:00 AM New York, then every hour. Replace the previous list whole.</td><td><code>GET /cerious/feed/indexes</code></td></tr>
+  <tr><td>A ladder is opened</td><td>Pull that ladder with its table. Pull it again each time <code>table.validUntil</code> passes, for as long as the ladder is on screen.</td><td><code>GET /cerious/feed/indexes/ladder?event=</code></td></tr>
+  <tr><td>Each tick of your futures price</td><td>Read the fair price and band off the table you hold. No call to us.</td><td>none</td></tr>
+  <tr><td>Your positions change, or the hedge's table runs out</td><td>Ask for the futures to hold against your whole book: one number for each market, with a row of futures prices to read your live price into.</td><td><code>GET /cerious/feed/indexes/hedge</code></td></tr>
+  <tr><td>After a fill</td><td>Send it to us, at once or in a batch at the end of the day.</td><td><code>POST /cerious/fills</code></td></tr>
+</table>
+
+<h3>Layer 1: the day's list</h3>
+<ul>
+  <li>One call returns every open ladder: what it is, when it settles, whether it is graded on this reading, how tight Kalshi's own books are, and a score for how clean it is to trade.</li>
+  <li>It is the right thing to stage in the morning. Measured on 30 November 2026: by 4:52 PM New York the next day's hourly ladders for 10 AM to 4 PM were already listed.</li>
+  <li>The list is current until its <code>goodUntil</code>. A new reading is made every <code>everySec</code> seconds (60 today). A list pulled at 6 AM tells you what will trade that day. It does not tell you the prices at 11 AM.</li>
+  <li>Sort by <code>score</code>, highest first, to put the cleanest ladders on top.</li>
+</ul>
+
+<h3>Layer 2: the prices, live</h3>
+<ul>
+  <li>A ladder comes with a table: the fair price and band for each contract at a row of futures prices. Your platform reads its own live futures price into the table. That gives a fair price that moves with every tick, with no call to us. Section 3 shows the arithmetic.</li>
+  <li>A table is good for 5 to 60 seconds, less as settlement nears. <code>table.validUntil</code> says exactly when it ends. Ask for the ladder again then.</li>
+  <li>Each call takes about 0.3 seconds over the network (measured from our side on 30 November 2026; yours depends on where your servers are). That is why the table exists: the fast part happens on your side.</li>
+</ul>
+
+<div class="box rule">
+  <h3>The rule for the trade button</h3>
+  <p>A fair price may be shown as current, and a trade button switched on beside it, only while all of these hold:</p>
+  <ol>
+    <li>The last answer for that ladder was a 200.</li>
+    <li><code>table</code> is not <code>null</code>.</li>
+    <li>The time now is not past <code>table.validUntil</code>.</li>
+    <li>Your live price of <code>table.future</code> is inside the table: from <code>table.from</code> to <code>table.from + (table.count - 1) * table.step</code>.</li>
+    <li>The two entries either side of your live price are not <code>null</code> for that contract.</li>
+  </ol>
+  <p>If any one fails, there is no fair price. Show the ladder without it and switch the button off. For the list, the same rule in one line: past <code>goodUntil</code>, show nothing in it as current.</p>
+  <p><b>Replace, never keep.</b> When a new list or a new table arrives, it replaces the one before. An old fair price is not a trading idea that is still open. It is a number about a market that has moved. We keep the record of every reading on our side, so your platform does not need to.</p>
+</div>
+
+<h2>3. Reading the table</h2>
+<p><code>table.future</code> names one futures contract, for example <code>ESZ26.CME</code> for the S&amp;P 500. For each contract on the ladder there are three lists of the same length:</p>
+<ul>
+  <li><code>fairAt[i]</code>: the fair price, in cents</li>
+  <li><code>lowAt[i]</code>: the low end of the band</li>
+  <li><code>highAt[i]</code>: the high end of the band</li>
+</ul>
+<p>Entry <code>i</code> is for that future at <code>table.from + i * table.step</code>, with <code>i</code> from 0 to <code>table.count - 1</code>. Take your live price, find the two entries either side of it, and read between them in a straight line.</p>
+
+<h3>A worked example</h3>
+<p>From a real reading on 30 November 2026 at 18:10 UTC. The table was laid against <code>ESZ26.CME</code> with <code>from</code> 7339.73, <code>step</code> 3.45 and <code>count</code> 21. For the contract "7,360 or above" on the 4 PM ladder:</p>
+<table>
+  <tr><th>Entry</th><th>Future at</th><th>fairAt</th><th>lowAt</th><th>highAt</th></tr>
+  <tr><td>9</td><td>7370.78</td><td>46.04</td><td>42.58</td><td>49.33</td></tr>
+  <tr><td>10</td><td>7374.23</td><td>51.15</td><td>47.80</td><td>54.62</td></tr>
+</table>
+<p>Say your live price of the future is 7372.50.</p>
+<pre><code>position = (7372.50 - 7339.73) / 3.45 = 9.4986      between entries 9 and 10
+share    = 0.4986                                   of the way from 9 to 10
+
+fair = 46.04 + 0.4986 * (51.15 - 46.04) = 48.59
+low  = 42.58 + 0.4986 * (47.80 - 42.58) = 45.18
+high = 49.33 + 0.4986 * (54.62 - 49.33) = 51.97</code></pre>
+<p>Kalshi was 50 bid, 53 offered. Both sit inside 45.18 to 51.97 once the fee is counted, so there was nothing to do. That is the usual answer. Section 4 says when the answer is different.</p>
+
+<h2>4. When a price is outside the band</h2>
+<p>The band is the range of prices we count as fair. A Kalshi price inside it gives no view either way. A price is outside the band when it is still past the band after Kalshi's fee:</p>
+<pre><code>fee(P)  = feeTheta * P * (100 - P) / 100        cents a contract, at a price of P cents
+
+buy Yes at the offer A:    low - A - fee(A)   is at least minPastBandCents
+sell Yes at the bid B:     B - fee(B) - high  is at least minPastBandCents</code></pre>
+<p><code>feeTheta</code> comes with each ladder (0.07 today) and is Kalshi's published taker fee. Kalshi rounds the fee on a whole order up to the next cent. <code>minPastBandCents</code> comes with the list (0.5 today).</p>
+<p>In the example above, with a band of 45.18 to 51.97: an offer of 42 or lower would be outside it (45.18 - 42 - 1.71 = 1.47), and so would a bid of 55 or higher (55 - 1.73 - 51.97 = 1.30).</p>
+<ul>
+  <li><b>The <code>outside</code> list in a message</b> applies this rule for you, using our own price of the market at the reading time. Treat it as a pointer to where to look. Then open the ladder and apply the rule with your live price before acting.</li>
+  <li><b>Resting orders.</b> <code>room</code> gives the highest bid still under the band and the lowest offer still over it, where Kalshi's own book leaves a cent or more of space. With the table you can keep such an order under <code>lowAt</code> or over <code>highAt</code> as your futures price moves.</li>
+  <li><b>How often.</b> On most readings few contracts are outside the band. On 30 November 2026 at 1 PM New York it was 4 contracts across 22 ladders. It can jump and fall back within a minute: in one stretch we recorded that morning, read once a minute, the count went 10, 10, 34, 8, 8, 6, and most of the 34 were on the S&amp;P 500 and Nasdaq 100 hourly ladders.</li>
+</ul>
+
+<h2>5. The calls</h2>
+<p>Every path is under <code>https://atticus-btc-curve.onrender.com</code>. Prices are cents of one dollar. Times are UTC, written like <code>2026-12-01T15:04:05.123Z</code>. Send <code>Accept-Encoding: gzip</code> and keep the connection open: answers come back five to seven times smaller (measured).</p>
+
+<h3>GET /cerious/feed</h3>
+<p>The list of calls, and the notes that apply to all of them.</p>
+<table class="fields" data-msg="feed">
+  <tr><th>Field</th><th>Meaning</th></tr>
+  <tr><td><code>type</code>, <code>version</code></td><td><code>atticus.feed</code>, 1</td></tr>
+  <tr><td><code>at</code></td><td>The time of this answer</td></tr>
+  <tr><td><code>key</code></td><td>How to send the key, in words</td></tr>
+  <tr><td><code>calls</code></td><td>Each call and what it returns</td></tr>
+  <tr><td><code>fills</code></td><td>Where and how to send fills</td></tr>
+  <tr><td><code>notes</code></td><td>Rules that apply to every call</td></tr>
+</table>
+
+<h3>GET /cerious/feed/indexes</h3>
+<p>Every ladder in one line each. This is the list for your staging area.</p>
+<table class="fields" data-msg="indexes">
+  <tr><th>Field</th><th>Meaning</th></tr>
+  <tr><td><code>type</code>, <code>version</code></td><td><code>atticus.kalshi_ladders</code>, 1</td></tr>
+  <tr><td><code>at</code></td><td>When this reading was made</td></tr>
+  <tr><td><code>everySec</code></td><td>Seconds between readings</td></tr>
+  <tr><td><code>goodUntil</code></td><td>The list is current until then. Past it, show nothing in it as current</td></tr>
+  <tr><td><code>markets</code></td><td>The four markets, each with the price we read for it and when that price printed</td></tr>
+  <tr><td><code>ladders</code></td><td>One entry per ladder, described next</td></tr>
+  <tr><td><code>minPastBandCents</code></td><td>The least a price must be past the band, after the fee, to count as outside it</td></tr>
+  <tr><td><code>outside</code></td><td>The contracts outside their band on this reading, largest first, up to 60. Each is a contract message (see the contract call)</td></tr>
+  <tr><td><code>outsideTotal</code></td><td>How many there are in all</td></tr>
+</table>
+<p>Each entry of <code>ladders</code>:</p>
+<table class="fields" data-msg="indexes.ladders">
+  <tr><th>Field</th><th>Meaning</th></tr>
+  <tr><td><code>event</code></td><td>The Kalshi event ticker. Use it to ask for the ladder</td></tr>
+  <tr><td><code>marketId</code></td><td><code>sp500</code>, <code>nasdaq100</code>, <code>gold</code> or <code>oil</code></td></tr>
+  <tr><td><code>title</code></td><td>Kalshi's own title</td></tr>
+  <tr><td><code>tenor</code></td><td><code>hourly</code>, <code>daily</code>, <code>weekly</code>, <code>monthly</code> or <code>yearly</code></td></tr>
+  <tr><td><code>settlesAt</code>, <code>secondsLeft</code></td><td>When it settles, and how long that was from the reading</td></tr>
+  <tr><td><code>graded</code></td><td><code>true</code> when the ladder's fair prices are fit to compare with Kalshi's on this reading</td></tr>
+  <tr><td><code>notGraded</code></td><td>When it is not, the reason in words. Section 6 lists them</td></tr>
+  <tr><td><code>priced</code></td><td>Contracts with a fair price</td></tr>
+  <tr><td><code>roomBothSides</code></td><td>Contracts with room for a resting order on both sides of the band</td></tr>
+  <tr><td><code>outside</code></td><td>Contracts outside their band on this reading</td></tr>
+  <tr><td><code>cleanest</code>, <code>score</code></td><td>The cleanest contract on the ladder and its score out of 100. <code>null</code> when none is clean enough. Higher means a tighter Kalshi book, more size on it and a narrower band</td></tr>
+  <tr><td><code>kalshiSpreadCents</code></td><td>The usual width of Kalshi's own books near the money</td></tr>
+</table>
+<p>Each entry of <code>markets</code> has <code>id</code>, <code>name</code> and <code>price</code>:</p>
+<table class="fields" data-msg="indexes.markets.price">
+  <tr><th>Field</th><th>Meaning</th></tr>
+  <tr><td><code>symbol</code>, <code>name</code></td><td>What was read</td></tr>
+  <tr><td><code>price</code></td><td>Its price</td></tr>
+  <tr><td><code>printedAt</code></td><td>When that price printed. Compare it with <code>at</code> to see how late our own price is</td></tr>
+</table>
+
+<h3>GET /cerious/feed/indexes/ladder?event=&lt;Kalshi event ticker&gt;</h3>
+<p>One ladder: the 20 contracts either side of the money, each with Kalshi's book, the fair price and band, and its row of the table.</p>
+<table class="fields" data-msg="ladder">
+  <tr><th>Field</th><th>Meaning</th></tr>
+  <tr><td><code>type</code>, <code>version</code></td><td><code>atticus.kalshi_ladder</code>, 1</td></tr>
+  <tr><td><code>at</code></td><td>The reading the Kalshi prices in this message are from</td></tr>
+  <tr><td><code>market</code>, <code>marketId</code></td><td>The market's name and id</td></tr>
+  <tr><td><code>event</code>, <code>title</code></td><td>The Kalshi event ticker and title</td></tr>
+  <tr><td><code>settlesAt</code>, <code>secondsLeft</code></td><td>When it settles, and how long from now</td></tr>
+  <tr><td><code>feeTheta</code></td><td>Kalshi's taker fee rate for this ladder (section 4)</td></tr>
+  <tr><td><code>reference</code></td><td>The price the <code>fair</code> figures in this message were set against, and when it printed. The table does not depend on it</td></tr>
+  <tr><td><code>graded</code>, <code>notGraded</code></td><td>As in the list</td></tr>
+  <tr><td><code>use</code></td><td>How to read the table, in one line</td></tr>
+  <tr><td><code>table</code></td><td>What the table is laid against and how long it is good for. <code>null</code> when there is no table</td></tr>
+  <tr><td><code>rows</code></td><td>The contracts, described below</td></tr>
+</table>
+<p><code>table</code>:</p>
+<table class="fields" data-msg="ladder.table">
+  <tr><th>Field</th><th>Meaning</th></tr>
+  <tr><td><code>future</code></td><td>The futures contract to read your live price of: <code>symbol</code> and <code>name</code></td></tr>
+  <tr><td><code>from</code>, <code>step</code>, <code>count</code></td><td>Entry <code>i</code> is for that future at <code>from + i * step</code>, for <code>i</code> from 0 to <code>count - 1</code></td></tr>
+  <tr><td><code>center</code></td><td>Where we had that future when the table was made</td></tr>
+  <tr><td><code>computedAt</code></td><td>When the table was made. Send it back as <code>quoteAt</code> with a fill priced from it</td></tr>
+  <tr><td><code>validUntil</code></td><td>The table is good until then. Ask again after it</td></tr>
+  <tr><td><code>rows</code></td><td>How many contracts have a row of the table</td></tr>
+</table>
+<p>Each entry of <code>rows</code>:</p>
+<table class="fields" data-msg="ladder.rows">
+  <tr><th>Field</th><th>Meaning</th></tr>
+  <tr><td><code>ticker</code></td><td>The Kalshi ticker. This is what opens your depth ladder</td></tr>
+  <tr><td><code>label</code></td><td>The contract in words, for example "7,360 or above"</td></tr>
+  <tr><td><code>kind</code>, <code>lower</code>, <code>upper</code></td><td><code>above</code> pays when the value is above <code>lower</code>. <code>below</code> pays when it is below <code>upper</code>. <code>range</code> pays from <code>lower</code> to <code>upper</code></td></tr>
+  <tr><td><code>kalshi</code></td><td>Kalshi's best bid and offer on this reading</td></tr>
+  <tr><td><code>fair</code></td><td>The fair price and band on this reading, set against <code>reference</code>. <code>null</code> when there is none</td></tr>
+  <tr><td><code>clean</code></td><td>This contract's score out of 100, or <code>null</code></td></tr>
+  <tr><td><code>room</code></td><td>Where a resting order would sit outside the band. <code>null</code> where none is given</td></tr>
+  <tr><td><code>outside</code></td><td>Empty, or the side that is outside the band on this reading</td></tr>
+  <tr><td><code>offset</code></td><td>The futures position that offsets the contract's first move</td></tr>
+  <tr><td><code>fairAt</code>, <code>lowAt</code>, <code>highAt</code></td><td>This contract's row of the table (section 3). Absent when the contract is not in the table. An entry is <code>null</code> where there is no fair price with the future at that value</td></tr>
+</table>
+<p>The parts of a row:</p>
+<table class="fields" data-msg="kalshi">
+  <tr><th><code>kalshi</code></th><th>Meaning</th></tr>
+  <tr><td><code>bidCents</code>, <code>askCents</code></td><td>Best bid and best offer for Yes</td></tr>
+  <tr><td><code>bidQty</code>, <code>askQty</code></td><td>Contracts at each</td></tr>
+  <tr><td><code>feeTheta</code></td><td>The fee rate, as on the ladder</td></tr>
+  <tr><td><code>fromOrderBook</code></td><td><code>true</code> when the price and size were confirmed on Kalshi's order book on this reading</td></tr>
+</table>
+<table class="fields" data-msg="fair">
+  <tr><th><code>fair</code></th><th>Meaning</th></tr>
+  <tr><td><code>cents</code></td><td>The fair price</td></tr>
+  <tr><td><code>bandLowCents</code>, <code>bandHighCents</code></td><td>The band around it</td></tr>
+</table>
+<table class="fields" data-msg="room">
+  <tr><th><code>room</code></th><th>Meaning</th></tr>
+  <tr><td><code>bidUpToCents</code></td><td>The highest bid still under the band and over Kalshi's best bid. <code>null</code> when there is no such space</td></tr>
+  <tr><td><code>offerFromCents</code></td><td>The lowest offer still over the band and under Kalshi's best offer. <code>null</code> when there is no such space</td></tr>
+</table>
+<table class="fields" data-msg="outside">
+  <tr><th><code>outside[]</code></th><th>Meaning</th></tr>
+  <tr><td><code>side</code></td><td><code>buy</code>: Yes is offered under the band. <code>sell</code>: Yes is bid over it</td></tr>
+  <tr><td><code>priceCents</code>, <code>qty</code></td><td>That offer or bid, and the contracts at it</td></tr>
+  <tr><td><code>feeCents</code></td><td>Kalshi's taker fee a contract at that price</td></tr>
+  <tr><td><code>pastBandCents</code></td><td>How far past the band it is, after the fee</td></tr>
+  <tr><td><code>pastFairCents</code></td><td>How far past the fair price itself, after the fee</td></tr>
+  <tr><td><code>dollarsAtSize</code></td><td><code>pastBandCents</code> times <code>qty</code>, in dollars</td></tr>
+</table>
+<table class="fields" data-msg="offset">
+  <tr><th><code>offset</code></th><th>Meaning</th></tr>
+  <tr><td><code>contract</code></td><td>The futures contract it is sized in, for example the Micro E-mini S&amp;P 500 (MES)</td></tr>
+  <tr><td><code>dollarsPerUnit</code></td><td>What one point of that future is worth</td></tr>
+  <tr><td><code>per1000IfBought</code></td><td>Futures to hold against 1,000 contracts bought. Negative means sell. In the example, -2.982: sell about 3 MES against 1,000 contracts of "7,360 or above". It offsets the first move only, and it changes fast near the level and near the time</td></tr>
+</table>
+<table class="fields" data-msg="reference">
+  <tr><th><code>reference</code></th><th>Meaning</th></tr>
+  <tr><td><code>symbol</code>, <code>name</code>, <code>price</code></td><td>What was read, and its price</td></tr>
+  <tr><td><code>printedAt</code></td><td>When that price printed</td></tr>
+  <tr><td><code>forward</code></td><td>The value we expect at settlement, given that price</td></tr>
+</table>
+
+<h3>GET /cerious/feed/indexes/contract?ticker=&lt;Kalshi ticker&gt;</h3>
+<p>One contract. The entries of <code>outside</code> in the list have this same shape, without <code>table</code>.</p>
+<table class="fields" data-msg="contract">
+  <tr><th>Field</th><th>Meaning</th></tr>
+  <tr><td><code>type</code>, <code>version</code></td><td><code>atticus.kalshi_fair</code>, 2</td></tr>
+  <tr><td><code>at</code></td><td>The reading it is from</td></tr>
+  <tr><td><code>market</code>, <code>event</code>, <code>ticker</code>, <code>label</code>, <code>settlesAt</code></td><td>What the contract is</td></tr>
+  <tr><td><code>kalshi</code>, <code>reference</code>, <code>fair</code>, <code>clean</code>, <code>room</code>, <code>outside</code>, <code>offset</code></td><td>As on a row of a ladder</td></tr>
+  <tr><td><code>graded</code>, <code>notGraded</code></td><td>As on its ladder</td></tr>
+  <tr><td><code>table</code></td><td>The ladder's <code>table</code> fields with this contract's own <code>fairAt</code>, <code>lowAt</code> and <code>highAt</code> inside it. <code>null</code> when there is no table</td></tr>
+</table>
+<p class="note">To follow several contracts on one ladder, ask for the ladder once. It costs one call instead of one a contract.</p>
+
+<h3>GET /cerious/feed/indexes/sheet</h3>
+<p>The cleanest contracts on this reading in one answer, each with a short table of its own. Made for a platform that holds a fixed number of contracts and a fixed number of entries for each: 10 and 10 unless you ask otherwise, with <code>?contracts=</code> (1 to 40), <code>?rows=</code> (3 to 81) and <code>?perLadder=</code> (1 to 40, 3 unless asked). To rank only some of them, name the markets and the kinds of contract with commas between: <code>?markets=sp500,nasdaq100</code> (also <code>gold</code>, <code>oil</code>) and <code>?kinds=fifteen,hourly</code> (also <code>daily</code>, <code>weekly</code>, <code>monthly</code>, <code>yearly</code>), or <code>all</code> for every one. To rank only contracts that settle soon, give the minutes they may have left: <code>?within=60</code> (1 to 10080), or <code>?within=any</code> for no limit.</p>
+<p>Unless your key is set up otherwise, the sheet is pointed at the S&amp;P 500 and Nasdaq 100 contracts that settle in 15 minutes or on the hour, in their final hour: that is where those contracts trade. Outside the New York session, 9:30 AM to 4 PM on a weekday, no such contract is open, and the sheet comes back empty with the reason in <code>short</code>. The answer's <code>asked</code> says what it was made with.</p>
+<table class="fields" data-msg="sheet">
+  <tr><th>Field</th><th>Meaning</th></tr>
+  <tr><td><code>type</code>, <code>version</code></td><td><code>atticus.kalshi_sheet</code>, 1</td></tr>
+  <tr><td><code>at</code></td><td>The reading the Kalshi prices and the scores are from</td></tr>
+  <tr><td><code>computedAt</code></td><td>When the tables were worked out</td></tr>
+  <tr><td><code>goodUntil</code>, <code>everySec</code></td><td>When the sheet stops being current, and how often a reading is made</td></tr>
+  <tr><td><code>asked</code></td><td>What this answer was made with: <code>contracts</code>, <code>rows</code>, <code>perLadder</code>, <code>markets</code> and <code>kinds</code> (<code>null</code> is every one), and <code>withinMin</code>, the minutes a contract may have left (<code>null</code> is any time)</td></tr>
+  <tr><td><code>use</code></td><td>How to read a table, in words</td></tr>
+  <tr><td><code>standing</code></td><td>The rules for when there is no fair price, in words</td></tr>
+  <tr><td><code>contracts</code></td><td>The contracts, cleanest first</td></tr>
+  <tr><td><code>scored</code>, <code>cleanEnough</code>, <code>minScore</code></td><td>Contracts with a score on this reading, how many score <code>minScore</code> or more, and that score</td></tr>
+  <tr><td><code>short</code></td><td>Why the sheet has fewer contracts than asked, in words. <code>null</code> when it is full</td></tr>
+</table>
+<table class="fields" data-msg="sheet.contracts">
+  <tr><th>Each of <code>contracts</code></th><th>Meaning</th></tr>
+  <tr><td><code>rank</code></td><td>1 is the cleanest</td></tr>
+  <tr><td><code>ticker</code>, <code>event</code>, <code>series</code></td><td>Kalshi's ticker, event and series</td></tr>
+  <tr><td><code>market</code>, <code>marketId</code>, <code>tenor</code>, <code>label</code></td><td>What the contract is</td></tr>
+  <tr><td><code>kind</code>, <code>lower</code>, <code>upper</code></td><td>Above a level, under one, or between two, and the levels</td></tr>
+  <tr><td><code>settlesAt</code>, <code>secondsLeft</code></td><td>When it settles, and how long from now</td></tr>
+  <tr><td><code>kalshi</code>, <code>fair</code>, <code>clean</code>, <code>room</code>, <code>outside</code></td><td>As on a row of a ladder</td></tr>
+  <tr><td><code>offset</code></td><td>As on a row of a ladder: the futures to hold at the price the reading was made on</td></tr>
+  <tr><td><code>table</code></td><td>The grid this contract's four lists are laid out on</td></tr>
+  <tr><td><code>fairAt</code>, <code>lowAt</code>, <code>highAt</code></td><td>The fair price and the two ends of its band, cents, at each entry. <code>null</code> at an entry with no fair price</td></tr>
+  <tr><td><code>offsetAt</code></td><td>Micro futures to hold against 1,000 contracts bought, at each entry. Under 0 is sold</td></tr>
+  <tr><td><code>rules</code></td><td>Your own stop numbers for this kind of contract</td></tr>
+</table>
+<table class="fields" data-msg="sheet.table">
+  <tr><th><code>table</code></th><th>Meaning</th></tr>
+  <tr><td><code>future</code></td><td>The future the table is against</td></tr>
+  <tr><td><code>from</code>, <code>step</code>, <code>count</code></td><td>Entry <code>i</code> is at the futures price <code>from + i * step</code>, for <code>i</code> from 0 to <code>count - 1</code></td></tr>
+  <tr><td><code>center</code></td><td>Where we had the future when the table was made</td></tr>
+  <tr><td><code>computedAt</code>, <code>validUntil</code></td><td>When it was made, and when it stops being good</td></tr>
+  <tr><td><code>readErrorCents</code></td><td>The most a straight line between two entries is off the true figure, cents, measured. <code>lowAt</code> and <code>highAt</code> are already moved out by it. Ask for more <code>rows</code> to make it smaller</td></tr>
+</table>
+<table class="fields" data-msg="sheet.rules">
+  <tr><th><code>rules</code></th><th>Meaning</th></tr>
+  <tr><td><code>jump</code>, <code>within</code></td><td>Pull when the price moves this far (<code>value</code> and <code>unit</code>: cents of the Kalshi price or ticks of the future) inside this long (<code>value</code> and <code>unit</code>: ns, us, ms or s)</td></tr>
+  <tr><td><code>levels</code></td><td>With orders resting at <code>resting</code> prices, pull the rest once <code>taken</code> of them are filled</td></tr>
+  <tr><td><code>pulls</code></td><td>What is pulled: <code>order</code>, <code>offset</code> or <code>both</code></td></tr>
+  <tr><td><code>note</code></td><td>Your own note</td></tr>
+  <tr><td><code>set</code></td><td><code>false</code> while any of them is blank</td></tr>
+</table>
+<p class="note">The stop numbers are yours. We set none and guess none: each one is <code>null</code> until you give it to us, and the sheets to print at <code>/cerious/indexes/rules</code> have a blank line for each. We hand them back to you beside each contract. Nothing on our side acts on them.</p>
+
+<h3>GET /cerious/feed/indexes/hedge</h3>
+<p>The futures to hold against a whole book of contracts: one number for each market, in place of one for each row. A row's own figure (<code>offset.per1000IfBought</code>) is a fraction of a future at most sizes; what can be traded is the sum over everything you hold.</p>
+<p>Send what you hold as <code>ticker:contracts</code> with commas between, up to 200 of them. Contracts are of Yes: above 0 is bought, under 0 is sold, and a No bought is a Yes sold. Put the list in the header <code>x-positions</code>. It can also go in the address as <code>?positions=</code>, but an address is written to every log it passes through, which is why the key goes in a header too. The positions are answered and not kept: nothing on our side stores them.</p>
+<pre><code>curl --compressed -H "Authorization: Bearer <span class="k k-feed">&lt;feed key&gt;</span>" \
+  -H "x-positions: &lt;Kalshi ticker&gt;:1500,&lt;Kalshi ticker&gt;:-400" \
+  https://atticus-btc-curve.onrender.com/cerious/feed/indexes/hedge</code></pre>
+<p>The arithmetic is a sum. Say you bought 2,000 of a contract whose figure is -3 for each 1,000, and sold 1,000 of one whose figure is -1: that is 2 * -3 + -1 * -1 = -5, sell 5 futures. The answer does that sum for you at our reading's futures price (<code>futures</code>) and at each futures price of a table (<code>futuresAt</code>), which you read with your own live price as you read a ladder's table in section 3.</p>
+<table class="fields" data-msg="hedge">
+  <tr><th>Field</th><th>Meaning</th></tr>
+  <tr><td><code>type</code>, <code>version</code></td><td><code>atticus.kalshi_book_hedge</code>, 1</td></tr>
+  <tr><td><code>at</code></td><td>The reading it was worked from</td></tr>
+  <tr><td><code>computedAt</code></td><td>When it was worked out</td></tr>
+  <tr><td><code>use</code></td><td>How to read it, in words</td></tr>
+  <tr><td><code>positions</code></td><td><code>sent</code>: positions read from the call, a ticker named twice counted once. <code>hedged</code>: how many are in the figures. <code>contracts</code>: their sizes added up</td></tr>
+  <tr><td><code>markets</code></td><td>One entry for each market you hold a hedged position on</td></tr>
+  <tr><td><code>unpriced</code></td><td>The positions that are in no figure, each with the reason</td></tr>
+</table>
+<table class="fields" data-msg="hedge.markets">
+  <tr><th>Each of <code>markets</code></th><th>Meaning</th></tr>
+  <tr><td><code>marketId</code>, <code>market</code></td><td>The market, for example <code>sp500</code>, S&amp;P 500</td></tr>
+  <tr><td><code>contract</code>, <code>dollarsPerUnit</code></td><td>The futures contract the hedge is counted in, and what one point of it is worth</td></tr>
+  <tr><td><code>positions</code>, <code>contracts</code></td><td>Positions hedged on this market, and their sizes added up</td></tr>
+  <tr><td><code>futures</code></td><td>Futures to hold against all of them, with the future at <code>table.center</code>. Under 0 is sold. It is a fraction: round it as your own rules say</td></tr>
+  <tr><td><code>table</code></td><td>The grid <code>futuresAt</code> is laid on</td></tr>
+  <tr><td><code>futuresAt</code></td><td>The same hedge at each futures price of <code>table</code>. <code>null</code> at an entry where one of the contracts has no fair price</td></tr>
+  <tr><td><code>ladders</code></td><td>The hedge split by ladder, at <code>table.center</code></td></tr>
+</table>
+<table class="fields" data-msg="hedge.table">
+  <tr><th><code>table</code></th><th>Meaning</th></tr>
+  <tr><td><code>future</code></td><td>The future the table is against</td></tr>
+  <tr><td><code>from</code>, <code>step</code>, <code>count</code></td><td>Entry <code>i</code> is at the futures price <code>from + i * step</code>, for <code>i</code> from 0 to <code>count - 1</code></td></tr>
+  <tr><td><code>center</code></td><td>Where we had the future when it was worked out</td></tr>
+  <tr><td><code>computedAt</code>, <code>validUntil</code></td><td>When it was made, and when it stops being good: the soonest of the ladders in it</td></tr>
+</table>
+<table class="fields" data-msg="hedge.ladders">
+  <tr><th>Each of <code>ladders</code></th><th>Meaning</th></tr>
+  <tr><td><code>event</code>, <code>settlesAt</code></td><td>The ladder, and when it settles</td></tr>
+  <tr><td><code>positions</code>, <code>contracts</code></td><td>Positions hedged on it, and their sizes added up</td></tr>
+  <tr><td><code>futures</code></td><td>Its share of the market's <code>futures</code></td></tr>
+</table>
+<table class="fields" data-msg="hedge.unpriced">
+  <tr><th>Each of <code>unpriced</code></th><th>Meaning</th></tr>
+  <tr><td><code>ticker</code>, <code>qty</code></td><td>The position as you sent it</td></tr>
+  <tr><td><code>why</code></td><td>Why it has no hedge on this reading, in words: for example the ladder is within five minutes of settling, or the contract is not on this reading</td></tr>
+</table>
+<p class="note">The hedge cancels the first move and no more. It changes as the index moves, as time passes and as you trade, fastest near a contract's level and near its settlement. Ask again when your positions change and when <code>table.validUntil</code> passes. A position under <code>unpriced</code> is not hedged by the figures: treat it as open. Costs on the futures side are yours and are not counted.</p>
+
+<h3>GET /cerious/feed/indexes/grade</h3>
+<p>The last seven days against what Kalshi settled. Read it once an hour at the most. The first call after a restart answers 202 while the grade is read: ask again in a minute. The same grade is a page at <code>/cerious/indexes/grade</code>.</p>
+<table class="fields" data-msg="grade">
+  <tr><th>Field</th><th>Meaning</th></tr>
+  <tr><td><code>type</code>, <code>version</code></td><td><code>atticus.kalshi_grade</code>, 1</td></tr>
+  <tr><td><code>builtAt</code>, <code>ageSec</code>, <code>refreshing</code></td><td>When this grade was built, how old it is, and whether a newer one is being read</td></tr>
+  <tr><td><code>days</code>, <code>fromDay</code>, <code>toDay</code></td><td>The UTC days graded</td></tr>
+  <tr><td><code>readings</code>, <code>firstAt</code>, <code>lastAt</code></td><td>Stored readings graded, the first and the last</td></tr>
+  <tr><td><code>ladders</code></td><td><code>seen</code>, <code>settled</code>, <code>waiting</code> (past the close, no result yet) and <code>open</code></td></tr>
+  <tr><td><code>paper</code></td><td>What every figure under <code>listed</code> is, in one sentence</td></tr>
+  <tr><td><code>listed</code></td><td>The contracts listed outside their band, held to settlement on paper: <code>all</code>, <code>buy</code>, <code>sell</code>, and <code>byMarket</code>, <code>byTimeLeft</code>, <code>bySize</code></td></tr>
+  <tr><td><code>fairPrice</code></td><td>The fair price against Kalshi's own middle price on the same contracts: <code>all</code>, <code>byMarket</code>, <code>byKind</code>, <code>byTimeLeft</code></td></tr>
+  <tr><td><code>calibration</code></td><td>By fair price (<code>from</code>, <code>to</code>, cents): the mean fair price, the share that paid, and Kalshi's mean middle price</td></tr>
+  <tr><td><code>fills</code></td><td>Your own fills held to settlement. <code>null</code> when none were sent in these days</td></tr>
+  <tr><td><code>notes</code></td><td>What the figures are not, in words</td></tr>
+</table>
+<table class="fields" data-msg="grade.line">
+  <tr><th>Each line of <code>listed</code> and of <code>fills</code></th><th>Meaning</th></tr>
+  <tr><td><code>trades</code>, <code>ladders</code></td><td>How many, on how many ladders</td></tr>
+  <tr><td><code>won</code></td><td>The share that made money after the fee</td></tr>
+  <tr><td><code>meanCents</code>, <code>seCents</code></td><td>Cents a contract after the fee, held to settlement, and its error over ladders. The mean counts each trade once, whatever its size</td></tr>
+  <tr><td><code>meanOutsideBandCents</code></td><td>How far outside the band the listed price stood, on average. <code>null</code> on a line of fills</td></tr>
+  <tr><td><code>atListedSizeDollars</code></td><td>The same trades in dollars at the size listed (for fills, the size filled). For the list this is a sum over sizes that stood on the book at one instant, not money that could all have been taken</td></tr>
+</table>
+<table class="fields" data-msg="grade.fair">
+  <tr><th>Each line of <code>fairPrice</code></th><th>Meaning</th></tr>
+  <tr><td><code>contracts</code>, <code>ladders</code></td><td>How many, on how many ladders. Only contracts where Kalshi's book was 10 cents wide or less are counted</td></tr>
+  <tr><td><code>fairError</code>, <code>kalshiError</code></td><td>Mean squared distance from the result (1 paid, 0 did not) of the fair price and of Kalshi's middle price. Lower is better</td></tr>
+  <tr><td><code>difference</code></td><td><code>fairError</code> less <code>kalshiError</code>, as <code>mean</code> and <code>se</code>. Under 0 the fair price was the closer one</td></tr>
+  <tr><td><code>gapShare</code></td><td>Of the gap between the fair price and Kalshi's middle, the <code>share</code> the result gave to the fair price: 1 is all of it, 0 none</td></tr>
+  <tr><td><code>kalshiInsideBand</code></td><td>The share of these contracts whose Kalshi middle sat inside the fair band</td></tr>
+  <tr><td><code>reading</code></td><td>What it is fair to say of the line, in words. Under 30 ladders it says the line is a count and not a result</td></tr>
+</table>
+<table class="fields" data-msg="grade.fills">
+  <tr><th><code>fills</code></th><th>Meaning</th></tr>
+  <tr><td><code>sent</code>, <code>graded</code></td><td>Fills sent in these days, and how many are on contracts with a result</td></tr>
+  <tr><td><code>waiting</code></td><td>On a ladder with no result yet</td></tr>
+  <tr><td><code>notHere</code></td><td>On a contract none of our stored readings holds, so there is nothing to set it against</td></tr>
+  <tr><td><code>feeNotGiven</code></td><td>Graded fills sent with no fee. They are counted with none, which flatters them by whatever was paid</td></tr>
+  <tr><td><code>all</code>, <code>byMarket</code>, <code>byTimeLeft</code>, <code>bySize</code></td><td>The fills as lines, cut the same ways as the list</td></tr>
+</table>
+<p class="note">The list is paper. Your fills are graded as you sent them: we do not check them against Kalshi's own record. The two are shown side by side and never added together. The grade is made from Kalshi's prices and results and is for your own use: please do not post it or pass it on.</p>
+
+<h2>6. When there is no fair price</h2>
+<table>
+  <tr><th>What you see</th><th>What it means</th><th>What to do</th></tr>
+  <tr><td><code>graded: true</code>, a table</td><td>The normal case</td><td>Use the table</td></tr>
+  <tr><td><code>graded: false</code>, <code>table: null</code></td><td>No fair price for this ladder on this reading. <code>notGraded</code> says why</td><td>Show Kalshi's book alone. Button off</td></tr>
+  <tr><td><code>graded: false</code>, a table</td><td>Our own price of the market is late and Kalshi's prices have moved away from it. Nothing is marked in the message, and the table is still good because it is read with your live price</td><td>Use the table. Ignore <code>fair</code> and <code>outside</code> in that message</td></tr>
+  <tr><td>A <code>null</code> entry in <code>fairAt</code></td><td>No fair price for that contract with the future at that value</td><td>Button off for that contract</td></tr>
+</table>
+<p>The reasons <code>notGraded</code> gives:</p>
+<ul>
+  <li>"Within five minutes of settling: shown, not graded." No fair price is given in the last five minutes.</li>
+  <li>"The price this ladder is set against is too old on this reading: shown, not graded."</li>
+  <li>"The inputs behind these fair prices are too old on this reading: shown, not graded."</li>
+  <li>"The price read and Kalshi's own prices disagree on where this market is: shown, not graded."</li>
+  <li>"Our price for this market is delayed and Kalshi's own prices have moved away from it: nothing is marked on this reading. A table given with this ladder stands, since it is read with your own live price."</li>
+  <li>"No fair price is given for this ladder on this reading."</li>
+</ul>
+
+<h3>How late our own price is</h3>
+<ul>
+  <li><b>S&amp;P 500 and Nasdaq 100, 9:30 AM to 4:00 PM New York:</b> a few seconds.</li>
+  <li><b>S&amp;P 500 and Nasdaq 100 at other hours, and gold and oil at all hours:</b> about ten minutes.</li>
+</ul>
+<p><code>reference.printedAt</code> shows it on every ladder and contract. The <code>fair</code> figures and the <code>outside</code> list in a message are as of that print. The table read with your live price is as of now. That is the reason to act on the table and treat the rest as a pointer.</p>
+
+<h2>7. Answers other than 200</h2>
+<table>
+  <tr><th>Answer</th><th>Meaning</th><th>What to do</th></tr>
+  <tr><td>400</td><td>The key was sent in the address, or what was asked could not be read. The answer says which</td><td>Send the key in a header; correct the call as the answer says</td></tr>
+  <tr><td>404, plain text</td><td>No key or a wrong key</td><td>Check the header</td></tr>
+  <tr><td>404, JSON</td><td>That ladder or contract is not on this reading. It has most likely settled</td><td>Pull the list again</td></tr>
+  <tr><td>405</td><td>The feed is read with GET</td><td></td></tr>
+  <tr><td>410</td><td>The key has expired</td><td>Ask us for a new one</td></tr>
+  <tr><td>429</td><td>More than 600 calls in a minute</td><td>Wait the seconds given in the <code>retry-after</code> header. Ask for a ladder once per table, not on every tick</td></tr>
+  <tr><td>503</td><td>The service has just restarted, or has had no new reading for three minutes. The answer says which, with <code>lastReadingAt</code> in the second case</td><td>Try again in a minute</td></tr>
+</table>
+<p><b>On any answer other than 200, show nothing as current and switch the trade button off.</b></p>
+
+<h2>8. Sending your fills</h2>
+<p>Fills are how the fair prices get scored against what happened in a real account. Send each fill after it happens. This address takes the fills key and nothing else.</p>
+<pre><code>curl -X POST https://atticus-btc-curve.onrender.com/cerious/fills \
+  -H "Authorization: Bearer <span class="k k-fills">&lt;fills key&gt;</span>" \
+  -H "Content-Type: application/json" \
+  -d '{"fills":[{
+        "id": "your-own-id-0001",
+        "ticker": "KXINXU-26DEC01H1600-T7359.9999",
+        "side": "buy",
+        "contract": "yes",
+        "priceCents": 42,
+        "qty": 10,
+        "at": "2026-12-01T15:04:05.123Z",
+        "feeCents": 18,
+        "quoteAt": "2026-12-01T15:04:03.000Z"
+      }]}'</code></pre>
+<table class="fields" data-msg="fill">
+  <tr><th>Field</th><th>Meaning</th></tr>
+  <tr><td><code>id</code></td><td>Your own id for the fill: 1 to 80 letters, digits, dot, dash, colon or underscore. An id sent twice is kept once, so it is safe to send again</td></tr>
+  <tr><td><code>ticker</code></td><td>The Kalshi ticker, in capitals</td></tr>
+  <tr><td><code>side</code></td><td><code>buy</code> or <code>sell</code></td></tr>
+  <tr><td><code>contract</code></td><td><code>yes</code> or <code>no</code>: which contract the price is for. <code>yes</code> when left out</td></tr>
+  <tr><td><code>priceCents</code></td><td>The fill price, between 0 and 100</td></tr>
+  <tr><td><code>qty</code></td><td>Contracts filled</td></tr>
+  <tr><td><code>at</code></td><td>When it filled. Not more than seven days ago</td></tr>
+  <tr><td><code>feeCents</code></td><td>The whole fee on the fill, in cents. May be left out</td></tr>
+  <tr><td><code>quoteAt</code></td><td>The <code>computedAt</code> of the table, or the <code>at</code> of the message, the order was priced from. May be left out, but it is what lets us score the fair price you acted on</td></tr>
+</table>
+<p>The answer says what happened to each fill:</p>
+<table class="fields" data-msg="fills.answer">
+  <tr><th>Field</th><th>Meaning</th></tr>
+  <tr><td><code>ok</code></td><td><code>true</code> when the call was read</td></tr>
+  <tr><td><code>accepted</code></td><td>Fills kept</td></tr>
+  <tr><td><code>duplicates</code></td><td>Fills whose id we already had</td></tr>
+  <tr><td><code>rejected</code></td><td>Fills refused, each with its place in the list, its id and the reason</td></tr>
+  <tr><td><code>notWritten</code></td><td>Fills we could not store. Send those again</td></tr>
+</table>
+<ul>
+  <li>Up to 200 fills a call, 64 KB a call, 120 calls a minute.</li>
+  <li>A <code>GET</code> on the same address with the fills key returns today's count. It is a quick way to test the key.</li>
+  <li>We store what you send and nothing else. We never see or ask for a key to your trading account.</li>
+</ul>
+
+<h2>9. Where to start, and what this is not</h2>
+<ul>
+  <li><b>Start with the S&amp;P 500 and Nasdaq 100 hourly ladders, between 9:30 AM and 4:00 PM New York, at small size.</b> Our own price of those two is seconds old in those hours, and an hourly ladder settles the same day, so results come quickly.</li>
+  <li><b>Leave gold and oil for later.</b> Our price of both is about ten minutes late at all hours. On the first day of settlements, 30 November 2026, Kalshi's own prices were closer to the results than our fair prices on gold (19 ladders).</li>
+  <li><b>This is a first version.</b> The fair prices have one day of settlements behind them. On that day, across 27 settled ladders, they were about as close to the results as Kalshi's own prices: a little closer on the S&amp;P 500 and Nasdaq 100 (4 ladders each), further on gold. That is too little to call them proven either way. Your fills and more settlements are how that gets settled.</li>
+  <li><b>A fair price is an estimate.</b> It is not advice and it is not a promise of a profit. A contract outside the band can stay there or move further.</li>
+  <li><b>Long-dated ladders</b> (the yearly ones) often show a few contracts outside the band all day. Those tie up money until the end of the year, and only the settlement can judge them.</li>
+</ul>
+
+<h2>10. Changes to the format</h2>
+<ul>
+  <li>Every message carries a <code>type</code> and a <code>version</code>.</li>
+  <li>New fields can be added at any time. Ignore a field you do not know.</li>
+  <li>A field is not removed, renamed or changed in meaning without a new <code>version</code> and a note to you first.</li>
+  <li>The feed runs around the clock. After a restart, calls answer 503 until the first reading is made.</li>
+</ul>
+<p class="note">Message versions at the time of writing: <code>atticus.feed</code> 1, <code>atticus.kalshi_ladders</code> 1, <code>atticus.kalshi_ladder</code> 1, <code>atticus.kalshi_fair</code> 2, <code>atticus.kalshi_sheet</code> 1, <code>atticus.kalshi_book_hedge</code> 1, <code>atticus.kalshi_grade</code> 1. Questions and requests for a field: Michael William, Atticus Trade.</p>
+
+</main>
+
+<script>
+(function () {
+  var feed = document.getElementById("feedKey");
+  var fills = document.getElementById("fillsKey");
+  var state = document.getElementById("state");
+  var hint = document.getElementById("hint");
+  // a copy that lost its first part has no boxes: say so in place of a page that looks like a manual and is not one
+  if (!feed || !fills || !state || !hint) {
+    var cut = document.createElement("p");
+    cut.textContent = "This copy of the manual is cut off: its first part is missing. Do not use it and do not send it. Get the whole manual again.";
+    cut.style.cssText = "background:#fde8e8;border:2px solid #b42318;border-radius:6px;padding:14px;margin:14px;font:16px/1.4 sans-serif;color:#111";
+    document.body.insertBefore(cut, document.body.firstChild);
+    return;
+  }
+  function put(cls, value, blank) {
+    var list = document.querySelectorAll("." + cls);
+    for (var i = 0; i < list.length; i += 1) {
+      list[i].textContent = value || blank;
+      if (value) list[i].classList.remove("blank"); else list[i].classList.add("blank");
+    }
+  }
+  // a whole page link pasted into the feed box: the key is the value after k=
+  function keyOf(text) {
+    var t = text.trim();
+    var m = /[?&]k=([^&#\s]+)/.exec(t);
+    return m ? decodeURIComponent(m[1]) : t;
+  }
+  function draw() {
+    var a = keyOf(feed.value);
+    var b = fills.value.trim();
+    put("k-feed", a, "<feed key>");
+    put("k-fills", b, "<fills key>");
+    put("k-feed-shown", a, "Sent to you separately.");
+    put("k-fills-shown", b, "Sent to you separately.");
+    state.textContent = a && b ? "Both keys are in the copy." : a ? "The feed key is in the copy. The fills key is not." : b ? "The fills key is in the copy. The feed key is not." : "No key is in the copy.";
+  }
+  feed.addEventListener("input", draw);
+  fills.addEventListener("input", draw);
+  document.getElementById("clear").addEventListener("click", function () { feed.value = ""; fills.value = ""; draw(); });
+  // a window that is not allowed to print ignores the call without a word: say what to do instead
+  var printing = false;
+  window.addEventListener("beforeprint", function () { printing = true; hint.hidden = true; });
+  document.getElementById("save").addEventListener("click", function () {
+    printing = false;
+    try { window.print(); } catch (e) { /* told below */ }
+    setTimeout(function () { hint.hidden = printing; }, 700);
+  });
+  // opened from its own link, the feed key is the one in the address
+  var own = /[?&]k=([^&#]+)/.exec(window.location.search || "");
+  if (own && !feed.value) { try { feed.value = decodeURIComponent(own[1]); } catch (e) { /* left empty */ } }
+  draw();
+})();
+</script>
+</body>
+</html>

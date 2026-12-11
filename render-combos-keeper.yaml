@@ -1,0 +1,129 @@
+# ─────────────────────────────────────────────────────────────────────────
+# render-combos-keeper.yaml: the COMBOS KEEPER, one small service
+#
+#   atticus-combos-keeper   Keeps the record of Crypto.com's combo contracts
+#                           (the list of open combos, each combo's trades,
+#                           the picks' bids and offers once a minute, and the
+#                           settlement feed) on a machine that is always up.
+#
+# NOT CREATED BY ANYTHING ELSE. This file does nothing until a Blueprint is
+# made from it in the Render dashboard. It is a new paid service: a starter
+# instance and a 2 GB disk (Render's price list, November 2026: $7 a month
+# and $0.25 a gigabyte a month, so about $7.50 a month). Create it only on
+# the founder's word.
+#
+# WHY IT IS A SERVICE OF ITS OWN. The exchange forgets a combo the moment it
+# settles, so the record can only be kept as it happens. Kept on a machine
+# that sleeps, it has hours missing: 48.5 of 123.0 hours were kept in the week
+# to 21 November 2026, and the replay has to leave out every ticket that
+# crosses a break. The keeper held 220 to 275 MB with 58,000 to 68,000 combos open
+# (measured 21 November 2026, a Saturday night). No service here has that to
+# spare on a 512 MB instance: the cross-venue demo alone holds about 310 MB.
+#
+# READ ONLY, NO SECRETS BUT ITS OWN KEY. It reads Crypto.com's public market
+# data with no key and calls no other host. It places nothing and holds no
+# venue credential. COMBOS_KEEPER_KEY (Render makes it) opens two routes that
+# send the record's files, so they can be copied off and replayed elsewhere
+# (the replay holds a whole record in memory, which this machine does not
+# have):
+#   GET /combos-record           the files kept and their sizes
+#   GET /combos-record/<file>    one file
+# with the key in the x-combos-key header. Without it both are a plain 404.
+# /healthz (open) says whether the record is being kept, the last reading and
+# sweep, what the keeper holds, its memory and the disk used. No key is on it.
+#
+# THE DISK holds the only copy of the record until it is copied off. A file a
+# day; a day that is over is compressed; when the directory passes
+# COMBOS_KEEPER_BUDGET_MB the oldest days are removed, never the day it is or
+# the day before.
+#
+# A RESTART (a deploy, or the keeper stopping itself at COMBOS_KEEPER_MAX_RSS_MB
+# to be started again from its files) costs a minute or two of readings. The
+# replay takes five minutes without a reading as a break, so a restart is not
+# one, but a long outage is, and the page says the hours kept either way.
+#
+# TO CREATE IT: Render dashboard, New, Blueprint, this repository, branch
+# cursor/tier2-cross-venue-2bfa, blueprint file render-combos-keeper.yaml.
+# Nothing is asked for. Then open /healthz on the service's address: "record"
+# should say "keeping" within a few minutes.
+# ─────────────────────────────────────────────────────────────────────────
+
+services:
+  - type: web
+    name: atticus-combos-keeper
+    runtime: node
+    plan: starter
+    region: oregon
+    branch: cursor/tier2-cross-venue-2bfa
+    autoDeploy: true
+    buildCommand: npm ci
+    # Started with node itself, not through npm and the tsx command: those two
+    # wrappers hold about 135 MB between them for as long as the service runs.
+    startCommand: cd services/api && node --max-old-space-size=300 --import tsx scripts/sportsCombosKeeperService.ts
+    healthCheckPath: /healthz
+    # Same rule as render-event-demos.yaml: only ignoredPaths, so a new file always
+    # deploys. Ignored: what no service reads, the other venues' records shipped
+    # with the code, and the source and scripts of the other lanes that this start
+    # script does not import. Each deploy costs the record a minute or two of
+    # readings, so this list is long on purpose. (The combos record shipped with
+    # the code is not on it: the file that reads it is one the keeper imports. It
+    # is rebuilt only after the keeper's files have been copied off.)
+    # services/api/tests/eventDeployFilters.test.ts checks it against what the
+    # start script really imports.
+    buildFilter:
+      ignoredPaths:
+        - docs/**
+        - "**/*.md"
+        - services/api/tests/**
+        - .github/**
+        - demo/**
+        - services/api/src/btcCurve/**
+        - services/api/src/eventCollar/**
+        - services/api/src/onchainVenues/**
+        - services/api/src/sportsVenues/dkexSeed/**
+        - services/api/src/sportsVenues/kalshiCombosSeed/**
+        - services/api/src/sportsVenues/kalshiSeed/**
+        - services/api/src/sportsVenues/novigSeed/**
+        - services/api/src/sportsVenues/rotheraSeed/**
+        - services/api/src/sportsVenues/tapeSeed/**
+        - services/api/src/sportsVenues/underdogSeed/**
+        - services/api/src/sportsVenues/*Html.ts
+        - services/api/scripts/assets/**
+        - services/api/scripts/btc*.ts
+        - services/api/scripts/event*.ts
+        - services/api/scripts/memberApp*.ts
+        - services/api/scripts/onchain*.ts
+        - services/api/scripts/sports*Build.ts
+        - services/api/scripts/sportsVenuesReportService.ts
+        - render-event-demos.yaml
+        - render-onchain.yaml
+    disk:
+      name: combos-record
+      mountPath: /var/data
+      sizeGB: 2
+    envVars:
+      - key: NODE_ENV
+        value: production
+      # Fewer memory pools for the C library: the same work in less resident memory.
+      - key: MALLOC_ARENA_MAX
+        value: "2"
+      - key: COMBOS_KEEPER_DIR
+        value: /var/data/combos-record
+      # Opens /combos-record. Render makes it. Under 24 characters, the routes stay shut.
+      - key: COMBOS_KEEPER_KEY
+        generateValue: true
+      # Seconds between readings of the picks' books, and between sweeps of the list,
+      # the tapes and the settlement feed.
+      - key: COMBOS_KEEPER_TICK_SEC
+        value: "60"
+      - key: COMBOS_KEEPER_REST_SEC
+        value: "30"
+      - key: COMBOS_KEEPER_CONCURRENCY
+        value: "8"
+      # Megabytes the record's directory is kept under (the disk is 2 GB).
+      - key: COMBOS_KEEPER_BUDGET_MB
+        value: "1500"
+      # Memory at which the keeper stops, for Render to start it again from its
+      # files (the instance has 512 MB).
+      - key: COMBOS_KEEPER_MAX_RSS_MB
+        value: "440"
