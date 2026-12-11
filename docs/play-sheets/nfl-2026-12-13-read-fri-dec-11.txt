@@ -1,0 +1,252 @@
+THE PLAY SHEET: NFL, 14 games still to start, read 2026-12-11T23:15:59.576Z
+Paper only: prices as read, after published fees, the best price of each book and the size shown there. No order is placed. No pick is given: the sheet says what each club's bracket is and how often the season shows it working, not who wins.
+
+The bracket on every club: $500.00 bought where it is cheapest on Kalshi or Polymarket US; a second order left resting that brings the whole stake back and leaves 25% of the win riding; and a stop that sells everything when about 25% of the stake is gone.
+The second order is on the venue's book once placed, and the venue fills it. The stop is not an order any of these venues takes: somebody has to watch the bid and sell.
+Prices move before the start. The levels follow from the price paid, so they are worked again from the fill, or from a later reading of this sheet.
+
+THE FORECAST, written before the games (148 NFL games of this season by the minute on Kalshi behind it)
+  Taking in each of 13 games the club ranked higher here: 7.3 second orders expected to fill, give or take 1.8; every one of them in under 1% of such weeks.
+  Taking the other club in each: 6.1, give or take 1.8; every one in under 1%.
+  Where the second order does not fill first, the stop does in nearly all the rest, and that is the loss the sheet states.
+
+WHAT THE BRACKET DOES, and others beside it: every club of the season's 148 games, per $100 staked, fees in
+  A result is given for a club that went on to lose and for one that went on to win: what the orders do for a wrong choice, and what they cost a right one.
+  bought                             win kept  stop second first stop first neither   it lost    it won on average either way
+  taken on Kalshi                         25%   25%          53%        47%      0%   -$17.13     $8.71     -$4.21     $27.28
+  taken on Kalshi                         25%   50%          71%        29%      0%   -$23.34    $13.38     -$4.98     $34.74
+  taken on Kalshi                         25%  none          82%                18%   -$35.14    $24.17     -$5.48     $48.00
+  taken on Kalshi                         10%   25%          63%        38%      0%   -$13.69     $1.62     -$6.03     $18.06
+  taken on Kalshi                         50%   50%          55%        45%      0%   -$36.29    $22.71     -$6.79     $50.37
+  taken on Kalshi                         all  none                            100%  -$100.00    $89.28     -$5.36    $112.47
+  resting bid filled, Kalshi              25%   25%          63%        37%      0%   -$14.01    $14.68      $0.33     $29.05
+  resting bid filled, Polymarket US       25%   25%          64%        36%      0%   -$13.59    $15.21      $0.81     $28.74
+  No row's average differs from another's by more than chance: the orders change how far a result falls from the average, and the fees are what they cost.
+  A resting bid is counted as filled at the bid of the scheduled start. How often one fills is not known from these bars.
+
+THE CLUBS, the surest second order first
+The order is by how often the season shows the second order reached before the stop from a price like this one. Clubs a few points apart are not told apart by it: see each give or take.
+
+ 1. Detroit Lions (DET) against Tennessee Titans, Sun, Dec 13, 1:00 PM New York
+    Buy     609 contracts on Kalshi at 81c (82.08c each with the fee): $499.87.
+    Second  rest a sale of 576 at 87c on Kalshi. Filled, the $499.87 is back and 33 ride: $33.10 if DET wins, nothing lost if not.
+    Stop    if the bid is 64c or less, sell all 609: -$119.97 at that price (24% of the stake), more if the bid has gone past it.
+    Neither reached: $109.13 if DET wins, -$499.87 if not.
+    Season  of 39 clubs in 39 games bought within 7c of this: second order first 77% (give or take 7%), half of them within 17 minutes of the start; stop first 23%, losing 26% of the stake on average and 29% at worst; neither 0%. Per $100 staked: -$1.37 on average, a result $13.93 from that either way; held with no order -$6.40 and $55.88.
+    Cheaper if it fills: a bid left resting at 80c on Kalshi costs 80.28c, 1.8c a contract less (2% of the stake). It may not fill. Then the second order is 85c and the stop 62c.
+
+ 2. Seattle Seahawks (SEA) against New York Giants, Sun, Dec 13, 4:25 PM New York
+    Buy     616 contracts on Kalshi at 80c (81.12c each with the fee): $499.70.
+    Second  rest a sale of 583 at 86c on Kalshi. Filled, the $499.70 is back and 33 ride: $33.40 if SEA wins, nothing lost if not.
+    Stop    if the bid is 63c or less, sell all 616: -$121.72 at that price (24% of the stake), more if the bid has gone past it.
+    Neither reached: $116.30 if SEA wins, -$499.70 if not.
+    Season  of 42 clubs in 42 games bought within 7c of this: second order first 74% (give or take 7%), half of them within 17 minutes of the start; stop first 26%, losing 26% of the stake on average and 29% at worst; neither 0%. Per $100 staked: -$2.49 on average, a result $14.40 from that either way; held with no order -$6.69 and $56.47.
+    Cheaper if it fills: a bid left resting at 79.25c on Polymarket US costs 79.25c, 1.87c a contract less (2% of the stake). It may not fill. Then the second order is 84c and the stop 63c.
+
+ 3. Jacksonville Jaguars (JAC) against Pittsburgh Steelers, Mon, Dec 14, 8:15 PM New York
+    Buy     672 contracts on Kalshi at 73c (74.38c each with the fee): $499.83.
+    Second  rest a sale of 627 at 80c on Kalshi. Filled, the $499.83 is back and 45 ride: $45.01 if JAC wins, nothing lost if not.
+    Stop    if the bid is 58c or less, sell all 672: -$121.56 at that price (24% of the stake), more if the bid has gone past it.
+    Neither reached: $172.17 if JAC wins, -$499.83 if not.
+    Season  of 56 clubs in 56 games bought within 7c of this: second order first 63% (give or take 6%), half of them within 17 minutes of the start; stop first 38%, losing 26% of the stake on average and 29% at worst; neither 0%. Per $100 staked: -$4.63 on average, a result $16.79 from that either way; held with no order $9.70 and $55.18.
+    Cheaper if it fills: a bid left resting at 72c on Kalshi costs 72.36c, 2.02c a contract less (3% of the stake). It may not fill. Then the second order is 79c and the stop 56c.
+
+ 4. Carolina Panthers (CAR) against New Orleans Saints, Sun, Dec 13, 1:00 PM New York
+    Buy     690 contracts on Kalshi at 71c (72.45c each with the fee): $499.91.
+    Second  rest a sale of 636 at 79c on Kalshi. Filled, the $499.91 is back and 54 ride: $54.63 if CAR wins, nothing lost if not.
+    Stop    if the bid is 57c or less, sell all 690: -$118.47 at that price (24% of the stake), more if the bid has gone past it.
+    Neither reached: $190.10 if CAR wins, -$499.91 if not.
+    Season  of 62 clubs in 62 games bought within 7c of this: second order first 60% (give or take 6%), half of them within 16 minutes of the start; stop first 40%, losing 26% of the stake on average and 31% at worst; neither 0%. Per $100 staked: -$4.84 on average, a result $17.83 from that either way; held with no order $10.23 and $57.73.
+    Cheaper if it fills: a bid left resting at 70c on Polymarket US costs 70c, 2.45c a contract less (3% of the stake). It may not fill. Then the second order is 76c and the stop 56c.
+
+ 5. San Francisco 49ers (SF) against Los Angeles Rams, Sun, Dec 13, 4:25 PM New York
+    Buy     693 contracts on Polymarket US at 69.75c (72.08c each with the fee): $499.51.
+    Second  rest a sale of 641 at 78c on Polymarket US. Filled, the $499.51 is back and 52 ride: $52.47 if SF wins, nothing lost if not.
+    Stop    if the bid is 57c or less, sell all 693: -$123.22 at that price (25% of the stake), more if the bid has gone past it.
+    Neither reached: $193.49 if SF wins, -$499.51 if not.
+    Season  of 64 clubs in 64 games bought within 7c of this: second order first 55% (give or take 6%), half of them within 17 minutes of the start; stop first 45%, losing 26% of the stake on average and 33% at worst; neither 0%. Per $100 staked: -$6.80 on average, a result $18.25 from that either way; held with no order $11.18 and $57.07.
+    Cheaper if it fills: a bid left resting at 69.5c on Polymarket US costs 69.5c, 2.58c a contract less (4% of the stake). It may not fill. Then the second order is 76c and the stop 55c.
+
+ 6. New York Jets (NYJ) against Denver Broncos, Sun, Dec 13, 1:00 PM New York
+    Buy     1170 contracts on Kalshi at 41c (42.7c each with the fee): $499.59.
+    Second  rest a sale of 989 at 51c on Kalshi. Filled, the $499.59 is back and 181 ride: $181.45 if NYJ wins, nothing lost if not.
+    Stop    if the bid is 34c or less, sell all 1170: -$120.28 at that price (24% of the stake), more if the bid has gone past it.
+    Neither reached: $670.41 if NYJ wins, -$499.59 if not.
+    Season  of 80 clubs in 80 games bought within 7c of this: second order first 51% (give or take 6%), half of them within 8 minutes of the start; stop first 49%, losing 27% of the stake on average and 59% at worst; neither 0%. Per $100 staked: -$3.47 on average, a result $27.08 from that either way; held with no order -$13.95 and $115.59.
+    Cheaper if it fills: a bid left resting at 40c on Kalshi costs 40.42c, 2.28c a contract less (5% of the stake). It may not fill. Then the second order is 48c and the stop 32c.
+
+ 7. Indianapolis Colts (IND) against Philadelphia Eagles, Sun, Dec 13, 1:00 PM New York
+    Buy     1170 contracts on Kalshi at 41c (42.7c each with the fee): $499.59.
+    Second  rest a sale of 989 at 51c on Kalshi. Filled, the $499.59 is back and 181 ride: $181.45 if IND wins, nothing lost if not.
+    Stop    if the bid is 34c or less, sell all 1170: -$120.28 at that price (24% of the stake), more if the bid has gone past it.
+    Neither reached: $670.41 if IND wins, -$499.59 if not.
+    Season  of 80 clubs in 80 games bought within 7c of this: second order first 51% (give or take 6%), half of them within 8 minutes of the start; stop first 49%, losing 27% of the stake on average and 59% at worst; neither 0%. Per $100 staked: -$3.47 on average, a result $27.08 from that either way; held with no order -$13.95 and $115.59.
+    Cheaper if it fills: a bid left resting at 40c on Kalshi costs 40.42c, 2.28c a contract less (5% of the stake). It may not fill. Then the second order is 48c and the stop 32c.
+
+ 8. Cincinnati Bengals (CIN) against Kansas City Chiefs, Sun, Dec 13, 1:00 PM New York
+    Buy     1118 contracts on Kalshi at 43c (44.72c each with the fee): $499.97.
+    Second  rest a sale of 952 at 53c on Kalshi. Filled, the $499.97 is back and 166 ride: $166.40 if CIN wins, nothing lost if not.
+    Stop    if the bid is 36c or less, sell all 1118: -$115.60 at that price (23% of the stake), more if the bid has gone past it.
+    Neither reached: $618.03 if CIN wins, -$499.97 if not.
+    Season  of 77 clubs in 77 games bought within 7c of this: second order first 51% (give or take 6%), half of them within 8 minutes of the start; stop first 49%, losing 26% of the stake on average and 47% at worst; neither 0%. Per $100 staked: -$3.45 on average, a result $26.29 from that either way; held with no order -$8.70 and $112.82.
+    Cheaper if it fills: a bid left resting at 42.25c on Polymarket US costs 42.25c, 2.47c a contract less (6% of the stake). It may not fill. Then the second order is 50c and the stop 35c.
+
+ 9. Tampa Bay Buccaneers (TB) against Baltimore Ravens, Sun, Dec 13, 1:00 PM New York
+    Buy     1093 contracts on Kalshi at 44c (45.73c each with the fee): $499.83.
+    Second  rest a sale of 934 at 54c on Kalshi. Filled, the $499.83 is back and 159 ride: $159.42 if TB wins, nothing lost if not.
+    Stop    if the bid is 36c or less, sell all 1093: -$124.06 at that price (25% of the stake), more if the bid has gone past it.
+    Neither reached: $593.17 if TB wins, -$499.83 if not.
+    Season  of 79 clubs in 74 games bought within 7c of this: second order first 51% (give or take 6%), half of them within 8 minutes of the start; stop first 49%, losing 26% of the stake on average and 47% at worst; neither 0%. Per $100 staked: -$3.93 on average, a result $25.42 from that either way; held with no order -$10.54 and $109.98.
+    Cheaper if it fills: a bid left resting at 43c on Kalshi costs 43.43c, 2.3c a contract less (5% of the stake). It may not fill. Then the second order is 52c and the stop 35c.
+
+10. Green Bay Packers (GB) against Buffalo Bills, Sun, Dec 13, 8:20 PM New York
+    Buy     1093 contracts on Kalshi at 44c (45.73c each with the fee): $499.83.
+    Second  rest a sale of 934 at 54c on Kalshi. Filled, the $499.83 is back and 159 ride: $159.42 if GB wins, nothing lost if not.
+    Stop    if the bid is 36c or less, sell all 1093: -$124.06 at that price (25% of the stake), more if the bid has gone past it.
+    Neither reached: $593.17 if GB wins, -$499.83 if not.
+    Season  of 79 clubs in 74 games bought within 7c of this: second order first 51% (give or take 6%), half of them within 8 minutes of the start; stop first 49%, losing 26% of the stake on average and 47% at worst; neither 0%. Per $100 staked: -$3.93 on average, a result $25.42 from that either way; held with no order -$10.54 and $109.98.
+    Cheaper if it fills: a bid left resting at 43c on Polymarket US costs 43c, 2.73c a contract less (6% of the stake). It may not fill. Then the second order is 51c and the stop 35c.
+
+11. Atlanta Falcons (ATL) against Cleveland Browns, Sun, Dec 13, 1:00 PM New York
+    Buy     1229 contracts on Kalshi at 39c (40.67c each with the fee): $499.83.
+    Second  rest a sale of 1030 at 49c on Kalshi. Filled, the $499.83 is back and 199 ride: $199.33 if ATL wins, nothing lost if not.
+    Stop    if the bid is 33c or less, sell all 1229: -$113.31 at that price (23% of the stake), more if the bid has gone past it.
+    Neither reached: $729.17 if ATL wins, -$499.83 if not.
+    Season  of 85 clubs in 85 games bought within 7c of this: second order first 51% (give or take 5%), half of them within 8 minutes of the start; stop first 49%, losing 27% of the stake on average and 59% at worst; neither 0%. Per $100 staked: -$3.90 on average, a result $27.09 from that either way; held with no order -$17.87 and $115.63.
+    Cheaper if it fills: a bid left resting at 38c on Kalshi costs 38.42c, 2.25c a contract less (6% of the stake). It may not fill. Then the second order is 46c and the stop 31c.
+
+12. Washington Commanders (WAS) against Houston Texans, Sun, Dec 13, 1:00 PM New York
+    Buy     1199 contracts on Kalshi at 40c (41.68c each with the fee): $499.74.
+    Second  rest a sale of 1009 at 50c on Kalshi. Filled, the $499.74 is back and 190 ride: $190.32 if WAS wins, nothing lost if not.
+    Stop    if the bid is 33c or less, sell all 1199: -$122.66 at that price (25% of the stake), more if the bid has gone past it.
+    Neither reached: $699.26 if WAS wins, -$499.74 if not.
+    Season  of 82 clubs in 82 games bought within 7c of this: second order first 50% (give or take 6%), half of them within 8 minutes of the start; stop first 50%, losing 27% of the stake on average and 59% at worst; neither 0%. Per $100 staked: -$4.28 on average, a result $26.69 from that either way; held with no order -$18.50 and $114.55.
+    Cheaper if it fills: a bid left resting at 39c on Kalshi costs 39.42c, 2.26c a contract less (5% of the stake). It may not fill. Then the second order is 47c and the stop 32c.
+
+13. Los Angeles Chargers (LAC) against Las Vegas Raiders, Sun, Dec 13, 4:05 PM New York
+    Buy     1199 contracts on Kalshi at 40c (41.68c each with the fee): $499.74.
+    Second  rest a sale of 1009 at 50c on Kalshi. Filled, the $499.74 is back and 190 ride: $190.32 if LAC wins, nothing lost if not.
+    Stop    if the bid is 33c or less, sell all 1199: -$122.66 at that price (25% of the stake), more if the bid has gone past it.
+    Neither reached: $699.26 if LAC wins, -$499.74 if not.
+    Season  of 82 clubs in 82 games bought within 7c of this: second order first 50% (give or take 6%), half of them within 8 minutes of the start; stop first 50%, losing 27% of the stake on average and 59% at worst; neither 0%. Per $100 staked: -$4.28 on average, a result $26.69 from that either way; held with no order -$18.50 and $114.55.
+    Cheaper if it fills: a bid left resting at 39c on Polymarket US costs 39c, 2.68c a contract less (6% of the stake). It may not fill. Then the second order is 47c and the stop 32c.
+
+14. Houston Texans (HOU) against Washington Commanders, Sun, Dec 13, 1:00 PM New York
+    Buy     797 contracts on Kalshi at 61c (62.67c each with the fee): $499.48.
+    Second  rest a sale of 718 at 70c on Kalshi. Filled, the $499.48 is back and 79 ride: $79.46 if HOU wins, nothing lost if not.
+    Stop    if the bid is 49c or less, sell all 797: -$122.90 at that price (25% of the stake), more if the bid has gone past it.
+    Neither reached: $297.52 if HOU wins, -$499.48 if not.
+    Season  of 81 clubs in 81 games bought within 7c of this: second order first 49% (give or take 6%), half of them within 12 minutes of the start; stop first 51%, losing 26% of the stake on average and 32% at worst; neither 0%. Per $100 staked: -$6.82 on average, a result $20.08 from that either way; held with no order $3.42 and $76.04.
+    Cheaper if it fills: a bid left resting at 60.25c on Polymarket US costs 60.25c, 2.42c a contract less (4% of the stake). It may not fill. Then the second order is 67c and the stop 48c.
+
+15. Las Vegas Raiders (LV) against Los Angeles Chargers, Sun, Dec 13, 4:05 PM New York
+    Buy     797 contracts on Kalshi at 61c (62.67c each with the fee): $499.48.
+    Second  rest a sale of 718 at 70c on Kalshi. Filled, the $499.48 is back and 79 ride: $79.46 if LV wins, nothing lost if not.
+    Stop    if the bid is 49c or less, sell all 797: -$122.90 at that price (25% of the stake), more if the bid has gone past it.
+    Neither reached: $297.52 if LV wins, -$499.48 if not.
+    Season  of 81 clubs in 81 games bought within 7c of this: second order first 49% (give or take 6%), half of them within 12 minutes of the start; stop first 51%, losing 26% of the stake on average and 32% at worst; neither 0%. Per $100 staked: -$6.82 on average, a result $20.08 from that either way; held with no order $3.42 and $76.04.
+    Cheaper if it fills: a bid left resting at 60.25c on Polymarket US costs 60.25c, 2.42c a contract less (4% of the stake). It may not fill. Then the second order is 67c and the stop 48c.
+
+16. Baltimore Ravens (BAL) against Tampa Bay Buccaneers, Sun, Dec 13, 1:00 PM New York
+    Buy     851 contracts on Kalshi at 57c (58.72c each with the fee): $499.71.
+    Second  rest a sale of 762 at 66c on Kalshi. Filled, the $499.71 is back and 89 ride: $89.16 if BAL wins, nothing lost if not.
+    Stop    if the bid is 46c or less, sell all 851: -$123.05 at that price (25% of the stake), more if the bid has gone past it.
+    Neither reached: $351.29 if BAL wins, -$499.71 if not.
+    Season  of 79 clubs in 73 games bought within 7c of this: second order first 49% (give or take 6%), half of them within 12 minutes of the start; stop first 51%, losing 27% of the stake on average and 47% at worst; neither 0%. Per $100 staked: -$6.20 on average, a result $21.75 from that either way; held with no order -$0.22 and $83.44.
+    Cheaper if it fills: a bid left resting at 56c on Polymarket US costs 56c, 2.72c a contract less (5% of the stake). It may not fill. Then the second order is 63c and the stop 45c.
+
+17. Buffalo Bills (BUF) against Green Bay Packers, Sun, Dec 13, 8:20 PM New York
+    Buy     851 contracts on Kalshi at 57c (58.72c each with the fee): $499.71.
+    Second  rest a sale of 762 at 66c on Kalshi. Filled, the $499.71 is back and 89 ride: $89.16 if BUF wins, nothing lost if not.
+    Stop    if the bid is 46c or less, sell all 851: -$123.05 at that price (25% of the stake), more if the bid has gone past it.
+    Neither reached: $351.29 if BUF wins, -$499.71 if not.
+    Season  of 79 clubs in 73 games bought within 7c of this: second order first 49% (give or take 6%), half of them within 12 minutes of the start; stop first 51%, losing 27% of the stake on average and 47% at worst; neither 0%. Per $100 staked: -$6.20 on average, a result $21.75 from that either way; held with no order -$0.22 and $83.44.
+    Cheaper if it fills: a bid left resting at 56c on Kalshi costs 56.44c, 2.28c a contract less (4% of the stake). It may not fill. Then the second order is 64c and the stop 45c.
+
+18. Kansas City Chiefs (KC) against Cincinnati Bengals, Sun, Dec 13, 1:00 PM New York
+    Buy     837 contracts on Kalshi at 58c (59.71c each with the fee): $499.77.
+    Second  rest a sale of 751 at 67c on Kalshi. Filled, the $499.77 is back and 86 ride: $86.47 if KC wins, nothing lost if not.
+    Stop    if the bid is 47c or less, sell all 837: -$121.03 at that price (24% of the stake), more if the bid has gone past it.
+    Neither reached: $337.23 if KC wins, -$499.77 if not.
+    Season  of 77 clubs in 77 games bought within 7c of this: second order first 49% (give or take 6%), half of them within 12 minutes of the start; stop first 51%, losing 26% of the stake on average and 32% at worst; neither 0%. Per $100 staked: -$6.38 on average, a result $21.20 from that either way; held with no order -$1.26 and $82.07.
+    Cheaper if it fills: a bid left resting at 57c on Kalshi costs 57.43c, 2.28c a contract less (4% of the stake). It may not fill. Then the second order is 65c and the stop 45c.
+
+19. Los Angeles Rams (LAR) against San Francisco 49ers, Sun, Dec 13, 4:25 PM New York
+    Buy     1538 contracts on Kalshi at 31c (32.5c each with the fee): $499.85.
+    Second  rest a sale of 1263 at 40c on Kalshi. Filled, the $499.85 is back and 275 ride: $275.05 if LAR wins, nothing lost if not.
+    Stop    if the bid is 26c or less, sell all 1538: -$120.73 at that price (24% of the stake), more if the bid has gone past it.
+    Neither reached: $1038.15 if LAR wins, -$499.85 if not.
+    Season  of 63 clubs in 63 games bought within 7c of this: second order first 49% (give or take 6%), half of them within 8 minutes of the start; stop first 51%, losing 27% of the stake on average and 59% at worst; neither 0%. Per $100 staked: -$5.62 on average, a result $27.75 from that either way; held with no order -$38.85 and $122.45.
+    Cheaper if it fills: a bid left resting at 30.25c on Polymarket US costs 30.25c, 2.25c a contract less (7% of the stake). It may not fill. Then the second order is 37c and the stop 25c.
+
+20. Cleveland Browns (CLE) against Atlanta Falcons, Sun, Dec 13, 1:00 PM New York
+    Buy     785 contracts on Kalshi at 62c (63.65c each with the fee): $499.65.
+    Second  rest a sale of 708 at 71c on Kalshi. Filled, the $499.65 is back and 77 ride: $77.41 if CLE wins, nothing lost if not.
+    Stop    if the bid is 50c or less, sell all 785: -$120.89 at that price (24% of the stake), more if the bid has gone past it.
+    Neither reached: $285.35 if CLE wins, -$499.65 if not.
+    Season  of 84 clubs in 84 games bought within 7c of this: second order first 49% (give or take 5%), half of them within 12 minutes of the start; stop first 51%, losing 26% of the stake on average and 32% at worst; neither 0%. Per $100 staked: -$7.32 on average, a result $19.79 from that either way; held with no order $2.66 and $75.40.
+    Cheaper if it fills: a bid left resting at 61c on Polymarket US costs 61c, 2.65c a contract less (4% of the stake). It may not fill. Then the second order is 68c and the stop 49c.
+
+21. Denver Broncos (DEN) against New York Jets, Sun, Dec 13, 1:00 PM New York
+    Buy     810 contracts on Kalshi at 60c (61.68c each with the fee): $499.61.
+    Second  rest a sale of 729 at 69c on Kalshi. Filled, the $499.61 is back and 81 ride: $81.63 if DEN wins, nothing lost if not.
+    Stop    if the bid is 49c or less, sell all 810: -$116.88 at that price (23% of the stake), more if the bid has gone past it.
+    Neither reached: $310.39 if DEN wins, -$499.61 if not.
+    Season  of 78 clubs in 78 games bought within 7c of this: second order first 49% (give or take 6%), half of them within 12 minutes of the start; stop first 51%, losing 26% of the stake on average and 32% at worst; neither 0%. Per $100 staked: -$7.07 on average, a result $20.15 from that either way; held with no order $1.87 and $77.08.
+    Cheaper if it fills: a bid left resting at 59.25c on Polymarket US costs 59.25c, 2.43c a contract less (4% of the stake). It may not fill. Then the second order is 66c and the stop 48c.
+
+22. Philadelphia Eagles (PHI) against Indianapolis Colts, Sun, Dec 13, 1:00 PM New York
+    Buy     810 contracts on Kalshi at 60c (61.68c each with the fee): $499.61.
+    Second  rest a sale of 729 at 69c on Kalshi. Filled, the $499.61 is back and 81 ride: $81.63 if PHI wins, nothing lost if not.
+    Stop    if the bid is 49c or less, sell all 810: -$116.88 at that price (23% of the stake), more if the bid has gone past it.
+    Neither reached: $310.39 if PHI wins, -$499.61 if not.
+    Season  of 78 clubs in 78 games bought within 7c of this: second order first 49% (give or take 6%), half of them within 12 minutes of the start; stop first 51%, losing 26% of the stake on average and 32% at worst; neither 0%. Per $100 staked: -$7.07 on average, a result $20.15 from that either way; held with no order $1.87 and $77.08.
+    Cheaper if it fills: a bid left resting at 59c on Polymarket US costs 59c, 2.68c a contract less (4% of the stake). It may not fill. Then the second order is 66c and the stop 47c.
+
+23. Pittsburgh Steelers (PIT) against Jacksonville Jaguars, Mon, Dec 14, 8:15 PM New York
+    Buy     1699 contracts on Kalshi at 28c (29.42c each with the fee): $499.85.
+    Second  rest a sale of 1367 at 37c on Kalshi. Filled, the $499.85 is back and 332 ride: $332.34 if PIT wins, nothing lost if not.
+    Stop    if the bid is 24c or less, sell all 1699: -$113.83 at that price (23% of the stake), more if the bid has gone past it.
+    Neither reached: $1199.15 if PIT wins, -$499.85 if not.
+    Season  of 56 clubs in 56 games bought within 7c of this: second order first 46% (give or take 7%), half of them within 9 minutes of the start; stop first 54%, losing 27% of the stake on average and 59% at worst; neither 0%. Per $100 staked: -$5.66 on average, a result $31.78 from that either way; held with no order -$31.69 and $141.84.
+    Cheaper if it fills: a bid left resting at 27c on Polymarket US costs 27c, 2.42c a contract less (8% of the stake). It may not fill. Then the second order is 34c and the stop 23c.
+
+24. Tennessee Titans (TEN) against Detroit Lions, Sun, Dec 13, 1:00 PM New York
+    Buy     2490 contracts on Kalshi at 19c (20.08c each with the fee): $499.99.
+    Second  rest a sale of 1949 at 26c on Kalshi. Filled, the $499.99 is back and 541 ride: $541.12 if TEN wins, nothing lost if not.
+    Stop    if the bid is 15c or less, sell all 2490: -$148.90 at that price (30% of the stake), more if the bid has gone past it.
+    Neither reached: $1990.01 if TEN wins, -$499.99 if not.
+    Season  of 36 clubs in 36 games bought within 7c of this: second order first 44% (give or take 8%), half of them within 11 minutes of the start; stop first 56%, losing 29% of the stake on average and 41% at worst; neither 0%. Per $100 staked: $1.07 on average, a result $49.88 from that either way; held with no order $14.95 and $206.58.
+    Cheaper if it fills: a bid left resting at 18c on Kalshi costs 18.26c, 1.82c a contract less (9% of the stake). It may not fill. Then the second order is 24c and the stop 15c.
+
+25. New York Giants (NYG) against Seattle Seahawks, Sun, Dec 13, 4:25 PM New York
+    Buy     2255 contracts on Kalshi at 21c (22.17c each with the fee): $499.93.
+    Second  rest a sale of 1809 at 28c on Kalshi. Filled, the $499.93 is back and 446 ride: $446.07 if NYG wins, nothing lost if not.
+    Stop    if the bid is 17c or less, sell all 2255: -$138.91 at that price (28% of the stake), more if the bid has gone past it.
+    Neither reached: $1755.07 if NYG wins, -$499.93 if not.
+    Season  of 42 clubs in 42 games bought within 7c of this: second order first 40% (give or take 8%), half of them within 10 minutes of the start; stop first 60%, losing 29% of the stake on average and 41% at worst; neither 0%. Per $100 staked: -$0.73 on average, a result $48.23 from that either way; held with no order $14.71 and $200.47.
+    Cheaper if it fills: a bid left resting at 20c on Kalshi costs 20.28c, 1.89c a contract less (9% of the stake). It may not fill. Then the second order is 26c and the stop 17c.
+
+26. New Orleans Saints (NO) against Carolina Panthers, Sun, Dec 13, 1:00 PM New York
+    Buy     1547 contracts on Polymarket US at 30c (32.31c each with the fee): $499.84.
+    Second  rest a sale of 1282 at 39c on Polymarket US. Filled, the $499.84 is back and 265 ride: $265.14 if NO wins, nothing lost if not.
+    Stop    if the bid is 26c or less, sell all 1547: -$130.41 at that price (26% of the stake), more if the bid has gone past it.
+    Neither reached: $1047.16 if NO wins, -$499.84 if not.
+    Season  of 62 clubs in 62 games bought within 7c of this: second order first 39% (give or take 6%), half of them within 7 minutes of the start; stop first 61%, losing 29% of the stake on average and 61% at worst; neither 0%. Per $100 staked: -$10.86 on average, a result $28.98 from that either way; held with no order -$36.93 and $125.46.
+    Cheaper if it fills: a bid left resting at 29c on Kalshi costs 29.37c, 2.94c a contract less (9% of the stake). It may not fill. Then the second order is 37c and the stop 24c.
+
+27. Chicago Bears (CHI) against Miami Dolphins, Sun, Dec 13, 1:00 PM New York
+    Buy     536 contracts on Polymarket US at 92.5c (93.27c each with the fee): $499.93.
+    Second  rest a sale of 527 at 95c on Polymarket US. Filled, the $499.93 is back and 9 ride: $9.72 if CHI wins, nothing lost if not.
+    Stop    if the bid is 73c or less, sell all 536: -$120.28 at that price (24% of the stake), more if the bid has gone past it.
+    Neither reached: $36.07 if CHI wins, -$499.93 if not.
+    Season  too few games like it to say.
+    Cheaper if it fills: a bid left resting at 92c on Kalshi costs 92.13c, 1.14c a contract less (1% of the stake). It may not fill. Then the second order is 95c and the stop 71c.
+
+28. Miami Dolphins (MIA) against Chicago Bears, Sun, Dec 13, 1:00 PM New York
+    Buy     5868 contracts on Kalshi at 8c (8.52c each with the fee): $499.95.
+    Second  rest a sale of 4234 at 12c on Kalshi. Filled, the $499.95 is back and 1634 ride: $1634.08 if MIA wins, nothing lost if not.
+    Stop    if the bid is 4c or less, sell all 5868: -$281.08 at that price (56% of the stake), more if the bid has gone past it.
+    Neither reached: $5368.05 if MIA wins, -$499.95 if not.
+    Season  too few games like it to say.
+    Cheaper if it fills: a bid left resting at 7c on Kalshi costs 7.12c, 1.4c a contract less (16% of the stake). It may not fill. Then the second order is 10c and the stop 4c.
