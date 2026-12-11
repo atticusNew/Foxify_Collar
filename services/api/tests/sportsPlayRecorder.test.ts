@@ -106,12 +106,16 @@ interface Bucket {
   failPuts: { left: number; status: number };
   /** keep one byte less than was sent, as a store that lost the end of a body would */
   truncate: boolean;
+  /** what each request asked to be answered in (accept-encoding), in order */
+  encodings: string[];
+  /** say no size even to a request that asked for the object as it is stored */
+  noLength: boolean;
   close: () => Promise<void>;
 }
 
 /** A bucket on this machine. Every request must carry a signature that is right for the headers it really came with. */
 async function bucket(): Promise<Bucket> {
-  const b = { objects: new Map(), calls: [], failPuts: { left: 0, status: 500 }, truncate: false } as unknown as Bucket;
+  const b = { objects: new Map(), calls: [], failPuts: { left: 0, status: 500 }, truncate: false, encodings: [], noLength: false } as unknown as Bucket;
   const server: Server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const chunks: Buffer[] = [];
     req.on("data", (c: Buffer) => chunks.push(c));
@@ -121,6 +125,10 @@ async function bucket(): Promise<Bucket> {
       b.calls.push(`${req.method} ${path}`);
       const auth = String(req.headers.authorization ?? "");
       const signed = /SignedHeaders=([^,]+)/.exec(auth)?.[1].split(";") ?? [];
+      const encoding = String(req.headers["accept-encoding"] ?? "");
+      b.encodings.push(encoding);
+      // a proxy on the way may rewrite how the answer is to be encoded: a signature over it would then be refused
+      if (signed.includes("accept-encoding")) return void (res.writeHead(403, { "content-type": "text/plain" }), res.end("SignatureDoesNotMatch"));
       const amzDate = String(req.headers["x-amz-date"] ?? "");
       const payloadHash = String(req.headers["x-amz-content-sha256"] ?? "");
       const headers = Object.fromEntries(signed.map((h) => [h, String(req.headers[h] ?? "")]));
@@ -148,7 +156,10 @@ async function bucket(): Promise<Bucket> {
           res.writeHead(404);
           return res.end();
         }
-        res.writeHead(200, { "content-length": String(o.body.length), "x-amz-meta-sha256": o.meta });
+        // as Cloudflare's edge answers for R2: to a client that takes gzip, as if compressed on the way, and a
+        // HEAD so answered says no size. Only one that asks for the object as it is stored is told it
+        if (b.noLength || encoding !== "identity") res.writeHead(200, { "content-encoding": "gzip", "x-amz-meta-sha256": o.meta });
+        else res.writeHead(200, { "content-length": String(o.body.length), "x-amz-meta-sha256": o.meta });
         return res.end();
       }
       refuse(405, "no");
@@ -1046,4 +1057,25 @@ test("the archive is proved at the start: a few bytes written and read back; a k
   const short = new PlayArchive(b.target, tmp("prove-short"), { now: () => now, log: () => {} });
   assert.equal(await short.prove(), false);
   assert.match((short.health().check as { problem: string }).problem, /after the PUT the bucket holds \d+ bytes, not the \d+ sent/);
+  b.truncate = false;
+
+  // every request asks for the object as it is stored, and that is not among the headers signed: asked any other
+  // way, R2 says no size on a HEAD
+  assert.deepEqual([b.encodings.length > 6, [...new Set(b.encodings)]], [true, ["identity"]]);
+  // a bucket that says no size all the same is not taken to hold nothing, and does not pass: said as what it is
+  b.noLength = true;
+  const silent = new PlayArchive(b.target, tmp("prove-silent"), { now: () => now, log: () => {} });
+  assert.equal(await silent.prove(), false);
+  assert.equal((silent.health().check as { problem: string }).problem, "after the PUT the bucket did not say how many bytes it holds (its answer to the HEAD has no Content-Length)");
+  b.noLength = false;
+  assert.equal(await silent.prove(), true);
+  // a size that is right over a body that is not what was sent
+  const stored = b.objects.get(object)!;
+  b.objects.set(object, { body: stored.body, meta: "0".repeat(64) });
+  const other = new PlayArchive(b.target, tmp("prove-other"), { now: () => now, log: () => {} });
+  const put = b.objects.set.bind(b.objects);
+  b.objects.set = (name, o) => put(name, { body: o.body, meta: "0".repeat(64) });
+  assert.equal(await other.prove(), false);
+  assert.equal((other.health().check as { problem: string }).problem, "after the PUT the bucket holds the object under another SHA-256 than the one sent");
+  b.objects.set = put;
 });

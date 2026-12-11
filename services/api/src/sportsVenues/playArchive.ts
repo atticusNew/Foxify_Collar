@@ -108,6 +108,15 @@ export function signV4(req: SignedRequest, cred: { accessKeyId: string; secretAc
 }
 
 const EMPTY_SHA256 = sha256Hex("");
+
+/** How what the bucket holds differs from what was sent, in words; null when it is the same. */
+function differs(there: { bytes: number | null; sha256: string } | null, bytes: number, sha256: string): string | null {
+  if (!there) return "does not hold the object";
+  if (there.bytes === null) return "did not say how many bytes it holds (its answer to the HEAD has no Content-Length)";
+  if (there.bytes !== bytes) return `holds ${there.bytes} bytes, not the ${bytes} sent`;
+  if (there.sha256 !== sha256) return "holds the object under another SHA-256 than the one sent";
+  return null;
+}
 const amzDateOf = (ms: number): string => new Date(ms).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
 
 // ---------------------------------------------------------------------------
@@ -221,15 +230,23 @@ export class PlayArchive {
     const headers: Record<string, string> = { host: this.host, "x-amz-content-sha256": payloadHash, "x-amz-date": amzDate, ...more };
     const authorization = signV4({ method, path, headers, payloadHash }, this.target, amzDate);
     const { host: _host, ...sentHeaders } = headers;
-    return this.fetchImpl(`${this.target.endpoint}${path}`, { method, headers: { ...sentHeaders, authorization }, body: (body ?? undefined) as BodyInit | undefined, signal: AbortSignal.timeout(this.timeoutMs) });
+    // Asked for as it is stored. A client that takes gzip is answered by Cloudflare's edge (R2) as if
+    // the object were compressed on the way, and a HEAD so answered carries no Content-Length: the
+    // size the bucket holds could not be read. Not among the signed headers: a proxy may rewrite it.
+    return this.fetchImpl(`${this.target.endpoint}${path}`, { method, headers: { ...sentHeaders, "accept-encoding": "identity", authorization }, body: (body ?? undefined) as BodyInit | undefined, signal: AbortSignal.timeout(this.timeoutMs) });
   }
 
-  /** What the bucket holds under this name: its size and the SHA-256 it was stored with; null when it is not there. */
-  private async stored(object: string): Promise<{ bytes: number; sha256: string } | null> {
+  /**
+   * What the bucket holds under this name: its size and the SHA-256 it was stored with; null
+   * when it is not there. `bytes` is null when the bucket's answer did not say a size: that is
+   * not a size of nothing.
+   */
+  private async stored(object: string): Promise<{ bytes: number | null; sha256: string } | null> {
     const res = await this.call("HEAD", object, null);
     if (res.status === 404) return null;
     if (!res.ok) throw new Error(`HEAD answered ${res.status}${hint(res.status, false)}`);
-    return { bytes: Number(res.headers.get("content-length")), sha256: res.headers.get("x-amz-meta-sha256") ?? "" };
+    const length = res.headers.get("content-length");
+    return { bytes: length === null || length === "" || !Number.isFinite(Number(length)) ? null : Number(length), sha256: res.headers.get("x-amz-meta-sha256") ?? "" };
   }
 
   /** Is the test of the key and the bucket still to be made (or to be made again after it failed). */
@@ -254,7 +271,8 @@ export class PlayArchive {
       const res = await this.call("PUT", object, body, { "content-type": "text/plain", "x-amz-meta-sha256": sha256 });
       if (!res.ok) throw new Error(`PUT answered ${res.status}${hint(res.status, true)}`);
       const there = await this.stored(object);
-      if (!there || there.bytes !== body.length || there.sha256 !== sha256) throw new Error(`after the PUT the bucket ${there ? `holds ${there.bytes} bytes, not the ${body.length} sent` : "does not hold the object"}`);
+      const wrong = differs(there, body.length, sha256);
+      if (wrong) throw new Error(`after the PUT the bucket ${wrong}`);
       this.check = { ok: true, at };
       this.log(`[play-archive] the bucket took a test object and gave it back: ${this.host}/${this.target.bucket}/${object}`);
       return true;
@@ -273,12 +291,13 @@ export class PlayArchive {
     const object = archiveObjectOf(this.target.prefix, f);
     let how: "sent" | "found" = "found";
     let there = await this.stored(object);
-    if (!there || there.bytes !== body.length || there.sha256 !== sha256) {
+    if (differs(there, body.length, sha256)) {
       const res = await this.call("PUT", object, body, { "content-type": "application/gzip", "x-amz-meta-sha256": sha256 });
       if (!res.ok) throw new Error(`PUT answered ${res.status}${hint(res.status, true)}`);
       how = "sent";
       there = await this.stored(object);
-      if (!there || there.bytes !== body.length || there.sha256 !== sha256) throw new Error(`after the PUT the bucket ${there ? `holds ${there.bytes} bytes, not the ${body.length} sent` : "does not hold the object"}`);
+      const wrong = differs(there, body.length, sha256);
+      if (wrong) throw new Error(`after the PUT the bucket ${wrong}`);
     }
     this.entries.set(f.name, { object, bytes: body.length, sha256, at: new Date(this.now()).toISOString() });
     this.save();
