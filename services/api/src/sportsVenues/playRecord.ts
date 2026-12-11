@@ -18,6 +18,12 @@
  *   ["q",v,s,ms,venueMs,bid,bidQty,ask,askQty]  the best bid and ask of that side on that venue as
  *                                               read here at `ms`. `venueMs` is the venue's own
  *                                               stamp of that book when it gives one, else 0.
+ *                                               On Kalshi's stream it is the change's own time,
+ *                                               or the time its message was sent where that is
+ *                                               all there is, and the replay times Kalshi by it.
+ *                                               (In a file of version 1, a change on Kalshi's
+ *                                               stream that came with no stamp carries this
+ *                                               machine's time there; from version 2 it is 0.)
  *                                               Written when a price changes; a change of size
  *                                               alone at the same prices is written at most every
  *                                               `sizeEveryMs` for each venue and side.
@@ -57,7 +63,7 @@ import { compressDayFile, utcDay } from "../btcCurve/dayFiles";
 import type { FeeTerms } from "./analytics";
 import { VENUES, type Side, type Venue } from "./types";
 
-export const PLAY_VERSION = 1;
+export const PLAY_VERSION = 2;
 export const VENUE_CODE: Record<Venue, string> = { kalshi: "k", polymarket_us: "p", novig: "n", prophetx: "x", cryptocom: "c" };
 const VENUE_OF_CODE = new Map<string, Venue>(VENUES.map((v) => [VENUE_CODE[v], v]));
 const sideCode = (s: Side): "a" | "h" => (s === "away" ? "a" : "h");
@@ -129,6 +135,8 @@ export interface PlaySeen {
 
 /** One game's file read back. */
 export interface PlayGame {
+  /** the version its head was written under, the oldest when it has heads of more than one; 0 with no head */
+  version: number;
   head: PlayHead | null;
   quotes: Partial<Record<Venue, Record<Side, PlayQuote[]>>>;
   trades: PlayTrade[];
@@ -150,7 +158,7 @@ const int = (x: unknown): number => (typeof x === "number" && Number.isFinite(x)
 
 /** The lines of one game's file as a game. Lines it cannot read are counted, not thrown. */
 export function parsePlay(text: string): PlayGame {
-  const g: PlayGame = { head: null, quotes: {}, trades: [], scores: [], seen: {}, holes: [], unread: 0 };
+  const g: PlayGame = { version: 0, head: null, quotes: {}, trades: [], scores: [], seen: {}, holes: [], unread: 0 };
   for (const raw of text.split("\n")) {
     if (!raw) continue;
     let line: unknown;
@@ -164,6 +172,9 @@ export function parsePlay(text: string): PlayGame {
       const h = line as Partial<PlayHead> & { k?: string };
       if (h && h.k === "g" && typeof h.key === "string" && h.venues && typeof h.venues === "object") {
         g.head = { key: h.key, league: String(h.league ?? ""), awayCode: String(h.awayCode ?? ""), homeCode: String(h.homeCode ?? ""), awayName: String(h.awayName ?? ""), homeName: String(h.homeName ?? ""), startMs: int(h.startMs), venues: h.venues };
+        // a file begun under one version and gone on under another is read as the older throughout
+        const v = int((h as { v?: unknown }).v);
+        g.version = g.version ? Math.min(g.version, v) : v;
       } else g.unread += 1;
       continue;
     }

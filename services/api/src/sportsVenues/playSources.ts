@@ -298,7 +298,8 @@ export class KalshiPlay extends Polled {
     const at = this.byTicker.get(e.ticker);
     if (!at) return;
     this.streamed += 1;
-    if (e.type === "top") this.sink?.quote("kalshi", at.key, at.side, ms, e.atMs, kalshiQuote(e.top));
+    // Kalshi's own time rides beside the time it arrived here; 0 when the message carried none (a snapshot)
+    if (e.type === "top") this.sink?.quote("kalshi", at.key, at.side, ms, e.venueMs, kalshiQuote(e.top));
     else this.sink?.trade("kalshi", at.key, at.side, e.atMs, e.yesCents, e.qty, e.taker === "yes");
   }
 

@@ -144,14 +144,16 @@ test("the stream: signs in, subscribes each channel once, keeps the books, adds 
     const ws = stand.sockets[0];
     const say = (m: object): void => ws.send(JSON.stringify(m));
     say({ type: "orderbook_snapshot", sid: 1, seq: 1, msg: { market_ticker: A, yes_dollars_fp: [["0.4100", "120.00"]], no_dollars_fp: [["0.5700", "40.00"]] } });
-    say({ type: "orderbook_delta", sid: 1, seq: 2, msg: { market_ticker: A, price_dollars: "0.4200", delta_fp: "25.00", side: "yes", ts_ms: 1_796_800_000_500 } });
+    say({ type: "orderbook_delta", sid: 1, seq: 2, sending_ts_ms: 1_796_800_000_512, msg: { market_ticker: A, price_dollars: "0.4200", delta_fp: "25.00", side: "yes", ts_ms: 1_796_800_000_500 } });
     // a change behind the best prices is not a change of the best bid and offer
     say({ type: "orderbook_delta", sid: 1, seq: 3, msg: { market_ticker: A, price_dollars: "0.3000", delta_fp: "500.00", side: "yes", ts_ms: 1_796_800_000_600 } });
     say({ type: "trade", sid: 2, seq: 1, msg: { market_ticker: A, yes_price_dollars: "0.4300", no_price_dollars: "0.5700", count_fp: "12.00", taker_side: "yes", ts_ms: 1_796_800_000_700 } });
     await until("the trade", () => events.some((e) => e.type === "trade"));
     assert.deepEqual(events.slice(1), [
-      { type: "top", atMs: events[1].atMs, ticker: A, top: { bidCents: 41, bidQty: 120, askCents: 43, askQty: 40 } },
-      { type: "top", atMs: 1_796_800_000_500, ticker: A, top: { bidCents: 42, bidQty: 25, askCents: 43, askQty: 40 } },
+      // a snapshot with no time of Kalshi's: this machine's clock, and no venue time beside it
+      { type: "top", atMs: events[1].atMs, venueMs: 0, ticker: A, top: { bidCents: 41, bidQty: 120, askCents: 43, askQty: 40 } },
+      // the change's own time, not the later time the message was sent
+      { type: "top", atMs: 1_796_800_000_500, venueMs: 1_796_800_000_500, ticker: A, top: { bidCents: 42, bidQty: 25, askCents: 43, askQty: 40 } },
       { type: "trade", atMs: 1_796_800_000_700, ticker: A, yesCents: 43, qty: 12, taker: "yes" },
     ]);
 

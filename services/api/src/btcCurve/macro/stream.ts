@@ -140,7 +140,12 @@ type WsCtor = new (url: string, opts: { headers: Record<string, string>; handsha
 const WS_OPEN = 1;
 
 export type StreamEvent =
-  | { type: "top"; atMs: number; ticker: string; top: BookTop }
+  /**
+   * `venueMs`: Kalshi's own time for the change, 0 when the message carried none (and `atMs` is
+   * then this machine's clock). It is the change's `ts_ms`; where that is a whole second or
+   * absent (a snapshot), the time the message was sent, which is never before the change.
+   */
+  | { type: "top"; atMs: number; venueMs: number; ticker: string; top: BookTop }
   | { type: "trade"; atMs: number; ticker: string; yesCents: number; qty: number; taker: "yes" | "no" }
   /** the books held are no longer known to be right: the connection closed, or a message was missed */
   | { type: "hole"; atMs: number; why: string }
@@ -403,7 +408,10 @@ export class KalshiStream {
     }
     const ticker = String(msg.market_ticker ?? "");
     if (!ticker) return;
-    const atMs = Number(msg.ts_ms) > 0 ? Number(msg.ts_ms) : Number(m.sending_ts_ms) > 0 ? Number(m.sending_ts_ms) : this.clock();
+    const changed = Number(msg.ts_ms) > 0 ? Number(msg.ts_ms) : 0;
+    const sent = Number(m.sending_ts_ms) > 0 ? Number(m.sending_ts_ms) : 0;
+    const atMs = changed || sent || this.clock();
+    const venueMs = changed && (changed % 1000 !== 0 || !sent) ? changed : sent;
     if (type === "orderbook_snapshot") {
       this.counts.snapshots += 1;
       if (!this.wanted.has(ticker)) return;
@@ -413,7 +421,7 @@ export class KalshiStream {
         this.books.set(ticker, book);
       }
       book.snapshot(msg.yes_dollars_fp as Array<[unknown, unknown]> | undefined, msg.no_dollars_fp as Array<[unknown, unknown]> | undefined);
-      this.opts.onEvent({ type: "top", atMs, ticker, top: book.top() });
+      this.opts.onEvent({ type: "top", atMs, venueMs, ticker, top: book.top() });
       return;
     }
     if (type === "orderbook_delta") {
@@ -423,7 +431,7 @@ export class KalshiStream {
       const before = book.top();
       book.delta(msg.side, centsOf(msg.price_dollars), qtyOf(msg.delta_fp));
       const top = book.top();
-      if (top.bidCents !== before.bidCents || top.askCents !== before.askCents || top.bidQty !== before.bidQty || top.askQty !== before.askQty) this.opts.onEvent({ type: "top", atMs, ticker, top });
+      if (top.bidCents !== before.bidCents || top.askCents !== before.askCents || top.bidQty !== before.bidQty || top.askQty !== before.askQty) this.opts.onEvent({ type: "top", atMs, venueMs, ticker, top });
       return;
     }
     if (type === "trade") {

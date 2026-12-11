@@ -23,7 +23,7 @@ import type { BookTick, PriceSource } from "../src/sportsVenues/bookWatch";
 import { PLAY_CAPS, PLAY_PATHS, SportsCollector, playFromEnv } from "../src/sportsVenues/collector";
 import { PLAY_CLOSED_AFTER_MS, PlayRecord, listPlayFiles, parsePlay, playFileKey, readPlayFile, type PlayHead, type PlayQuote, type PlayScore } from "../src/sportsVenues/playRecord";
 import { PLAY_AFTER_FINAL_MS, PLAY_LEAD_MS, PlayRecorder, playHeadOf } from "../src/sportsVenues/playRecorder";
-import { PLAY_RULES, analysePlay, playRulesFrom, playView, summarisePlay } from "../src/sportsVenues/playReplay";
+import { PLAY_CLOCK_MAX_LATE_MS, PLAY_RULES, analysePlay, playOwnTimes, playRulesFrom, playView, summarisePlay } from "../src/sportsVenues/playReplay";
 import { KalshiPlay, PolyUsPlay, ScoreFeed, scoreRowFor, scoreRowsOf, type PlaySink, type PlaySource } from "../src/sportsVenues/playSources";
 import { LEAGUE_TEMPLATES } from "../src/eventCollar/crossVenue/resolutionWhitelist";
 import type { Game, Side, SideQuote, Venue, VenueListing } from "../src/sportsVenues/types";
@@ -115,7 +115,7 @@ test("the record: a price change is a line at once, a size alone waits its turn,
   rec.quote("kalshi", KEY, "away", q(T0 + 1200, 4900, 40_000, 5100, 50_000));
   rec.quote("kalshi", KEY, "away", q(T0 + 1500, 4900, 30_000, 5100, 50_000));
   rec.flush(T0 + 1600);
-  assert.deepEqual(linesOf(dir), [{ k: "g", v: 1, ...HEAD }, ["q", "k", "a", T0, 0, 4900, 50_000, 5100, 50_000]]);
+  assert.deepEqual(linesOf(dir), [{ k: "g", v: 2, ...HEAD }, ["q", "k", "a", T0, 0, 4900, 50_000, 5100, 50_000]]);
   // two seconds after the line before it, the size that waited is written with the time it was read
   rec.flush(T0 + 2000);
   assert.deepEqual(linesOf(dir)[2], ["q", "k", "a", T0 + 1500, 0, 4900, 30_000, 5100, 50_000]);
@@ -213,7 +213,7 @@ test("the record's limits: a day's writing stops at its ceiling and starts again
   refused.head(HEAD);
   refused.quote("novig", KEY, "home", q(T0 + 2000, 5000, 100, 5200, 100));
   refused.flush(T0 + 3000);
-  assert.deepEqual(linesOf(dir2), [{ k: "g", v: 1, ...HEAD }, ["q", "n", "h", T0 + 2000, 0, 5000, 100, 5200, 100]]);
+  assert.deepEqual(linesOf(dir2), [{ k: "g", v: 2, ...HEAD }, ["q", "n", "h", T0 + 2000, 0, 5000, 100, 5200, 100]]);
 });
 
 test("the hourly pass: a game that is over is gzipped and still reads the same, one being read is left, one past its days goes", async () => {
@@ -320,29 +320,35 @@ test("Kalshi with a key: the stream is the book and the trades, a line a second 
     const say = (m: object): void => sockets[0].send(JSON.stringify(m));
     say({ type: "orderbook_snapshot", sid: 1, seq: 1, msg: { market_ticker: TICKERS[0], yes_dollars_fp: [["0.4100", "120.00"]], no_dollars_fp: [["0.5700", "40.00"]] } });
     say({ type: "orderbook_delta", sid: 1, seq: 2, msg: { market_ticker: TICKERS[0], price_dollars: "0.4200", delta_fp: "25.00", side: "yes", ts_ms: T0 + 500 } });
+    // a change stamped on a whole second is written with the time its message was sent; a snapshot has only that
+    say({ type: "orderbook_delta", sid: 1, seq: 3, sending_ts_ms: T0 + 1_004, msg: { market_ticker: TICKERS[0], price_dollars: "0.4200", delta_fp: "5.00", side: "yes", ts_ms: T0 + 1_000 } });
+    say({ type: "orderbook_snapshot", sid: 1, seq: 4, sending_ts_ms: T0 + 1_250, msg: { market_ticker: TICKERS[0], yes_dollars_fp: [["0.4200", "31.00"]], no_dollars_fp: [["0.5700", "40.00"]] } });
     say({ type: "trade", sid: 2, seq: 1, msg: { market_ticker: TICKERS[1], yes_price_dollars: "0.5800", no_price_dollars: "0.4200", count_fp: "12.00", taker_side: "yes", ts_ms: T0 + 700 } });
     await until("the trade", () => sink.got.some((g) => g[0] === "t"));
     const marks = sink.got.filter((g) => g[0] !== "k");
     assert.deepEqual(marks.slice(1), [
       // Kalshi's own time rides beside the time it arrived here
       ["q", "kalshi", KEY, "away", T0 + 500, 42, 25, 43, 40],
+      ["q", "kalshi", KEY, "away", T0 + 1_004, 42, 30, 43, 40],
+      ["q", "kalshi", KEY, "away", T0 + 1_250, 42, 31, 43, 40],
       // the order that took the price bought the home club at 58 cents
       ["t", "kalshi", KEY, "home", T0 + 700, 58, 12, true],
     ]);
-    assert.deepEqual(marks[0].slice(0, 4).concat(marks[0].slice(5)), ["q", "kalshi", KEY, "away", 41, 120, 43, 40]);
+    // the snapshot came with no time of Kalshi's: none is written for it, and this machine's is not put in its place
+    assert.deepEqual(marks[0], ["q", "kalshi", KEY, "away", 0, 41, 120, 43, 40]);
     // while the stream is up the books are not polled as well
     const before = polls;
     await src.once();
     assert.equal(polls, before);
     await until("a second of the stream heard", () => sink.got.some((g) => g[0] === "k" && g[3] === "s"), 2500);
     const health = src.health() as { feed: string; stream: { connected: boolean; watching: number; snapshots: number; trades: number }; streamEvents: number };
-    assert.deepEqual([health.stream.connected, health.stream.watching, health.stream.snapshots, health.stream.trades, health.streamEvents], [true, 2, 1, 1, 3]);
+    assert.deepEqual([health.stream.connected, health.stream.watching, health.stream.snapshots, health.stream.trades, health.streamEvents], [true, 2, 2, 1, 5]);
     assert.match(health.feed, /^Kalshi's stream; its public books every 1s while the stream is down$/);
     // after a pause of the recorder a quiet book would stay unknown until it next changed: each book the stream holds is written as it stands, with no time of Kalshi's own
     assert.equal(src.streaming, true);
     const at = sink.got.length;
     src.resend();
-    assert.deepEqual(sink.got.slice(at), [["q", "kalshi", KEY, "away", 0, 42, 25, 43, 40]]);
+    assert.deepEqual(sink.got.slice(at), [["q", "kalshi", KEY, "away", 0, 42, 31, 43, 40]]);
     // the connection drops: the book is not known from here
     sockets[0].terminate();
     await until("the hole", () => sink.got.some((g) => g[0] === "h"));
@@ -509,7 +515,7 @@ test("the recorder: a game is read from ten minutes before its start until the s
   rec.tick("cryptocom", later.key, "away", { symbol: "y", t: T0 + 20, bid: 1, bidQty: 1, ask: 2, askQty: 1 });
   rec.record.flush(T0 + 1000);
   assert.deepEqual(linesOf(dir), [
-    { k: "g", v: 1, ...HEAD },
+    { k: "g", v: 2, ...HEAD },
     ["q", "n", "a", T0, 0, 4850, 50_000, 5100, 50_000],
     ["q", "n", "h", T0, 0, 4900, 1000, 0, 0],
     ["t", "k", "a", T0 + 5, 5100, 1250, 1],
@@ -988,4 +994,91 @@ test("the service: a game about to start is read by every source and by the Cryp
   assert.equal((await ask(bare, `/lockin/api/play?k=${INTERNAL}`, "audience")).status, 404);
   assert.equal((await ask(bare, `/lockin/play?k=${INTERNAL}`, "audience")).status, 404);
   bare.stop();
+});
+
+// ---------------------------------------------------------------------------
+// a stream's own clock
+// ---------------------------------------------------------------------------
+
+/**
+ * A game in which this machine was slow once. Kalshi's stream stamps each change; every change
+ * arrives 23 ms after its stamp (the road and the two clocks) but the one that matters, which
+ * arrives 900 ms after it: the price moved on Kalshi at 60.0 s and was read here at 60.9 s,
+ * after ProphetX's poll had seen its own move at 60.6 s.
+ */
+function slowOnceGame(version: number): string {
+  const S = 1000;
+  const QTY = 50_000;
+  const head: PlayHead = { ...HEAD, venues: { kalshi: { id: "k", fee: { theta: 0.07 } }, novig: { id: "n", fee: { theta: 0.06 } }, prophetx: { id: "x", fee: { theta: 0 } } } };
+  const lines: unknown[] = [{ k: "g", v: version, ...head }];
+  const both = (v: string, ms: number, venueMs: number, bid: number, ask: number, qty = QTY): void => {
+    lines.push(["q", v, "a", ms, venueMs, bid * 100, qty, ask * 100, qty]);
+    lines.push(["q", v, "h", ms, venueMs, (100 - ask) * 100, qty, (100 - bid) * 100, qty]);
+  };
+  // the snapshot at the start carries no stamp
+  both("k", T0, 0, 49, 51);
+  for (const v of ["n", "x"]) both(v, T0, 0, 49, 51);
+  // thirty quiet changes of size on Kalshi, each 23 ms on the road
+  for (let i = 1; i <= 30; i += 1) both("k", T0 + i * S, T0 + i * S - 23, 49, 51, QTY + i * 100);
+  both("k", T0 + 60.9 * S, T0 + 60 * S - 23, 55, 57);
+  both("x", T0 + 60.6 * S, 0, 55, 57);
+  both("n", T0 + 62.5 * S, 0, 55, 57);
+  for (let sec = 10; sec <= 100; sec += 10) {
+    lines.push(["k", "k", T0 + sec * S, 10, 1000, 0, "s"]);
+    lines.push(["k", "n", T0 + sec * S, 10, 1000, 40, "p"]);
+    lines.push(["k", "x", T0 + sec * S, 10, 1000, 35, "p"]);
+  }
+  both("k", T0 + 95 * S, T0 + 95 * S - 23, 55, 57, 40_000);
+  return `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`;
+}
+
+test("a stream that stamps its changes is timed by its own clock, so a moment this machine was slow is not read as the venue being slow; a file from before the stamps were kept apart is timed by arrival", () => {
+  const at = (sec: number): number => T0 + sec * 1000;
+  const now = analysePlay(parsePlay(slowOnceGame(2)));
+  // 64 changes carried a stamp; the least any took to arrive was 23 ms; one pair arrived 900 ms later than that
+  const kalshi = now.coverage.find((c) => c.venue === "kalshi")!;
+  assert.deepEqual(kalshi, { venue: "kalshi", how: "stream", quotes: 66, trades: 0, readGapMs: 0, usedShare: 1, clock: { stamped: 64, leastMs: 23, driftMs: 0, lateMs: { median: 0, p99: 900, max: 900 } } });
+  assert.equal(now.coverage.find((c) => c.venue === "novig")!.clock, undefined);
+  // Kalshi is put where its own clock has it, 60.0 s, ahead of ProphetX's read at 60.6 s: first seen, not second
+  assert.deepEqual(now.jumps.map((j) => j.order), [
+    [
+      { venue: "kalshi", ms: at(60), readGapMs: 0 },
+      { venue: "prophetx", ms: at(60.6), readGapMs: 1000 },
+      { venue: "novig", ms: at(62.5), readGapMs: 1000 },
+    ],
+  ]);
+  const sum = summarisePlay([now]).jumps;
+  assert.deepEqual(sum.byVenue.map((v) => [v.venue, v.firstSeen]), [["kalshi", 1], ["novig", 0], ["prophetx", 0]]);
+
+  // the same lines under version 1, where a stamp may be this machine's own time: timed by arrival, and ProphetX is seen first
+  const before = analysePlay(parsePlay(slowOnceGame(1)));
+  assert.equal(before.coverage.find((c) => c.venue === "kalshi")!.clock, undefined);
+  assert.deepEqual(before.jumps[0].order.map((o) => [o.venue, o.ms]), [["prophetx", at(60.6)], ["kalshi", at(60.9)], ["novig", at(62.5)]]);
+  // a file begun under one version and gone on under the other is the older throughout
+  const mixed = parsePlay(`${slowOnceGame(1)}${slowOnceGame(2)}`);
+  assert.equal(mixed.version, 1);
+
+  // each time, in the file's order
+  const q = (ms: number, venueMs: number) => ({ ms, venueMs, bid: 1, bidQty: 1, ask: 2, askQty: 1 });
+  assert.deepEqual(
+    playOwnTimes(
+      [
+        q(1_000, 0), // no stamp: its arrival
+        q(1_300, 950), // stamped before the change ahead of it arrived: never before that one
+        q(1_400, 1_370), // 30 ms on the road, 20 the least: 10 ms earlier than it arrived
+        q(1_500, 1_490), // faster than the least: never later than its arrival
+        q(20_000, 1_600), // a stamp that would move it more than ten seconds: not believed
+      ],
+      20,
+    ),
+    [1_000, 1_000, 1_390, 1_500, 20_000],
+  );
+  // a venue that stamps in whole seconds: each change is put at the end of its second, so it is never timed early
+  assert.deepEqual(playOwnTimes([q(61_500, 60_000), q(61_010, 60_000)].reverse(), 20, 1000), [61_010, 61_019]);
+  const coarse = analysePlay(parsePlay(slowOnceGame(2).replace(/("q","k","[ah]",\d+,)(\d+)/g, (_m, head: string, stamp: string) => `${head}${Math.floor(Number(stamp) / 1000) * 1000}`)));
+  const c = coarse.coverage.find((v) => v.venue === "kalshi")!.clock!;
+  assert.deepEqual([c.stepMs, c.leastMs], [1000, 1000]);
+  // 59 s stamped, the end of that second plus the least is past its arrival: left where it arrived, behind ProphetX
+  assert.deepEqual(coarse.jumps[0].order.map((o) => [o.venue, o.ms]), [["prophetx", at(60.6)], ["kalshi", at(60.9)], ["novig", at(62.5)]]);
+  assert.equal(PLAY_CLOCK_MAX_LATE_MS, 10_000);
 });

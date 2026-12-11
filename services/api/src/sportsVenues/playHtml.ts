@@ -15,7 +15,7 @@ export interface PlayPageGame {
   key: string;
   game: string;
   lastScore: { away: number; home: number; status: string } | null;
-  coverage: Array<{ venue: Venue; how: string; readGapMs: number; usedShare: number; leftOut?: string }>;
+  coverage: Array<{ venue: Venue; how: string; readGapMs: number; usedShare: number; leftOut?: string; clock?: { stepMs?: number; lateMs: { p99: number } } }>;
   jumps: number;
   gaps: number;
   signals: number;
@@ -81,7 +81,7 @@ ${v.recording.linesNotWritten ? `<p class="bad">${num(Number(v.recording.linesNo
 
 <h2>1 · What is being read</h2>
 <div class="tbl"><table><thead><tr><th>Venue</th><th>How</th><th>Games</th><th>Read</th><th>Reads that failed</th><th>Last failure</th></tr></thead><tbody>${feedRows || `<tr><td colspan="6" class="dim">Nothing is being read.</td></tr>`}</tbody></table></div>
-<p class="dim">A venue read by poll is timed at the read that first saw a change: late by up to its read gap, never early. Nothing below is counted on a price that was not read again. A venue read less often than every five seconds is left out of everything timed.</p>
+<p class="dim">A stream that stamps its changes (Kalshi) is timed by its own clock, set against this machine's by the fastest arrival of the game, so a moment this machine was slow is not read as the venue being slow. A venue read by poll is timed at the read that first saw a change: late by up to its read gap, never early. Nothing below is counted on a price that was not read again. A venue read less often than every five seconds is left out of everything timed.</p>
 
 <h2>2 · Who moves first</h2>
 <p>${num(s.games)} game${s.games === 1 ? "" : "s"} in the last ${num(v.days)} day${v.days === 1 ? "" : "s"}. A jump is the middle price across the venues moving ${num(s.rules.jumpCents, 1)}¢ or more inside ${s.rules.jumpWithinMs / 1000} seconds and staying moved: <b>${num(jumps.count)}</b> so far.${jumps.boardBehindSec === null ? "" : ` The public scoreboard showed the score that went with a jump a middle <b>${num(jumps.boardBehindSec, 1)} seconds after</b> the first price moved (${num(jumps.withScore)} jumps with a score).`}</p>
@@ -117,7 +117,7 @@ ${
         .map((g) => {
           const timed = g.coverage.filter((c) => !c.leftOut);
           const out = g.coverage.filter((c) => c.leftOut && c.how !== "none");
-          return `<tr><td class="lbl">${esc(g.game)}<small>${esc(g.key)}</small></td><td>${g.lastScore ? `${num(g.lastScore.away)} to ${num(g.lastScore.home)}<small>${esc(g.lastScore.status.toLowerCase().replace(/_/g, " "))}</small>` : "n/a"}</td><td style="white-space:normal">${timed.map((c) => `${esc(name(c.venue))} <small style="display:inline">${c.how === "stream" ? "stream" : `every ${num(c.readGapMs / 1000, 1)} s`}, ${num(c.usedShare * 100)}%</small>`).join(" · ") || "none"}${out.length ? `<small>left out: ${out.map((c) => `${esc(name(c.venue))} (${esc(c.leftOut ?? "")})`).join("; ")}</small>` : ""}</td><td>${num(g.jumps)}</td><td>${num(g.gaps)}</td><td>${num(g.signals)}</td><td><a href="${esc(v.base)}/api/play/game${q}&amp;key=${encodeURIComponent(g.key)}">replay</a> · <a href="${esc(v.base)}/api/play/file${q}&amp;key=${encodeURIComponent(g.key)}">file</a></td></tr>`;
+          return `<tr><td class="lbl">${esc(g.game)}<small>${esc(g.key)}</small></td><td>${g.lastScore ? `${num(g.lastScore.away)} to ${num(g.lastScore.home)}<small>${esc(g.lastScore.status.toLowerCase().replace(/_/g, " "))}</small>` : "n/a"}</td><td style="white-space:normal">${timed.map((c) => `${esc(name(c.venue))} <small style="display:inline">${c.how === "stream" ? (c.clock ? `stream, by its own clock${c.clock.stepMs ? ` in steps of ${num(c.clock.stepMs)} ms` : ""} (99 in 100 changes arrived within ${num(c.clock.lateMs.p99)} ms of the fastest)` : "stream, by arrival") : `every ${num(c.readGapMs / 1000, 1)} s`}, ${num(c.usedShare * 100)}%</small>`).join(" · ") || "none"}${out.length ? `<small>left out: ${out.map((c) => `${esc(name(c.venue))} (${esc(c.leftOut ?? "")})`).join("; ")}</small>` : ""}</td><td>${num(g.jumps)}</td><td>${num(g.gaps)}</td><td>${num(g.signals)}</td><td><a href="${esc(v.base)}/api/play/game${q}&amp;key=${encodeURIComponent(g.key)}">replay</a> · <a href="${esc(v.base)}/api/play/file${q}&amp;key=${encodeURIComponent(g.key)}">file</a></td></tr>`;
         })
         .join("")}</tbody></table></div>`
     : `<p class="dim">No game recorded in the last ${num(v.days)} day${v.days === 1 ? "" : "s"}. A game is read from ten minutes before the start a venue publishes for it.</p>`
