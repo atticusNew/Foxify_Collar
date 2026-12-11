@@ -72,7 +72,9 @@
 
 import type { FeeTerms } from "./analytics";
 import { buyFee, sellFee } from "./lockMath";
-import { PLAY_SEEN_EVERY_MS, playFeeAt, type PlayGame, type PlayQuote } from "./playRecord";
+import type { PlayFairParts } from "./playFair";
+import { PLAY_SEEN_EVERY_MS, playFeeAt, type PlayGame, type PlayHead, type PlayQuote, type PlayScore } from "./playRecord";
+import type { PlayRefParts } from "./playRef";
 
 /** changes a stream must have stamped in a game before its clock is set against this machine's */
 export const PLAY_CLOCK_MIN_STAMPS = 20;
@@ -129,16 +131,17 @@ export const PLAY_RULES: PlayRules = {
 };
 
 /** A venue's readings of one side, in time order, as columns. */
-interface Track {
+export interface PlayTrack {
   ms: number[];
   bid: number[];
   bidQty: number[];
   ask: number[];
   askQty: number[];
 }
+type Track = PlayTrack;
 
 /** The index of the last entry at or before `t`; -1 with none. */
-function lastAt(ms: number[], t: number): number {
+export function lastAt(ms: number[], t: number): number {
   let lo = 0;
   let hi = ms.length - 1;
   let at = -1;
@@ -152,13 +155,13 @@ function lastAt(ms: number[], t: number): number {
   return at;
 }
 
-const median = (xs: number[]): number | null => {
+export const median = (xs: number[]): number | null => {
   if (!xs.length) return null;
   const s = [...xs].sort((a, b) => a - b);
   const m = s.length >> 1;
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 };
-const quantile = (xs: number[], q: number): number | null => {
+export const quantile = (xs: number[], q: number): number | null => {
   if (!xs.length) return null;
   const s = [...xs].sort((a, b) => a - b);
   return s[Math.min(s.length - 1, Math.floor(q * s.length))];
@@ -302,6 +305,10 @@ export interface PlayParts {
   signals: PlaySignal[];
   /** what the live engine sent while the game was read, graded; empty lists when it was off */
   sent: { signals: PlayGradedSignal[]; locks: PlayGradedGap[]; closeAtMs: number | null; winner: Side | null };
+  /** the sportsbooks beside the venues (playRef.ts): null when the record holds no price of theirs; not there when the game was not worked whole (playFair.ts playWhole) */
+  ref?: PlayRefParts | null;
+  /** the fair prices tested (playFair.ts); not there when the game was not worked whole */
+  fair?: PlayFairParts;
   notes: string[];
 }
 
@@ -330,14 +337,55 @@ export function playOwnTimes(list: PlayQuote[], leastMs: number, stepMs = 1): nu
   });
 }
 
-/** Work one game's record into its jumps, gaps and signals. */
-export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES): PlayParts {
+/** One reading of a side of a venue's book: hundredths of a cent and of a contract, 0 for an empty side. */
+export interface PlayReading {
+  bid: number;
+  bidQty: number;
+  ask: number;
+  askQty: number;
+}
+
+/** The middle of a reading's bid and ask; null when either side is empty. */
+export const playMid = (q: { bid: number; ask: number } | null): number | null => (q && q.bid > 0 && q.ask > 0 ? (q.bid + q.ask) / 2 : null);
+
+/**
+ * A game's record set out to be asked about: each timed venue's readings in the order they
+ * were made, when each was being read often enough to be used, and what a taker paid there.
+ * The replay's own three questions and the others asked of the same record (the sportsbooks
+ * beside the venues, playRef.ts; which fair price says most, playFair.ts) all read the game
+ * through this, so that a venue counts, and a time means, the same thing in each of them.
+ */
+export interface PlayBooks {
+  key: string;
+  head: PlayHead | null;
+  /** the first and the last reading of any venue; Infinity and -Infinity with none */
+  fromMs: number;
+  toMs: number;
+  /** the venues read often enough to be timed */
+  venues: Venue[];
+  /** each timed venue's readings of a side as columns, in time order; a hole is an empty reading */
+  tracks: Map<Venue, Record<Side, PlayTrack>>;
+  coverage: PlayCoverage[];
+  notes: string[];
+  /** every moment a reading of a timed venue changed, in order */
+  times: number[];
+  /** was the venue being read at `t` at least every `liveGapMs` */
+  isLive(v: Venue, t: number): boolean;
+  /** a venue's reading of a side at `t`: null when it was not being read then or had read nothing yet */
+  quoteAt(v: Venue, side: Side, t: number): PlayReading | null;
+  /** the middle of the venues' middles of a side at `t`, leaving `but` out; null with fewer than `least` */
+  middleAt(side: Side, t: number, least: number, but?: Venue): number | null;
+  /** the longest a read of a venue can have been in coming around `t`, ms; 0 for a stream */
+  gapAt(v: Venue, t: number): number;
+  /** the fee a taker pays on a venue at `t` */
+  feeOf(v: Venue, t: number): FeeTerms;
+}
+
+/** Set one game's record out for its questions (PlayBooks). */
+export function playBooks(game: PlayGame, rules: Pick<PlayRules, "liveGapMs"> = PLAY_RULES): PlayBooks {
   const head = game.head;
   const key = head?.key ?? "";
   const notes: string[] = [];
-  const J = rules.jumpCents * 100;
-  const minEdge = rules.lockEdgeCents * 100;
-  const theta = rules.signalCents * 100;
 
   // ---- each venue: its readings as columns, when it was being read, and how finely ----
   const tracks = new Map<Venue, Record<Side, Track>>();
@@ -467,13 +515,13 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES): Play
     return false;
   };
   /** a venue's reading of a side at `t`: null when it was not being read then or had read nothing yet */
-  const quoteAt = (v: Venue, side: Side, t: number): { bid: number; bidQty: number; ask: number; askQty: number } | null => {
+  const quoteAt = (v: Venue, side: Side, t: number): PlayReading | null => {
     if (!isLive(v, t)) return null;
     const tr = (tracks.get(v) as Record<Side, Track>)[side];
     const i = lastAt(tr.ms, t);
     return i < 0 ? null : { bid: tr.bid[i], bidQty: tr.bidQty[i], ask: tr.ask[i], askQty: tr.askQty[i] };
   };
-  const midOf = (q: { bid: number; ask: number } | null): number | null => (q && q.bid > 0 && q.ask > 0 ? (q.bid + q.ask) / 2 : null);
+  const midOf = playMid;
   /** the middle of the venues' middles of a side at `t`, leaving `but` out; null with fewer than `least` */
   const middleAt = (side: Side, t: number, least: number, but?: Venue): number | null => {
     const mids: number[] = [];
@@ -487,9 +535,73 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES): Play
 
   // ---- every moment a reading changed, in order ----
   const all: number[] = [];
-  for (const v of venues) for (const side of SIDES) all.push(...(tracks.get(v) as Record<Side, Track>)[side].ms);
+  for (const v of venues) for (const side of SIDES) for (const ms of (tracks.get(v) as Record<Side, Track>)[side].ms) all.push(ms);
   all.sort((a, b) => a - b);
   const times = all.filter((t, i) => i === 0 || t !== all[i - 1]);
+  return { key, head, fromMs, toMs, venues, tracks, coverage, notes, times, isLive, quoteAt, middleAt, gapAt, feeOf };
+}
+
+/** What the scoreboard's lines say of a game: each change of the score, when it was first shown under way, and who won. */
+export interface PlayScoreFacts {
+  /** the scoreboard's readings in time order */
+  scores: PlayScore[];
+  /** each reading whose score was not the one before it */
+  changes: Array<{ ms: number; away: number; home: number; note: string }>;
+  /** when the scoreboard first showed the game under way; null when it never did */
+  begunMs: number | null;
+  /** the club ahead when the scoreboard said FINAL; null until then, and for a tie */
+  winner: Side | null;
+}
+
+export function playScoreFacts(game: PlayGame): PlayScoreFacts {
+  const scores = [...game.scores].sort((a, b) => a.ms - b.ms);
+  const changes: PlayScoreFacts["changes"] = [];
+  for (let i = 1; i < scores.length; i += 1) {
+    if (scores[i].away !== scores[i - 1].away || scores[i].home !== scores[i - 1].home) changes.push({ ms: scores[i].ms, away: scores[i].away, home: scores[i].home, note: scores[i].note });
+  }
+  const begun = scores.find((x) => x.status === "IN_PROGRESS" || (x.period >= 1 && !NOT_BEGUN.test(x.status)));
+  const ended = scores[scores.length - 1];
+  const winner: Side | null = ended && ended.status.startsWith("FINAL") && ended.away !== ended.home ? (ended.away > ended.home ? "away" : "home") : null;
+  return { scores, changes, begunMs: begun ? begun.ms : null, winner };
+}
+
+/** Was what opened at a moment known at `d` after it: its venues read again by then, or it went on standing a read gap past it. */
+export const playKnownAt = (d: number, needMs: number, lifeMs: number): boolean => d >= needMs || d + needMs < lifeMs;
+
+/**
+ * Follow one signal at each delay: an order at the price seen, arriving that much later, is
+ * filled only if the offer is still there, and what it bought is marked at each horizon against
+ * the middle of every venue and against that venue's own bid less its fee. Fills `s.fills`.
+ */
+export function playFollow(b: PlayBooks, rules: Pick<PlayRules, "delaysMs" | "horizonsMs">, s: PlaySignal): void {
+  s.fills = rules.delaysMs.map((d): PlayFill | "gone" | "unknown" => {
+    const at = s.ms + d;
+    if (!b.tracks.has(s.venue) || !playKnownAt(d, s.needMs, s.lifeMs) || at > b.toMs || !b.isLive(s.venue, at)) return "unknown";
+    const q = b.quoteAt(s.venue, s.side, at);
+    // an order at the price seen: filled only if the offer is still at that price or better
+    if (!q || q.ask <= 0 || q.ask > s.ask) return "gone";
+    const cost = q.ask + buyFee(b.feeOf(s.venue, at), q.ask);
+    const toFair: Array<number | null> = [];
+    const toExit: Array<number | null> = [];
+    for (const h of rules.horizonsMs) {
+      const later = at + h;
+      const fair = later > b.toMs ? null : b.middleAt(s.side, later, 2);
+      toFair.push(fair === null ? null : fair - cost);
+      const out = later > b.toMs ? null : b.quoteAt(s.venue, s.side, later);
+      toExit.push(out && out.bid > 0 ? out.bid - sellFee(b.feeOf(s.venue, later), out.bid) - cost : null);
+    }
+    return { cost, qty: q.askQty, toFair, toExit };
+  });
+}
+
+/** Work one game's record into its jumps, gaps and signals. `books` is the record set out already, when the caller has it. */
+export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES, books: PlayBooks = playBooks(game, rules)): PlayParts {
+  const { key, head, fromMs, toMs, venues, tracks, coverage, times, isLive, quoteAt, middleAt, gapAt, feeOf } = books;
+  const notes = [...books.notes];
+  const midOf = playMid;
+  const J = rules.jumpCents * 100;
+  const minEdge = rules.lockEdgeCents * 100;
+  const theta = rules.signalCents * 100;
 
   // ---- one pass: the middle of the away side, the gaps, the signals ----
   const consT: number[] = [];
@@ -572,14 +684,11 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES): Play
   }
   for (const lock of openLocks.values()) lock.lifeMs = Math.max(0, toMs - lock.openMs);
   for (const made of sigOpen.values()) made.lifeMs = Math.max(0, toMs - made.ms);
-  /** was what opened at a moment known at `d` after it: its venues read again by then, or it went on standing a read gap past it */
-  const knownAt = (d: number, needMs: number, lifeMs: number): boolean => d >= needMs || d + needMs < lifeMs;
-
   // ---- what was left of each gap at each delay ----
   const followLock = (lock: PlayLock): void => {
     lock.stood = lock.lifeMs > lock.needMs;
     lock.after = rules.delaysMs.map((d) => {
-      if (!knownAt(d, lock.needMs, lock.lifeMs) || !tracks.has(lock.away) || !tracks.has(lock.home)) return null;
+      if (!playKnownAt(d, lock.needMs, lock.lifeMs) || !tracks.has(lock.away) || !tracks.has(lock.home)) return null;
       const qa = quoteAt(lock.away, "away", lock.openMs + d);
       const qb = quoteAt(lock.home, "home", lock.openMs + d);
       if (!qa || !qb || qa.ask <= 0 || qb.ask <= 0 || lock.openMs + d > toMs) return null;
@@ -590,26 +699,7 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES): Play
   for (const lock of locks) followLock(lock);
 
   // ---- each signal at each delay: filled or not, and where the price went ----
-  const followSignal = (s: PlaySignal): void => {
-    s.fills = rules.delaysMs.map((d): PlayFill | "gone" | "unknown" => {
-      const at = s.ms + d;
-      if (!tracks.has(s.venue) || !knownAt(d, s.needMs, s.lifeMs) || at > toMs || !isLive(s.venue, at)) return "unknown";
-      const q = quoteAt(s.venue, s.side, at);
-      // an order at the price seen: filled only if the offer is still at that price or better
-      if (!q || q.ask <= 0 || q.ask > s.ask) return "gone";
-      const cost = q.ask + buyFee(feeOf(s.venue, at), q.ask);
-      const toFair: Array<number | null> = [];
-      const toExit: Array<number | null> = [];
-      for (const h of rules.horizonsMs) {
-        const later = at + h;
-        const fair = later > toMs ? null : middleAt(s.side, later, 2);
-        toFair.push(fair === null ? null : fair - cost);
-        const out = later > toMs ? null : quoteAt(s.venue, s.side, later);
-        toExit.push(out && out.bid > 0 ? out.bid - sellFee(feeOf(s.venue, later), out.bid) - cost : null);
-      }
-      return { cost, qty: q.askQty, toFair, toExit };
-    });
-  };
+  const followSignal = (s: PlaySignal): void => playFollow(books, rules, s);
   for (const s of signals) followSignal(s);
 
   // ---- jumps: the middle moved and stayed moved; who was past halfway first ----
@@ -617,11 +707,7 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES): Play
     const i = lastAt(consT, t);
     return i < 0 ? null : consV[i];
   };
-  const changes: Array<{ ms: number; away: number; home: number; note: string }> = [];
-  const scores = [...game.scores].sort((a, b) => a.ms - b.ms);
-  for (let i = 1; i < scores.length; i += 1) {
-    if (scores[i].away !== scores[i - 1].away || scores[i].home !== scores[i - 1].home) changes.push({ ms: scores[i].ms, away: scores[i].away, home: scores[i].home, note: scores[i].note });
-  }
+  const { scores, changes, begunMs, winner } = playScoreFacts(game);
   const jumps: PlayJump[] = [];
   let next = -Infinity;
   for (let j = 0; j < consT.length; j += 1) {
@@ -669,10 +755,7 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES): Play
   }
 
   // ---- what was sent as it happened, followed from when it was sent ----
-  const begun = scores.find((x) => x.status === "IN_PROGRESS" || (x.period >= 1 && !NOT_BEGUN.test(x.status)));
-  const ended = scores[scores.length - 1];
-  const winner: Side | null = ended && ended.status.startsWith("FINAL") && ended.away !== ended.home ? (ended.away > ended.home ? "away" : "home") : null;
-  const closeAtMs = begun && begun.ms <= toMs ? begun.ms : null;
+  const closeAtMs = begunMs !== null && begunMs <= toMs ? begunMs : null;
   const closeOf: Record<Side, number | null> = { away: closeAtMs === null ? null : middleAt("away", closeAtMs, 2), home: closeAtMs === null ? null : middleAt("home", closeAtMs, 2) };
   const sentSignals = game.sent.signals.map((x): PlayGradedSignal => {
     const lifeMs = Math.max(0, (x.endMs ?? toMs) - x.ms);

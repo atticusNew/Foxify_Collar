@@ -53,6 +53,7 @@ import { newCryptocomCache, readBoard, type BoardHealth } from "./boardRead";
 import { BoardThread, type BoardAnswer } from "./boardThread";
 import { cryptocomFeeFromEnv, type CryptocomCache, type CryptocomFee } from "./cryptocom";
 import { renderPlayHtml } from "./playHtml";
+import { FAIR_WAYS, fairWayFrom, fairWeightsFrom } from "./playFair";
 import { PLAY_MIN_USD, PLAY_TRADABLE, type LiveSends } from "./playLive";
 import { PlayRecorder } from "./playRecorder";
 import { PLAY_LIVE_PATHS, PLAY_PATHS, PlayPages, playContractsOf, playFromEnv, type PlayContract, type PlayReplayer, type PlaySettings } from "./playService";
@@ -358,7 +359,7 @@ export interface PlayKeeperConfig {
   cryptocomFee: CryptocomFee;
 }
 
-/** What the live engine sends for, as PLAY_TRADABLE_VENUES and PLAY_SIGNAL_MIN_USD give it; what cannot be read is said and the engine's own is used. */
+/** What the live engine sends for, as PLAY_TRADABLE_VENUES, PLAY_SIGNAL_MIN_USD, PLAY_FAIR and PLAY_FAIR_WEIGHTS give it; what cannot be read is said and the engine's own is used. */
 export function liveSendsFrom(env: NodeJS.ProcessEnv = process.env): LiveSends & { note: string | null } {
   const notes: string[] = [];
   let tradable: Venue[] = [...PLAY_TRADABLE];
@@ -377,7 +378,16 @@ export function liveSendsFrom(env: NodeJS.ProcessEnv = process.env): LiveSends &
     if (Number.isFinite(n) && n >= 0 && n <= 1_000_000) minUsd = n;
     else notes.push(`PLAY_SIGNAL_MIN_USD must be a number of dollars from 0 to 1000000: ${PLAY_MIN_USD} is used`);
   }
-  return { tradable, minUsd, note: notes.length ? notes.join("; ") : null };
+  // the fair price an offer is set against: the others' middle unless another way is named, and named rightly
+  let fair: LiveSends["fair"];
+  const way = fairWayFrom(env.PLAY_FAIR);
+  if (way === null) notes.push(`PLAY_FAIR must be one of ${FAIR_WAYS.join(", ")}: median is used`);
+  else if (way === "weights") {
+    const weights = (env.PLAY_FAIR_WEIGHTS ?? "").trim() ? fairWeightsFrom(env.PLAY_FAIR_WEIGHTS) : null;
+    if (weights && Object.values(weights).some((w) => (w as number) > 0)) fair = { way, weights };
+    else notes.push("PLAY_FAIR is weights and PLAY_FAIR_WEIGHTS does not read as venue:weight with commas between (kalshi:3,novig:1): median is used");
+  } else if (way !== "median") fair = { way };
+  return { tradable, minUsd, ...(fair ? { fair } : {}), note: notes.length ? notes.join("; ") : null };
 }
 
 /**
@@ -396,6 +406,11 @@ export function liveSendsFrom(env: NodeJS.ProcessEnv = process.env): LiveSends &
  *                                every venue read still goes into the middle
  *   PLAY_SIGNAL_MIN_USD          the least a signal or a gap must be worth to be sent: the dollars under the
  *                                middle of everything offered there (default 10; 0 sends every one)
+ *   PLAY_FAIR                    how the fair price an offer is set against is made of the other venues'
+ *                                middles (playFair.ts): median (the default, and what every game on file was
+ *                                sent under), mean, tight, fresh, keen or weights. To be changed only on what
+ *                                the record's test of them says
+ *   PLAY_FAIR_WEIGHTS            for weights: each venue's weight by name, as kalshi:3,novig:1,prophetx:0
  * and the recorder's own: SPORTS_PLAY_*, KALSHI_API_KEY_ID with KALSHI_PRIVATE_KEY_PEM, and
  * PLAY_ARCHIVE_* (playService.ts, playArchive.ts). SPORTS_PLAY=off is not honoured here: this
  * service is the recorder.
@@ -407,7 +422,7 @@ export function playKeeperConfig(env: NodeJS.ProcessEnv = process.env): PlayKeep
   const play = playFromEnv({ ...env, SPORTS_PLAY: "on" });
   if (!play) throw new Error("the play record's settings could not be read");
   const sends = liveSendsFrom(env);
-  play.live = /^(0|off|false|no)$/i.test((env.PLAY_RECORDER_LIVE ?? "").trim()) ? false : { tradable: sends.tradable, minUsd: sends.minUsd };
+  play.live = /^(0|off|false|no)$/i.test((env.PLAY_RECORDER_LIVE ?? "").trim()) ? false : { tradable: sends.tradable, minUsd: sends.minUsd, ...(sends.fair ? { fair: sends.fair } : {}) };
   return {
     dataDir: (env.PLAY_RECORDER_DIR ?? "").trim() || "/var/data",
     key: key.length >= KEEPER_KEY_MIN ? key : "",

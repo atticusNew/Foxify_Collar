@@ -2,11 +2,15 @@
  * The play record's own page, internal: what is being read now and how finely, and what the
  * games recorded so far say about who moves first, how long a gap between two venues lives,
  * and what a stale price is worth to an order arriving a quarter second, a second, two and five
- * seconds late (playReplay.ts). Every figure is a book's price after a published fee; none is
- * a model, and no order was placed.
+ * seconds late (playReplay.ts); then the sportsbooks beside the venues and the fair price tested
+ * (playFairHtml.ts). Every figure is a book's price after a published fee; none is a model, and
+ * no order was placed.
  */
 
+import type { PlayFairSum } from "./playFair";
+import { booksSection, fairSection } from "./playFairHtml";
 import type { LiveGap, LiveSignal } from "./playLive";
+import type { PlayRefSum } from "./playRef";
 import type { PlayHeldSum, PlaySignalSum, PlaySummary } from "./playReplay";
 import { esc, et, num } from "./replayHtml";
 import { SPORTS_PAGE_STYLE } from "./reportHtml";
@@ -30,6 +34,9 @@ export interface PlayView {
   days: number;
   recording: Record<string, unknown>;
   summary: PlaySummary;
+  /** the sportsbooks beside the venues, and the fair price tested, over the same games */
+  books?: PlayRefSum;
+  fair?: PlayFairSum;
   games: PlayPageGame[];
   leftOut?: string;
   /** the live engine as it stands; not there when it is off on this host */
@@ -131,7 +138,7 @@ export function renderPlayHtml(v: PlayView): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><title>In play</title>
 <style>${SPORTS_PAGE_STYLE}</style></head><body><main>
 ${v.nav}<h1>In play</h1>
-<p class="lead">Every venue's book of the games being played, read as fast as each venue gives it out, with the score beside it. Then three questions of that record: who moves first, how long a gap between two venues lives, and what a stale price is worth to an order that arrives late. And what was sent as it happened, graded against what followed.</p>
+<p class="lead">Every venue's book of the games being played, read as fast as each venue gives it out, with the score beside it. Then three questions of that record: who moves first, how long a gap between two venues lives, and what a stale price is worth to an order that arrives late. What was sent as it happened, graded against what followed. Then the sportsbooks set beside the venues, and the ways of saying what a club is worth tested against what its price did next.</p>
 <p class="dim">${esc(v.label)}</p>
 <div class="strip"><span>Games being read <b>${num(Number(v.recording.gamesBeingRead ?? 0))}</b></span><span>Games on file <b>${num(Number(v.recording.files ?? 0))}</b> <small>${num(Number(v.recording.mb ?? 0), 1)} MB · kept ${Number(v.recording.keepDays) > 0 ? `${num(Number(v.recording.keepDays))} days` : "for good"}</small></span><span>Written today <b>${num(Number(v.recording.writtenTodayMb ?? 0), 1)} MB</b> <small>of ${num(Number(v.recording.maxMbADay ?? 0))} a day${v.recording.stoppedForTheDay ? " · <b class=\"bad\">stopped for the day</b>" : ""}</small></span><span>Kalshi <b>${esc(kalshiHow)}</b></span>${copy}</div>
 ${kept && typeof kept === "object" && kept.lastError ? `<p class="bad">The copy elsewhere: ${esc(String(kept.lastError))}. No file leaves this disk until its copy is held.</p>` : ""}
@@ -172,7 +179,13 @@ ${signalTable(s.signals.moved, s.rules.horizonsMs)}
 <p>Sections 3 and 4 are found afterwards, with the whole game to look back on. This is what was found at the moment, knowing only what had been read by then, and handed on: the same rules, kept to the venues an order can be placed on and to what is worth a message, so it is the part of 3 and 4 that could have been acted on.</p>
 ${liveSection(v, q)}
 
-<h2>6 · The games</h2>
+<h2>6 · The sportsbooks beside the venues</h2>
+${booksSection(v.books)}
+
+<h2>7 · The fair price, tested</h2>
+${fairSection(v.fair)}
+
+<h2>8 · The games</h2>
 ${v.leftOut ? `<p class="dim">${esc(v.leftOut)}.</p>` : ""}
 ${
   v.games.length

@@ -872,7 +872,7 @@ test("the settings and the page: the engine is on for the recorder that runs alo
   const view: PlayView = { base: "", key: RECORDER_KEY, nav: "", label: "paper only", days: 3, recording: { gamesBeingRead: 0, feeds: {} }, summary, games: [], live: { engine: rec.live!.health(), stream: { listeners: 1, most: 8 }, open: [], recent } };
   const html = renderPlayHtml(view);
   assert.match(html, /<h2>5 · What was sent as it happened<\/h2>/);
-  assert.match(html, /<h2>6 · The games<\/h2>/);
+  assert.match(html, /<h2>8 · The games<\/h2>/);
   assert.match(html, /Listeners now <b>1<\/b>/);
   assert.match(html, /Sent since the start <b>8 signals<\/b> <small>4 gaps<\/small>/);
   assert.match(html, /<b>8<\/b> signals sent in the games of this window, 8 with a listener connected/);
