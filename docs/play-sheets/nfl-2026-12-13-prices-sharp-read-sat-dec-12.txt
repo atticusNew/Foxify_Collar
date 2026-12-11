@@ -1,0 +1,201 @@
+THE PRICE SHEET: NFL, 14 games still to start, read 2026-12-11T23:56:06.792Z
+Paper only: prices as read, after published fees, the best price of each book and the size shown there. No order is placed. No winner is picked: the sheet says where a club costs less than it is worth, and passes where none does.
+
+The fair price of a club is a sportsbook's price of it with the book's margin taken out. That is done two ways, by shares and by the power way, which takes more of the margin from the longshot. A club counts as under fair only against the lower of the two.
+Books read: Pinnacle (14 games, from OpticOdds), Circa Sports (14 games, from OpticOdds), BookMaker (14 games, from OpticOdds), DraftKings (14 games, from OpticOdds), FanDuel (14 games, from OpticOdds).
+The rule: buy at the offer where it costs 1c or more under fair with the fee; else leave a bid resting where that would; else pass. The stake is 25% of the share of a $7,000.00 bankroll that grows it fastest at that gap, and never over $200.00 a club. The loss is limited by the size of the stake, not by a stop.
+
+IN SHORT
+  28 clubs, 28 with a fair price. At the offer 0 cost less than the lower fair price; on average a club costs 2.41c over the lower fair price.
+  To buy at the offer: 0. To leave a bid resting: 0. To pass: 28. If every order fills: $0.00 in all, and that is the most that can be lost.
+
+THE CLUBS, the widest gap first
+
+ 1. New Orleans Saints (NO) against Carolina Panthers, Sun, Dec 13, 1:00 PM New York
+    Fair    29.93c to 30.91c. Pinnacle charges 31.95c for it and 103.38c for the two clubs together. By the power way at the others: Circa Sports 30.31c, BookMaker 29.63c, DraftKings 30.47c, FanDuel 30.27c.
+    Offer   30c on Polymarket US, 32.31c with the fee: 2.38c over the lower fair price, 1.4c over the higher fair price.
+    Bid     29c on Kalshi, 29.37c with the fee if it fills: 0.56c under the lower fair price, 1.54c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+ 2. Atlanta Falcons (ATL) against Cleveland Browns, Sun, Dec 13, 1:00 PM New York
+    Fair    38.96c to 39.44c. Pinnacle charges 40.65c for it and 103.06c for the two clubs together. By the power way at the others: Circa Sports 38.36c, BookMaker 38.5c, DraftKings 38.49c, FanDuel 37.46c.
+    Offer   39c on Kalshi, 40.67c with the fee: 1.71c over the lower fair price, 1.23c over the higher fair price.
+    Bid     38c on Kalshi, 38.42c with the fee if it fills: 0.54c under the lower fair price, 1.02c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+ 3. Tampa Bay Buccaneers (TB) against Baltimore Ravens, Sun, Dec 13, 1:00 PM New York
+    Fair    43.92c to 44.17c. Pinnacle charges 45.45c for it and 102.9c for the two clubs together. By the power way at the others: Circa Sports 44.43c, BookMaker 44.43c, DraftKings 44.13c, FanDuel 45.46c.
+    Offer   44c on Kalshi, 45.73c with the fee: 1.81c over the lower fair price, 1.56c over the higher fair price.
+    Bid     43c on Kalshi, 43.43c with the fee if it fills: 0.49c under the lower fair price, 0.74c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+ 4. Los Angeles Rams (LAR) against San Francisco 49ers, Sun, Dec 13, 4:25 PM New York
+    Fair    30.74c to 31.65c. Pinnacle charges 32.68c for it and 103.27c for the two clubs together. By the power way at the others: Circa Sports 29.16c, BookMaker 28.92c, DraftKings 29.01c, FanDuel 28.7c.
+    Offer   31c on Kalshi, 32.5c with the fee: 1.76c over the lower fair price, 0.85c over the higher fair price.
+    Bid     30.25c on Polymarket US, 30.25c with the fee if it fills: 0.49c under the lower fair price, 1.4c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+ 5. Denver Broncos (DEN) against New York Jets, Sun, Dec 13, 1:00 PM New York
+    Fair    59.73c to 60.17c. Pinnacle charges 61.54c for it and 103.03c for the two clubs together. By the power way at the others: Circa Sports 59.26c, BookMaker 59.18c, DraftKings 59.35c, FanDuel 59.09c.
+    Offer   60c on Kalshi, 61.68c with the fee: 1.95c over the lower fair price, 1.51c over the higher fair price.
+    Bid     59.25c on Polymarket US, 59.25c with the fee if it fills: 0.48c under the lower fair price, 0.92c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+ 6. Buffalo Bills (BUF) against Green Bay Packers, Sun, Dec 13, 8:20 PM New York
+    Fair    56.83c to 57.13c. Pinnacle charges 58.51c for it and 102.95c for the two clubs together. By the power way at the others: Circa Sports 57.5c, BookMaker 57.68c, DraftKings 57.12c, FanDuel 56.75c.
+    Offer   57c on Kalshi, 58.72c with the fee: 1.89c over the lower fair price, 1.59c over the higher fair price.
+    Bid     56c on Kalshi, 56.44c with the fee if it fills: 0.39c under the lower fair price, 0.69c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+ 7. Las Vegas Raiders (LV) against Los Angeles Chargers, Sun, Dec 13, 4:05 PM New York
+    Fair    60.56c to 61.04c. Pinnacle charges 62.41c for it and 103.06c for the two clubs together. By the power way at the others: Circa Sports 60.09c, BookMaker 60.33c, DraftKings 61.28c, FanDuel 59.93c.
+    Offer   61c on Kalshi, 62.67c with the fee: 2.11c over the lower fair price, 1.63c over the higher fair price.
+    Bid     60.25c on Polymarket US, 60.25c with the fee if it fills: 0.31c under the lower fair price, 0.79c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+ 8. Philadelphia Eagles (PHI) against Indianapolis Colts, Sun, Dec 13, 1:00 PM New York
+    Fair    59.03c to 59.43c. Pinnacle charges 60.78c for it and 102.97c for the two clubs together. By the power way at the others: Circa Sports 59.26c, BookMaker 56.84c, DraftKings 58.92c, FanDuel 58.75c.
+    Offer   59c on Polymarket US, 61.67c with the fee: 2.64c over the lower fair price, 2.24c over the higher fair price.
+    Bid     58.75c on Polymarket US, 58.75c with the fee if it fills: 0.28c under the lower fair price, 0.68c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+ 9. Tennessee Titans (TEN) against Detroit Lions, Sun, Dec 13, 1:00 PM New York
+    Fair    18.5c to 20.27c. Pinnacle charges 21.05c for it and 103.84c for the two clubs together. By the power way at the others: Circa Sports 17.58c, BookMaker 17.27c, DraftKings 15.32c, FanDuel 15.51c.
+    Offer   19c on Kalshi, 20.08c with the fee: 1.58c over the lower fair price, 0.19c under the higher fair price.
+    Bid     18c on Kalshi, 18.26c with the fee if it fills: 0.24c under the lower fair price, 2.01c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+10. Indianapolis Colts (IND) against Philadelphia Eagles, Sun, Dec 13, 1:00 PM New York
+    Fair    40.57c to 40.97c. Pinnacle charges 42.19c for it and 102.97c for the two clubs together. By the power way at the others: Circa Sports 40.74c, BookMaker 43.16c, DraftKings 41.08c, FanDuel 41.25c.
+    Offer   41c on Kalshi, 42.7c with the fee: 2.13c over the lower fair price, 1.73c over the higher fair price.
+    Bid     40c on Kalshi, 40.42c with the fee if it fills: 0.15c under the lower fair price, 0.55c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+11. Kansas City Chiefs (KC) against Cincinnati Bengals, Sun, Dec 13, 1:00 PM New York
+    Fair    57.37c to 57.68c. Pinnacle charges 59.02c for it and 102.88c for the two clubs together. By the power way at the others: Circa Sports 56.56c, BookMaker 56.56c, DraftKings 56.46c, FanDuel 56.75c.
+    Offer   58c on Kalshi, 59.71c with the fee: 2.34c over the lower fair price, 2.03c over the higher fair price.
+    Bid     57.25c on Polymarket US, 57.25c with the fee if it fills: 0.12c under the lower fair price, 0.43c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+12. Cincinnati Bengals (CIN) against Kansas City Chiefs, Sun, Dec 13, 1:00 PM New York
+    Fair    42.32c to 42.63c. Pinnacle charges 43.86c for it and 102.88c for the two clubs together. By the power way at the others: Circa Sports 43.44c, BookMaker 43.44c, DraftKings 43.54c, FanDuel 43.25c.
+    Offer   43c on Kalshi, 44.72c with the fee: 2.4c over the lower fair price, 2.09c over the higher fair price.
+    Bid     42.25c on Polymarket US, 42.25c with the fee if it fills: 0.07c under the lower fair price, 0.38c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+13. Pittsburgh Steelers (PIT) against Jacksonville Jaguars, Mon, Dec 14, 8:15 PM New York
+    Fair    27.04c to 28.18c. Pinnacle charges 29.15c for it and 103.44c for the two clubs together. By the power way at the others: Circa Sports 26.37c, BookMaker 25.78c, DraftKings 26.93c, FanDuel 25.98c.
+    Offer   28c on Kalshi, 29.42c with the fee: 2.38c over the lower fair price, 1.24c over the higher fair price.
+    Bid     27c on Polymarket US, 27c with the fee if it fills: 0.04c under the lower fair price, 1.18c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+14. Houston Texans (HOU) against Washington Commanders, Sun, Dec 13, 1:00 PM New York
+    Fair    60.25c to 60.73c. Pinnacle charges 62.12c for it and 103.1c for the two clubs together. By the power way at the others: Circa Sports 60.88c, BookMaker 61.05c, DraftKings 59.68c, FanDuel 59.93c.
+    Offer   61c on Kalshi, 62.67c with the fee: 2.42c over the lower fair price, 1.94c over the higher fair price.
+    Bid     60.25c on Polymarket US, 60.25c with the fee if it fills: 0c under the lower fair price, 0.48c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+15. Los Angeles Chargers (LAC) against Las Vegas Raiders, Sun, Dec 13, 4:05 PM New York
+    Fair    38.96c to 39.44c. Pinnacle charges 40.65c for it and 103.06c for the two clubs together. By the power way at the others: Circa Sports 39.91c, BookMaker 39.67c, DraftKings 38.72c, FanDuel 40.07c.
+    Offer   40c on Kalshi, 41.68c with the fee: 2.72c over the lower fair price, 2.24c over the higher fair price.
+    Bid     39c on Polymarket US, 39c with the fee if it fills: 0.04c over the lower fair price, 0.44c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+16. Green Bay Packers (GB) against Buffalo Bills, Sun, Dec 13, 8:20 PM New York
+    Fair    42.87c to 43.17c. Pinnacle charges 44.44c for it and 102.95c for the two clubs together. By the power way at the others: Circa Sports 42.5c, BookMaker 42.32c, DraftKings 42.88c, FanDuel 43.25c.
+    Offer   44c on Kalshi, 45.73c with the fee: 2.86c over the lower fair price, 2.56c over the higher fair price.
+    Bid     43c on Polymarket US, 43c with the fee if it fills: 0.13c over the lower fair price, 0.17c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+17. Washington Commanders (WAS) against Houston Texans, Sun, Dec 13, 1:00 PM New York
+    Fair    39.27c to 39.75c. Pinnacle charges 40.98c for it and 103.1c for the two clubs together. By the power way at the others: Circa Sports 39.12c, BookMaker 38.95c, DraftKings 40.32c, FanDuel 40.07c.
+    Offer   40c on Kalshi, 41.68c with the fee: 2.41c over the lower fair price, 1.93c over the higher fair price.
+    Bid     39c on Kalshi, 39.42c with the fee if it fills: 0.15c over the lower fair price, 0.33c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+18. Baltimore Ravens (BAL) against Tampa Bay Buccaneers, Sun, Dec 13, 1:00 PM New York
+    Fair    55.83c to 56.08c. Pinnacle charges 57.45c for it and 102.9c for the two clubs together. By the power way at the others: Circa Sports 55.57c, BookMaker 55.57c, DraftKings 55.87c, FanDuel 54.54c.
+    Offer   57c on Kalshi, 58.72c with the fee: 2.89c over the lower fair price, 2.64c over the higher fair price.
+    Bid     56c on Polymarket US, 56c with the fee if it fills: 0.17c over the lower fair price, 0.08c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+19. New York Giants (NYG) against Seattle Seahawks, Sun, Dec 13, 4:25 PM New York
+    Fair    19.85c to 21.51c. Pinnacle charges 22.32c for it and 103.77c for the two clubs together. By the power way at the others: Circa Sports 19.91c, BookMaker 20.11c, DraftKings 18.86c, FanDuel 18.59c.
+    Offer   21c on Kalshi, 22.17c with the fee: 2.32c over the lower fair price, 0.66c over the higher fair price.
+    Bid     20c on Kalshi, 20.28c with the fee if it fills: 0.43c over the lower fair price, 1.23c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+20. Cleveland Browns (CLE) against Atlanta Falcons, Sun, Dec 13, 1:00 PM New York
+    Fair    60.56c to 61.04c. Pinnacle charges 62.41c for it and 103.06c for the two clubs together. By the power way at the others: Circa Sports 61.64c, BookMaker 61.5c, DraftKings 61.51c, FanDuel 62.54c.
+    Offer   62c on Kalshi, 63.65c with the fee: 3.09c over the lower fair price, 2.61c over the higher fair price.
+    Bid     61c on Polymarket US, 61c with the fee if it fills: 0.44c over the lower fair price, 0.04c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+21. Jacksonville Jaguars (JAC) against Pittsburgh Steelers, Mon, Dec 14, 8:15 PM New York
+    Fair    71.82c to 72.96c. Pinnacle charges 74.29c for it and 103.44c for the two clubs together. By the power way at the others: Circa Sports 73.63c, BookMaker 74.22c, DraftKings 73.07c, FanDuel 74.02c.
+    Offer   73c on Kalshi, 74.38c with the fee: 2.56c over the lower fair price, 1.42c over the higher fair price.
+    Bid     72c on Kalshi, 72.36c with the fee if it fills: 0.54c over the lower fair price, 0.6c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+22. Detroit Lions (DET) against Tennessee Titans, Sun, Dec 13, 1:00 PM New York
+    Fair    79.73c to 81.5c. Pinnacle charges 82.79c for it and 103.84c for the two clubs together. By the power way at the others: Circa Sports 82.42c, BookMaker 82.73c, DraftKings 84.68c, FanDuel 84.49c.
+    Offer   81c on Kalshi, 82.08c with the fee: 2.35c over the lower fair price, 0.58c over the higher fair price.
+    Bid     80c on Kalshi, 80.28c with the fee if it fills: 0.55c over the lower fair price, 1.22c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+23. New York Jets (NYJ) against Denver Broncos, Sun, Dec 13, 1:00 PM New York
+    Fair    39.83c to 40.27c. Pinnacle charges 41.49c for it and 103.03c for the two clubs together. By the power way at the others: Circa Sports 40.74c, BookMaker 40.82c, DraftKings 40.65c, FanDuel 40.91c.
+    Offer   41c on Kalshi, 42.7c with the fee: 2.87c over the lower fair price, 2.43c over the higher fair price.
+    Bid     40c on Kalshi, 40.42c with the fee if it fills: 0.59c over the lower fair price, 0.15c over the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+24. Miami Dolphins (MIA) against Chicago Bears, Sun, Dec 13, 1:00 PM New York
+    Fair    6.47c to 8.91c. Pinnacle charges 9.23c for it and 103.57c for the two clubs together. By the power way at the others: Circa Sports 6.67c, BookMaker 7.98c, DraftKings 7.82c, FanDuel 4.6c.
+    Offer   8c on Kalshi, 8.52c with the fee: 2.05c over the lower fair price, 0.39c under the higher fair price.
+    Bid     7c on Kalshi, 7.12c with the fee if it fills: 0.65c over the lower fair price, 1.79c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+25. Seattle Seahawks (SEA) against New York Giants, Sun, Dec 13, 4:25 PM New York
+    Fair    78.49c to 80.15c. Pinnacle charges 81.45c for it and 103.77c for the two clubs together. By the power way at the others: Circa Sports 80.09c, BookMaker 79.89c, DraftKings 81.14c, FanDuel 81.41c.
+    Offer   80c on Kalshi, 81.12c with the fee: 2.63c over the lower fair price, 0.97c over the higher fair price.
+    Bid     79.25c on Polymarket US, 79.25c with the fee if it fills: 0.76c over the lower fair price, 0.9c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+26. Carolina Panthers (CAR) against New Orleans Saints, Sun, Dec 13, 1:00 PM New York
+    Fair    69.09c to 70.07c. Pinnacle charges 71.43c for it and 103.38c for the two clubs together. By the power way at the others: Circa Sports 69.69c, BookMaker 70.37c, DraftKings 69.53c, FanDuel 69.73c.
+    Offer   71c on Kalshi, 72.45c with the fee: 3.36c over the lower fair price, 2.38c over the higher fair price.
+    Bid     70c on Polymarket US, 70c with the fee if it fills: 0.91c over the lower fair price, 0.07c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+27. Chicago Bears (CHI) against Miami Dolphins, Sun, Dec 13, 1:00 PM New York
+    Fair    91.09c to 93.53c. Pinnacle charges 94.34c for it and 103.57c for the two clubs together. By the power way at the others: Circa Sports 93.33c, BookMaker 92.02c, DraftKings 92.18c, FanDuel 95.4c.
+    Offer   92.5c on Polymarket US, 93.27c with the fee: 2.18c over the lower fair price, 0.26c under the higher fair price.
+    Bid     92c on Kalshi, 92.13c with the fee if it fills: 1.04c over the lower fair price, 1.4c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+28. San Francisco 49ers (SF) against Los Angeles Rams, Sun, Dec 13, 4:25 PM New York
+    Fair    68.35c to 69.26c. Pinnacle charges 70.59c for it and 103.27c for the two clubs together. By the power way at the others: Circa Sports 70.84c, BookMaker 71.08c, DraftKings 70.99c, FanDuel 71.3c.
+    Offer   69.75c on Polymarket US, 72.08c with the fee: 3.73c over the lower fair price, 2.82c over the higher fair price.
+    Bid     69.5c on Polymarket US, 69.5c with the fee if it fills: 1.15c over the lower fair price, 0.24c over the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+BOTH CLUBS OF A GAME: one contract of each pays $1 whoever wins, so a pair bought for less is a lock
+  At the offer no pair costs under $1: the cheapest is CHI at MIA, 101.79c with the fees.
+  By a bid left resting on each club, with the fees, if both fill:
+    TEN at DET    98.54c the pair: 1.46c locked. Bids: TEN 18c on Kalshi, DET 80c on Kalshi.
+    IND at PHI    99.17c the pair: 0.83c locked. Bids: IND 40c on Kalshi, PHI 58.75c on Polymarket US.
+    CHI at MIA    99.25c the pair: 0.75c locked. Bids: CHI 92c on Kalshi, MIA 7c on Kalshi.
+    LAC at LV     99.25c the pair: 0.75c locked. Bids: LAC 39c on Polymarket US, LV 60.25c on Polymarket US.
+    PIT at JAC    99.36c the pair: 0.64c locked. Bids: PIT 27c on Polymarket US, JAC 72c on Kalshi.
+    NO at CAR     99.37c the pair: 0.63c locked. Bids: NO 29c on Kalshi, CAR 70c on Polymarket US.
+    ATL at CLE    99.42c the pair: 0.58c locked. Bids: ATL 38c on Kalshi, CLE 61c on Polymarket US.
+    TB at BAL     99.43c the pair: 0.57c locked. Bids: TB 43c on Kalshi, BAL 56c on Polymarket US.
+    BUF at GB     99.44c the pair: 0.56c locked. Bids: BUF 56c on Kalshi, GB 43c on Polymarket US.
+    KC at CIN      99.5c the pair: 0.5c locked. Bids: KC 57.25c on Polymarket US, CIN 42.25c on Polymarket US.
+    NYG at SEA    99.53c the pair: 0.47c locked. Bids: NYG 20c on Kalshi, SEA 79.25c on Polymarket US.
+    DEN at NYJ    99.67c the pair: 0.33c locked. Bids: DEN 59.25c on Polymarket US, NYJ 40c on Kalshi.
+    HOU at WAS    99.67c the pair: 0.33c locked. Bids: HOU 60.25c on Polymarket US, WAS 39c on Kalshi.
+    LAR at SF     99.75c the pair: 0.25c locked. Bids: LAR 30.25c on Polymarket US, SF 69.5c on Polymarket US.
+  Two bids that both fill are a market maker's trade: it earns the gap between them whoever wins. One that fills alone is a club bought at its bid, and the club's own row says whether that is under fair.
+
+TO BE GRADED after the games, on three things: what was paid against the fair price at the last reading before the start; how many bids filled; and dollars.
