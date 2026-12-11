@@ -15,6 +15,8 @@ import { streamKeyFromEnv } from "../btcCurve/macro/stream";
 import { opticFromEnv } from "./opticOdds";
 import { polyUsStreamKeyFromEnv } from "./polyUsStream";
 import { archiveFromEnv } from "./playArchive";
+import { HEDGE_LABEL, hedgeOf, hedgeRequestFrom, hedgeView, type HedgePlan, type HedgeReach } from "./playHedge";
+import { renderHedgeHtml, type HedgeView } from "./playHedgeHtml";
 import type { PlayView } from "./playHtml";
 import type { LiveGap, LiveSignal } from "./playLive";
 import { listPlayFiles, playFileKey, type PlayFile } from "./playRecord";
@@ -25,7 +27,15 @@ import { SIDES, type Game, type Side } from "./types";
 
 /** The play record's addresses under a mount: its JSON, and a game's own file. */
 export const PLAY_PATHS = ["/api/play", "/api/play/game", "/api/play/summary", "/api/play/file"] as const;
+/** The hedge of a position, worked on the prices being read: its JSON and its page. Answered from memory, as the live state is. */
+export const PLAY_HEDGE_PATHS = ["/api/play/hedge", "/play/hedge"] as const;
 export { PLAY_CAPS, PLAY_LABEL, PLAY_LIVE_PATHS };
+
+/** How often the season shows a level reached from a price, for the hedge's rungs (playHistory.ts); `note` says what it stands on. */
+export interface PlayHedgeHistory {
+  reach(q: { league: string; begun: boolean; priceCents: number; levelCents: number }): HedgeReach | null;
+  note: string;
+}
 
 /** Somewhere else the replay is worked: the recorder's own thread is not held up by it (playThread.ts). */
 export interface PlayReplayer {
@@ -76,6 +86,33 @@ export class PlayPages {
     this.stream = recorder?.live ? new PlayStream(recorder.live) : null;
   }
 
+  /** the season's reach rates for the hedge's rungs; null when this service holds no history */
+  history: PlayHedgeHistory | null = null;
+
+  /**
+   * The hedge of the position a request names (playHedge.ts hedgeRequestFrom), worked on the
+   * books the live engine holds at this moment. Nothing is kept of the position.
+   */
+  hedge(params: URLSearchParams, nowMs = Date.now()): { status: number; error: string | null; plan: HedgePlan | null; game: HedgeView["game"] } {
+    const live = this.recorder?.live;
+    const no = (status: number, error: string) => ({ status, error, plan: null, game: null });
+    if (!live) return no(404, "Live signals are off on this service (PLAY_RECORDER_LIVE): no book is held to work a hedge on.");
+    const tradable = live.sends.tradable;
+    const g = live.hedgeGame((params.get("key") ?? "").trim(), nowMs);
+    const asked = hedgeRequestFrom(params, tradable, g ? { away: g.awayCode, home: g.homeCode } : undefined);
+    if ("error" in asked) return no(400, asked.error);
+    if (!g) return no(404, "That game is not being read now. The games that are: /api/play/live.");
+    const history = this.history;
+    const plan = hedgeOf({
+      position: asked.position,
+      books: g.books,
+      fair: asked.fair ?? g.fair[asked.position.side],
+      ...(history ? { reach: (priceCents: number, levelCents: number) => history.reach({ league: g.league, begun: g.begun, priceCents, levelCents }) } : {}),
+      ...(asked.keeps ? { keeps: asked.keeps } : {}),
+    });
+    return { status: 200, error: null, plan, game: { key: g.key, away: g.awayCode, home: g.homeCode, begun: g.begun } };
+  }
+
   /**
    * The play record for a reader. `/api/play`: what is being recorded now and the games on
    * disk. `/api/play/game?key=`: one game's replay. `/api/play/summary?days=`: every game
@@ -120,6 +157,21 @@ export class PlayPages {
       if (!this.stream) json(404, { ok: false, error: "Live signals are off on this service (PLAY_RECORDER_LIVE)." });
       else if (path === "/api/play/live") json(200, this.stream.state());
       else this.stream.serve(req ?? { headers: {}, method: "GET" }, res, url);
+      return true;
+    }
+    if ((PLAY_HEDGE_PATHS as readonly string[]).includes(path)) {
+      const r = this.hedge(url.searchParams);
+      if (path === "/api/play/hedge") json(r.status, r.plan && r.game ? { ok: true, label: HEDGE_LABEL, game: r.game, history: this.history?.note ?? null, ...hedgeView(r.plan) } : { ok: false, error: r.error });
+      else {
+        const live = this.recorder?.live ?? null;
+        const asked: Record<string, string> = {};
+        for (const name of ["key", "venue", "side", "contracts", "cost", "fair", "keep"]) asked[name] = url.searchParams.get(name) ?? "";
+        // the page with nothing asked yet is the form alone, not an error
+        const blank = !asked.contracts && !asked.cost && !asked.side;
+        const body = renderHedgeHtml({ key: url.searchParams.get("k") ?? "", back: `../play?k=${encodeURIComponent(url.searchParams.get("k") ?? "")}`, games: live?.gameKeys() ?? [], tradable: live?.sends.tradable ?? [], asked, error: blank && live ? null : r.error, plan: r.plan, game: r.game, history: this.history?.note ?? null });
+        res.writeHead(blank || r.status === 200 ? 200 : r.status, { "content-type": "text/html; charset=utf-8", ...NO_STORE });
+        res.end(body);
+      }
       return true;
     }
     if (!(PLAY_PATHS as readonly string[]).includes(path)) return false;

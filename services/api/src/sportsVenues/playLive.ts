@@ -54,6 +54,7 @@
 import type { FeeTerms } from "./analytics";
 import { buyFee } from "./lockMath";
 import { fairFrom, type FairWay, type FairWeights } from "./playFair";
+import { HEDGE_MAKER, type HedgeBook, type HedgeGame } from "./playHedge";
 import { PLAY_SEEN_EVERY_MS, VENUE_CODE, playFeeAt, type PlayGame, type PlayHead, type PlayScore } from "./playRecord";
 import { PLAY_RULES, type PlayRules } from "./playReplay";
 import { SIDES, VENUES, type Side, type Venue } from "./types";
@@ -744,6 +745,39 @@ export class PlayLive {
       });
     }
     return out;
+  }
+
+  /**
+   * One game as a hedge of a position in it needs it (playHedge.ts): the fair price of each club
+   * and the book of each venue an order can be placed on. The fair price is the one a signal is
+   * measured against, made here from every venue that counts, the holder's own among them: he
+   * is asking what the club is worth, not whether his venue is behind the others. Null when the
+   * game is not being read.
+   */
+  hedgeGame(key: string, nowMs = this.now()): HedgeGame | null {
+    const g = this.games_.get(key);
+    if (!g) return null;
+    const fair = (side: Side): number | null => {
+      const from = [...g.venues.entries()].flatMap(([venue, v]) => {
+        const q = v.quote[side];
+        return this.counts_(v, nowMs) && q && q.bid > 0 && q.ask > 0 ? [{ venue, mid: (q.bid + q.ask) / 2, spread: q.ask - q.bid, ageMs: nowMs - v.movedMs[side] }] : [];
+      });
+      if (from.length < 2) return null;
+      const f = this.fair.way === "median" ? median(from.map((x) => x.mid)) : fairFrom(this.fair.way, from, 2, this.fair.weights);
+      return f === null ? null : Math.round(f);
+    };
+    const books: HedgeBook[] = [];
+    for (const [venue, v] of g.venues) {
+      if (!this.tradable.has(venue) || !this.counts_(v, nowMs)) continue;
+      books.push({ venue, taker: playFeeAt(g.head, venue, nowMs), maker: HEDGE_MAKER[venue] ?? playFeeAt(g.head, venue, nowMs), quote: { away: v.quote.away, home: v.quote.home }, ageMs: v.heardMs ? nowMs - v.heardMs : null });
+    }
+    const begun = g.score ? g.score.status === "IN_PROGRESS" || (g.score.period >= 1 && !/^(SCHEDULED|PRE|POSTPONED|CANCELED|CANCELLED|DELAYED|SUSPENDED|TBD)/.test(g.score.status)) : nowMs >= g.head.startMs;
+    return { key: g.head.key, league: g.head.league, awayCode: g.head.awayCode, homeCode: g.head.homeCode, begun, fair: { away: fair("away"), home: fair("home") }, books };
+  }
+
+  /** The games being read, for a reader choosing one. */
+  gameKeys(): Array<{ key: string; away: string; home: string }> {
+    return [...this.games_.values()].map((g) => ({ key: g.head.key, away: g.head.awayCode, home: g.head.homeCode }));
   }
 
   health(): Record<string, unknown> {

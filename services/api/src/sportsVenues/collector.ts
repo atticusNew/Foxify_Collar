@@ -50,7 +50,7 @@ import { SnapshotStore } from "./store";
 import { PlayRecorder } from "./playRecorder";
 import type { PlaySource } from "./playSources";
 import { renderPlayHtml } from "./playHtml";
-import { PLAY_PATHS, PlayPages, playContractsOf, playFromEnv, type PlayContract, type PlaySettings } from "./playService";
+import { PLAY_HEDGE_PATHS, PLAY_PATHS, PlayPages, playContractsOf, playFromEnv, type PlayContract, type PlaySettings } from "./playService";
 import { SIDES, VENUES, type Game, type Side, type Snapshot } from "./types";
 
 export { PLAY_CAPS, PLAY_LABEL, PLAY_PATHS, playFromEnv } from "./playService";
@@ -535,7 +535,7 @@ export class SportsCollector {
   handle(_req: IncomingMessage, res: ServerResponse, path: string, url: URL, given: { links?: PageLink[]; lockPages?: boolean } = {}): boolean {
     const lockPages = given.lockPages !== false;
     // the play record is the company's own, like the Lock in pages: not served under a host's key that others hold
-    if (!lockPages && (["/replay", "/api/replay", "/lock", "/api/lock"].includes(path) || (PLAY_PATHS as readonly string[]).includes(path))) return false;
+    if (!lockPages && (["/replay", "/api/replay", "/lock", "/api/lock"].includes(path) || (PLAY_PATHS as readonly string[]).includes(path) || (PLAY_HEDGE_PATHS as readonly string[]).includes(path))) return false;
     // on its own there is no host to say where the pages sit: they are at the root, under the key this request came with
     const key = url.searchParams.get("k");
     const opts = { links: given.links ?? (key ? [{ label: "Sports", href: `/?k=${encodeURIComponent(key)}` }] : undefined) };
