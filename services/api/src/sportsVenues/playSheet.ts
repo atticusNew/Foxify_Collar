@@ -334,7 +334,8 @@ export interface SheetOptions {
   near?: number;
 }
 
-const feesOf = (venue: Venue, theta: number, thetaLive: number | undefined): SheetFees => ({ taker: { theta }, live: { theta: thetaLive ?? theta }, maker: HEDGE_MAKER[venue] ?? { theta } });
+/** A venue's fees as the sheet uses them: to take now, to take once the game is being played, and to rest. */
+export const sheetFeesOf = (venue: Venue, theta: number, thetaLive: number | undefined): SheetFees => ({ taker: { theta }, live: { theta: thetaLive ?? theta }, maker: HEDGE_MAKER[venue] ?? { theta } });
 
 /** The rows of one game: a row a club that some tradable venue offers. */
 export function sheetRowsOf(game: Game, opts: SheetOptions): SheetRow[] {
@@ -348,7 +349,7 @@ export function sheetRowsOf(game: Game, opts: SheetOptions): SheetRow[] {
     let rest: { venue: Venue; bid: number; cost: number; fees: SheetFees } | null = null;
     for (const l of listings) {
       const q = l[side];
-      const fees = feesOf(l.venue, l.feeTheta, l.feeThetaLive);
+      const fees = sheetFeesOf(l.venue, l.feeTheta, l.feeThetaLive);
       const ask = priceOf(q.askCents);
       const bid = priceOf(q.bidCents);
       if (ask > 0 && ask < PAYOUT) {
@@ -464,7 +465,7 @@ export function sheetOf(games: readonly Game[], opts: SheetOptions): PlaySheet {
   // the venue most clubs are bought on first, then the others an order can be placed on
   const fees = new Map<Venue, SheetFees>();
   const bought = new Map<Venue, number>();
-  for (const g of ahead) for (const l of g.listings) if (opts.tradable.includes(l.venue) && !fees.has(l.venue)) fees.set(l.venue, feesOf(l.venue, l.feeTheta, l.feeThetaLive));
+  for (const g of ahead) for (const l of g.listings) if (opts.tradable.includes(l.venue) && !fees.has(l.venue)) fees.set(l.venue, sheetFeesOf(l.venue, l.feeTheta, l.feeThetaLive));
   for (const r of rows) bought.set(r.venue, (bought.get(r.venue) ?? 0) + 1);
   const feeList = [...fees].sort((a, b) => (bought.get(b[0]) ?? 0) - (bought.get(a[0]) ?? 0));
   return {

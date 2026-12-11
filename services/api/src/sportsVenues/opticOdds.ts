@@ -196,6 +196,17 @@ export function opticOddOf(raw: unknown, fixture = ""): OpticOdd | null {
   return { fixture: id, book, teamId: str(o.team_id), name: str(o.name) || str(o.selection), price: opticPriceOf(o.price), bookMs: Number.isFinite(stamp) && stamp > 0 ? Math.round(stamp * 1000) : 0 };
 }
 
+/** Which club of a watched game a price is of: by the feed's id of the club, else by its name. Null when it names neither, or both. */
+export function opticSideOf(g: Game, fixture: OpticFixture, template: LeagueTemplate, o: OpticOdd): Side | null {
+  if (o.teamId) {
+    if (fixture.awayIds.includes(o.teamId)) return "away";
+    if (fixture.homeIds.includes(o.teamId)) return "home";
+  }
+  const away = o.name === fixture.away || clubNamed(template, g.awayName, o.name);
+  const home = o.name === fixture.home || clubNamed(template, g.homeName, o.name);
+  return away === home ? null : away ? "away" : "home";
+}
+
 /** One event of a Server-Sent Events stream. */
 export interface SseEvent {
   event: string;
@@ -575,13 +586,7 @@ export class OpticOddsPlay {
 
   /** Which club of the watched game a price is of: by the feed's id of the club, else by its name. */
   private sideOf(m: Matched, o: OpticOdd): Side | null {
-    if (o.teamId) {
-      if (m.fixture.awayIds.includes(o.teamId)) return "away";
-      if (m.fixture.homeIds.includes(o.teamId)) return "home";
-    }
-    const away = o.name === m.fixture.away || clubNamed(m.template, m.g.awayName, o.name);
-    const home = o.name === m.fixture.home || clubNamed(m.template, m.g.homeName, o.name);
-    return away === home ? null : away ? "away" : "home";
+    return opticSideOf(m.g, m.fixture, m.template, o);
   }
 
   /** A price as the stream or the check gave it, kept when it is the later word on that club at that book. */
