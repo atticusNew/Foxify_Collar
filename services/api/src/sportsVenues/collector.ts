@@ -639,7 +639,7 @@ export class SportsCollector {
       // the finished games' cards added up (playCard.ts)
       if (sub === "/play/scorecard") {
         void this.playPages.scorecard(url, { base: state.base, key: state.key, nav: nav("play") }).then(
-          (view) => ("error" in view ? send(view.error.startsWith("days") || view.error.startsWith("league") ? 400 : 404, "text/plain", view.error) : send(200, "text/html", renderPlayCardHtml(view))),
+          (view) => ("error" in view ? send(view.status, "text/plain", view.error) : send(200, "text/html", renderPlayCardHtml(view))),
           () => {
             if (!res.headersSent) send(500, "text/plain", "This page failed on this request.");
           },

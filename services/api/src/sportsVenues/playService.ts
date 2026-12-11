@@ -234,12 +234,16 @@ export class PlayPages {
     };
   }
 
-  /** What the scorecard's page shows: the cards of the last `days` Eastern dates added up. An error in words when the record is off or the request cannot be read. */
-  async scorecard(url: URL, at: { base: string; key: string; nav: string }): Promise<PlayCardView | { error: string }> {
+  /**
+   * What the scorecard's page shows: the cards of the last `days` Eastern dates added up. An
+   * error in words, with the status the data would have been refused with, when the record is
+   * off, the request cannot be read, or it could not be worked while games are being read.
+   */
+  async scorecard(url: URL, at: { base: string; key: string; nav: string }): Promise<PlayCardView | { error: string; status: number }> {
     const asked = new URLSearchParams();
     for (const name of ["days", "league"]) if (url.searchParams.get(name)) asked.set(name, url.searchParams.get(name) as string);
     const r = await this.request(PLAY_CARD_PATHS.scorecard, asked);
-    if (r.status !== 200) return { error: String(r.body.error ?? "The play record is off on this service.") };
+    if (r.status !== 200) return { error: String(r.body.error ?? "The play record is off on this service."), status: r.status };
     const body = r.body as unknown as Pick<PlayCardView, "label" | "days" | "league" | "cards" | "leftOut" | "scorecard" | "games">;
     return { ...at, label: body.label, days: body.days, league: body.league, cards: body.cards, leftOut: body.leftOut, scorecard: body.scorecard, games: body.games, show: { origin: url.searchParams.get("origin"), venues: url.searchParams.get("venues") } };
   }

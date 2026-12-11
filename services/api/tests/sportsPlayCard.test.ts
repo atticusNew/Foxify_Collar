@@ -1017,6 +1017,13 @@ test("the keeper asks for cards in its ten-minute pass and does no more than ask
   assert.match(page.body, /Being read now <b>1<\/b>/);
   assert.equal((await askKeeper(keeper, "/play/scorecard")).status, 404);
   assert.equal((await askKeeper(keeper, "/api/play/scorecard?k=not-the-key-0123456789abc")).status, 404);
+  // refused while a game is being read: the page says so with the status the data has, which is not that of a page that is not there
+  fails = "memory is short";
+  const refusedData = await askKeeper(keeper, `/api/play/scorecard?k=${KEEPER_KEY}`);
+  const refusedPage = await askKeeper(keeper, `/play/scorecard?k=${KEEPER_KEY}`);
+  assert.deepEqual([refusedData.status, refusedPage.status], [503, 503]);
+  assert.match(refusedPage.body, /^The replay could not be worked \(memory is short\)\. It is not worked on the recorder's own thread while a game is being read; ask again\.$/);
+  fails = "";
   // the pass that makes cards is not an address anyone can ask
   assert.equal((await askKeeper(keeper, `/api/play/cards/build?k=${KEEPER_KEY}`)).status, 404);
   assert.deepEqual([(await askKeeper(keeper, `/play/scorecard?k=${KEEPER_KEY}&days=900`)).status, (await askKeeper(keeper, `/play/scorecard?k=${KEEPER_KEY}&days=900`)).body], [400, "days must be a whole number above 0 and at most 366."]);

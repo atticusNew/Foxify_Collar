@@ -573,7 +573,7 @@ export function playKeeperRoute(keeper: PlayKeeper, config: Pick<PlayKeeperConfi
   }
   if (path === "/play/scorecard") {
     void keeper.pages.scorecard(url, { base: "", key: config.key, nav: "" }).then(
-      (view) => ("error" in view ? send(view.error.startsWith("days") || view.error.startsWith("league") ? 400 : 404, "text/plain", view.error) : send(200, "text/html", renderPlayCardHtml(view))),
+      (view) => ("error" in view ? send(view.status, "text/plain", view.error) : send(200, "text/html", renderPlayCardHtml(view))),
       (err) => send(500, "text/plain", `the page could not be built: ${String((err as Error)?.message ?? err).slice(0, 160)}`),
     );
     return;
