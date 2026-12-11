@@ -149,7 +149,7 @@ export class PlayPages {
     const days = url.searchParams.get("days") ?? "3";
     const r = await this.request("/api/play/summary", new URLSearchParams({ days }));
     if (r.status !== 200 || !this.recorder) return { error: String(r.body.error ?? "The play record is off on this service.") };
-    const body = r.body as unknown as Pick<PlayView, "label" | "days" | "summary" | "games" | "leftOut">;
+    const body = r.body as unknown as Pick<PlayView, "label" | "days" | "summary" | "books" | "fair" | "games" | "leftOut">;
     const recording = this.recorder.health() as Record<string, unknown> & { feeds: Record<string, unknown> };
     const live = this.recorder.live;
     return {
@@ -157,6 +157,8 @@ export class PlayPages {
       label: body.label,
       days: body.days,
       summary: body.summary,
+      books: body.books,
+      fair: body.fair,
       games: body.games,
       leftOut: body.leftOut,
       recording: { ...recording, feeds: { ...recording.feeds, ...this.moreFeeds() } },

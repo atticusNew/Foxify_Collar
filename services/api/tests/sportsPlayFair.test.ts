@@ -1,0 +1,398 @@
+/**
+ * The sportsbooks beside the venues (playRef.ts) and the fair price tested (playFair.ts): the
+ * margin taken out three ways, a book's prices set out with what is not known left out, each
+ * book timed in a jump by its own move, a spell off the board, the test of each way of making a
+ * fair price against what a venue's price did next, the same as a trade, and the live engine
+ * taking a way by name. Every figure asserted is worked by hand in the comment above it.
+ *
+ * No test here reaches a venue or the feed: each game is written by hand.
+ */
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { FAIR_RULES, fairFrom, fairOf, fairView, fairWayFrom, fairWeightsFrom, playWhole, summariseFair, type FairInput } from "../src/sportsVenues/playFair";
+import { booksSection, fairSection } from "../src/sportsVenues/playFairHtml";
+import { liveSendsFrom } from "../src/sportsVenues/playKeeper";
+import { PlayLive, type LiveEvent, type LiveSignal } from "../src/sportsVenues/playLive";
+import { parsePlay, type PlayHead } from "../src/sportsVenues/playRecord";
+import { REF_GAP_UNKNOWN_MS, REF_RULES, bookLines, noVig, refOf, refView, summariseRef } from "../src/sportsVenues/playRef";
+import { PLAY_RULES, analysePlay, playBooks } from "../src/sportsVenues/playReplay";
+import type { Venue } from "../src/sportsVenues/types";
+
+const T0 = Date.parse("2026-12-12T01:00:00Z");
+const KEY = "nba:DEN:GSW:2026-12-11";
+const S = 1000;
+const at = (sec: number): number => T0 + sec * S;
+const HEAD: PlayHead = {
+  key: KEY,
+  league: "nba",
+  awayCode: "DEN",
+  homeCode: "GSW",
+  awayName: "Denver Nuggets",
+  homeName: "Golden State Warriors",
+  startMs: T0,
+  // no fee anywhere, to keep the sums short: the fee's part in a signal is in the replay's own tests
+  venues: { kalshi: { id: "k", fee: { theta: 0 } }, novig: { id: "n", fee: { theta: 0 } }, prophetx: { id: "x", fee: { theta: 0 } }, polymarket_us: { id: "p", fee: { theta: 0 } } },
+};
+// half the margin off each price: a book at 57 and 45 is a club at 56, by hand
+const ADDITIVE = { ...REF_RULES, how: "additive" as const };
+
+/**
+ * One game, the away club's price in cents, 500 contracts at every price. Kalshi by stream,
+ * Novig and ProphetX by poll every second, Polymarket US every 30 seconds (in no timed figure).
+ * The game is under way from the first second and Denver wins it. Seconds from the start:
+ *
+ *     0.0  every venue 49 / 51. Pinnacle 51 and 51 (a 2 cent margin: the club is 50).
+ *          DraftKings 52 and 52 by the stream. FanDuel 52 and 52, found by a read of the prices.
+ *    57.0  Pinnacle takes the game off its board
+ *    58.0  Pinnacle is back at 57 and 45: the club is 56
+ *    60.0  Kalshi   55 / 57
+ *    60.6  ProphetX 55 / 57
+ *    62.5  Novig    55 / 57
+ *    66.0  DraftKings 58 and 46: the club is 56
+ *    75.0  FanDuel 58 and 46, found by a read of the prices: when it moved is not known
+ *   185.0  the scoreboard says FINAL, Denver ahead
+ *   190.0  Kalshi's size changes (so the record runs past every mark)
+ */
+function game(more: unknown[] = []): string {
+  const QTY = 50_000;
+  const lines: unknown[] = [{ k: "g", v: 1, ...HEAD }];
+  const both = (v: string, sec: number, bid: number, ask: number, qty = QTY): void => {
+    lines.push(["q", v, "a", at(sec), 0, bid * 100, qty, ask * 100, qty]);
+    lines.push(["q", v, "h", at(sec), 0, (100 - ask) * 100, qty, (100 - bid) * 100, qty]);
+  };
+  const book = (name: string, sec: number, away: number, home: number, read = false): void => {
+    lines.push(["r", name, "a", at(sec), at(sec) - 80, away * 100, ...(read ? [1] : [])]);
+    lines.push(["r", name, "h", at(sec), at(sec) - 80, home * 100, ...(read ? [1] : [])]);
+  };
+  for (const v of ["k", "n", "x", "p"]) both(v, 0, 49, 51);
+  both("k", 60, 55, 57);
+  both("x", 60.6, 55, 57);
+  both("n", 62.5, 55, 57);
+  both("k", 190, 55, 57, 40_000);
+  for (let sec = 10; sec <= 200; sec += 10) {
+    lines.push(["k", "k", at(sec), 10, 1000, 0, "s"]);
+    lines.push(["k", "n", at(sec), 10, 1000, 40, "p"]);
+    lines.push(["k", "x", at(sec), 10, 1000, 35, "p"]);
+    lines.push(["rk", at(sec), 4, 5000]);
+  }
+  for (let sec = 30; sec <= 200; sec += 30) lines.push(["k", "p", at(sec), 1, 30_000, 30, "p"]);
+  lines.push({ k: "r", ms: at(0), fixture: "fx-1", away: "Denver Nuggets", home: "Golden State Warriors", startMs: T0 });
+  book("pinnacle", 0, 51, 51);
+  book("draftkings", 0, 52, 52);
+  book("fanduel", 0, 52, 52, true);
+  book("pinnacle", 57, 0, 0);
+  book("pinnacle", 58, 57, 45);
+  book("draftkings", 66, 58, 46);
+  book("fanduel", 75, 58, 46, true);
+  lines.push(["s", at(0), 0, 0, 1, "12:00", "IN_PROGRESS", "", ""]);
+  lines.push(["s", at(185), 101, 99, 4, "0:00", "FINAL", "", ""]);
+  lines.push(...more);
+  return `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`;
+}
+
+test("a book's margin is taken out three ways: each divided by their sum, half the margin off each, and both raised to the power that makes them add to a dollar", () => {
+  // 55 and 50 add to 105. Divided by the sum: 55 / 105 = 52.381. Half the 5 off each: 52.5
+  assert.equal(Math.round(noVig(5500, 5000, "proportional")! * 100) / 100, 5238.1);
+  assert.equal(noVig(5500, 5000, "additive"), 5250);
+  // the power way: whatever the power, the two clubs add to a dollar
+  assert.ok(Math.abs(noVig(5500, 5000, "power")! + noVig(5000, 5500, "power")! - 10_000) < 1e-6);
+  // a longshot at 10 with the favourite at 94: by their sum 9.62, half the 4 off 8.00, and the power way takes the
+  // most off it (10^k + 94^k = 1 at k near 1.16: 6.9), as a book puts the most of its margin on it
+  const [prop, add, pow] = (["proportional", "additive", "power"] as const).map((how) => noVig(1000, 9400, how)!);
+  assert.deepEqual([Math.round(prop), add], [962, 800]);
+  assert.ok(pow > 680 && pow < 700 && pow < add && add < prop);
+  // a deep longshot: half the margin off would leave less than nothing, and is held at the least a price can be
+  assert.equal(noVig(100, 9990, "additive"), 55);
+  assert.equal(noVig(30, 9990, "additive"), 20);
+  assert.equal(noVig(5, 9999, "additive"), 3);
+  assert.equal(noVig(1, 9999 + 0.5, "additive"), 1);
+  assert.ok(noVig(5, 9999, "power")! > 0);
+  // not a price: off the board, not known, or a sure thing
+  assert.deepEqual([noVig(0, 5000), noVig(5000, -1), noVig(10_000, 200)], [null, null, null]);
+  // with no margin every way gives the price back
+  for (const how of ["proportional", "additive", "power"] as const) assert.ok(Math.abs(noVig(6000, 4000, how)! - 6000) < 1e-6);
+});
+
+test("a game's books set out: a price while both clubs are on the board, nothing while a club is off it, after a hole, or once the stream has gone quiet", () => {
+  const g = parsePlay(game([["rh", at(120), "the stream closed"], ["r", "pinnacle", "a", at(130), at(130) - 80, 5700], ["r", "pinnacle", "h", at(131), at(131) - 80, 4500]]));
+  const set = bookLines(g, ADDITIVE);
+  assert.deepEqual([set.books, set.sharp], [["draftkings", "fanduel", "pinnacle"], "pinnacle"]);
+  const pin = (sec: number): number | null => set.fairAt("pinnacle", "away", at(sec));
+  // 50 until it comes off the board at 57, nothing for that second, 56 from 58
+  assert.deepEqual([pin(-1), pin(0), pin(56.9), pin(57), pin(57.9), pin(58), pin(119.9)], [null, 5000, 5000, null, null, 5600, 5600]);
+  // the home club is the rest of the dollar
+  assert.equal(set.fairAt("pinnacle", "home", at(58)), 4400);
+  // a hole at 120: not known until both clubs are given again (the away club at 130, the home club at 131)
+  assert.deepEqual([pin(120), pin(130), pin(131)], [null, null, 5600]);
+  // the hole is every book's: DraftKings is not given again, and is not known from there on
+  assert.deepEqual([set.fairAt("draftkings", "away", at(119)), set.fairAt("draftkings", "away", at(150))], [5600, null]);
+  // the stream was last heard at 200: its prices stand for the ten seconds a line covers and the twenty it may be quiet
+  assert.deepEqual([pin(229.9), pin(230)], [5600, null]);
+  // a price found by a read moves the book's price, and is marked as no measure of when
+  const fd = set.lines.get("fanduel")!;
+  assert.deepEqual([fd.heard.slice(0, 2), fd.stream, fd.read, fd.gapKnown, fd.gapMs], [[false, false], 0, 4, false, REF_GAP_UNKNOWN_MS]);
+  // no book at all: nothing to say, and the game's replay is the same without them
+  const none = parsePlay(game().split("\n").filter((l) => !l.startsWith('["r') && !l.startsWith('{"k":"r"')).join("\n"));
+  assert.equal(refOf(none, playBooks(none), analysePlay(none), PLAY_RULES), null);
+  assert.deepEqual(analysePlay(none), analysePlay(parsePlay(game())));
+});
+
+test("how finely the feed reads a book is the least spacing between its stamps, and without enough of them it is not measured", () => {
+  // Pinnacle stamped every second for 30 seconds, each club a few ms apart (one reading); then every 4 seconds
+  const more: unknown[] = [];
+  for (let i = 0; i < 30; i += 1) {
+    more.push(["r", "pinnacle", "a", at(100 + i), at(100 + i) - 80, 5700 + (i % 2) * 10]);
+    more.push(["r", "pinnacle", "h", at(100 + i) + 3, at(100 + i) - 77, 4500 - (i % 2) * 10]);
+  }
+  for (let i = 0; i < 5; i += 1) more.push(["r", "pinnacle", "a", at(140 + 4 * i), at(140 + 4 * i) - 80, 5750 + i]);
+  const set = bookLines(parsePlay(game(more)), ADDITIVE);
+  const pin = set.lines.get("pinnacle")!;
+  // the two clubs of one reading, 3 ms apart, are one stamp; the least spacing is the second between readings
+  assert.deepEqual([pin.gapKnown, pin.gapMs], [true, 1000]);
+  assert.deepEqual([set.lines.get("draftkings")!.gapKnown, set.lines.get("draftkings")!.gapMs], [false, REF_GAP_UNKNOWN_MS]);
+});
+
+test("each book is timed in a jump by its own move: Pinnacle two seconds ahead of Kalshi and off its board three seconds ahead, DraftKings too close to call, FanDuel with no time", () => {
+  const g = parsePlay(game());
+  const parts = playWhole(g, PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES });
+  const ref = parts.ref!;
+  // the one jump of the game: 50 to 56, Kalshi at 60.0, ProphetX at 60.6, Novig at 62.5
+  assert.deepEqual(parts.jumps.map((j) => [j.ms, j.fromCents, j.toCents, j.order.map((o) => o.venue)]), [[at(60), 50, 56, ["kalshi", "prophetx", "novig"]]]);
+  assert.deepEqual(ref.jumps[0].seen, ["draftkings", "fanduel", "pinnacle"]);
+  // Pinnacle: off its board at 57, back past halfway of its own move (50 to 56) at 58. DraftKings at 66. FanDuel made
+  // the move, but its new price was found by a read: no time
+  assert.deepEqual(ref.jumps[0].made, [
+    { book: "draftkings", ms: at(66), offMs: null, gapMs: REF_GAP_UNKNOWN_MS },
+    { book: "fanduel", ms: null, offMs: null, gapMs: REF_GAP_UNKNOWN_MS },
+    { book: "pinnacle", ms: at(58), offMs: at(57), gapMs: REF_GAP_UNKNOWN_MS },
+  ]);
+  const sum = summariseRef([parts], ADDITIVE);
+  assert.deepEqual([sum.games, sum.of, sum.how, sum.books.map((b) => b.book)], [1, 1, "additive", ["pinnacle", "draftkings", "fanduel"]]);
+  const [pin, dk, fd] = sum.books;
+  // Pinnacle was ahead of every venue, and by more than the first venue's read gap (Kalshi is a stream: none)
+  assert.deepEqual(pin.jumps, { seen: 1, made: 1, timed: 1, first: 1, firstClear: 1, offFirst: 1, behindFirstMs: -2000, offAheadMs: 3000 });
+  // Kalshi moved 2 s after Pinnacle: more than Kalshi's read gap, so the book led
+  assert.deepEqual(pin.pairs, [{ venue: "kalshi", both: 1, bookFirst: 1, venueFirst: 0, tooClose: 0, venueBehindMs: 2000 }]);
+  // DraftKings 6 s after Kalshi. The feed's reading of it was not measured (taken as 10 s), so 6 s proves nothing
+  assert.deepEqual(dk.jumps, { seen: 1, made: 1, timed: 1, first: 0, firstClear: 0, offFirst: 0, behindFirstMs: 6000, offAheadMs: null });
+  assert.deepEqual(dk.pairs, [{ venue: "kalshi", both: 1, bookFirst: 0, venueFirst: 0, tooClose: 1, venueBehindMs: -6000 }]);
+  assert.deepEqual([fd.jumps.seen, fd.jumps.made, fd.jumps.timed, fd.pairs], [1, 1, 0, []]);
+  // each book's row. Pinnacle: on its board all but one of 190 seconds; its margin 2 cents at both prices; set beside
+  // the venues' middle at its two prices, 50 against 50 and 56 against 50: the middle one +3
+  assert.deepEqual([pin.games, pin.prices, pin.stream, pin.gapMs, pin.onBoardShare, pin.marginCents, pin.vsVenuesCents, pin.vsVenuesAbsCents], [1, 6, 6, null, 0.995, 2, 3, 3]);
+  assert.deepEqual([dk.marginCents, fd.stream, fd.prices], [4, 0, 4]);
+  // the three ways stand furthest apart at Pinnacle's 57 and 45: half the margin off is 56.00, by the sum 55.88
+  assert.ok(pin.waysApartCents! > 0.1 && pin.waysApartCents! < 0.2);
+
+  // the spell off the board: in play, a second long, back 6 cents from where it left. Kalshi had not moved in the ten
+  // seconds before it (50 at 47 and at 57) and moved 6 cents in the ten after (56 at 67)
+  assert.deepEqual(ref.offs, [{ book: "pinnacle", ms: at(57), lifeMs: 1000, inPlay: true, moved: 600, venues: [{ venue: "kalshi", before: 0, after: 600 }] }]);
+  // what Kalshi does in any ten seconds: nineteen windows from 0 to 190, and it moved in the one from 50 to 60
+  assert.deepEqual(ref.usual, [{ venue: "kalshi", windows: 19, moved: 1 }]);
+  assert.deepEqual(pin.off, { count: 1, lifeMs: 1000, cameBack: 1, cameBackMoved: 1, venues: [{ venue: "kalshi", known: 1, movedBefore: 0, movedAfter: 1, usualShare: 0.053 }] });
+
+  // for a reader
+  const view = refView(parts) as { sharpBook: string; jumps: Array<{ books: Array<Record<string, unknown>>; pricedButDidNotMove: string[] }>; offTheBoard: Array<Record<string, unknown>> };
+  assert.equal(view.sharpBook, "pinnacle");
+  assert.deepEqual(view.jumps[0].books.find((x) => x.book === "pinnacle"), { book: "pinnacle", afterFirstVenueMs: -2000, offTheBoardBeforeFirstVenueMs: 3000, feedReadsItEveryMs: REF_GAP_UNKNOWN_MS });
+  assert.deepEqual([view.jumps[0].pricedButDidNotMove, view.offTheBoard[0].cameBackMovedCents], [[], 6]);
+  assert.equal(refView({ jumps: [], ref: null }), null);
+  // a book that sat still through the jump was priced across it and did not make it
+  const still = playWhole(parsePlay(game().split("\n").filter((l) => !l.includes(`"draftkings","a",${at(66)}`) && !l.includes(`"draftkings","h",${at(66)}`)).join("\n")), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES });
+  assert.deepEqual([still.ref!.jumps[0].seen.includes("draftkings"), still.ref!.jumps[0].made.some((m) => m.book === "draftkings")], [true, false]);
+});
+
+test("a fair price is made of the other venues' middles by the way named, and a setting that does not read is refused", () => {
+  const from: FairInput[] = [
+    { venue: "kalshi", mid: 5000, spread: 100, ageMs: 0 },
+    { venue: "novig", mid: 5600, spread: 600, ageMs: 10_000 },
+    { venue: "prophetx", mid: 5200, spread: 200, ageMs: 5_000 },
+  ];
+  const to = (x: number | null): number => Math.round((x as number) * 100) / 100;
+  assert.equal(fairFrom("median", from, 2), 5200);
+  // (5000 + 5600 + 5200) / 3
+  assert.equal(to(fairFrom("mean", from, 2)), 5266.67);
+  // by one over the width: 1/100, 1/600, 1/200. (50 + 9.3333 + 26) / 0.0166667 = 5120
+  assert.equal(to(fairFrom("tight", from, 2)), 5120);
+  // halved for every 5 s older than the latest: 1, 1/4, 1/2. (5000 + 1400 + 2600) / 1.75 = 5142.86
+  assert.equal(to(fairFrom("fresh", from, 2)), 5142.86);
+  // both: 1/100, 1/2400, 1/400. (50 + 2.3333 + 13) / 0.0129167 = 5058.06
+  assert.equal(to(fairFrom("keen", from, 2)), 5058.06);
+  // by name: Kalshi 3, Novig left out, ProphetX 1 when not named. (15000 + 5200) / 4
+  assert.equal(fairFrom("weights", from, 2, { kalshi: 3, novig: 0 }), 5050);
+  assert.equal(fairFrom("weights", from, 2), fairFrom("mean", from, 2));
+  // too few venues, or nothing weighed
+  assert.deepEqual([fairFrom("median", from, 4), fairFrom("tight", [], 0), fairFrom("weights", from, 2, { kalshi: 0, novig: 0, prophetx: 0 })], [null, null, null]);
+  // every age is counted from the latest, so three old prices are not three weightless ones
+  assert.equal(to(fairFrom("fresh", from.map((x) => ({ ...x, ageMs: x.ageMs + 3_600_000 })), 2)), 5142.86);
+  // a locked book is weighed as half a cent wide, not as worth the world
+  assert.equal(to(fairFrom("tight", [{ venue: "kalshi", mid: 5000, spread: 0, ageMs: 0 }, { venue: "novig", mid: 6000, spread: 50, ageMs: 0 }], 2)), 5500);
+
+  assert.deepEqual([fairWayFrom(undefined), fairWayFrom(""), fairWayFrom(" Tight "), fairWayFrom("sharpest")], ["median", "median", "tight", null]);
+  assert.deepEqual(fairWeightsFrom("kalshi:3, novig:1,prophetx:0"), { kalshi: 3, novig: 1, prophetx: 0 });
+  assert.deepEqual([fairWeightsFrom(""), fairWeightsFrom("pinnacle:1"), fairWeightsFrom("kalshi:-1"), fairWeightsFrom("kalshi"), fairWeightsFrom("kalshi:x")], [{}, null, null, null, null]);
+});
+
+test("the test of a fair price: what a venue's middle did next, set against how far each price stood from it; turned round, who follows whom", () => {
+  const g = parsePlay(game());
+  const parts = playWhole(g, PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES });
+  const fair = parts.fair!;
+  // a moment a second from 0 to 190, all in play: the scoreboard showed the game under way from the start
+  assert.deepEqual(fair.moments, { before: 0, play: 191 });
+  const cell = (source: string, target: string): (typeof fair.cells)[number] => fair.cells.find((c) => c.source === source && c.target === target && c.phase === "play")!;
+
+  // Pinnacle against Kalshi, 10 seconds ahead. 180 moments: 0 to 180, but for 57 (off the board). Pinnacle stood 6
+  // cents over Kalshi's middle at 58 and 59 and nowhere else: sx = 1200, sxx = 2 x 600^2. Kalshi's middle was 6
+  // cents higher ten seconds on at every moment from 50 to 59 but 57: sy = 9 x 600. Both at 58 and 59: sxy = sxx.
+  // The two moments Pinnacle stood apart, Kalshi moved all 6 cents toward it
+  assert.deepEqual(cell("book:pinnacle", "kalshi").sums[1], { n: 180, sx: 1200, sy: 5400, sxx: 720_000, sxy: 720_000, syy: 9 * 360_000, tn: 2, ts: 1200, tss: 720_000 });
+  // one second ahead only the moment at 59 is followed by the move: toward by 6 cents once and by nothing once
+  assert.deepEqual([cell("book:pinnacle", "kalshi").sums[0].tn, cell("book:pinnacle", "kalshi").sums[0].ts], [2, 600]);
+  // the other venues never stood ahead of Kalshi: their middle is 6 cents UNDER Kalshi's from 60 until they follow,
+  // and Kalshi did not come back. Novig alone: under from 60 to 62 (three moments), and Kalshi stayed
+  assert.deepEqual([cell("venue:novig", "kalshi").sums[1].tn, cell("venue:novig", "kalshi").sums[1].ts], [3, 0]);
+  // the middle of the two others is 3 under at 61 and 62 (ProphetX has moved) and 6 under at 60
+  assert.deepEqual([cell("median", "kalshi").sums[1].tn, cell("median", "kalshi").sums[1].sx], [3, -1200]);
+  // turned round: Kalshi's middle as the price, Pinnacle's as the one that moves. Kalshi stood 6 under Pinnacle at 58
+  // and 59, and Pinnacle did not come back to it
+  assert.deepEqual([cell("venue:kalshi", "book:pinnacle").sums[1].tn, cell("venue:kalshi", "book:pinnacle").sums[1].ts], [2, 0]);
+
+  const sum = summariseFair([parts]);
+  const row = (source: string, target: string): (typeof sum.rows)[number] => sum.rows.find((r) => r.source === source && r.target === target && r.phase === "play")!;
+  // inside the game: sxx about its mean 720000 - 1200^2/180 = 712000, sxy 720000 - 1200 x 5400/180 = 684000. 0.961
+  const pin = row("book:pinnacle", "kalshi").at[1];
+  assert.deepEqual([pin.horizonMs, pin.moments, pin.closed, pin.closedSe, pin.apart, pin.towardCents, pin.towardSe], [10_000, 180, 0.961, null, 2, 6, null]);
+  // Kalshi did not move toward Novig's price: it was Novig that was behind. The share is worked about each game's
+  // own means, so it is not exactly nothing: Novig was under only at moments Kalshi's middle was still, in a game
+  // whose middle rose. sxy 1800 x 6000 / 181 over sxx 3 x 600^2 - 1800^2 / 181: 0.056, against Pinnacle's 0.961
+  assert.equal(row("venue:novig", "kalshi").at[1].closed, 0.056);
+  assert.ok(row("venue:kalshi", "book:pinnacle").at[1].closed! < 0.1);
+  assert.ok(sum.reading.some((line) => line.includes("Kalshi follows Pinnacle more than Pinnacle follows Kalshi")), sum.reading.join(" | "));
+  assert.ok(sum.reading.some((line) => line.includes("1 game so far")));
+
+  // against the result (Denver won): at the moments in play Pinnacle's price was at or nearer 1 than Kalshi's middle
+  const result = sum.results.find((r) => r.source === "book:pinnacle" && r.target === "kalshi")!;
+  assert.deepEqual([result.games, result.moments], [1, 190]);
+  assert.ok(result.less! < 0 && result.way! < result.own!);
+  // a game that is not over has no result to be set against
+  const open = playWhole(parsePlay(game().replace('"FINAL"', '"IN_PROGRESS"')), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES });
+  assert.deepEqual([open.fair!.results, summariseFair([open]).results], [[], []]);
+
+  // two games are two pieces of evidence: the give or take is worked game by game. The same game twice: none
+  const twice = summariseFair([parts, parts]);
+  const again = twice.rows.find((r) => r.source === "book:pinnacle" && r.target === "kalshi" && r.phase === "play")!.at[1];
+  assert.deepEqual([twice.games, again.moments, again.closed, again.closedSe, again.towardSe], [2, 360, 0.961, 0, 0]);
+  assert.deepEqual(summariseFair([]).reading, ["No game has been tested yet."]);
+  assert.equal(fairView({}), null);
+});
+
+test("the same as a trade: an offer under Pinnacle's price before Kalshi moved is filled while it is there and marked like any signal; under the venues' own middle there was only the venue that had moved", () => {
+  const parts = playWhole(parsePlay(game()), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES });
+  const fair = parts.fair!;
+  const trade = (source: string, kind: string): (typeof fair.trades)[number] | undefined => fair.trades.find((t) => t.source === source && t.kind === kind);
+  // Pinnacle is back at 56 at 58.0 with Kalshi still offering Denver at 51: 5 cents under. Kalshi's offer had not come
+  // down and Pinnacle's price had gone up: stale. Still there at once, 250 ms and 1 s later; gone 2 s later (Kalshi
+  // is at 57 from 60.0). Bought at 51: every venue's middle 10 s on is 56 (+5), and Kalshi's bid 60 s on is 55 (+4).
+  // A second on, the others have not moved and their middle is still 50 (-1), and Kalshi's bid is 49 (-2).
+  // Denver won: +49
+  const led = trade("book:pinnacle", "stale")!;
+  assert.deepEqual([led.venue, led.count, led.byDelay.map((d) => [d.known, d.filled])], ["kalshi", 1, [[1, 1], [1, 1], [1, 1], [1, 0], [1, 0]]]);
+  assert.deepEqual([led.byDelay[0].toFair[1], led.byDelay[0].toExit[2], led.result], [{ n: 1, s: 500, ss: 250_000 }, { n: 1, s: 400, ss: 160_000 }, { n: 1, s: 4900, ss: 4900 * 4900 }]);
+  // nothing under Pinnacle's price on Kalshi was a venue that had moved, or two prices that merely differ
+  assert.deepEqual([trade("book:pinnacle", "moved"), trade("book:pinnacle", "level")], [undefined, undefined]);
+  // under the middle of the other venues: only Kalshi's Golden State at 45 once Kalshi itself had moved, with the
+  // others still at 50. Its own offer came down into it: moved. Bought at 45, the middle is 44 once all have moved
+  const moved = trade("median", "moved")!;
+  assert.deepEqual([moved.count, moved.byDelay[0].filled, moved.byDelay[0].toFair[1]], [1, 1, { n: 1, s: -100, ss: 10_000 }]);
+  assert.equal(trade("median", "stale"), undefined);
+
+  const sum = summariseFair([parts]);
+  const row = sum.trades.find((t) => t.source === "book:pinnacle" && t.kind === "stale")!;
+  assert.deepEqual([row.count, row.byDelay[0].filled, row.byDelay[0].toFairCents, row.byDelay[0].toExitCents, row.byDelay[3].filled, row.result], [1, 1, [-1, 5, 5], [-2, 4, 4], 0, { count: 1, meanCents: 49, seCents: null }]);
+
+  // a price that stood apart all game and never moved is "level": two prices that differ, not one that is behind
+  const apart = parsePlay(
+    game()
+      .split("\n")
+      .filter((l) => !l.startsWith('["r","pinnacle"'))
+      .concat([JSON.stringify(["r", "pinnacle", "a", at(0), at(0) - 80, 5400]), JSON.stringify(["r", "pinnacle", "h", at(0), at(0) - 80, 4800])])
+      .join("\n"),
+  );
+  const level = playWhole(apart, PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES }).fair!.trades.filter((t) => t.source === "book:pinnacle");
+  // Pinnacle at 53 from the start, Kalshi offering Denver at 51: 2 under, from the first reading, and neither moved
+  // into it. Then Kalshi's own Golden State comes down to 45 against Pinnacle's 47: the venue that moved
+  assert.deepEqual(level.map((t) => [t.kind, t.count]), [["level", 1], ["moved", 1]]);
+
+  // the way "weights" is tested only when weights are given
+  assert.equal(fair.cells.some((c) => c.source === "weights"), false);
+  const weighed = fairOf(parsePlay(game()), playBooks(parsePlay(game())), PLAY_RULES, { ...FAIR_RULES, ways: [...FAIR_RULES.ways, "weights"], weights: { novig: 0 } });
+  // Novig left out: the price Kalshi is set against is ProphetX's alone, 6 under at 60 and level from 60.6
+  const w = weighed.cells.find((c) => c.source === "weights" && c.target === "kalshi" && c.phase === "play")!;
+  assert.deepEqual([w.sums[1].tn, w.sums[1].sx], [1, -600]);
+});
+
+test("the two sections of the page: the books beside the venues and the fair price tested, each saying what it stands on", () => {
+  const parts = playWhole(parsePlay(game()), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES });
+  const books = booksSection(summariseRef([parts], ADDITIVE));
+  assert.match(books, /<b>1<\/b> of 1 game in this window holds the sportsbooks' prices/);
+  assert.match(books, /half the margin off each price/);
+  assert.match(books, /<td class="lbl">Pinnacle<\/td><td>1<\/td><td>1<\/td><td>1<small>too few to read<\/small><\/td><td>1<\/td><td>1<\/td><td>ahead by 2 s<\/td><td>1<\/td><td>3 s<\/td>/);
+  assert.match(books, /<td class="lbl">Pinnacle and Kalshi<\/td><td>1<small>too few to read<\/small><\/td><td>1<\/td><td>0<\/td><td>0<\/td><td>2 s<\/td>/);
+  assert.match(books, /Kalshi: moved before 0 of 1, after 1 of 1, in any such window 5%/);
+  assert.match(booksSection(undefined), /No game in this window holds a sportsbook price/);
+  assert.match(booksSection(summariseRef([{ jumps: [] }])), /No game in this window holds a sportsbook price/);
+  const fair = fairSection(summariseFair([parts]));
+  assert.match(fair, /<b>1<\/b> game, a moment every 1 s: 191 in play and 0 before the start/);
+  assert.match(fair, /<h3>Kalshi's price, in play<\/h3>/);
+  assert.match(fair, /<td class="lbl">Pinnacle, margin out<\/td><td>1<small>too few to read<\/small><\/td><td>180<\/td>/);
+  assert.match(fair, /The test turned round: Pinnacle's price as the one that moves/);
+  assert.match(fair, /<td class="lbl">Pinnacle, margin out<\/td><td>stale: the offer stayed<\/td><td>1<\/td><td>1 of 1<small>too few to read<\/small><\/td>/);
+  assert.match(fair, /Kalshi follows Pinnacle more than Pinnacle follows Kalshi/);
+  assert.match(fairSection(undefined), /No game in this window has been tested yet/);
+  // no dash a person would read as a pause anywhere in either
+  assert.doesNotMatch(`${books}${fair}`.replace(/<[^>]+>/g, ""), /[–—]/);
+});
+
+test("the live engine makes its fair price by the way it is given: the others' middle unless another is named, and a signal says which", () => {
+  const head: PlayHead = { ...HEAD, venues: { kalshi: { id: "KX-DEN|KX-GSW", fee: { theta: 0.07 } }, novig: { id: "n", fee: { theta: 0 } }, prophetx: { id: "x", fee: { theta: 0 } } } };
+  const run = (fair?: { way: "tight" | "median" | "weights"; weights?: Partial<Record<Venue, number>> }): LiveSignal[] => {
+    let now = T0;
+    const live = new PlayLive({ now: () => now, minUsd: 0, ...(fair ? { fair } : {}) });
+    const events: LiveEvent[] = [];
+    live.listen((e) => void events.push(e));
+    live.games([head], T0);
+    // Kalshi offers Denver at 51. Novig's book is a cent wide around 56; ProphetX's is 12 cents wide around 50
+    const books: Array<[Venue, number, number]> = [["kalshi", 4900, 5100], ["novig", 5550, 5650], ["prophetx", 4400, 5600]];
+    for (let sec = 0; sec <= 2; sec += 1) {
+      now = T0 + sec * S;
+      for (const [venue, bid, ask] of books) {
+        live.quote(venue, KEY, "away", now, 0, { bid, bidQty: 50_000, ask, askQty: 50_000 });
+        live.quote(venue, KEY, "home", now, 0, { bid: 10_000 - ask, bidQty: 50_000, ask: 10_000 - bid, askQty: 50_000 });
+        live.read(venue, KEY, now, "p");
+      }
+    }
+    assert.deepEqual((live.health() as { sends: { fair?: unknown } }).sends.fair, fair && fair.way !== "median" ? fair : undefined);
+    return events.filter((e): e is LiveSignal => e.type === "signal");
+  };
+  // the middle of the two others is 53: Kalshi's 51 costs 52.75 with its fee, a quarter of a cent under, and nothing
+  // is sent. So it is with the way named as the middle
+  assert.deepEqual([run(), run({ way: "median" })], [[], []]);
+  // weighted to the tighter book: 1/100 for Novig, 1/1200 for ProphetX. (56/100 + 50/1200) / (1/100 + 1/1200) = 55.54:
+  // 2.79 under
+  const tight = run({ way: "tight" });
+  assert.deepEqual(tight.map((s) => [s.venue, s.side, s.askCents, s.costCents, s.fairCents, s.fairBy, s.edgeCents]), [["kalshi", "away", 51, 52.75, 55.54, "tight", 2.79]]);
+  // by name, ProphetX at a tenth of Novig: (56 + 5) / 1.1 = 55.45, 2.7 under
+  assert.deepEqual(run({ way: "weights", weights: { prophetx: 0.1 } }).map((s) => [s.fairCents, s.fairBy, s.edgeCents]), [[55.45, "weights", 2.7]]);
+
+  // the setting: unset is the middle, a way by name, and what does not read is said and the middle used
+  assert.deepEqual([liveSendsFrom({}).fair, liveSendsFrom({}).note], [undefined, null]);
+  assert.deepEqual(liveSendsFrom({ PLAY_FAIR: "keen" }).fair, { way: "keen" });
+  assert.deepEqual(liveSendsFrom({ PLAY_FAIR: "median" }).fair, undefined);
+  assert.deepEqual(liveSendsFrom({ PLAY_FAIR: "weights", PLAY_FAIR_WEIGHTS: "kalshi:3,novig:1" }).fair, { way: "weights", weights: { kalshi: 3, novig: 1 } });
+  const wrong = liveSendsFrom({ PLAY_FAIR: "sharpest" });
+  assert.deepEqual([wrong.fair, /PLAY_FAIR must be one of median, mean, tight, fresh, keen, weights: median is used/.test(wrong.note ?? "")], [undefined, true]);
+  const none = liveSendsFrom({ PLAY_FAIR: "weights", PLAY_FAIR_WEIGHTS: "kalshi:0" });
+  assert.deepEqual([none.fair, /PLAY_FAIR_WEIGHTS does not read/.test(none.note ?? "")], [undefined, true]);
+});
