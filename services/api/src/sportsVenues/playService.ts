@@ -15,7 +15,8 @@ import { streamKeyFromEnv } from "../btcCurve/macro/stream";
 import { opticFromEnv } from "./opticOdds";
 import { polyUsStreamKeyFromEnv } from "./polyUsStream";
 import { archiveFromEnv } from "./playArchive";
-import { HEDGE_LABEL, hedgeOf, hedgeRequestFrom, hedgeView, type HedgePlan, type HedgeReach } from "./playHedge";
+import { HEDGE_LABEL, hedgeOf, hedgeRequestFrom, hedgeView, type HedgeHistory, type HedgePlan } from "./playHedge";
+import { hedgeHistory } from "./playHedgeHistory";
 import { renderHedgeHtml, type HedgeView } from "./playHedgeHtml";
 import type { PlayView } from "./playHtml";
 import type { LiveGap, LiveSignal } from "./playLive";
@@ -30,12 +31,6 @@ export const PLAY_PATHS = ["/api/play", "/api/play/game", "/api/play/summary", "
 /** The hedge of a position, worked on the prices being read: its JSON and its page. Answered from memory, as the live state is. */
 export const PLAY_HEDGE_PATHS = ["/api/play/hedge", "/play/hedge"] as const;
 export { PLAY_CAPS, PLAY_LABEL, PLAY_LIVE_PATHS };
-
-/** How often the season shows a level reached from a price, for the hedge's rungs (playHistory.ts); `note` says what it stands on. */
-export interface PlayHedgeHistory {
-  reach(q: { league: string; begun: boolean; priceCents: number; levelCents: number }): HedgeReach | null;
-  note: string;
-}
 
 /** Somewhere else the replay is worked: the recorder's own thread is not held up by it (playThread.ts). */
 export interface PlayReplayer {
@@ -86,8 +81,15 @@ export class PlayPages {
     this.stream = recorder?.live ? new PlayStream(recorder.live) : null;
   }
 
-  /** the season's reach rates for the hedge's rungs; null when this service holds no history */
-  history: PlayHedgeHistory | null = null;
+  /** the season's reach rates for the hedge's rungs, read from the tables that ship with the code when first asked for; null when there are none */
+  private history_: HedgeHistory | null | undefined;
+  get history(): HedgeHistory | null {
+    if (this.history_ === undefined) this.history_ = hedgeHistory();
+    return this.history_;
+  }
+  set history(h: HedgeHistory | null) {
+    this.history_ = h;
+  }
 
   /**
    * The hedge of the position a request names (playHedge.ts hedgeRequestFrom), worked on the
@@ -109,6 +111,7 @@ export class PlayPages {
       fair: asked.fair ?? g.fair[asked.position.side],
       ...(history ? { reach: (priceCents: number, levelCents: number) => history.reach({ league: g.league, begun: g.begun, priceCents, levelCents }) } : {}),
       ...(asked.keeps ? { keeps: asked.keeps } : {}),
+      canTie: g.league.toLowerCase() === "nfl",
     });
     return { status: 200, error: null, plan, game: { key: g.key, away: g.awayCode, home: g.homeCode, begun: g.begun } };
   }

@@ -105,6 +105,16 @@ export interface HedgeReach {
   /** the mean price and level of the games behind the answer, cents: how near they are to the question */
   price: number;
   level: number;
+  /** the league whose games they are; not given when they are every league's */
+  of?: string;
+  /** the share of those games the club went on to win, reached or not; not given when the history does not say */
+  won?: number;
+}
+
+/** How often the season shows a level reached from a price, for the rungs of a game (playHedgeHistory.ts); `note` says what it stands on. */
+export interface HedgeHistory {
+  reach(q: { league: string; begun: boolean; priceCents: number; levelCents: number }): HedgeReach | null;
+  note: string;
 }
 
 export interface HedgeAsk {
@@ -117,6 +127,8 @@ export interface HedgeAsk {
   keeps?: readonly number[];
   tick?: number;
   lot?: number;
+  /** the game can end level (football): a contract of each club is then not sure to pay $1 between them */
+  canTie?: boolean;
 }
 
 /** One way of turning a contract of the position into money now. */
@@ -162,11 +174,18 @@ export interface HedgeRung {
   ifWins: number | null;
   /** the bid is at or over it now: it is a sale that can be taken, not waited for */
   thereNow: boolean;
+  /** it is over the bid and no higher than the offer now: an order there is the best offer, filled when a buyer takes it */
+  atOffer: boolean;
   /** what it fetches is at or over the fair price; null with none */
   atOrOverFair: boolean | null;
-  /** the price now over the level: how often a fair price that moved without jumps would get there; null when the price is not known */
+  /** the fair price now over the level: how often a fair price that moved without jumps would get there; null when no price is known, or the order would be the offer now */
   fairChance: number | null;
   reach: HedgeReach | null;
+  /**
+   * From the season, when it says: the share of games like it in which the stake was lost with
+   * this order resting (the level was not reached), and with the position held to the end.
+   */
+  stakeLost: { resting: number; held: number } | null;
 }
 
 export interface HedgePlan {
@@ -278,22 +297,30 @@ export function hedgeOf(ask: HedgeAsk): HedgePlan {
   const out = routes.length ? hedgeSale(pos, routes, Infinity, fair, lot) : null;
   const hold = fair === null ? null : { worth: pos.qty * (fair - pos.cost), loses: Math.round((1 - fair / PAYOUT) * 1000) / 1000 };
 
-  const rung = (keep: number, net: number): HedgeRung => {
-    const price = restingPrice(maker, net, tick);
+  // what the price is now, for "how far off is a level": the fair price, or the middle of the venue's own book
+  const worthNow = fair ?? (own && own.bid > 0 && own.ask > 0 ? (own.bid + own.ask) / 2 : null);
+  /** `over`: the order must rest, so it is put over the bid however little it needs to fetch. */
+  const rung = (keep: number, net: number, over = false): HedgeRung => {
+    let price = restingPrice(maker, net, tick);
+    if (price !== null && over && own && own.bid > 0 && price <= own.bid) price = own.bid + tick < PAYOUT ? up(own.bid + tick, tick) : null;
     const got = price === null ? null : price - sellFee(maker, price);
     const sell = got === null ? null : Math.min(pos.qty, up(stake / got, lot));
     const covered = sell !== null && got !== null && sell * got >= stake;
-    const reach = price !== null && priceNow !== null && price > priceNow && ask.reach ? ask.reach(Math.round(priceNow / 100), Math.round(price / 100)) : null;
+    const thereNow = covered && !!own && own.bid > 0 && own.bid >= (price as number);
+    const atOffer = covered && !thereNow && !!own && own.ask > 0 && (price as number) <= own.ask;
+    const reach = covered && !thereNow && !atOffer && priceNow !== null && (price as number) > priceNow && ask.reach ? ask.reach(Math.round(priceNow / 100), Math.round((price as number) / 100)) : null;
     return {
       keep,
       price: covered ? price : null,
       net: covered ? got : null,
       sell: covered ? sell : null,
       ifWins: covered ? (pos.qty - (sell as number)) * PAYOUT + (sell as number) * (got as number) - stake : null,
-      thereNow: covered && !!own && own.bid >= (price as number),
+      thereNow,
+      atOffer,
       atOrOverFair: !covered || fair === null ? null : (got as number) >= fair,
-      fairChance: covered && priceNow !== null && priceNow > 0 ? Math.min(1, Math.round((priceNow / (price as number)) * 1000) / 1000) : null,
+      fairChance: covered && !thereNow && !atOffer && worthNow !== null && worthNow > 0 ? Math.min(1, Math.round((worthNow / (price as number)) * 1000) / 1000) : null,
       reach,
+      stakeLost: reach && reach.won !== undefined ? { resting: Math.round((1 - reach.through) * 1000) / 1000, held: Math.round((1 - reach.won) * 1000) / 1000 } : null,
     };
   };
   const ladder = (ask.keeps ?? HEDGE_KEEPS).filter((k) => k > 0 && k < 1).map((k) => rung(k, keepNet(pos.cost, k)));
@@ -302,7 +329,7 @@ export function hedgeOf(ask: HedgeAsk): HedgePlan {
   let rest: HedgeRung | null = null;
   if (fair !== null && (!best || best.net < fair)) {
     const need = Math.max(fair, pos.cost + 1);
-    const r = rung(0, need);
+    const r = rung(0, need, true);
     if (r.price !== null && r.sell !== null && r.net !== null) {
       const whole = fullWin - stake;
       rest = { ...r, keep: whole > 0 && (r.ifWins as number) > 0 ? Math.round(((r.ifWins as number) / whole) * 1000) / 1000 : 0 };
@@ -312,6 +339,15 @@ export function hedgeOf(ask: HedgeAsk): HedgePlan {
   // ---- what a sharp would do with it ----
   const words: string[] = [];
   const venue = VENUE_NAME[pos.venue] ?? pos.venue;
+  /** how a rung that is not there to be taken stands: what the season says of it, or what a fair price would do */
+  const waits = (r: HedgeRung): string =>
+    r.atOffer
+      ? "it would be the best offer now, filled when a buyer takes it"
+      : r.reach
+        ? `reached in ${pct(r.reach.through)} of ${r.reach.games} ${r.reach.of ? `${r.reach.of} ` : ""}games like it${r.stakeLost ? `, so the stake was lost in ${pct(r.stakeLost.resting)} with it resting against ${pct(r.stakeLost.held)} held to the end` : r.reach.thenLost === null ? "" : `, and ${pct(r.reach.thenLost)} of those then lost`}`
+        : r.fairChance !== null
+          ? `a fair price without jumps gets there ${pct(r.fairChance)} of the time`
+          : "";
   const leg = (l: HedgeSale["legs"][number]): string => (l.how === "sell" ? `sell ${contracts(l.qty)} at the ${cents(l.price)} bid on ${VENUE_NAME[l.venue] ?? l.venue} (${cents(l.net)} after its fee)` : `buy ${contracts(l.qty)} of the other club at ${cents(l.price)} on ${VENUE_NAME[l.venue] ?? l.venue} (worth ${cents(l.net)} a contract of yours after its fee)`);
   if (!ownBook) words.push(`${venue} is not being read now: its own bid is not known, and an order cannot be rested against a price not seen.`);
   if (!routes.length) words.push(`No venue an order can be placed on is showing a price to sell into: nothing can be taken now.`);
@@ -319,28 +355,31 @@ export function hedgeOf(ask: HedgeAsk): HedgePlan {
     // under water: no sale brings the loss to nothing
     words.push(`The best price now fetches ${cents(best.net)} a contract and each cost ${cents(pos.cost)}: no sale brings the loss to nothing. Only the size of the position limits it.`);
     if (out) words.push(`Selling all of it now leaves ${dollars(out.ifLoses)} whoever wins${out.short ? ", if the books held the size, which at their best prices they do not" : ""}.${hold ? ` Held, it is worth ${dollars(hold.worth)} on average at the fair price of ${cents(fair as number)}, and the stake is lost ${pct(hold.loses)} of the time.` : ""}`);
-    if (rest && rest.price !== null) words.push(`An order resting at ${cents(rest.price)} on ${venue} for ${contracts(rest.sell as number)} would bring the whole stake back, if the price comes back to it${rest.reach ? `: a level that far off was reached in ${pct(rest.reach.through)} of ${rest.reach.games} games like it` : rest.fairChance !== null ? `: a fair price without jumps gets there ${pct(rest.fairChance)} of the time` : ""}.`);
+    if (rest && rest.price !== null) words.push(`An order resting at ${cents(rest.price)} on ${venue} for ${contracts(rest.sell as number)} would bring the whole stake back, if the price comes back to it${waits(rest) ? `: ${waits(rest)}` : ""}.`);
     if (hold && out && out.underFair !== null) words.push(out.underFair > 0 ? `Getting out now gives up ${dollars(out.underFair)} against the fair price. A sharp gets out under fair only when his own number for the club has fallen: that is cutting a position, not hedging it.` : `The price to get out is at or over the fair price: getting out costs nothing on average.`);
   } else if (stakeBack) {
     const s = stakeBack;
     if (s.covers) {
       words.push(`To get the whole stake of ${dollars(stake)} back now: ${s.legs.map(leg).join(", then ")}. That is the least that does it. ${contracts(pos.qty - s.sold)} ride at no cost: ${dollars(s.ifLoses)} if the club loses, ${dollars(s.ifWins)} if it wins, ${pct(s.kept)} of the whole win.`);
+      const bought = s.legs.filter((l) => l.how === "buy_other");
+      if (bought.length) {
+        const sale = routes.find((r) => r.how === "sell");
+        words.push(`Buying the other club puts up ${dollars(bought.reduce((sum, l) => sum + l.qty * (PAYOUT - l.net), 0))} more now and pays when the game is settled${bought.some((l) => l.venue !== pos.venue) ? ", on two venues that must settle it the same way" : ""}; a sale returns the money now${sale ? ` and fetches ${cents(sale.net)} a contract` : ""}.${ask.canTie ? " Should the game end level, a contract of each club is not sure to pay $1 between them: read the venue's rule for a tie first." : ""}`);
+      }
       if (s.underFair !== null && fair !== null) {
         if (s.underFair <= 0) words.push(`That sale is at or over the fair price of ${cents(fair)}: it is paid for, not paid. A sharp takes it.`);
         else {
           words.push(`That sale is under the fair price of ${cents(fair)} and gives up ${dollars(s.underFair)} against it: the cost of being safe now.`);
-          if (rest && rest.price !== null) words.push(`A sharp rests it instead: ${contracts(rest.sell as number)} offered at ${cents(rest.price)} on ${venue} fetch ${cents(rest.net as number)} after the maker's fee, at or over fair, and leave ${pct(rest.keep)} of the win. It is filled only if the price comes to it.`);
+          if (rest && rest.price !== null) words.push(`A sharp rests it instead: ${contracts(rest.sell as number)} offered at ${cents(rest.price)} on ${venue} fetch ${cents(rest.net as number)} after the maker's fee, at or over fair, and leave ${pct(rest.keep)} of the win. ${rest.atOffer ? "It would be the best offer now, filled when a buyer takes it." : "It is filled only if the price comes to it."}`);
         }
       }
     } else if (s.short) words.push(`The price is over what was paid, but the books hold too little at their best prices to bring the whole stake back: ${s.legs.map(leg).join(", then ")} brings back ${dollars(s.cash)} of ${dollars(stake)}. The rest would walk down a book this does not hold.`);
     else words.push(`Selling every contract at the best price now brings back ${dollars(s.cash)} of the ${dollars(stake)} stake.`);
   }
-  const open = ladder.filter((r) => r.price !== null && !r.thereNow);
+  // a rung under the fair price is not one a sharp rests: it is on the page, and not in these words
+  const open = ladder.filter((r) => r.price !== null && !r.thereNow && r.atOrOverFair !== false);
   if (open.length) {
-    const says = open.map((r) => {
-      const reach = r.reach ? `reached in ${pct(r.reach.through)} of ${r.reach.games} games like it${r.reach.thenLost === null ? "" : `, and ${pct(r.reach.thenLost)} of those then lost`}` : r.fairChance !== null ? `a fair price without jumps gets there ${pct(r.fairChance)} of the time` : "";
-      return `${cents(r.price as number)} keeps ${pct(r.keep)} of the win (${contracts(r.sell as number)}${reach ? `; ${reach}` : ""})`;
-    });
+    const says = open.map((r) => `${cents(r.price as number)} keeps ${pct(r.keep)} of the win (${contracts(r.sell as number)}${waits(r) ? `; ${waits(r)}` : ""})`);
     words.push(`Orders to rest on ${venue}, each bringing the stake back when filled: ${says.join("; ")}.${pos.venue === "kalshi" ? " Kalshi cancels resting orders when a market it paused reopens: put them back." : ""}`);
   }
   const old = routes.filter((r) => r.ageMs !== null && r.ageMs > HEDGE_OLD_MS);
@@ -433,9 +472,11 @@ function rungView(r: HedgeRung | null): Record<string, unknown> | null {
     contracts: r.sell === null ? null : r.sell / 100,
     ifWinsUsd: r.ifWins === null ? null : Math.round(r.ifWins / 10_000) / 100,
     thereNow: r.thereNow,
+    wouldBeTheBestOfferNow: r.atOffer,
     atOrOverFair: r.atOrOverFair,
     aFairPriceGetsThere: r.fairChance,
     history: r.reach,
+    stakeLostShare: r.stakeLost,
   };
 }
 

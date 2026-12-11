@@ -9,7 +9,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { HEDGE_MAKER, hedgeOf, hedgeRequestFrom, hedgeRoutes, hedgeSale, hedgeView, keepNet, restingPrice, type HedgeBook, type HedgePosition, type HedgeReach } from "../src/sportsVenues/playHedge";
+import { HEDGE_REACH_NEAR_CENTS, hedgeHistory, hedgeHistoryOf } from "../src/sportsVenues/playHedgeHistory";
 import { renderHedgeHtml } from "../src/sportsVenues/playHedgeHtml";
+import { loadPlayHistoryTables, reachLevel, reachOf } from "../src/sportsVenues/playHistory";
 
 const KALSHI = { theta: 0.07 };
 const POLY = { theta: 0.02 };
@@ -71,6 +73,11 @@ test("the routes are ranked by what a contract fetches, and the stake comes back
   assert.match(plan.words.join(" "), /That is the least that does it\. 28 contracts ride at no cost/);
   assert.match(plan.words.join(" "), /under the fair price of 49¢ and gives up \$1\.31 against it/);
   assert.match(plan.words.join(" "), /A sharp rests it instead: 68 contracts offered at 50¢ on Kalshi fetch 49\.56¢/);
+  // the other club bought is money put up, not money back: 30 x (51 + 0.50)¢ = $15.45, and it is on another venue
+  assert.match(plan.words.join(" "), /Buying the other club puts up \$15\.45 more now and pays when the game is settled, on two venues that must settle it the same way; a sale returns the money now and fetches 46\.25¢ a contract\./);
+  assert.doesNotMatch(plan.words.join(" "), /end level/);
+  // football can end level
+  assert.match(hedgeOf({ position: NE, books, fair: 4900, canTie: true }).words.join(" "), /Should the game end level, a contract of each club is not sure to pay \$1 between them: read the venue's rule for a tie first\./);
 });
 
 test("a sale at or over the fair price is one a sharp takes; under water no sale brings the loss to nothing", () => {
@@ -94,9 +101,9 @@ test("a sale at or over the fair price is one a sharp takes; under water no sale
   assert.match(words, /Selling all of it now leaves −\$6\.95 whoever wins/);
   assert.match(words, /that is cutting a position, not hedging it/);
   // an order can still rest where the whole stake would come back: 34¢ fetches 34 - 0.40 (1.75% x 0.34 x 0.66 = 0.3927, up) = 33.60¢,
-  // and $33.53 / 33.60¢ = 99.8, so all 100. From the 29¢ offer a fair price without jumps gets to 34 with chance 29 / 34
-  assert.deepEqual([under.rest?.price, under.rest?.net, under.rest?.sell, under.rest?.keep, under.rest?.fairChance], [3400, 3360, 10_000, 0.001, 0.853]);
-  assert.match(words, /An order resting at 34¢ on Kalshi for 100 contracts would bring the whole stake back, if the price comes back to it: a fair price without jumps gets there 85% of the time\./);
+  // and $33.53 / 33.60¢ = 99.8, so all 100. From a fair price of 28.5 a price without jumps gets to 34 with chance 28.5 / 34
+  assert.deepEqual([under.rest?.price, under.rest?.net, under.rest?.sell, under.rest?.keep, under.rest?.fairChance], [3400, 3360, 10_000, 0.001, 0.838]);
+  assert.match(words, /An order resting at 34¢ on Kalshi for 100 contracts would bring the whole stake back, if the price comes back to it: a fair price without jumps gets there 84% of the time\./);
 });
 
 test("the ladder: each rung brings the stake back and keeps its share, with the season's reach beside what a fair price would do", () => {
@@ -112,23 +119,33 @@ test("the ladder: each rung brings the stake back and keeps its share, with the 
   // half: 33.53 / 0.66765 = 50.22¢ net: 51 fetches 50.56. $33.53 / 50.56¢ = 66.32, so 67; 33 ride: $33 + $33.8752 - $33.53 = $33.3452
   // three quarters: 33.53 / 0.501475 = 66.86¢ net: 67 fetches 66.61, 68 fetches 67.61 (1.75% x 0.68 x 0.32 = 0.3808, up to 0.39). 50 contracts; 50 ride: $50 + $33.805 - $33.53
   assert.deepEqual(plan.ladder.map((r) => [r.keep, r.price, r.net, r.sell, r.ifWins, r.thereNow]), [[0.25, 4100, 4057, 8_300, 17_143_100, false], [0.5, 5100, 5056, 6_700, 33_345_200, false], [0.75, 6800, 6761, 5_000, 50_275_000, false]]);
-  // the price now is the 40¢ offer: a fair price without jumps reaches 41 with chance 40 / 41, 51 with 40 / 51 and 68 with 40 / 68
-  assert.deepEqual(plan.ladder.map((r) => r.fairChance), [0.976, 0.784, 0.588]);
+  // the fair price is 39.5: a price without jumps reaches 41 with chance 39.5 / 41, 51 with 39.5 / 51 and 68 with 39.5 / 68
+  assert.deepEqual(plan.ladder.map((r) => r.fairChance), [0.963, 0.775, 0.581]);
   // the season is asked from the offer to each rung; where it has too few games it says nothing
   assert.deepEqual(asked, [[40, 41], [40, 51], [40, 68]]);
   // taking the 39 bid fetches 37.33, under the fair price of 39.5: the least price not under it is the 40¢ offer itself (39.58 after the maker's fee),
-  // $33.53 / 39.58¢ = 84.7, so 85 contracts. It is no further off than the offer, so the season is not asked
-  assert.deepEqual([plan.rest?.price, plan.rest?.net, plan.rest?.sell, plan.rest?.reach], [4000, 3958, 8_500, null]);
+  // $33.53 / 39.58¢ = 84.7, so 85 contracts, and 15 ride: $15 and the $0.113 over, of a whole win of $66.47, is 23%. An order there is the best offer now: it waits for a buyer, not for the price, and the season is not asked
+  assert.deepEqual([plan.rest?.price, plan.rest?.net, plan.rest?.sell, plan.rest?.atOffer, plan.rest?.fairChance, plan.rest?.reach], [4000, 3958, 8_500, true, null, null]);
+  assert.match(plan.words.join(" "), /A sharp rests it instead: 85 contracts offered at 40¢ on Kalshi fetch 39\.58¢ after the maker's fee, at or over fair, and leave 23% of the win\. It would be the best offer now, filled when a buyer takes it\./);
   assert.deepEqual(plan.ladder.map((r) => r.reach?.through ?? null), [0.55, 0.55, null]);
   // the first rung's net of 40.57 is over the fair price of 39.5
   assert.deepEqual(plan.ladder.map((r) => r.atOrOverFair), [true, true, true]);
   assert.match(plan.words.join(" "), /Orders to rest on Kalshi, each bringing the stake back when filled: 41¢ keeps 25% of the win \(83 contracts; reached in 55% of 120 games like it, and 40% of those then lost\); 51¢ keeps 50% of the win/);
-  assert.match(plan.words.join(" "), /68¢ keeps 75% of the win \(50 contracts; a fair price without jumps gets there 59% of the time\)/);
+  assert.match(plan.words.join(" "), /68¢ keeps 75% of the win \(50 contracts; a fair price without jumps gets there 58% of the time\)/);
   assert.match(plan.words.join(" "), /Kalshi cancels resting orders when a market it paused reopens: put them back\./);
 
   // a rung the bid has already passed is a sale to take, not one to wait for
   const up = hedgeOf({ position: NE, books: [book("kalshi", [5500, 50_000, 5600, 50_000], [4400, 50_000, 4500, 50_000])], fair: 5550 });
   assert.deepEqual(up.ladder.map((r) => r.thereNow), [true, true, false]);
+
+  // an order that is to rest is put over the bid, however little it needs to fetch. 500 bought at 12¢, now 21 bid and 22 offered, and his own
+  // fair price is 20: the bid fetches 19.83 (7% x 0.21 x 0.79 = 1.1613, up to 1.17), under it. 21 would fetch 20.70 resting, but an order at
+  // the bid is a sale taken, at the taker's fee. So 22, the offer: 1.75% x 0.22 x 0.78 = 0.3003, up to 0.31, 21.69. $60 / 21.69¢ = 276.6: 277
+  const cheap = hedgeOf({ position: { venue: "kalshi", side: "away", qty: 50_000, cost: 1200 }, books: [book("kalshi", [2100, 500_000, 2200, 500_000], [7800, 500_000, 7900, 500_000])], fair: 2000 });
+  assert.deepEqual([cheap.routes[0].net, cheap.rest?.price, cheap.rest?.net, cheap.rest?.sell, cheap.rest?.thereNow, cheap.rest?.atOffer], [1983, 2200, 2169, 27_700, false, true]);
+  // a quarter kept is 16¢, long passed, and under his fair price: it is on the ladder and not in the words
+  assert.deepEqual(cheap.ladder.map((r) => [r.price, r.thereNow, r.atOffer]), [[1600, true, false], [2200, false, true], [3600, false, false]]);
+  assert.match(cheap.words.join(" "), /Orders to rest on Kalshi, each bringing the stake back when filled: 22¢ keeps 50% of the win \(277 contracts; it would be the best offer now, filled when a buyer takes it\); 36¢ keeps 75% of the win/);
   // a position bought at 97: no price that can be rested keeps three quarters of a 3¢ win
   const dear = hedgeOf({ position: { ...NE, cost: 9700 }, books: [], fair: null });
   assert.deepEqual(dear.ladder.map((r) => r.price), [9800, 9900, null]);
@@ -185,4 +202,45 @@ test("the plan for a reader, and its page: cents, contracts and dollars, with th
   const blank = renderHedgeHtml({ key: "k", back: "../play?k=k", games: [], tradable: ["kalshi", "polymarket_us"], asked: {}, error: null, plan: null, game: null, history: null });
   assert.match(blank, /no game is being read/);
   assert.doesNotMatch(blank, /What a sharp would do/);
+});
+
+test("the season as the hedge asks it: the league's own cell where it holds enough games, every league's otherwise, and nothing for a level the tables do not hold", () => {
+  const tables = loadPlayHistoryTables();
+  assert.ok(tables, "the tables ship with the code");
+  const h = hedgeHistoryOf(tables)!;
+  assert.match(h.note, /games of Kalshi's one-minute bars, \d{4}-\d\d-\d\d to \d{4}-\d\d-\d\d/);
+  // an NBA game under way, the club offered at 44: half the win kept from 44 is 62, a level the tables hold for that price
+  assert.equal(reachLevel("keep50", 44), 62);
+  const own = reachOf(tables, { league: "NBA", entry: "play", priceCents: 44, levelCents: 62 })!;
+  // the share that went on to win is the cell's own: those that got there and did not then lose, and those that won without getting there
+  const cell = tables.reach.NBA.play.keep50.find((c) => c.bucket === 40)!;
+  const won = Math.round((cell.through * (1 - (cell.thenLost ?? 0)) + (1 - cell.through) * (cell.restWon ?? 0)) * 10_000) / 10_000;
+  assert.deepEqual(h.reach({ league: "nba", begun: true, priceCents: 44, levelCents: 62 }), { games: own.games, through: own.through, touched: own.touched, thenLost: own.thenLost, minutes: own.minutes, price: own.price, level: own.level, of: "NBA", won });
+  // before the start it is the entry before the start that answers
+  const pre = reachOf(tables, { league: "NBA", entry: "pre", priceCents: 44, levelCents: 62 })!;
+  assert.equal(h.reach({ league: "NBA", begun: false, priceCents: 44, levelCents: 62 })?.games, pre.games);
+  assert.notEqual(pre.games, own.games);
+  // a league the season does not hold is answered from every league's games, and is not named
+  const all = reachOf(tables, { league: "ALL", entry: "play", priceCents: 44, levelCents: 62 })!;
+  const any = h.reach({ league: "wnba", begun: true, priceCents: 44, levelCents: 62 })!;
+  assert.deepEqual([any.games, any.through, any.of], [all.games, all.through, undefined]);
+  // the levels the tables hold from 44 are 49, 52 (44 / 0.86 = 51.2, up), 54, 62, 64 and 76: 58 is 4 from the nearest, which is over the limit
+  assert.deepEqual((["plus5", "keep25", "plus10", "keep50", "plus20", "keep75"] as const).map((r) => reachLevel(r, 44)), [49, 52, 54, 62, 64, 76]);
+  assert.equal(HEDGE_REACH_NEAR_CENTS, 3);
+  assert.equal(h.reach({ league: "NBA", begun: true, priceCents: 44, levelCents: 58 }), null);
+  assert.notEqual(h.reach({ league: "NBA", begun: true, priceCents: 44, levelCents: 57 }), null);
+  // a level at or under the price, or over 99, is no question
+  assert.deepEqual([h.reach({ league: "NBA", begun: true, priceCents: 44, levelCents: 44 }), h.reach({ league: "NBA", begun: true, priceCents: 97, levelCents: 100 })], [null, null]);
+  assert.equal(hedgeHistoryOf(null), null);
+  assert.ok(hedgeHistory());
+
+  // in a plan: the rung's reach is the season's, named by its league
+  const NBA: HedgePosition = { venue: "kalshi", side: "away", qty: 10_000, cost: 4400 };
+  const plan = hedgeOf({ position: NBA, books: [book("kalshi", [4300, 50_000, 4400, 50_000], [5600, 50_000, 5700, 50_000])], fair: 4350, reach: (priceCents, levelCents) => h.reach({ league: "nba", begun: true, priceCents, levelCents }) });
+  // half the win kept from 44 needs 61.11 net: 62 fetches 61.58 after the maker's 0.42 (1.75% x 0.62 x 0.38 = 0.4123, up)
+  assert.deepEqual([plan.ladder[1].price, plan.ladder[1].net, plan.ladder[1].reach?.games, plan.ladder[1].reach?.of], [6200, 6158, own.games, "NBA"]);
+  // with the order resting the stake is lost when the level is not reached; held to the end, when the club loses
+  assert.deepEqual(plan.ladder[1].stakeLost, { resting: Math.round((1 - own.through) * 1000) / 1000, held: Math.round((1 - won) * 1000) / 1000 });
+  assert.ok(plan.ladder[1].stakeLost!.resting < plan.ladder[1].stakeLost!.held);
+  assert.match(plan.words.join(" "), new RegExp(`62¢ keeps 50% of the win \\(72 contracts; reached in ${Math.round(own.through * 100)}% of ${own.games} NBA games like it, so the stake was lost in ${Math.round((1 - own.through) * 100)}% with it resting against ${Math.round((1 - won) * 100)}% held to the end`));
 });
