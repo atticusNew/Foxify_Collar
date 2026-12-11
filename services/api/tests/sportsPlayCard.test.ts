@@ -47,10 +47,12 @@ import {
   type PlayScorecard,
 } from "../src/sportsVenues/playCard";
 import { renderPlayCardHtml } from "../src/sportsVenues/playCardHtml";
+import { playWhole, summariseFair } from "../src/sportsVenues/playFair";
 import { KEEPER_MAINTAIN_EVERY_MS, PlayKeeper, playKeeperRoute, type ReplayReader } from "../src/sportsVenues/playKeeper";
 import { PLAY_TRADABLE } from "../src/sportsVenues/playLive";
 import { PLAY_CLOSED_AFTER_MS, listPlayFiles, parsePlay } from "../src/sportsVenues/playRecord";
 import { PLAY_LEAD_MS } from "../src/sportsVenues/playRecorder";
+import { summariseRef } from "../src/sportsVenues/playRef";
 import { PLAY_RULES, analysePlay, summarisePlay, type PlayFill } from "../src/sportsVenues/playReplay";
 import { PLAY_PATHS } from "../src/sportsVenues/playService";
 import type { PlaySink, PlaySource } from "../src/sportsVenues/playSources";
@@ -71,7 +73,7 @@ const at = (sec: number): number => T0 + sec * S;
  * live engine sent Novig's stale offer both times, and one gap. `fromPlay`: the record
  * begins 40 s into the game, so the scoreboard's first line already has it under way.
  */
-function cardGame(more: { key?: string; final?: boolean; untilSec?: number; sent?: boolean; fromPlay?: boolean } = {}): string {
+function cardGame(more: { key?: string; final?: boolean; untilSec?: number; sent?: boolean; fromPlay?: boolean; books?: boolean } = {}): string {
   const key = more.key ?? KEY;
   const QTY = 50_000;
   const [league, away, home] = key.split(":");
@@ -85,11 +87,24 @@ function cardGame(more: { key?: string; final?: boolean; untilSec?: number; sent
   const from = more.fromPlay ? 40 : -120;
   for (const v of ["k", "n", "x", "p"]) both(v, from, 49, 51);
   let bid = 49;
+  // a book's two prices, each a cent over the club's chance: a 2 cent margin, and half of it off each is the chance
+  const book = (name: string, sec: number, chance: number, read = false): void => {
+    if (!more.books || sec > until) return;
+    lines.push(["r", name, "a", at(sec), at(sec) - 80, chance ? (chance + 1) * 100 : 0, ...(read ? [1] : [])]);
+    lines.push(["r", name, "h", at(sec), at(sec) - 80, chance ? (101 - chance) * 100 : 0, ...(read ? [1] : [])]);
+  };
+  if (more.books) lines.push({ k: "r", ms: at(from), fixture: "fx-1", away: "Cleveland Cavaliers", home: "Charlotte Hornets", startMs: T0 });
+  book("pinnacle", from, 50);
+  book("draftkings", from, 50);
   const jump = (sec: number): void => {
     bid += 6;
+    // Pinnacle takes the game off its board 3 s before Kalshi moves, and is back at the new price 2 s before; DraftKings follows 6 s after
+    book("pinnacle", sec - 3, 0);
+    book("pinnacle", sec - 2, bid + 1);
     both("k", sec, bid, bid + 2);
     both("x", sec + 0.6, bid, bid + 2);
     both("n", sec + 2.5, bid, bid + 2);
+    book("draftkings", sec + 6, bid + 1);
   };
   if (!more.fromPlay) jump(-60);
   jump(60);
@@ -100,6 +115,7 @@ function cardGame(more: { key?: string; final?: boolean; untilSec?: number; sent
     lines.push(["k", "k", at(sec), 10, 1000, 0, "s"]);
     lines.push(["k", "n", at(sec), 10, 1000, 40, "p"]);
     lines.push(["k", "x", at(sec), 10, 1000, 35, "p"]);
+    if (more.books) lines.push(["rk", at(sec), 4, 5000]);
   }
   for (let sec = from + 30; sec <= until; sec += 30) lines.push(["k", "p", at(sec), 1, 30_000, 30, "p"]);
   const score = (sec: number, a: number, h: number, period: number, status: string, note = ""): void => {
@@ -568,6 +584,68 @@ test("who moves first over the season: the cards' jumps make the table the repla
   assert.deepEqual(sum.first.byLeague[1].jumps, summarisePlay([parts[2]]).jumps);
 });
 
+test("the books and the fair price over the season: a card keeps what its game's working made of both, through its file unchanged, and the cards add up to what the games themselves do", async () => {
+  // three games with the sportsbooks' prices in their record and one without
+  const texts = [cardGame({ books: true, sent: true }), cardGame({ key: "nba:DEN:GSW:2026-11-10", books: true, fromPlay: true }), cardGame({ key: "nhl:NYR:DET:2026-11-10", books: true, untilSec: 215, final: false }), cardGame({ key: "nhl:BOS:TOR:2026-11-11" })];
+  const games = texts.map((text) => parsePlay(text));
+  const parts = games.map((g) => playWhole(g));
+  const cards = games.map((g, i) => cardFrom(cardText(cardOf(g, parts[i]))) as PlayCard);
+  cards.forEach((card, i) => {
+    assert.deepEqual(card.ref, parts[i].ref ?? null);
+    assert.deepEqual(card.fair, parts[i].fair);
+  });
+  assert.deepEqual(cards.map((c) => [c.ref === null, c.fair === null]), [[false, false], [false, false], [false, false], [true, false]]);
+
+  const sum = summariseCards(cards);
+  assert.deepEqual(sum.books, summariseRef(parts));
+  assert.deepEqual(sum.fair, summariseFair(parts));
+
+  // ---- by hand: six jumps in play in the three games (two in each), and Pinnacle back at the new price 2 s before Kalshi each time ----
+  const [pin, dk] = sum.books.books;
+  assert.deepEqual([sum.books.games, sum.books.of, pin.book, pin.games, pin.marginCents], [3, 4, "pinnacle", 3, 2]);
+  assert.deepEqual(pin.jumps, { seen: 6, made: 6, timed: 6, first: 6, firstClear: 6, offFirst: 6, behindFirstMs: -2000, offAheadMs: 3000 });
+  assert.deepEqual(pin.pairs, [{ venue: "kalshi", both: 6, bookFirst: 6, venueFirst: 0, tooClose: 0, venueBehindMs: 2000 }]);
+  // off its board for a second each time, and back six cents from where it left; Kalshi is read 10 s either side of five of them (the sixth is 8 s from the end of its record)
+  assert.deepEqual([pin.off.count, pin.off.lifeMs, pin.off.cameBack, pin.off.cameBackMoved, pin.off.venues.map((v) => [v.venue, v.known, v.movedBefore, v.movedAfter])], [6, 1000, 6, 6, [["kalshi", 5, 0, 5]]]);
+  // DraftKings 6 s after Kalshi: how finely the feed reads it was not measured, so that is too close to call
+  assert.deepEqual([dk.book, dk.jumps.made, dk.jumps.first, dk.jumps.behindFirstMs, dk.pairs.map((x) => [x.venue, x.both, x.bookFirst, x.venueFirst, x.tooClose])], ["draftkings", 6, 0, 6000, [["kalshi", 6, 0, 0, 6]]]);
+  // the fair price: every game is in it, and of single prices Kalshi follows Pinnacle
+  assert.equal(sum.fair.games, 4);
+  const follows = (source: string): number | null | undefined => sum.fair.rows.find((r) => r.target === "kalshi" && r.phase === "play" && r.source === source)?.at[1].closed;
+  assert.ok((follows("book:pinnacle") as number) > 0.9 && (follows("median") as number) < 0.1);
+  assert.ok(sum.fair.reading.some((line) => line.includes("Kalshi follows Pinnacle more than Pinnacle follows Kalshi")));
+  assert.ok(sum.fair.reading.some((line) => line.startsWith("4 games so far: under 20")));
+
+  // ---- one league alone: the one hockey game with books ----
+  const nhl = summariseCards(cards, { league: "nhl" });
+  assert.deepEqual([nhl.books.games, nhl.books.of, nhl.books.books[0].jumps.made, nhl.fair.games], [1, 2, 2, 2]);
+
+  // ---- a card made of the replay alone has neither, and adds nothing; one whose books are not the lists is no card ----
+  const plain = cardFrom(cardText(cardOf(games[0], analysePlay(games[0])))) as PlayCard;
+  assert.deepEqual([plain.ref, plain.fair], [null, null]);
+  assert.deepEqual([summariseCards([plain]).books.games, summariseCards([plain]).fair.games], [0, 0]);
+  assert.equal(cardFrom(cardText({ ...cards[0], ref: { books: "none" } } as never)), null);
+  assert.equal(cardFrom(cardText({ ...cards[0], fair: { cells: [] } } as never)), null);
+
+  // ---- the store works a game whole, so the card it makes holds both ----
+  const dir = join(tmp("books"), "play");
+  const now = at(3 * 3600);
+  gameFile(dir, NAME, texts[0], now, 10 * 60_000);
+  const store = new PlayCards(dir);
+  assert.deepEqual((await store.build(listPlayFiles(dir), { open: new Set(), nowMs: now })).built.map((b) => b.game), [NAME]);
+  const made = store.read(NAME) as PlayCard;
+  assert.deepEqual([made.ref, made.fair], [cards[0].ref, cards[0].fair]);
+
+  // ---- the page: both sections, of every card whichever count is shown ----
+  const page = renderPlayCardHtml({ base: "/lockin", key: "k", nav: "", label: "", days: 30, cards: { onFile: 4, latest: null, madeNow: 0, beingRead: 0 }, scorecard: sum, games: [], show: { origin: null, venues: null } });
+  for (const title of ["6 · The sportsbooks beside the venues, over these games", "7 · The fair price, tested over these games", "8 · The games"]) assert.ok(page.includes(title), title);
+  assert.match(page, /<b>3<\/b> of 4 games in this window hold the sportsbooks' prices/);
+  assert.match(page, /<td class="lbl">Pinnacle and Kalshi<\/td><td>6<small>too few to read<\/small><\/td><td>6<\/td><td>0<\/td><td>0<\/td><td>2 s<\/td>/);
+  assert.ok(page.includes("Each jump of section 5, with each book timed the same way"));
+  assert.ok(page.includes("The signal rule of the replay with each way as the fair price"));
+  assert.ok(!/[\u2013\u2014]/.test(page));
+});
+
 // ---------------------------------------------------------------------------
 // the store
 // ---------------------------------------------------------------------------
@@ -601,7 +679,8 @@ test("the store: a game that is over is given a card once, written whole; it is 
   assert.deepEqual([first.ok, first.built.map((b) => [b.game, b.signals]), first.waiting, first.onFile, first.latest?.game, first.failures], [true, [[NAME, 14]], 0, 1, NAME, []]);
   assert.deepEqual(readdirSync(cardsDirOf(dir)), [`${NAME}.card.json`]);
   const card = cards.read(NAME) as PlayCard;
-  assert.deepEqual(card, { ...cardOfText(text), file: { bytes: Buffer.byteLength(text), mtimeMs: statSync(path).mtimeMs, gz: false } });
+  // the store works the game whole: the replay's card, with the fair prices tested beside it (this game's record holds no sportsbook price)
+  assert.deepEqual(card, { ...cardOfText(text), ref: null, fair: playWhole(parsePlay(text)).fair, file: { bytes: Buffer.byteLength(text), mtimeMs: statSync(path).mtimeMs, gz: false } });
   assert.equal(first.built[0].bytes, statSync(cards.pathOf(NAME)).size);
   assert.deepEqual(first.cards, [{ name: NAME, bytes: first.built[0].bytes, mtimeMs: statSync(cards.pathOf(NAME)).mtimeMs }]);
   // (its time is put a minute back, so a second writing would show whatever the step of the disk's clock)
@@ -791,7 +870,7 @@ test("the page: every table says what it counts and the sample it stands on, one
   // what the replay finds, on every venue: the figures of the splits above
   const all = renderPlayCardHtml({ ...view, show: { origin: "found", venues: "all" } });
   assert.match(all, /Counts every signal the replay finds on every venue read\. It stands on 24 signals in 2 games, 18 of them filled and marked\./);
-  for (const title of ["1 · In all", "2 · Split by what the game and the signal were", "By league", "By kind", "By venue", "By size of edge", "Before the start or in play", "By period", "By margin", "By fair price", "Just ahead of a score being shown, or not", "Kind crossed with size of edge", "3 · By night", "4 · What the thresholds should be", "5 · Who moves first, over these games", "6 · The games"]) assert.ok(all.includes(title), title);
+  for (const title of ["1 · In all", "2 · Split by what the game and the signal were", "By league", "By kind", "By venue", "By size of edge", "Before the start or in play", "By period", "By margin", "By fair price", "Just ahead of a score being shown, or not", "Kind crossed with size of edge", "3 · By night", "4 · What the thresholds should be", "5 · Who moves first, over these games", "6 · The sportsbooks beside the venues, over these games", "7 · The fair price, tested over these games", "8 · The games"]) assert.ok(all.includes(title), title);
   assert.match(all, /Counts every signal the replay finds on every venue read, sorted by the score of the signal&#39;s own club less the other&#39;s, as the scoreboard showed it then: 24 signals in 5 rows, each row standing on its own marked fills\. The margin is the signal&#39;s own club&#39;s score less the other&#39;s/);
   // five behind is a little in the NBA and a lot in the NHL
   assert.match(all, /<td class="lbl" style="white-space:normal">behind by a lot<\/td><td>4<\/td>/);

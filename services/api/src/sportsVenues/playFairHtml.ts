@@ -27,8 +27,8 @@ const WAY_WORDS: Record<string, string> = {
 };
 const HOW_WORDS: Record<string, string> = { power: "both prices raised to the one power that makes them add to $1", additive: "half the margin off each price", proportional: "each price divided by their sum" };
 
-/** Section: the sportsbooks beside the venues. */
-export function booksSection(r: PlayRefSum | undefined): string {
+/** Section: the sportsbooks beside the venues. `jumps`: where the page it is on shows the jumps. */
+export function booksSection(r: PlayRefSum | undefined, jumps = "section 2"): string {
   if (!r || !r.games) return `<p class="dim">No game in this window holds a sportsbook price: the reference feed was off, or these games were recorded before it was on. The books are a reference only: nothing here reaches a signal that is sent.</p>`;
   const sec = r.windowMs / 1000;
   const rows = r.books;
@@ -42,7 +42,7 @@ export function booksSection(r: PlayRefSum | undefined): string {
     )
     .join("")}</tbody></table></div>
 <h3>Who moved first, the books included</h3>
-<p class="dim">Each jump of section 2, with each book timed the same way: the first of its prices, margin out, past halfway of its own move. A book's time is when the feed brought the price here, late by the feed's reading of the book and never early, so a book ahead is ahead by at least what is shown.</p>
+<p class="dim">Each jump of ${esc(jumps)}, with each book timed the same way: the first of its prices, margin out, past halfway of its own move. A book's time is when the feed brought the price here, late by the feed's reading of the book and never early, so a book ahead is ahead by at least what is shown.</p>
 <div class="tbl"><table><thead><tr><th>Book</th><th>Jumps it was priced across</th><th>It made</th><th>With a time known</th><th>Ahead of every venue</th><th>By more than the first venue's read gap</th><th>Its time less the first venue's</th><th>Off its board before the first venue moved</th><th>By</th></tr></thead><tbody>${rows
     .map(
       (b) =>
@@ -82,8 +82,8 @@ function wayTable(rows: FairRow[], few: boolean): string {
     .join("")}</tbody></table></div>`;
 }
 
-/** Section: the fair price, tested. */
-export function fairSection(f: PlayFairSum | undefined): string {
+/** Section: the fair price, tested. `signals`: where the page it is on says the signal rule. */
+export function fairSection(f: PlayFairSum | undefined, signals = "section 4"): string {
   if (!f || !f.games || !f.rules) return `<p class="dim">No game in this window has been tested yet.</p>`;
   const few = f.games < FAIR_FEW_GAMES;
   const targets = [...new Set(f.rows.filter((r) => !r.target.startsWith("book:")).map((r) => r.target))];
@@ -129,7 +129,7 @@ ${f.reading.length ? `<ul>${f.reading.map((line) => `<li>${esc(line)}</li>`).joi
 ${perTarget}
 ${turned}
 <h3>The same as a trade</h3>
-<p class="dim">The signal rule of section 4 with each way as the fair price, on the venues an order can be placed on: an offer ${num(f.rules.signalCents, 1)}¢ or more under it after the fee, filled only if still there when the order arrives.</p>
+<p class="dim">The signal rule of ${esc(signals)} with each way as the fair price, on the venues an order can be placed on: an offer ${num(f.rules.signalCents, 1)}¢ or more under it after the fee, filled only if still there when the order arrives.</p>
 ${trades}
 <h3>Against how the game ended</h3>
 <p class="dim">The square of each price less the result, in play, beside the venue's own middle's at the same moments: lower is better. One game is one coin; this says little under some hundreds of games.</p>

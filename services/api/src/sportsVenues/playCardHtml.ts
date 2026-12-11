@@ -13,6 +13,7 @@
  */
 
 import { CARD_ADVICE_ERRORS, CARD_ADVICE_FILLS, CARD_FEW_FILLS, CARD_FEW_NIGHTS, PLAY_CARD_CAPS, type CardCell, type CardGroup, type CardJumpTable, type CardRow, type CardSplit, type CardThresholds, type PlayScorecard } from "./playCard";
+import { booksSection, fairSection } from "./playFairHtml";
 import { PLAY_RULES } from "./playReplay";
 import { esc, et, league as leagueName, num } from "./replayHtml";
 import { SPORTS_PAGE_STYLE } from "./reportHtml";
@@ -168,7 +169,15 @@ ${thresholdTables("Moved: this venue's own offer came down into it", g.threshold
 ${firstTables(s.first.all)}
 ${s.first.byLeague.length > 1 ? s.first.byLeague.map((l) => `<h3>${esc(leagueName(l.league))}: ${num(l.jumps.count)} jump${l.jumps.count === 1 ? "" : "s"} in ${num(l.games)} game${l.games === 1 ? "" : "s"}</h3>\n${firstTables(l.jumps)}`).join("\n") : ""}
 
-<h2>6 · The games</h2>
+<h2>6 · The sportsbooks beside the venues, over these games</h2>
+<p class="dim">Counts every card in these ${num(s.games)} game${s.games === 1 ? "" : "s"} whose record holds a sportsbook price, whichever count is shown above: who moved first, a book or a venue, is a question of some hundreds of jumps, so it is kept on the cards and adds up here. "This window" is these cards.</p>
+${booksSection(s.books, "section 5")}
+
+<h2>7 · The fair price, tested over these games</h2>
+<p class="dim">Counts every card in these ${num(s.games)} game${s.games === 1 ? "" : "s"}, whichever count is shown above. The live engine's way of saying what a club is worth is to be changed only on what stands here over enough games, and by a person.</p>
+${fairSection(s.fair, "the replay")}
+
+<h2>8 · The games</h2>
 <p class="dim">The latest ${num(v.games.length)} of the ${num(s.games)} game${s.games === 1 ? "" : "s"} added up, newest first. Each is a card on file.</p>
 ${
   v.games.length

@@ -12,7 +12,8 @@
  *
  * A CARD (PlayCard) holds the game (its key, league, Eastern date, scheduled start, when the
  * record began and ended, when the scoreboard first showed it under way, the winner, the last
- * score, how each venue was read), the rules it was graded under, and three lists.
+ * score, how each venue was read), the rules it was graded under, the game's sportsbooks set
+ * beside its venues and its fair prices tested, and three lists.
  *
  *   signals  every stale price, of both origins. SENT: what the live engine said at the time
  *            (playLive.ts), followed from the moment it was sent. FOUND: what the replay finds
@@ -37,6 +38,17 @@
  *   gaps     those sent, and those found that stood through a later read of both venues.
  *   jumps    each with every venue's time, as the replay made them: who moved first has to
  *            add up over a season too.
+ *
+ * THE BOOKS AND THE FAIR PRICE. A game is worked whole (playFair.ts), and the card keeps what
+ * that made of it beside the lists: `ref`, the sportsbooks beside the venues (playRef.ts: each
+ * book's row, each book's time in each jump, its spells off the board), null when the record
+ * holds no sportsbook price; and `fair`, the fair prices tested (the sums of each way against
+ * what each venue's price did next, against the result, and as a trade). Both are sums of the
+ * game and not its moments: some tens of kilobytes. Whether a book leads a venue is a question
+ * of hundreds of jumps, and whether a fair price says the result better is one of hundreds of
+ * games; the summary of the games on the disk (fourteen days, sixty games) can answer neither.
+ * The cards can. They are tested under the rules as shipped: a set of weights given to the
+ * running service to try (PLAY_FAIR_WEIGHTS) is in the summary's test and not in a card.
  *
  * THE FILE. `<play dir>/cards/<file key>.card.json`: one JSON object, written whole to a
  * temporary file and renamed, so a reader never finds half a card. The three lists are rows
@@ -75,6 +87,9 @@
  *     ADVICE FOR A PERSON TO READ. Nothing here changes the live engine's rules, and nothing
  *     reads this table but a page.
  *   - Who moves first: the table the replay's summary makes of jumps, made of the cards'.
+ *   - The books beside the venues, and the fair price tested: the tables the summary makes
+ *     (summariseRef, summariseFair), made of the cards' a card at a time (RefAdder, FairAdder).
+ *     Of every card in the sum, whichever count is shown: neither is of signals sent.
  *
  * WHAT IT CANNOT KNOW.
  *   - What a real order would have done. Paper only: what the books showed after published
@@ -98,9 +113,11 @@
 
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { FairAdder, playWhole, type PlayFairParts, type PlayFairSum } from "./playFair";
 import { PLAY_TRADABLE } from "./playLive";
 import { PLAY_CLOSED_AFTER_MS, VENUE_CODE, readPlayFile, type PlayFile, type PlayGame } from "./playRecord";
-import { PLAY_RULES, analysePlay, lastAt, playScoreFacts, type PlayCoverage, type PlayFill, type PlayGradedSignal, type PlayJump, type PlayParts, type PlayRules, type PlaySignal, type PlaySummary } from "./playReplay";
+import { RefAdder, type PlayRefParts, type PlayRefSum } from "./playRef";
+import { PLAY_RULES, lastAt, playScoreFacts, type PlayCoverage, type PlayFill, type PlayGradedSignal, type PlayJump, type PlayParts, type PlayRules, type PlaySignal, type PlaySummary } from "./playReplay";
 import { VENUES, VENUE_NAME, type Side, type Venue } from "./types";
 
 export const PLAY_CARD_VERSION = 1;
@@ -244,6 +261,10 @@ export interface PlayCard {
   /** what the lists were cut from: every gap found, of which only those that stood are listed */
   counts: { sent: number; found: number; gapsSent: number; gapsFound: number; gapsStood: number; jumps: number; scoreChanges: number };
   notes: string[];
+  /** the sportsbooks beside the venues (playRef.ts); null when the record holds no sportsbook price, or the game was not worked whole */
+  ref: PlayRefParts | null;
+  /** the fair prices tested (playFair.ts); null when the game was not worked whole */
+  fair: PlayFairParts | null;
   signals: CardSignal[];
   gaps: CardGap[];
   jumps: CardJump[];
@@ -334,6 +355,8 @@ export function cardOf(game: PlayGame, parts: PlayParts, rules: PlayRules = PLAY
     coverage: parts.coverage.map((c) => ({ venue: c.venue, how: c.how, readGapMs: c.readGapMs, usedShare: c.usedShare, ...(c.leftOut ? { leftOut: c.leftOut } : {}) })),
     counts: { sent: parts.sent.signals.length, found: parts.signals.length, gapsSent: parts.sent.locks.length, gapsFound: parts.locks.length, gapsStood: stood.length, jumps: parts.jumps.length, scoreChanges: parts.scoreChanges },
     notes,
+    ref: parts.ref ?? null,
+    fair: parts.fair ?? null,
     signals: [...parts.sent.signals.map((s) => rowOf(s, s)), ...parts.signals.map((s) => rowOf(s, null))],
     gaps: [
       ...parts.sent.locks.map((l): CardGap => ({ origin: "sent", id: l.id, ms: l.openMs, away: l.away, home: l.home, tradable: can.has(l.away) && can.has(l.home), edge: l.edge, peak: l.peak, qty: l.qty, lifeMs: l.lifeMs, gapMs: l.needMs, stood: l.stood, openEnded: l.openEnded, heardBy: l.heardBy, after: l.after.map((a) => (a ? { edge: a.edge, qty: a.qty } : null)) })),
@@ -418,6 +441,10 @@ const venueOf = (x: unknown): Venue => {
   return v;
 };
 const yes = (x: unknown): boolean => x === 1;
+const lists = (x: unknown, names: string[]): boolean => !!x && typeof x === "object" && names.every((n) => Array.isArray((x as Record<string, unknown>)[n]));
+/** the books of a card and its fair prices tested: none, or the lists and the rules the sums read */
+const refOk = (x: unknown): boolean => x === null || x === undefined || lists(x, ["books", "jumps", "offs", "usual"]);
+const fairOk = (x: unknown): boolean => x === null || x === undefined || (lists(x, ["cells", "results", "trades"]) && lists((x as PlayFairParts).rules, ["horizonsMs", "delaysMs", "markHorizonsMs"]) && typeof (x as PlayFairParts).moments?.play === "number" && typeof (x as PlayFairParts).moments?.before === "number");
 
 /** A card from its file's text; null when it is not a card of this version or cannot be read. */
 export function cardFrom(text: string): PlayCard | null {
@@ -425,6 +452,7 @@ export function cardFrom(text: string): PlayCard | null {
     const raw = JSON.parse(text) as Partial<Omit<PlayCard, "signals" | "gaps" | "jumps">> & { signals?: unknown; gaps?: unknown; jumps?: unknown };
     if (!raw || typeof raw !== "object" || raw.v !== PLAY_CARD_VERSION || typeof raw.key !== "string" || !raw.rules || !Array.isArray(raw.rules.delaysMs) || !Array.isArray(raw.rules.horizonsMs) || !Array.isArray(raw.tradable) || !Array.isArray(raw.coverage) || !raw.counts) return null;
     if (!Array.isArray(raw.signals) || !Array.isArray(raw.gaps) || !Array.isArray(raw.jumps)) return null;
+    if (!refOk(raw.ref) || !fairOk(raw.fair)) return null;
     // what the sum reads of the head without looking twice
     if (typeof raw.league !== "string" || typeof raw.date !== "string" || !A_DATE.test(raw.date) || (raw.winner !== null && raw.winner !== "away" && raw.winner !== "home") || typeof raw.rules.size !== "number" || typeof raw.counts.gapsSent !== "number" || typeof raw.counts.gapsStood !== "number") return null;
     const delays = raw.rules.delaysMs.length;
@@ -502,7 +530,7 @@ export function cardFrom(text: string): PlayCard | null {
         ...(score ? { score: { away: num(score[0]), home: num(score[1]), note: String(score[2] ?? ""), boardLagMs: num(score[3]) } } : {}),
       };
     });
-    return { ...(raw as Omit<PlayCard, "signals" | "gaps" | "jumps">), signals, gaps, jumps };
+    return { ...(raw as Omit<PlayCard, "signals" | "gaps" | "jumps">), ref: raw.ref ?? null, fair: raw.fair ?? null, signals, gaps, jumps };
   } catch {
     return null;
   }
@@ -624,6 +652,9 @@ export interface PlayScorecard {
   sent: { tradable: CardGroup; all: CardGroup };
   found: { tradable: CardGroup; all: CardGroup };
   first: { all: CardJumpTable; byLeague: Array<{ league: string; games: number; jumps: CardJumpTable }> };
+  /** the sportsbooks beside the venues, and the fair prices tested, over every card added up: the tables the replay's summary makes of the games on the disk */
+  books: PlayRefSum;
+  fair: PlayFairSum;
   notes: string[];
 }
 
@@ -1027,6 +1058,8 @@ export function summariseCards(cards: Iterable<PlayCard>, opts: { league?: strin
   const dates = new Map<string, { games: number; winners: number }>();
   const leagues = new Map<string, { games: number; jumps: JumpAcc }>();
   const everyJump = new JumpAcc();
+  const books = new RefAdder();
+  const fair = new FairAdder();
   const graded = new Map<string, { count: number; rules: PlayRules; tradable: Venue[] }>();
   const only = opts.league ? opts.league.toLowerCase() : null;
   let games = 0;
@@ -1060,6 +1093,8 @@ export function summariseCards(cards: Iterable<PlayCard>, opts: { league?: strin
       league.jumps.add(j);
       everyJump.add(j);
     }
+    books.add(card);
+    fair.add(card.fair);
     gapsSent += card.counts.gapsSent;
     gapsStood += card.counts.gapsStood;
   }
@@ -1084,6 +1119,8 @@ export function summariseCards(cards: Iterable<PlayCard>, opts: { league?: strin
     sent: { tradable: groupOf(groups.sent.tradable, dates), all: groupOf(groups.sent.all, dates) },
     found: { tradable: groupOf(groups.found.tradable, dates), all: groupOf(groups.found.all, dates) },
     first: { all: everyJump.table(), byLeague: [...leagues.keys()].sort().map((league) => ({ league, games: (leagues.get(league) as { games: number }).games, jumps: (leagues.get(league) as { jumps: JumpAcc }).jumps.table() })) },
+    books: books.sum(),
+    fair: fair.sum(),
     notes,
   };
 }
@@ -1288,7 +1325,7 @@ export class PlayCards {
           this.passed.set(f.name, { file, why: "not over", said: "" });
           continue;
         }
-        const card = cardOf(game, analysePlay(game, PLAY_RULES), PLAY_RULES, { tradable, file: { bytes: playFileLineBytes(f), mtimeMs: f.mtimeMs, gz: f.gz } });
+        const card = cardOf(game, playWhole(game, PLAY_RULES), PLAY_RULES, { tradable, file: { bytes: playFileLineBytes(f), mtimeMs: f.mtimeMs, gz: f.gz } });
         const bytes = this.write(f.name, card);
         this.passed.delete(f.name);
         built.push({ game: f.name, tookMs: Date.now() - t0, bytes, signals: card.signals.length });
