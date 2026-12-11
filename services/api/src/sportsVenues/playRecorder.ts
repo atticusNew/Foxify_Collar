@@ -21,6 +21,7 @@ import type { BookTick } from "./bookWatch";
 import { priceOf, quantityOf } from "./lockMath";
 import { OpticOddsPlay, type OpticSettings, type RefSink } from "./opticOdds";
 import { PlayArchive, type ArchiveTarget } from "./playArchive";
+import { listCardFiles } from "./playCard";
 import { PlayLive, type LiveSends } from "./playLive";
 import { PlayRecord, listPlayFiles, playFileKey, type PlayHead, type PlayRecordOptions } from "./playRecord";
 import { KalshiPlay, NovigPlay, PolyUsPlay, ProphetXPlay, ScoreFeed, type PlaySink, type PlaySource } from "./playSources";
@@ -346,6 +347,8 @@ export class PlayRecorder {
         this.archiveSeen = null;
       }
       await archive.pass(listPlayFiles(this.record.dir));
+      // and the card of each finished game (playCard.ts): what is left of a game once its file has gone
+      await archive.passCards(listCardFiles(this.record.dir));
       this.archiveSeen = null;
     } catch (err) {
       this.log(`[sports-venues] play record: the archive pass failed (${(err as Error).message.slice(0, 120)})`);
