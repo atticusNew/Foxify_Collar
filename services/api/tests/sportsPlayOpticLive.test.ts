@@ -75,10 +75,12 @@ test("against OpticOdds: every game it lists in our leagues names two clubs we k
   src.watch(watch);
   src.start();
   let h: Record<string, any>;
+  let dropped: string[] = [];
   try {
     await new Promise((r) => setTimeout(r, LISTEN_MS));
-    // as it stands while it is still listening
+    // as it stands while it is still listening: stopping says a hole for each game, which is not a drop
     h = src.health() as Record<string, any>;
+    dropped = [...holes];
   } finally {
     src.stop();
   }
@@ -88,7 +90,8 @@ test("against OpticOdds: every game it lists in our leagues names two clubs we k
   say(`games ${h.games}, found ${h.found}${h.notFoundInTheFeed ? `, not found: ${h.notFoundInTheFeed.join(", ")}` : ""}`);
   for (const [league, s] of Object.entries(h.streams as Record<string, Record<string, unknown>>)) say(`stream ${league}: ${s.state}, connects ${s.connects}, drops ${s.drops}${s.lastError ? `, last error: ${s.lastError}` : ""}`);
   say(`counts: ${JSON.stringify({ prices: h.prices, offTheBoard: h.offTheBoard, laterAtTheCheck: h.laterAtTheCheck, olderThanHeld: h.olderThanHeld, notAGameRead: h.notAGameRead, notABookAsked: h.notABookAsked, clubNotKnown: h.clubNotKnown, otherEvents: h.otherEvents, checks: h.checks, checksFailed: h.checksFailed, looks: h.looks, looksFailed: h.looksFailed })}${h.lastOtherEvent ? `; last other event: ${h.lastOtherEvent}` : ""}${h.lastError ? `; last error: ${h.lastError}` : ""}`);
-  say(`heard from ${heard} times; holes: ${holes.length ? holes.join(" | ") : "none"}`);
+  say(`heard from ${heard} times; holes while listening: ${dropped.length ? [...new Set(dropped)].join(" | ") : "none"}`);
+  if (h.noPriceYetFrom) say(`asked for and no price yet from: ${h.noPriceYetFrom.join(", ")}`);
   const books = [...new Set(got.map((g) => g.book))].sort();
   for (const book of books) {
     const of = got.filter((g) => g.book === book);
@@ -108,7 +111,7 @@ test("against OpticOdds: every game it lists in our leagues names two clubs we k
   assert.equal(h.looksFailed + h.checksFailed, 0, `a read failed: ${h.lastError}`);
   assert.ok(h.checks >= 1, "the prices as they stand were never read");
   assert.ok(Object.values(h.streams as Record<string, { state: string }>).every((s) => s.state === "live"), "a stream was not live at the end");
-  assert.equal(holes.length, 0, "a stream dropped while it was listened to");
+  assert.equal(dropped.length, 0, "a stream dropped while it was listened to");
   assert.ok(heard > 0, "nothing was heard on any stream");
   assert.equal(h.clubNotKnown, 0, "a price named a club the reader could not place");
   assert.ok(got.some((g) => g.price > 0), "no price of any book was written");
