@@ -4,13 +4,17 @@
  * (playService.ts) so that it loads nothing but the record and the replay, and can be run on
  * a thread of its own (playWorker.ts) where the recorder must not be held up by it.
  *
- * A game's findings are kept until its file is written again.
+ * A game is worked whole (playFair.ts): its replay, the sportsbooks beside its venues when its
+ * record holds any (playRef.ts), and the fair prices tested. Its findings are kept until its
+ * file is written again.
  *
  * Read-only: nothing here can place an order.
  */
 
+import { FAIR_RULES, PLAY_WHOLE_RULES, fairView, fairWeightsFrom, playWhole, summariseFair, type FairWeights, type PlayWholeRules } from "./playFair";
 import { listPlayFiles, playFileKey, readPlayFile, type PlayFile } from "./playRecord";
-import { analysePlay, playRulesFrom, playView, summarisePlay, type PlayParts, type PlayRules } from "./playReplay";
+import { refView, summariseRef } from "./playRef";
+import { playRulesFrom, playView, summarisePlay, type PlayParts, type PlayRules } from "./playReplay";
 
 /** What one /api/play/summary request may ask: games written in the last `maxDays` days, `maxGames` of them at the most. */
 export const PLAY_CAPS = { maxDays: 14, maxGames: 60 } as const;
@@ -37,29 +41,46 @@ export class PlayWork {
 
   constructor(
     private readonly dir: string,
-    private readonly more: { budgetMs?: number; clock?: () => number } = {},
+    private readonly more: { budgetMs?: number; clock?: () => number; weights?: FairWeights | null } = {},
   ) {}
 
-  private static stamp(f: PlayFile, rules: PlayRules): string {
-    return `${f.bytes}|${f.mtimeMs}|${JSON.stringify(rules)}`;
+  private static stamp(f: PlayFile, rules: PlayRules, whole: PlayWholeRules): string {
+    return `${f.bytes}|${f.mtimeMs}|${JSON.stringify(rules)}|${JSON.stringify(whole.fair.weights ?? null)}`;
   }
 
   /** One recorded game's findings, worked again only when its file has been written since. */
-  private parts(f: PlayFile, rules: PlayRules): PlayParts | null {
-    const stamp = PlayWork.stamp(f, rules);
+  private parts(f: PlayFile, rules: PlayRules, whole: PlayWholeRules): PlayParts | null {
+    const stamp = PlayWork.stamp(f, rules, whole);
     const held = this.worked.get(f.name);
     if (held && held.stamp === stamp) return held.parts;
     const game = readPlayFile(f);
     if (!game) return null;
-    const parts = analysePlay(game, rules);
+    const parts = playWhole(game, rules, whole);
     this.worked.set(f.name, { stamp, parts });
     return parts;
   }
 
   /**
+   * The weights the way "weights" is tested with: `weights=` of the request (kalshi:3,novig:1),
+   * so a set can be tried on the games on file, or else the ones the live engine was given
+   * (PLAY_FAIR_WEIGHTS). With neither, that way is left out of the test.
+   */
+  private wholeRules(params: URLSearchParams): PlayWholeRules {
+    const asked = params.get("weights");
+    let weights: FairWeights | null;
+    if (asked !== null && asked.trim()) {
+      weights = fairWeightsFrom(asked);
+      if (!weights) throw new Error("weights must be venues by name each with a weight of 0 or more, commas between: kalshi:3,novig:1.");
+    } else weights = this.more.weights === undefined ? fairWeightsFrom(process.env.PLAY_FAIR_WEIGHTS) : this.more.weights;
+    if (!weights || !Object.values(weights).some((w) => (w as number) > 0)) return PLAY_WHOLE_RULES;
+    return { ...PLAY_WHOLE_RULES, fair: { ...FAIR_RULES, ways: [...FAIR_RULES.ways, "weights"], weights } };
+  }
+
+  /**
    * `/api/play/game?key=`: one game's replay. `/api/play/summary?days=`: every game written in
    * the last `days` days added up. `jump`, `edge`, `signal` and `size` change the rules of a
-   * replay (playReplay.ts).
+   * replay (playReplay.ts); `weights` gives the fair price's test a set of weights to try
+   * (playFair.ts).
    */
   async answer(path: string, params: URLSearchParams, nowMs = Date.now()): Promise<PlayAnswer> {
     const refuse = (status: number, error: string): PlayAnswer => ({ status, body: { ok: false, error } });
@@ -70,8 +91,10 @@ export class PlayWork {
       for (const name of [...this.worked.keys()]) if (!names.has(name)) this.worked.delete(name);
     }
     let rules: PlayRules;
+    let whole: PlayWholeRules;
     try {
       rules = playRulesFrom((name) => params.get(name));
+      whole = this.wholeRules(params);
     } catch (err) {
       return refuse(400, (err as Error).message);
     }
@@ -79,8 +102,8 @@ export class PlayWork {
       const name = playFileKey(params.get("key") ?? "");
       const f = name ? files.find((x) => x.name === name) : undefined;
       if (!f) return refuse(404, "No game of that key is recorded. Use key= from /api/play, as league:AWAY:HOME:date or with underscores.");
-      const parts = this.parts(f, rules);
-      return parts ? { status: 200, body: { ok: true, label: PLAY_LABEL, ...playView(parts, rules) } } : refuse(404, "That game's file is gone.");
+      const parts = this.parts(f, rules, whole);
+      return parts ? { status: 200, body: { ok: true, label: PLAY_LABEL, ...playView(parts, rules), books: refView(parts), fair: fairView(parts) } } : refuse(404, "That game's file is gone.");
     }
     const days = params.get("days") === null ? 3 : Number(params.get("days"));
     if (!Number.isFinite(days) || days <= 0 || days > PLAY_CAPS.maxDays) return refuse(400, `days must be a number above 0 and at most ${PLAY_CAPS.maxDays}.`);
@@ -93,7 +116,7 @@ export class PlayWork {
     let workedNow = 0;
     let waiting = 0;
     for (const f of taken) {
-      if (this.worked.get(f.name)?.stamp !== PlayWork.stamp(f, rules)) {
+      if (this.worked.get(f.name)?.stamp !== PlayWork.stamp(f, rules, whole)) {
         // out of time: the games already worked are still added up, and at least one more is worked by every request
         if (workedNow > 0 && clock() - began >= budgetMs) {
           waiting += 1;
@@ -101,7 +124,7 @@ export class PlayWork {
         }
         workedNow += 1;
       }
-      const p = this.parts(f, rules);
+      const p = this.parts(f, rules, whole);
       if (p) parts.push(p);
       // a game is a few megabytes of lines: the loop is given back between games
       await new Promise<void>((resolve) => setImmediate(resolve));
@@ -123,6 +146,8 @@ export class PlayWork {
             }
           : {}),
         summary: summarisePlay(parts, rules),
+        books: summariseRef(parts, whole.ref),
+        fair: summariseFair(parts),
         games: parts.map((p) => ({ key: p.key, game: p.label, lastScore: p.lastScore, coverage: p.coverage.map((c) => ({ venue: c.venue, how: c.how, readGapMs: c.readGapMs, usedShare: c.usedShare, ...(c.clock ? { clock: c.clock } : {}), ...(c.leftOut ? { leftOut: c.leftOut } : {}) })), jumps: p.jumps.length, gaps: p.locks.length, signals: p.signals.length })),
       },
     };

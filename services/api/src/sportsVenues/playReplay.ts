@@ -72,7 +72,9 @@
 
 import type { FeeTerms } from "./analytics";
 import { buyFee, sellFee } from "./lockMath";
+import type { PlayFairParts } from "./playFair";
 import { PLAY_SEEN_EVERY_MS, playFeeAt, type PlayGame, type PlayHead, type PlayQuote, type PlayScore } from "./playRecord";
+import type { PlayRefParts } from "./playRef";
 
 /** changes a stream must have stamped in a game before its clock is set against this machine's */
 export const PLAY_CLOCK_MIN_STAMPS = 20;
@@ -303,6 +305,10 @@ export interface PlayParts {
   signals: PlaySignal[];
   /** what the live engine sent while the game was read, graded; empty lists when it was off */
   sent: { signals: PlayGradedSignal[]; locks: PlayGradedGap[]; closeAtMs: number | null; winner: Side | null };
+  /** the sportsbooks beside the venues (playRef.ts): null when the record holds no price of theirs; not there when the game was not worked whole (playFair.ts playWhole) */
+  ref?: PlayRefParts | null;
+  /** the fair prices tested (playFair.ts); not there when the game was not worked whole */
+  fair?: PlayFairParts;
   notes: string[];
 }
 
