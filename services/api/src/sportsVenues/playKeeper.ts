@@ -22,6 +22,13 @@
  * that Kalshi still has open is one being played past midnight, and after a restart it is
  * taken up again from the board.
  *
+ * The page and the record's data are worked from the files on a third thread (playThread.ts),
+ * started by the first request and ended five minutes after the last: replaying an evening's
+ * games is seconds of work, and opening the page during a game must not cost the record those
+ * seconds. Should that thread fail while games are being read, or the process be too close to
+ * the memory at which it is started again for the thread to be begun, the request is refused
+ * and not worked here.
+ *
  * It also listens for its own stalls. A timer fires twenty times a second; two fires 300 ms
  * or more apart mean nothing was read or stamped in between, and the recorder writes that
  * into the record (PlayRecorder.stalled): a hole in every book that is heard on a stream, and
@@ -41,7 +48,8 @@ import { BoardThread, type BoardAnswer } from "./boardThread";
 import { cryptocomFeeFromEnv, type CryptocomCache, type CryptocomFee } from "./cryptocom";
 import { renderPlayHtml } from "./playHtml";
 import { PlayRecorder } from "./playRecorder";
-import { PLAY_PATHS, PlayPages, playContractsOf, playFromEnv, type PlayContract, type PlaySettings } from "./playService";
+import { PLAY_PATHS, PlayPages, playContractsOf, playFromEnv, type PlayContract, type PlayReplayer, type PlaySettings } from "./playService";
+import { PlayThread } from "./playThread";
 import type { PlaySource } from "./playSources";
 import type { PolyUsMarkets } from "./readers";
 import type { Game } from "./types";
@@ -57,6 +65,12 @@ export const KEEPER_STALL_MS = 300;
 /** The board's thread as the keeper uses it. */
 export interface BoardReader {
   read(nowMs: number): Promise<BoardAnswer>;
+  stop(): Promise<void>;
+  health(): Record<string, unknown>;
+}
+
+/** The replay's thread as the keeper uses it. */
+export interface ReplayReader extends PlayReplayer {
   stop(): Promise<void>;
   health(): Record<string, unknown>;
 }
@@ -80,6 +94,10 @@ export interface PlayKeeperOptions {
   board?: (nowMs: number, health: BoardHealth, cache: CryptocomCache) => Promise<Game[]>;
   /** the board's thread; null reads the board on this thread every time, as does `board` given without it */
   thread?: BoardReader | null;
+  /** the replay's thread; null works the page and the record's data on this thread, as does `board` given without it */
+  replay?: ReplayReader | null;
+  /** megabytes at which the service stops itself to be started again: the replay's thread is not started close to it */
+  maxRssMb?: number;
 }
 
 const isFsError = (err: unknown): boolean => typeof (err as NodeJS.ErrnoException)?.code === "string";
@@ -96,6 +114,7 @@ export class PlayKeeper {
   private readonly maintainEveryMs: number;
   private readonly board: (nowMs: number, health: BoardHealth, cache: CryptocomCache) => Promise<Game[]>;
   private readonly thread: BoardReader | null;
+  private readonly replay: ReplayReader | null;
   /** each game's market on Polymarket US as the board's read last found it */
   private polyUsMarkets: PolyUsMarkets = new Map();
   private boardReadHere = "";
@@ -159,7 +178,8 @@ export class PlayKeeper {
       ...opts.play,
     });
     this.books = opts.cryptocom?.source === undefined ? new PolledBooks({ everyMs: opts.cryptocom?.everyMs ?? 1_000, fetchImpl: opts.play.fetchImpl }) : opts.cryptocom.source;
-    this.pages = new PlayPages(this.recorder, () => (this.books ? { cryptocom: this.books.health() } : {}));
+    this.replay = opts.replay !== undefined ? opts.replay : opts.board ? null : new PlayThread({ dir: this.dir, maxRssMb: opts.maxRssMb, log: this.log });
+    this.pages = new PlayPages(this.recorder, () => (this.books ? { cryptocom: this.books.health() } : {}), this.replay);
   }
 
   /** One write to the disk: a filesystem failure is remembered for /healthz and false returned; any other error is the caller's. */
@@ -252,6 +272,7 @@ export class PlayKeeper {
     this.books?.stop();
     this.recorder.stop();
     void this.thread?.stop().catch(() => {});
+    void this.replay?.stop().catch(() => {});
   }
 
   /**
@@ -297,6 +318,7 @@ export class PlayKeeper {
         ...(this.lastError ? { lastError: this.lastError } : {}),
       },
       play: { ...play, feeds: { ...((play.feeds ?? {}) as Record<string, unknown>), ...(this.books ? { cryptocom: this.books.health() } : {}) } },
+      replay: this.replay ? { workedOn: "a thread of its own", ...this.replay.health() } : { workedOn: "the recorder's own thread" },
       stalls: { countedFromMs: KEEPER_STALL_MS, count: this.stalls.count, ...(this.stalls.count ? { longestMs: this.stalls.longestMs, lastAt: new Date(this.stalls.lastAt).toISOString() } : {}) },
       ...(disk ? { disk } : {}),
       ...(this.diskFailure ? { diskFailure: this.diskFailure } : {}),
