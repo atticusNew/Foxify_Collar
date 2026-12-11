@@ -40,8 +40,11 @@ const dollarsToCents = (d: string | number | undefined): number => {
 };
 
 /** The ET civil date of an instant, YYYY-MM-DD. */
+// made once: making one costs more than using it, and the readers ask for a date thousands of times a read
+const ET_DATE = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" });
+
 export function etDate(ms: number): string {
-  const parts = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date(ms));
+  const parts = ET_DATE.formatToParts(new Date(ms));
   const g = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
   return `${g("year")}-${g("month")}-${g("day")}`;
 }
