@@ -559,9 +559,39 @@ export function playScoreFacts(game: PlayGame): PlayScoreFacts {
   return { scores, changes, begunMs: begun ? begun.ms : null, winner };
 }
 
-/** Work one game's record into its jumps, gaps and signals. */
-export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES): PlayParts {
-  const { key, head, fromMs, toMs, venues, tracks, coverage, notes, times, isLive, quoteAt, middleAt, gapAt, feeOf } = playBooks(game, rules);
+/** Was what opened at a moment known at `d` after it: its venues read again by then, or it went on standing a read gap past it. */
+export const playKnownAt = (d: number, needMs: number, lifeMs: number): boolean => d >= needMs || d + needMs < lifeMs;
+
+/**
+ * Follow one signal at each delay: an order at the price seen, arriving that much later, is
+ * filled only if the offer is still there, and what it bought is marked at each horizon against
+ * the middle of every venue and against that venue's own bid less its fee. Fills `s.fills`.
+ */
+export function playFollow(b: PlayBooks, rules: Pick<PlayRules, "delaysMs" | "horizonsMs">, s: PlaySignal): void {
+  s.fills = rules.delaysMs.map((d): PlayFill | "gone" | "unknown" => {
+    const at = s.ms + d;
+    if (!b.tracks.has(s.venue) || !playKnownAt(d, s.needMs, s.lifeMs) || at > b.toMs || !b.isLive(s.venue, at)) return "unknown";
+    const q = b.quoteAt(s.venue, s.side, at);
+    // an order at the price seen: filled only if the offer is still at that price or better
+    if (!q || q.ask <= 0 || q.ask > s.ask) return "gone";
+    const cost = q.ask + buyFee(b.feeOf(s.venue, at), q.ask);
+    const toFair: Array<number | null> = [];
+    const toExit: Array<number | null> = [];
+    for (const h of rules.horizonsMs) {
+      const later = at + h;
+      const fair = later > b.toMs ? null : b.middleAt(s.side, later, 2);
+      toFair.push(fair === null ? null : fair - cost);
+      const out = later > b.toMs ? null : b.quoteAt(s.venue, s.side, later);
+      toExit.push(out && out.bid > 0 ? out.bid - sellFee(b.feeOf(s.venue, later), out.bid) - cost : null);
+    }
+    return { cost, qty: q.askQty, toFair, toExit };
+  });
+}
+
+/** Work one game's record into its jumps, gaps and signals. `books` is the record set out already, when the caller has it. */
+export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES, books: PlayBooks = playBooks(game, rules)): PlayParts {
+  const { key, head, fromMs, toMs, venues, tracks, coverage, times, isLive, quoteAt, middleAt, gapAt, feeOf } = books;
+  const notes = [...books.notes];
   const midOf = playMid;
   const J = rules.jumpCents * 100;
   const minEdge = rules.lockEdgeCents * 100;
@@ -648,14 +678,11 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES): Play
   }
   for (const lock of openLocks.values()) lock.lifeMs = Math.max(0, toMs - lock.openMs);
   for (const made of sigOpen.values()) made.lifeMs = Math.max(0, toMs - made.ms);
-  /** was what opened at a moment known at `d` after it: its venues read again by then, or it went on standing a read gap past it */
-  const knownAt = (d: number, needMs: number, lifeMs: number): boolean => d >= needMs || d + needMs < lifeMs;
-
   // ---- what was left of each gap at each delay ----
   const followLock = (lock: PlayLock): void => {
     lock.stood = lock.lifeMs > lock.needMs;
     lock.after = rules.delaysMs.map((d) => {
-      if (!knownAt(d, lock.needMs, lock.lifeMs) || !tracks.has(lock.away) || !tracks.has(lock.home)) return null;
+      if (!playKnownAt(d, lock.needMs, lock.lifeMs) || !tracks.has(lock.away) || !tracks.has(lock.home)) return null;
       const qa = quoteAt(lock.away, "away", lock.openMs + d);
       const qb = quoteAt(lock.home, "home", lock.openMs + d);
       if (!qa || !qb || qa.ask <= 0 || qb.ask <= 0 || lock.openMs + d > toMs) return null;
@@ -666,26 +693,7 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES): Play
   for (const lock of locks) followLock(lock);
 
   // ---- each signal at each delay: filled or not, and where the price went ----
-  const followSignal = (s: PlaySignal): void => {
-    s.fills = rules.delaysMs.map((d): PlayFill | "gone" | "unknown" => {
-      const at = s.ms + d;
-      if (!tracks.has(s.venue) || !knownAt(d, s.needMs, s.lifeMs) || at > toMs || !isLive(s.venue, at)) return "unknown";
-      const q = quoteAt(s.venue, s.side, at);
-      // an order at the price seen: filled only if the offer is still at that price or better
-      if (!q || q.ask <= 0 || q.ask > s.ask) return "gone";
-      const cost = q.ask + buyFee(feeOf(s.venue, at), q.ask);
-      const toFair: Array<number | null> = [];
-      const toExit: Array<number | null> = [];
-      for (const h of rules.horizonsMs) {
-        const later = at + h;
-        const fair = later > toMs ? null : middleAt(s.side, later, 2);
-        toFair.push(fair === null ? null : fair - cost);
-        const out = later > toMs ? null : quoteAt(s.venue, s.side, later);
-        toExit.push(out && out.bid > 0 ? out.bid - sellFee(feeOf(s.venue, later), out.bid) - cost : null);
-      }
-      return { cost, qty: q.askQty, toFair, toExit };
-    });
-  };
+  const followSignal = (s: PlaySignal): void => playFollow(books, rules, s);
   for (const s of signals) followSignal(s);
 
   // ---- jumps: the middle moved and stayed moved; who was past halfway first ----
