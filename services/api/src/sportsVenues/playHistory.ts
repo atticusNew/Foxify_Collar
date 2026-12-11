@@ -102,9 +102,13 @@
  *     touched    the share touched and no more
  *     fair       the mean of p / level: what a fair price that moved WITHOUT JUMPS would give
  *                for `through` (such a price gets from p to L before it gets to 0 with chance
- *                p / L). A fair price that jumps lands past the level when it gets there, and
- *                so gets there less often: `through` under `fair` is the size of the jumps,
- *                or a price that was too high; `through` over it is a price that was too low
+ *                p / L). Three things put `through` under it. The spread: p is the offer, which
+ *                is over the mid, and the level is reached on the bid, which is under it;
+ *                bought at 7 with the level at 10 and a cent between bid and offer, the mid
+ *                has to get from 6.5 to 10.5, which is 62 in 100 where 7 / 10 is 70. It tells
+ *                most where the price is low. Jumps: a fair price that jumps lands past the
+ *                level when it gets there, and so gets there less often. And a price that was
+ *                too high. `through` over `fair` is a price that was too low
  *     minutes    the middle number of minutes from the entry to the reaching
  *     thenLost   of those reached through, the share whose club went on to LOSE: the stake
  *                was back in hand and would have been lost
