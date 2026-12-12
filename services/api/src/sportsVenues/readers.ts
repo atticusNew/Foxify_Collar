@@ -149,9 +149,11 @@ async function withKalshiDepth(games: KalshiGame[], fetchImpl: typeof fetch, con
  * (by ET date). `backMs` reaches that far back for the first date: a game of yesterday's date
  * that Kalshi still has open is one still being played past midnight Eastern, which the play
  * record wants and the board does not. `depth: false` leaves out the read of each market's
- * book for its sizes, for a caller that wants the games and not their prices.
+ * book for its sizes, for a caller that wants the games and not their prices. `horizonMsOf`
+ * is another horizon for the leagues it names: the play record looks further ahead for a
+ * league whose games it reads from hours before their start.
  */
-export async function readKalshiGames(opts: { fetchImpl?: typeof fetch; nowMs?: number; horizonMs?: number; backMs?: number; depth?: boolean } = {}): Promise<KalshiGame[]> {
+export async function readKalshiGames(opts: { fetchImpl?: typeof fetch; nowMs?: number; horizonMs?: number; horizonMsOf?: Record<string, number>; backMs?: number; depth?: boolean } = {}): Promise<KalshiGame[]> {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const nowMs = opts.nowMs ?? Date.now();
   const horizonMs = opts.horizonMs ?? 3 * 86_400_000;
@@ -165,7 +167,7 @@ export async function readKalshiGames(opts: { fetchImpl?: typeof fetch; nowMs?: 
       for (const g of kalshiGamesFrom(raw, t, theta)) {
         const date = g.game.key.split(":")[3];
         const dateMs = Date.parse(`${date}T17:00:00Z`);
-        if (date < today || dateMs - nowMs > horizonMs) continue;
+        if (date < today || dateMs - nowMs > (opts.horizonMsOf?.[league] ?? horizonMs)) continue;
         out.push(g);
       }
     }),

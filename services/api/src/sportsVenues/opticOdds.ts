@@ -34,6 +34,20 @@
  * matched, and every `checkMs` after: a price there that is later than the one held is written,
  * and counted (`laterAtTheCheck`) when the stream had been up long enough to have sent it.
  *
+ * A book off its board when the stream is opened again. The feed closes each stream every 20
+ * minutes or so. At that hole the prices held are let go, and the read that follows lists only
+ * the books that have a price: a book that took the bet off its board during the hole, or had
+ * it off before, would be in no row until its next price, and the record could not tell it
+ * from a book whose price is not known. So the first read asked after a stream has come back
+ * also writes a row, off the board (0) and marked as read, for each club's price at a book
+ * that this run has written a row of for that game and that the read does not list. A book
+ * that has had no row for the game is not one of them: a book the feed never priced the game
+ * at is not made to look as if it had taken it off. And it is done only of an answer that
+ * holds the game and lists some price, as with any price taken as gone: an answer that lists
+ * nothing may be one this cannot read, and the next read is then the one that says it.
+ * (`offAtAReopening` counts them. What a run before this one wrote is not known to this one:
+ * after a restart of the service a book is seen from its first row of the new run.)
+ *
  * What else the feed itself showed that day, which the code leans on:
  *   - A price's `timestamp` is OpticOdds' stamp of when IT took the price in, not the book's
  *     clock, the same number on the stream and on the check. It moves only when the price or the
@@ -283,6 +297,11 @@ class OpticStream {
     return this.open && this.openedMs !== null ? this.o.now() - this.openedMs : 0;
   }
 
+  /** When it was opened, ms; null while it is not open. */
+  openedAt(): number | null {
+    return this.open ? this.openedMs : null;
+  }
+
   start(): void {
     if (!this.stopped) return;
     this.stopped = false;
@@ -466,6 +485,12 @@ export class OpticOddsPlay {
   private readonly matched = new Map<string, Matched>();
   private readonly keyOfFixture = new Map<string, string>();
   private readonly held = new Map<string, { price: number; bookMs: number; atMs: number }>();
+  /**
+   * By game, each club's price at a book ("pinnacle|away") that a row has been written of in
+   * this run. Kept across a hole, unlike `held`: one that is seen and not held was let go at a
+   * hole and has had no row since.
+   */
+  private readonly seen = new Map<string, Set<string>>();
   private readonly streams = new Map<string, OpticStream>();
   /** the books a price has come from. The feed drops a book it does not know without a word, so silence is the only sign of a misspelt one */
   private readonly booksHeard = new Set<string>();
@@ -476,7 +501,7 @@ export class OpticOddsPlay {
   private lookedMs = 0;
   private checkedMs = 0;
   private checkDue = false;
-  private readonly counts = { prices: 0, offTheBoard: 0, laterAtTheCheck: 0, olderThanHeld: 0, notAGameRead: 0, notABookAsked: 0, clubNotKnown: 0, otherEvents: 0, checks: 0, checksFailed: 0, looks: 0, looksFailed: 0 };
+  private readonly counts = { prices: 0, offTheBoard: 0, offAtAReopening: 0, laterAtTheCheck: 0, olderThanHeld: 0, notAGameRead: 0, notABookAsked: 0, clubNotKnown: 0, otherEvents: 0, checks: 0, checksFailed: 0, looks: 0, looksFailed: 0 };
   private lastOther = "";
   private lastError = "";
 
@@ -530,6 +555,7 @@ export class OpticOddsPlay {
     if (!m) return;
     this.matched.delete(key);
     this.keyOfFixture.delete(m.fixture.id);
+    this.seen.delete(key);
     for (const id of [...this.held.keys()]) if (id.startsWith(`${key}|`)) this.held.delete(id);
   }
 
@@ -614,10 +640,20 @@ export class OpticOddsPlay {
       return;
     }
     this.held.set(id, { price, bookMs: Math.max(o.bookMs, had?.bookMs ?? 0), atMs });
+    this.sawOf(key).add(`${o.book}|${side}`);
     this.booksHeard.add(o.book);
     if (price > 0) this.counts.prices += 1;
     else this.counts.offTheBoard += 1;
     this.to.price(key, o.book, side, { ms: atMs, bookMs: o.bookMs, price, ...(from === "check" ? { read: true as const } : {}) });
+  }
+
+  private sawOf(key: string): Set<string> {
+    let saw = this.seen.get(key);
+    if (!saw) {
+      saw = new Set();
+      this.seen.set(key, saw);
+    }
+    return saw;
   }
 
   private event(league: string, e: SseEvent, atMs: number): void {
@@ -712,8 +748,10 @@ export class OpticOddsPlay {
           const body = await this.get("/fixtures/odds", q);
           const atMs = this.now();
           const listed = new Set<string>();
+          const answered = new Set<string>();
           for (const f of ((body as { data?: unknown } | null)?.data as unknown[] | undefined) ?? []) {
             const fixture = str((f as { id?: unknown } | null)?.id);
+            if (fixture) answered.add(fixture);
             const odds = (f as { odds?: unknown } | null)?.odds;
             for (const raw of Array.isArray(odds) ? odds : []) {
               const o = opticOddOf(raw, fixture);
@@ -736,6 +774,25 @@ export class OpticOddsPlay {
               this.held.set(id, { price: 0, bookMs: had.bookMs, atMs });
               this.counts.offTheBoard += 1;
               this.counts.laterAtTheCheck += 1;
+              this.to.price(key, book, side as Side, { ms: atMs, bookMs: 0, price: 0, read: true });
+            }
+          }
+          // After a hole nothing is held, so the rule above cannot find a book that is off its board when the stream comes
+          // back. The first read asked after it came back says so itself (the header): a price this run has written a row
+          // of for the game and does not hold (let go at the hole, and not given by the stream since), that the read does
+          // not list, is off the board. Once written it is held, so it is said once.
+          for (const [key, m] of batch) {
+            const stream = this.streams.get(m.league);
+            const openedMs = stream?.openedAt() ?? null;
+            if (!stream?.live || openedMs === null || askedMs < openedMs) continue;
+            if (!listed.size || !answered.has(m.fixture.id)) continue;
+            for (const of of this.seen.get(key) ?? []) {
+              const id = `${key}|${of}`;
+              if (listed.has(id) || this.held.has(id)) continue;
+              const [book, side] = of.split("|");
+              this.held.set(id, { price: 0, bookMs: 0, atMs });
+              this.counts.offTheBoard += 1;
+              this.counts.offAtAReopening += 1;
               this.to.price(key, book, side as Side, { ms: atMs, bookMs: 0, price: 0, read: true });
             }
           }

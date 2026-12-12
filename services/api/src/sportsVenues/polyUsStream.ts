@@ -14,6 +14,36 @@
  *                   subscription that failed. One page of the documents shows the same in
  *                   snake_case (market_data, market_slug, transact_time): both are read.
  *
+ * TRADES. The same connection gives each market's trades to a second subscription, of
+ * "subscriptionType":"SUBSCRIPTION_TYPE_TRADE" (the documents' Markets WebSocket page and the
+ * SDK's `subscribeTrades`, read 12 December 2026):
+ *   from the venue  {"trade":{marketSlug, price:{value}, quantity:{value}, tradeTime,
+ *                   maker:{side,intent}, taker:{side,intent}}}
+ * A market is one instrument, its long side, and `price` is always the long side's price
+ * (the documents' order pages: "Prices are always YES prices"). The taker's `intent` says
+ * which way the order that took the price went: ORDER_INTENT_BUY_LONG and
+ * ORDER_INTENT_SELL_SHORT bought the long side (the venue's own table: selling the short side
+ * is a bid on the long), ORDER_INTENT_SELL_LONG and ORDER_INTENT_BUY_SHORT sold it. Where a
+ * frame carries no intent the taker's `side` is read (ORDER_SIDE_BUY, ORDER_SIDE_SELL); where
+ * it says neither, the trade is counted and not handed on: a direction is never made up. The
+ * same holds for a trade with no time of the venue's, no price or no size. `quantity` is read
+ * as contracts, as the book's `qty` is: the documents' example trade is the size of the book
+ * level it took.
+ * The documents do not say whether a subscription is first sent trades made before it. A
+ * trade stamped more than a few seconds before this connection opened is therefore not
+ * handed on: it was heard on the connection before, or was made while nothing was listening,
+ * and written again it would be in the record twice.
+ * Trades are asked for after every book has been, under request ids of their own, so nothing
+ * about them can delay or be mistaken for a book. An error the venue answers them with is
+ * counted apart from the books'. And should the venue close the stream twice running within
+ * seconds of trades being asked for, with none heard, trades are left unasked for six hours:
+ * the books come first.
+ * (Another page of the documents, the trader guide's Market Data, says trades are not given
+ * out. That guide is of the exchange's direct access, under another address and another kind
+ * of key than this one, and is taken here not to speak of this stream. Like the rest of this
+ * file that is not verified against the venue: /healthz says which holds the first day the
+ * stream runs, where `trades` counts what was asked for, heard and handed on.)
+ *
  * NOT VERIFIED AGAINST THE VENUE when this was written: no key was on the machine it was built
  * on. It is tested against a stand-in that speaks the wire above. So it is built to fall back:
  * a market whose book the stream has not sent is read the old way, and what the stream is
@@ -32,7 +62,8 @@
  * (playSources.ts) therefore checks each book against the venue's public copy every 30 seconds
  * and calls `distrust` when the copy is the later of the two.
  *
- * READ-ONLY. The one thing signed here is the handshake of the market stream. This file sends
+ * READ-ONLY. The one thing signed here is the handshake of the market stream; books and trades
+ * are both market data of that stream. This file sends
  * no order and reads no account, and holds no code that could. The venue's key is not a
  * read-only key (it has none): the same key can place an order from somewhere else, so it
  * belongs in the service's environment and nowhere else.
@@ -65,6 +96,26 @@ export const POLY_US_STREAM_SILENCE_MS = 45_000;
 export const POLY_US_STREAM_PING_MS = 15_000;
 /** a handshake the venue refused is tried again this often */
 export const POLY_US_STREAM_REFUSED_MS = 5 * 60_000;
+/** a trade stamped longer than this before the connection opened is not handed on (the header) */
+export const POLY_US_TRADE_BEFORE_MS = 5_000;
+/** the stream closed by the venue within this long of opening, trades asked for and none heard: counted against the trades */
+export const POLY_US_TRADES_SOON_MS = 10_000;
+/** after two such closes running, trades are not asked for this long */
+export const POLY_US_TRADES_REST_MS = 6 * 3_600_000;
+
+/** A trade as the stream hands it on: one of a watched market that said everything below. */
+export interface PolyUsStreamTrade {
+  /** the price of the market's long side, cents */
+  priceCents: number;
+  /** contracts */
+  qty: number;
+  /** the venue's stamp of the trade, ms */
+  venueMs: number;
+  /** did the order that took the price buy the market's long side (true) or sell it */
+  takerBoughtLong: boolean;
+}
+/** A trade as a frame gave it: 0, or null for the direction, where the frame did not say. */
+type FrameTrade = Omit<PolyUsStreamTrade, "takerBoughtLong"> & { takerBoughtLong: boolean | null };
 
 export interface PolyUsStreamOptions {
   signer: PolyUsSigner;
@@ -72,6 +123,8 @@ export interface PolyUsStreamOptions {
   onBook: (slug: string, book: PolyUsRawBook, atMs: number) => void;
   /** the books held are no longer known: the connection closed or went silent */
   onHole: (why: string, atMs: number) => void;
+  /** a trade of a watched market, whole: with its price, size, time and direction. With none given, trades are not asked for. */
+  onTrade?: (slug: string, trade: PolyUsStreamTrade, atMs: number) => void;
   now?: () => number;
   log?: (line: string) => void;
   /** test seams */
@@ -81,6 +134,8 @@ export interface PolyUsStreamOptions {
   silenceMs?: number;
   pingMs?: number;
   refusedMs?: number;
+  tradesSoonMs?: number;
+  tradesRestMs?: number;
 }
 
 /**
@@ -104,6 +159,9 @@ export function polyUsStreamKeyFromEnv(env: NodeJS.ProcessEnv = process.env): { 
   }
 }
 
+/** how the request ids of the subscriptions to trades begin: an error the venue answers one with is told from the books' by it */
+const TRADES_REQUEST = "play-trades-";
+
 const short = (err: unknown): string => String((err as Error)?.message ?? err).replace(/\s+/g, " ").slice(0, 120);
 
 /** A frame's book in the names the rest of the code reads, whichever of the two spellings it came in. */
@@ -125,6 +183,41 @@ function bookOf(msg: Record<string, unknown>): { slug: string; book: PolyUsRawBo
   };
 }
 
+/** A number the venue gives as {"value":"0.50"} or bare; 0 when it is neither. */
+function amountOf(x: unknown): number {
+  const raw = x && typeof x === "object" ? (x as { value?: unknown }).value : x;
+  if (typeof raw !== "string" && typeof raw !== "number") return 0;
+  const n = typeof raw === "string" && !raw.trim() ? NaN : Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/** Did the order that took the price buy the market's long side (the header); null when the frame does not say. */
+function takerBoughtLong(taker: unknown): boolean | null {
+  const of = taker && typeof taker === "object" ? (taker as { side?: unknown; intent?: unknown }) : {};
+  if (of.intent === "ORDER_INTENT_BUY_LONG" || of.intent === "ORDER_INTENT_SELL_SHORT") return true;
+  if (of.intent === "ORDER_INTENT_SELL_LONG" || of.intent === "ORDER_INTENT_BUY_SHORT") return false;
+  // an intent this does not know is not read past: the side beside it may be the order's or the book's
+  if (typeof of.intent === "string" && of.intent && of.intent !== "ORDER_INTENT_UNSPECIFIED") return null;
+  if (of.side === "ORDER_SIDE_BUY") return true;
+  if (of.side === "ORDER_SIDE_SELL") return false;
+  return null;
+}
+
+/** A frame's trade, whichever of the two spellings it came in; null when the frame is not a trade of a named market. */
+function tradeOf(msg: Record<string, unknown>): { slug: string; trade: FrameTrade } | null {
+  const t = msg.trade as Record<string, unknown> | undefined;
+  if (!t || typeof t !== "object") return null;
+  const slug = t.marketSlug ?? t.market_slug;
+  if (typeof slug !== "string" || !slug) return null;
+  const time = t.tradeTime ?? t.trade_time;
+  const venueMs = typeof time === "string" ? Date.parse(time) : NaN;
+  // dollars to cents as the book's prices are (btcCurve/polyUsLadders.moneyCents)
+  const priceCents = Math.round(amountOf(t.price) * 10_000) / 100;
+  const qty = amountOf(t.quantity);
+  // a price of a dollar or more is no price of this market, and a size under a hundredth of a contract is none the record can hold
+  return { slug, trade: { priceCents: priceCents < 100 ? priceCents : 0, qty: Math.round(qty * 100) >= 1 ? qty : 0, venueMs: Number.isFinite(venueMs) && venueMs > 0 ? venueMs : 0, takerBoughtLong: takerBoughtLong(t.taker) } };
+}
+
 export class PolyUsPlayStream {
   private readonly url: string;
   private readonly now: () => number;
@@ -134,6 +227,8 @@ export class PolyUsPlayStream {
   private readonly silenceMs: number;
   private readonly pingMs: number;
   private readonly refusedMs: number;
+  private readonly tradesSoonMs: number;
+  private readonly tradesRestMs: number;
   private ws: PolyUsWs | null = null;
   /** bumps on every connect and every close: what a socket that is no longer ours says is not heard */
   private generation = 0;
@@ -146,6 +241,18 @@ export class PolyUsPlayStream {
   private openedMs: number | null = null;
   private wanted = new Set<string>();
   private readonly asked = new Set<string>();
+  /** the markets whose trades this connection has been asked for */
+  private readonly askedTrades = new Set<string>();
+  private tradeRequests = 0;
+  /** trades heard on this connection, of any market */
+  private tradesThisOpen = 0;
+  /** closes by the venue, running, soon after trades were asked for with none heard */
+  private tradeStrikes = 0;
+  /** trades are not asked for until then */
+  private tradesRestUntil = 0;
+  private readonly tradeCounts = { heard: 0, handedOn: 0, fromBeforeTheConnection: 0, withoutADirection: 0, withoutATime: 0, withoutAPriceOrSize: 0, notAskedFor: 0, errors: 0 };
+  private lastTradeMs = 0;
+  private lastTradeError = "";
   private readonly held = new Map<string, { book: PolyUsRawBook; atMs: number }>();
   private requests = 0;
   private readonly counts = { connects: 0, books: 0, heartbeats: 0, errors: 0, holes: 0, distrusted: 0, otherFrames: 0, booksNotAskedFor: 0 };
@@ -163,6 +270,8 @@ export class PolyUsPlayStream {
     this.silenceMs = opts.silenceMs ?? POLY_US_STREAM_SILENCE_MS;
     this.pingMs = opts.pingMs ?? POLY_US_STREAM_PING_MS;
     this.refusedMs = opts.refusedMs ?? POLY_US_STREAM_REFUSED_MS;
+    this.tradesSoonMs = opts.tradesSoonMs ?? POLY_US_TRADES_SOON_MS;
+    this.tradesRestMs = opts.tradesRestMs ?? POLY_US_TRADES_REST_MS;
   }
 
   /** Open, and heard from lately: what it holds is the book as it stands. */
@@ -230,6 +339,19 @@ export class PolyUsPlayStream {
       ...this.counts,
       ...(this.otherKeys ? { lastOtherFrame: this.otherKeys } : {}),
       ...(this.lastError ? { lastError: this.lastError } : {}),
+      trades: this.tradesStatus(),
+    };
+  }
+
+  private tradesStatus(): unknown {
+    if (!this.opts.onTrade) return "off: not asked for (SPORTS_PLAY_POLY_TRADES)";
+    const resting = this.now() < this.tradesRestUntil;
+    return {
+      state: resting ? `resting until ${new Date(this.tradesRestUntil).toISOString()}: the venue closed the stream twice running just after trades were asked for, and none was heard` : this.open ? "asked for" : "not asked for: the stream is not open",
+      marketsAskedFor: this.askedTrades.size,
+      ...this.tradeCounts,
+      lastTradeAt: this.lastTradeMs ? new Date(this.lastTradeMs).toISOString() : null,
+      ...(this.lastTradeError ? { lastError: this.lastTradeError } : {}),
     };
   }
 
@@ -246,6 +368,56 @@ export class PolyUsPlayStream {
       }
       for (const s of batch) this.asked.add(s);
     }
+    // trades after every book, and not at all while they rest (the header)
+    if (!this.opts.onTrade || this.now() < this.tradesRestUntil) return;
+    const trades = [...this.wanted].filter((s) => !this.askedTrades.has(s));
+    for (let i = 0; i < trades.length; i += POLY_US_STREAM_BATCH) {
+      const batch = trades.slice(i, i + POLY_US_STREAM_BATCH);
+      this.tradeRequests += 1;
+      try {
+        this.ws?.send(JSON.stringify({ subscribe: { requestId: `${TRADES_REQUEST}${this.counts.connects}-${this.tradeRequests}`, subscriptionType: "SUBSCRIPTION_TYPE_TRADE", marketSlugs: batch } }));
+      } catch (err) {
+        this.again(`a subscription could not be sent (${short(err)})`);
+        return;
+      }
+      for (const s of batch) this.askedTrades.add(s);
+    }
+  }
+
+  /**
+   * The venue closed the stream, or it failed: when that is within seconds of its opening,
+   * with trades asked for and none heard, it counts against the trades, and twice running
+   * they are left unasked for a while. A connection that outlasts those seconds clears the
+   * count.
+   */
+  private closedByVenue(): void {
+    if (!this.open || !this.askedTrades.size || this.openedMs === null) return;
+    if (this.tradesThisOpen > 0 || this.now() - this.openedMs > this.tradesSoonMs) {
+      this.tradeStrikes = 0;
+      return;
+    }
+    this.tradeStrikes += 1;
+    if (this.tradeStrikes < 2) return;
+    this.tradeStrikes = 0;
+    this.tradesRestUntil = this.now() + this.tradesRestMs;
+    this.log(`[sports-venues] play record, Polymarket US's stream: closed by the venue twice running just after trades were asked for, with none heard; trades are not asked for again for ${Math.round(this.tradesRestMs / 3_600_000)}h, the books are`);
+  }
+
+  private onTradeFrame(got: { slug: string; trade: FrameTrade }): void {
+    const c = this.tradeCounts;
+    c.heard += 1;
+    this.tradesThisOpen += 1;
+    const t = got.trade;
+    if (!this.wanted.has(got.slug)) c.notAskedFor += 1;
+    else if (!t.priceCents || !t.qty) c.withoutAPriceOrSize += 1;
+    else if (!t.venueMs) c.withoutATime += 1;
+    else if (t.takerBoughtLong === null) c.withoutADirection += 1;
+    else if (this.openedMs !== null && t.venueMs < this.openedMs - POLY_US_TRADE_BEFORE_MS) c.fromBeforeTheConnection += 1;
+    else {
+      c.handedOn += 1;
+      this.lastTradeMs = t.venueMs;
+      this.opts.onTrade?.(got.slug, { ...t, takerBoughtLong: t.takerBoughtLong }, this.heardMs);
+    }
   }
 
   private close(why: string): void {
@@ -260,6 +432,8 @@ export class PolyUsPlayStream {
     this.open = false;
     this.openedMs = null;
     this.asked.clear();
+    this.askedTrades.clear();
+    this.tradesThisOpen = 0;
     this.held.clear();
     if (ws) {
       try {
@@ -347,17 +521,27 @@ export class PolyUsPlayStream {
       if (!msg || typeof msg !== "object") return;
       this.heard();
       if (msg.error !== undefined) {
+        const words = short(typeof msg.error === "string" ? msg.error : JSON.stringify(msg.error));
+        const id = msg.requestId ?? msg.request_id;
+        if (typeof id === "string" && id.startsWith(TRADES_REQUEST)) {
+          // the trades' own: the books are as they were
+          this.tradeCounts.errors += 1;
+          this.lastTradeError = `the venue answered the subscription to trades with an error: ${words}`;
+          return;
+        }
         this.counts.errors += 1;
-        this.lastError = `the venue answered a subscription with an error: ${short(typeof msg.error === "string" ? msg.error : JSON.stringify(msg.error))}`;
+        this.lastError = `the venue answered a subscription with an error: ${words}`;
         return;
       }
       if (msg.heartbeat !== undefined) {
         this.counts.heartbeats += 1;
         return;
       }
+      const trade = this.opts.onTrade ? tradeOf(msg) : null;
+      if (trade) return this.onTradeFrame(trade);
       const got = bookOf(msg);
       if (!got) {
-        // not one of the three this reads (an answer to the subscription, or a shape the documents do not show): its
+        // not one of those this reads (an answer to the subscription, or a shape the documents do not show): its
         // names are kept, never what it holds
         this.counts.otherFrames += 1;
         this.otherKeys = Object.keys(msg).slice(0, 6).join(", ").slice(0, 120);
@@ -385,10 +569,14 @@ export class PolyUsPlayStream {
       if (no) {
         this.refused = `the venue refused the handshake (${no[1]}): the key is not accepted, or this machine's clock is more than 30 seconds off`;
         this.again(this.refused, this.refusedMs);
-      } else this.again(`the connection failed (${words})`);
+      } else {
+        this.closedByVenue();
+        this.again(`the connection failed (${words})`);
+      }
     });
     ws.on("close", () => {
       if (mine !== this.generation) return;
+      this.closedByVenue();
       this.again("the venue closed the stream");
     });
   }

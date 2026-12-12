@@ -1321,7 +1321,9 @@ export class PlayCards {
         if (!game) continue;
         if (!game.head) throw new Error("its file has no head line, so there is no saying which game it is");
         const board = game.scores.reduce<{ ms: number; status: string } | null>((at, s) => (at && at.ms > s.ms ? at : s), null);
-        if (opts.nowMs - f.mtimeMs < PLAY_CLOSED_AFTER_MS && !board?.status.startsWith("FINAL")) {
+        // not over: written inside the hour and not called final, or not yet started at all (a game let go in its
+        // time ahead, whose file has been quiet since: it is added to when the game is played)
+        if ((opts.nowMs - f.mtimeMs < PLAY_CLOSED_AFTER_MS && !board?.status.startsWith("FINAL")) || game.head.startMs > opts.nowMs) {
           this.passed.set(f.name, { file, why: "not over", said: "" });
           continue;
         }

@@ -23,9 +23,10 @@ import { renderHedgeHtml, type HedgeView } from "./playHedgeHtml";
 import type { PlayView } from "./playHtml";
 import type { LiveGap, LiveSignal } from "./playLive";
 import { listPlayFiles, playFileKey, type PlayFile } from "./playRecord";
-import type { PlayRecorder, PlayRecorderOptions } from "./playRecorder";
+import { PLAY_AHEAD_MAX_MS, type PlayRecorder, type PlayRecorderOptions } from "./playRecorder";
 import { PLAY_LIVE_PATHS, PlayStream } from "./playStream";
 import { PLAY_CAPS, PLAY_LABEL, PlayWork, type PlayAnswer } from "./playWork";
+import { LEAGUES } from "./readers";
 import { SIDES, type Game, type Side } from "./types";
 
 /** The play record's addresses under a mount: its JSON, the scorecard, and a game's own file. */
@@ -97,7 +98,7 @@ export class PlayPages {
    * The hedge of the position a request names (playHedge.ts hedgeRequestFrom), worked on the
    * books the live engine holds at this moment. Nothing is kept of the position.
    */
-  hedge(params: URLSearchParams, nowMs = Date.now()): { status: number; error: string | null; plan: HedgePlan | null; game: HedgeView["game"] } {
+  hedge(params: URLSearchParams, nowMs = (this.recorder?.live?.now ?? Date.now)()): { status: number; error: string | null; plan: HedgePlan | null; game: HedgeView["game"] } {
     const live = this.recorder?.live;
     const no = (status: number, error: string) => ({ status, error, plan: null, game: null });
     if (!live) return no(404, "Live signals are off on this service (PLAY_RECORDER_LIVE): no book is held to work a hedge on.");
@@ -143,7 +144,8 @@ export class PlayPages {
     }
     if (path === PLAY_CARD_PATHS.scorecard || path === PLAY_CARD_PATHS.build) {
       params = new URLSearchParams(params);
-      params.set("open", recorder.games().map((g) => playFileKey(g.key) ?? "").filter(Boolean).join(","));
+      // a game in its time ahead is no more over than one being read: its file is being written
+      params.set("open", recorder.writing().map((key) => playFileKey(key) ?? "").filter(Boolean).join(","));
       if (recorder.live) params.set("tradable", recorder.live.sends.tradable.join(","));
       else params.delete("tradable");
     }
@@ -250,7 +252,34 @@ export class PlayPages {
 }
 
 /** What a host passes to its recorder from the environment; `dir`, the disk guard and the log are the host's own. */
-export type PlaySettings = Pick<PlayRecorderOptions, "kalshiKey" | "polyUs" | "optic" | "everyMs" | "polyFreshMs" | "leadMs" | "record" | "archive" | "archiveProblem" | "live">;
+export type PlaySettings = Pick<PlayRecorderOptions, "kalshiKey" | "polyUs" | "optic" | "everyMs" | "polyFreshMs" | "leadMs" | "aheadMs" | "aheadProblem" | "record" | "archive" | "archiveProblem" | "live">;
+
+/**
+ * The time ahead as SPORTS_PLAY_AHEAD_HOURS gives it: a league and its hours, commas between
+ * (`nfl:36`, or `nfl:36,nba:3`). A league not named has none, and so has one set to 0 or off.
+ * What cannot be read is left out and said in `problem`: a league that is none of ours, hours
+ * that are no number, or more than the most a time ahead may be.
+ */
+export function playAheadFrom(raw: string | undefined): { aheadMs: Record<string, number>; problem: string | null } {
+  const aheadMs: Record<string, number> = {};
+  const bad: string[] = [];
+  const mostHours = PLAY_AHEAD_MAX_MS / 3_600_000;
+  for (const part of (raw ?? "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean)) {
+    const [league, hours, ...rest] = part.split(":").map((x) => x.trim());
+    if (rest.length || !(LEAGUES as readonly string[]).includes(league)) {
+      bad.push(`"${part.slice(0, 24)}" names none of ${LEAGUES.join(", ")}`);
+      continue;
+    }
+    if (/^(0|off|false|no)$/.test(hours ?? "")) continue;
+    const n = Number(hours);
+    if (!hours || !Number.isFinite(n) || n <= 0 || n > mostHours) {
+      bad.push(`"${part.slice(0, 24)}" must be a league and its hours, more than 0 and no more than ${mostHours}`);
+      continue;
+    }
+    aheadMs[league] = Math.round(n * 3_600_000);
+  }
+  return { aheadMs, problem: bad.length ? `SPORTS_PLAY_AHEAD_HOURS: ${bad.join("; ")}: left out` : null };
+}
 
 /**
  * The play record as SPORTS_PLAY_* sets it; null when SPORTS_PLAY is off.
@@ -265,6 +294,8 @@ export type PlaySettings = Pick<PlayRecorderOptions, "kalshiKey" | "polyUs" | "o
  *                                  (polyUsStream.ts); 0, off, false or no leaves the key alone.
  *                                  The key is not a read-only one: the venue has none. Only the
  *                                  stream's handshake is signed with it here
+ *   SPORTS_PLAY_POLY_TRADES        the same stream is asked for each market's trades, written
+ *                                  as "t" lines; 0, off, false or no asks for the books alone
  *   SPORTS_PLAY_POLY_FRESH_SEC     unset: without the stream, and for a game the stream is not
  *                                  holding, Polymarket US's 30-second copy is read every 30 s.
  *                                  A number of seconds: its book as it stands, that often
@@ -276,6 +307,14 @@ export type PlaySettings = Pick<PlayRecorderOptions, "kalshiKey" | "polyUs" | "o
  *   SPORTS_PLAY_OPTIC_BOOKS        the books followed, commas between, at most 5
  *                                  (Pinnacle, Circa Sports, BookMaker, DraftKings, FanDuel)
  *   SPORTS_PLAY_LEAD_MIN           minutes before a game's start its reading begins (10)
+ *   SPORTS_PLAY_AHEAD_HOURS        the time ahead (playRecorder.ts), by league: `nfl:36` reads
+ *                                  Kalshi's and Polymarket US's best bid and ask and their
+ *                                  trades of each NFL game from 36 hours before its start,
+ *                                  until its own reading begins. Unset: no league has one, and
+ *                                  every game is read as it always was. At most 72 hours
+ *   SPORTS_PLAY_AHEAD_MAX_MB_A_DAY the time ahead of every game together writes no more than
+ *                                  this in a UTC day (100); it is counted apart from the day's
+ *                                  limit of the games being played
  *   SPORTS_PLAY_MAX_MB_A_DAY       a day's writing stops here (250)
  *   SPORTS_PLAY_KEEP_DAYS          a game's file is kept this long (14); 0 keeps every file
  *   PLAY_ARCHIVE_*                 the bucket each finished game is copied to (playArchive.ts);
@@ -287,15 +326,22 @@ export function playFromEnv(env: NodeJS.ProcessEnv = process.env): PlaySettings 
   const sec = (v: string | undefined): number | undefined => (Number(v) > 0 ? Number(v) * 1000 : undefined);
   const whole = (v: string | undefined): number | undefined => (/^\d+$/.test((v ?? "").trim()) ? Number(v) : undefined);
   const lead = whole(env.SPORTS_PLAY_LEAD_MIN);
+  const ahead = playAheadFrom(env.SPORTS_PLAY_AHEAD_HOURS);
   const archive = archiveFromEnv(env);
   return {
     kalshiKey: off(env.SPORTS_PLAY_KALSHI_STREAM) ? null : streamKeyFromEnv(env).key,
     everyMs: { kalshi: sec(env.SPORTS_PLAY_KALSHI_SEC), novig: sec(env.SPORTS_PLAY_NOVIG_SEC), prophetx: sec(env.SPORTS_PLAY_PROPHETX_SEC), scores: sec(env.SPORTS_PLAY_SCORES_SEC) },
-    polyUs: polyUsStreamKeyFromEnv(env),
+    polyUs: { ...polyUsStreamKeyFromEnv(env), ...(off(env.SPORTS_PLAY_POLY_TRADES) ? { trades: false } : {}) },
     optic: opticFromEnv(env),
     polyFreshMs: sec(env.SPORTS_PLAY_POLY_FRESH_SEC),
     ...(lead !== undefined ? { leadMs: lead * 60_000 } : {}),
-    record: { maxMbADay: whole(env.SPORTS_PLAY_MAX_MB_A_DAY) || undefined, keepDays: whole(env.SPORTS_PLAY_KEEP_DAYS) },
+    ...(Object.keys(ahead.aheadMs).length ? { aheadMs: ahead.aheadMs } : {}),
+    ...(ahead.problem ? { aheadProblem: ahead.problem } : {}),
+    record: {
+      maxMbADay: whole(env.SPORTS_PLAY_MAX_MB_A_DAY) || undefined,
+      keepDays: whole(env.SPORTS_PLAY_KEEP_DAYS),
+      ...(whole(env.SPORTS_PLAY_AHEAD_MAX_MB_A_DAY) ? { aheadMaxMbADay: whole(env.SPORTS_PLAY_AHEAD_MAX_MB_A_DAY) } : {}),
+    },
     archive: archive.target,
     archiveProblem: archive.problem,
   };

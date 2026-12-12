@@ -31,6 +31,20 @@
  *                                               `sizeEveryMs` for each venue and side.
  *   ["t",v,s,venueMs,price,qty,buy]             a trade as the venue stamped it: the order that
  *                                               took the price bought (1) or sold (0) that side.
+ *                                               Kalshi has a market for each club, and a trade
+ *                                               is on the side of the club whose market it was
+ *                                               made in. Polymarket US has one market a game,
+ *                                               priced in the club that is its long side (the
+ *                                               away club as a rule): every trade of it is on
+ *                                               that club's side at that club's price, and a
+ *                                               trade of the other club is the same line seen
+ *                                               from there (bought there is sold here, at a
+ *                                               dollar less the price). Kalshi's trades come
+ *                                               with its stream; Polymarket US's with its
+ *                                               stream, from version 3. No "t" line of a venue
+ *                                               in a file does not say none was made: a stream
+ *                                               that was down, or was not giving trades, leaves
+ *                                               none either.
  *   ["s",ms,away,home,period,clock,status,note,situation]
  *                                               the score as the public scoreboard showed it at
  *                                               `ms`. The scoreboard runs behind the game; the
@@ -77,6 +91,19 @@
  *                                               stream: `ms` is then when it was read, up to a
  *                                               minute after it changed, and no measure of
  *                                               when the book moved.
+ *                                               After an "rh" the feed's stream is opened again
+ *                                               and the prices are read as they stand. The
+ *                                               first such read that holds the game and lists
+ *                                               some price writes a row for each club's price
+ *                                               at a book the recorder has written a row of
+ *                                               for this game since it was started: its price,
+ *                                               or 0 (with the 1) when the read does not list
+ *                                               it, which is the book off its board. A book
+ *                                               the recorder has had no price of for the game
+ *                                               gets no row: it is not known ever to have had
+ *                                               the bet on its board. (In a file of version 1
+ *                                               or 2 a book off its board when the stream came
+ *                                               back has no row until its next price.)
  *                                               A sportsbook is NOT a venue here: it is in no
  *                                               signal, gap or fair price. It is kept so that
  *                                               the replay can ask whether it moved first.
@@ -90,6 +117,34 @@
  *                                               the "r" lines are prices of: its id there, the
  *                                               two clubs in its words, and its start.
  *
+ * THE TIME AHEAD. For a league it is switched on for (playRecorder.ts), a game's file begins
+ * hours before its start and not minutes, with the two venues an order can be placed on and
+ * nothing else: Kalshi's and Polymarket US's best bid and ask with their sizes, and their
+ * trades. No other venue, no score, no sportsbook's price and no line of what was sent is
+ * written of that time. A "q", "t", "k" or "h" line written then carries one more element at
+ * its end, 1:
+ *
+ *   ["q",v,s,ms,venueMs,bid,bidQty,ask,askQty,1]
+ *   ["t",v,s,venueMs,price,qty,buy,1]
+ *   ["k",v,ms,reads,maxGapMs,rtMs,how,1]
+ *   ["h",v,ms,why,1]
+ *
+ * and a line without it is of the game as it has always been read, from `leadMs` before the
+ * start. The mark is on every line and not on one line between the two times, so a line lost
+ * (the day's ceiling, a restart, a disk that refused a write) cannot put another line in the
+ * wrong time. Read back, the lines of the time ahead are kept apart (`ahead` of PlayGame):
+ * `quotes`, `trades`, `seen` and `holes` hold the same lines whether or not the file has a
+ * time ahead, so the replay, the cards and every other reader of a game give the same answers
+ * for it. The time ahead is written more sparingly: a change of size alone at most every
+ * `aheadSizeEveryMs`, a "k" line every `aheadSeenEveryMs`, its lines put on the disk every
+ * `aheadFlushMs` and not every second, and no more of it in a day than `aheadMaxMbADay`, past
+ * which the time ahead stops being written until the next UTC day and the games being played
+ * are written as before. When the game's own reading begins every book is written again, as
+ * the first lines of a file that began there would be.
+ * (A file of version 1 or 2 has no such lines; from version 3 it may. The mark is read
+ * whatever the version says: a file begun under version 2 and gone on under version 3 is read
+ * as version 2 for its stamps and its marked lines are still of the time ahead.)
+ *
  * A read that finds the book as it was writes no "q": the "k" lines say the venue was read, so a
  * quiet book and a venue that was not read are told apart.
  *
@@ -97,19 +152,21 @@
  * a few appends a second and not hundreds. A day's writing has a ceiling (`maxMbADay`); past it
  * nothing more is written until the next UTC day, and /healthz says so. A game that is over is
  * gzipped by the hourly pass, read back before the original goes (dayFiles.compressDayFile),
- * and removed after `keepDays`.
+ * and removed after `keepDays`. A game whose start is still to come is not over, however long
+ * its file has been quiet: a file that holds a time ahead is left as it is until the game has
+ * started, so the game is never in two files.
  *
  * Read-only market data: nothing here can place an order.
  */
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { compressDayFile, utcDay } from "../btcCurve/dayFiles";
 import type { FeeTerms } from "./analytics";
 import { VENUES, type Side, type Venue } from "./types";
 
-export const PLAY_VERSION = 2;
+export const PLAY_VERSION = 3;
 export const VENUE_CODE: Record<Venue, string> = { kalshi: "k", polymarket_us: "p", novig: "n", prophetx: "x", cryptocom: "c" };
 const VENUE_OF_CODE = new Map<string, Venue>(VENUES.map((v) => [VENUE_CODE[v], v]));
 const sideCode = (s: Side): "a" | "h" => (s === "away" ? "a" : "h");
@@ -125,6 +182,14 @@ export const PLAY_MAX_MB_A_DAY = 250;
 export const PLAY_KEEP_DAYS = 14;
 /** a file not written for this long is over: it is gzipped by the next hourly pass */
 export const PLAY_CLOSED_AFTER_MS = 3_600_000;
+/** in the time ahead of a game: a change of size alone at unchanged prices is written this often at the most */
+export const PLAY_AHEAD_SIZE_EVERY_MS = 30_000;
+/** in the time ahead: how often a venue's reads of a game are summed into a "k" line */
+export const PLAY_AHEAD_SEEN_EVERY_MS = 60_000;
+/** in the time ahead: how often a game's waiting lines are put on the disk */
+export const PLAY_AHEAD_FLUSH_MS = 10_000;
+/** the time ahead of every game together writes no more than this in a UTC day unless set otherwise */
+export const PLAY_AHEAD_MAX_MB_A_DAY = 100;
 
 /** The game as the head line holds it. */
 export interface PlayHead {
@@ -265,6 +330,18 @@ export const playBookId = (name: string): string | null => {
   return id && id.length <= 32 ? id : null;
 };
 
+/**
+ * The lines of the time ahead of a game (the header above): the two venues an order can be
+ * placed on, from hours before the start to where the game's own reading begins. Kept apart
+ * from the game's own lines, which are what the replay and the cards read.
+ */
+export interface PlayAhead {
+  quotes: Partial<Record<Venue, Record<Side, PlayQuote[]>>>;
+  trades: PlayTrade[];
+  seen: Partial<Record<Venue, PlaySeen[]>>;
+  holes: Array<{ venue: Venue; ms: number; why: string }>;
+}
+
 /** One game's file read back. */
 export interface PlayGame {
   /** the version its head was written under, the oldest when it has heads of more than one; 0 with no head */
@@ -275,6 +352,8 @@ export interface PlayGame {
   scores: PlayScore[];
   seen: Partial<Record<Venue, PlaySeen[]>>;
   holes: Array<{ venue: Venue; ms: number; why: string }>;
+  /** the time ahead of the game, when it was recorded; empty lists when it was not. Nothing above holds a line of it */
+  ahead: PlayAhead;
   /** what was sent as it happened, when the live engine was on */
   sent: { signals: PlaySentSignal[]; gaps: PlaySentGap[] };
   /** the sportsbooks' prices beside it, when the reference feed was on; empty lists when it was not */
@@ -294,7 +373,7 @@ const int = (x: unknown): number => (typeof x === "number" && Number.isFinite(x)
 
 /** The lines of one game's file as a game. Lines it cannot read are counted, not thrown. */
 export function parsePlay(text: string): PlayGame {
-  const g: PlayGame = { version: 0, head: null, quotes: {}, trades: [], scores: [], seen: {}, holes: [], sent: { signals: [], gaps: [] }, ref: { fixture: null, prices: {}, seen: [], holes: [] }, unread: 0 };
+  const g: PlayGame = { version: 0, head: null, quotes: {}, trades: [], scores: [], seen: {}, holes: [], ahead: { quotes: {}, trades: [], seen: {}, holes: [] }, sent: { signals: [], gaps: [] }, ref: { fixture: null, prices: {}, seen: [], holes: [] }, unread: 0 };
   const sentById = new Map<string, { endMs: number | null }>();
   for (const raw of text.split("\n")) {
     if (!raw) continue;
@@ -367,25 +446,85 @@ export function parsePlay(text: string): PlayGame {
       g.unread += 1;
       continue;
     }
+    // a line of the time ahead says so in the element after its last: it goes to `ahead` and to nothing else
     if (kind === "q" && line.length >= 9) {
       const side = sideOf(line[2]);
       if (!side) {
         g.unread += 1;
         continue;
       }
-      const of = (g.quotes[venue] ??= { away: [], home: [] });
+      const of = ((line[9] === 1 ? g.ahead : g).quotes[venue] ??= { away: [], home: [] });
       of[side].push({ ms: int(line[3]), venueMs: int(line[4]), bid: int(line[5]), bidQty: int(line[6]), ask: int(line[7]), askQty: int(line[8]) });
     } else if (kind === "t" && line.length >= 7) {
       const side = sideOf(line[2]);
-      if (side) g.trades.push({ venue, side, ms: int(line[3]), price: int(line[4]), qty: int(line[5]), buy: line[6] === 1 });
+      if (side) (line[7] === 1 ? g.ahead : g).trades.push({ venue, side, ms: int(line[3]), price: int(line[4]), qty: int(line[5]), buy: line[6] === 1 });
       else g.unread += 1;
     } else if (kind === "k" && line.length >= 7) {
-      (g.seen[venue] ??= []).push({ ms: int(line[2]), reads: int(line[3]), maxGapMs: int(line[4]), rtMs: int(line[5]), how: line[6] === "s" ? "s" : "p" });
+      ((line[7] === 1 ? g.ahead : g).seen[venue] ??= []).push({ ms: int(line[2]), reads: int(line[3]), maxGapMs: int(line[4]), rtMs: int(line[5]), how: line[6] === "s" ? "s" : "p" });
     } else if (kind === "h" && line.length >= 4) {
-      g.holes.push({ venue, ms: int(line[2]), why: String(line[3] ?? "") });
+      (line[4] === 1 ? g.ahead : g).holes.push({ venue, ms: int(line[2]), why: String(line[3] ?? "") });
     } else g.unread += 1;
   }
   return g;
+}
+
+/** What a file holds of a game's time ahead, in counts: for a page to say it is there. */
+export interface PlayAheadCounts {
+  fromMs: number;
+  toMs: number;
+  venues: Array<{ venue: Venue; quotes: number; trades: number; holes: number }>;
+  /** the file holds nothing else of the game yet: no line of its own reading */
+  only: boolean;
+}
+
+/** The time ahead a game's file holds, counted; null when it holds none. */
+export function playAheadCounts(g: PlayGame): PlayAheadCounts | null {
+  let fromMs = Infinity;
+  let toMs = 0;
+  const venues: PlayAheadCounts["venues"] = [];
+  for (const venue of VENUES) {
+    const of = g.ahead.quotes[venue];
+    const quotes = of ? [...of.away, ...of.home] : [];
+    const trades = g.ahead.trades.filter((t) => t.venue === venue);
+    const holes = g.ahead.holes.filter((h) => h.venue === venue);
+    const seen = g.ahead.seen[venue] ?? [];
+    if (!quotes.length && !trades.length && !holes.length && !seen.length) continue;
+    for (const x of [...quotes, ...trades, ...holes, ...seen]) {
+      fromMs = Math.min(fromMs, x.ms);
+      toMs = Math.max(toMs, x.ms);
+    }
+    venues.push({ venue, quotes: quotes.length, trades: trades.length, holes: holes.length });
+  }
+  if (!venues.length) return null;
+  const own = Object.keys(g.quotes).length || g.trades.length || g.scores.length || Object.keys(g.seen).length || g.holes.length || g.sent.signals.length || g.sent.gaps.length || g.ref.fixture || g.ref.seen.length || g.ref.holes.length || Object.keys(g.ref.prices).length;
+  return { fromMs, toMs, venues, only: !own };
+}
+
+/**
+ * The scheduled start a game's file names in its first line; null when the file does not
+ * begin with a head. Only the start of the file is read: this is asked of a file before it is
+ * gzipped, on the thread that keeps the record.
+ */
+export function playFileStartMs(path: string): number | null {
+  let fd: number | null = null;
+  try {
+    fd = openSync(path, "r");
+    const buf = Buffer.alloc(4096);
+    const text = buf.subarray(0, readSync(fd, buf, 0, buf.length, 0)).toString("utf8");
+    const end = text.indexOf("\n");
+    const head = JSON.parse(end < 0 ? text : text.slice(0, end)) as { k?: unknown; startMs?: unknown };
+    return head && head.k === "g" && typeof head.startMs === "number" && Number.isFinite(head.startMs) ? head.startMs : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // already closed
+      }
+    }
+  }
 }
 
 export interface PlayFile {
@@ -443,6 +582,11 @@ export interface PlayRecordOptions {
   sizeEveryMs?: number;
   seenEveryMs?: number;
   maxMbADay?: number;
+  /** the time ahead (the header): how sparingly it is written, and the most of it in a day */
+  aheadSizeEveryMs?: number;
+  aheadSeenEveryMs?: number;
+  aheadFlushMs?: number;
+  aheadMaxMbADay?: number;
   keepDays?: number;
   now?: () => number;
   log?: (line: string) => void;
@@ -454,6 +598,10 @@ export class PlayRecord {
   private readonly sizeEveryMs: number;
   private readonly seenEveryMs: number;
   private readonly maxBytesADay: number;
+  private readonly aheadSizeEveryMs: number;
+  private readonly aheadSeenEveryMs: number;
+  private readonly aheadFlushMs: number;
+  private readonly aheadMaxBytesADay: number;
   readonly keepDays: number;
   private readonly now: () => number;
   private readonly log: (line: string) => void;
@@ -469,10 +617,14 @@ export class PlayRecord {
   private readonly refWritten = new Map<string, number>();
   private readonly refGames = new Map<string, string>();
   private readonly refTallies = new Map<string, { heard: number; maxGapMs: number; lastMs: number; lastLineMs: number }>();
+  /** the games in their time ahead, each with when its waiting lines next go to the disk (0: not set yet) */
+  private readonly aheadKeys = new Map<string, number>();
   private made = false;
-  private day = { day: "", bytes: 0, full: false };
+  private day = { day: "", bytes: 0, full: false, aheadBytes: 0, aheadFull: false };
   private lines = 0;
   private lost = 0;
+  private aheadLines = 0;
+  private aheadLost = 0;
   private lastGz = "";
   private keptPastDays = 0;
 
@@ -487,6 +639,10 @@ export class PlayRecord {
     this.sizeEveryMs = Math.max(0, opts.sizeEveryMs ?? PLAY_SIZE_EVERY_MS);
     this.seenEveryMs = Math.max(1_000, opts.seenEveryMs ?? PLAY_SEEN_EVERY_MS);
     this.maxBytesADay = Math.max(1, opts.maxMbADay ?? PLAY_MAX_MB_A_DAY) * 1_048_576;
+    this.aheadSizeEveryMs = Math.max(this.sizeEveryMs, opts.aheadSizeEveryMs ?? PLAY_AHEAD_SIZE_EVERY_MS);
+    this.aheadSeenEveryMs = Math.max(this.seenEveryMs, opts.aheadSeenEveryMs ?? PLAY_AHEAD_SEEN_EVERY_MS);
+    this.aheadFlushMs = Math.max(1_000, opts.aheadFlushMs ?? PLAY_AHEAD_FLUSH_MS);
+    this.aheadMaxBytesADay = Math.max(1, opts.aheadMaxMbADay ?? PLAY_AHEAD_MAX_MB_A_DAY) * 1_048_576;
     this.keepDays = Math.max(0, opts.keepDays ?? PLAY_KEEP_DAYS);
     this.now = opts.now ?? Date.now;
     this.log = opts.log ?? ((line) => console.log(line));
@@ -510,9 +666,41 @@ export class PlayRecord {
     else this.waiting.set(h.key, [text]);
   }
 
+  /**
+   * A game is in its time ahead from here (`on`), or its own reading begins (`on` false): what
+   * was held and counted of the time ahead is written as lines of it, and every book is
+   * forgotten, so the first reading of each from here is a line whatever it is, as it would be
+   * in a file that began here.
+   */
+  ahead(key: string, on: boolean): void {
+    if (on) {
+      if (!this.aheadKeys.has(key)) this.aheadKeys.set(key, 0);
+      return;
+    }
+    if (!this.aheadKeys.has(key)) return;
+    for (const [id, h] of [...this.held]) {
+      if (h.key !== key) continue;
+      this.held.delete(id);
+      this.writeQuote(h.venue, h.key, h.side, h.q);
+    }
+    for (const venue of VENUES) {
+      const t = this.tallies.get(`${venue}|${key}`);
+      if (t) this.seenLine(venue, key, t, t.lastReadMs);
+      this.tallies.delete(`${venue}|${key}`);
+      for (const side of ["away", "home"] as Side[]) this.written.delete(`${venue}|${key}|${side}`);
+    }
+    // the lines still waiting are of the time ahead and say so themselves: they go to the disk with the game's next
+    this.aheadKeys.delete(key);
+  }
+
+  /** the last element of a line of the time ahead */
+  private mark(key: string): [] | [1] {
+    return this.aheadKeys.has(key) ? [1] : [];
+  }
+
   private writeQuote(venue: Venue, key: string, side: Side, q: PlayQuote): void {
     this.written.set(`${venue}|${key}|${side}`, { ms: q.ms, bid: q.bid, bidQty: q.bidQty, ask: q.ask, askQty: q.askQty });
-    this.put(key, ["q", VENUE_CODE[venue], sideCode(side), q.ms, q.venueMs, q.bid, q.bidQty, q.ask, q.askQty]);
+    this.put(key, ["q", VENUE_CODE[venue], sideCode(side), q.ms, q.venueMs, q.bid, q.bidQty, q.ask, q.askQty, ...this.mark(key)]);
   }
 
   /** A reading of one side of a game's book on one venue. Written at once when a price changed; a size alone waits its turn. */
@@ -524,7 +712,7 @@ export class PlayRecord {
         this.held.delete(id);
         return;
       }
-      if (q.ms - had.ms < this.sizeEveryMs) {
+      if (q.ms - had.ms < (this.aheadKeys.has(key) ? this.aheadSizeEveryMs : this.sizeEveryMs)) {
         this.held.set(id, { venue, key, side, q });
         return;
       }
@@ -534,7 +722,7 @@ export class PlayRecord {
   }
 
   trade(key: string, t: PlayTrade): void {
-    this.put(key, ["t", VENUE_CODE[t.venue], sideCode(t.side), t.ms, t.price, t.qty, t.buy ? 1 : 0]);
+    this.put(key, ["t", VENUE_CODE[t.venue], sideCode(t.side), t.ms, t.price, t.qty, t.buy ? 1 : 0, ...this.mark(key)]);
   }
 
   /** The scoreboard's reading of a game: written when anything but the clock is new. */
@@ -557,13 +745,13 @@ export class PlayRecord {
     t.lastReadMs = ms;
     t.how = how;
     if (t.rts.length < 64) t.rts.push(Math.max(0, Math.round(rtMs)));
-    if (ms - t.lastLineMs >= this.seenEveryMs) this.seenLine(venue, key, t, ms);
+    if (ms - t.lastLineMs >= (this.aheadKeys.has(key) ? this.aheadSeenEveryMs : this.seenEveryMs)) this.seenLine(venue, key, t, ms);
   }
 
   private seenLine(venue: Venue, key: string, t: Tally, ms: number): void {
     if (!t.reads) return;
     const rts = [...t.rts].sort((a, b) => a - b);
-    this.put(key, ["k", VENUE_CODE[venue], ms, t.reads, t.maxGapMs, rts.length ? rts[Math.floor(rts.length / 2)] : 0, t.how]);
+    this.put(key, ["k", VENUE_CODE[venue], ms, t.reads, t.maxGapMs, rts.length ? rts[Math.floor(rts.length / 2)] : 0, t.how, ...this.mark(key)]);
     t.reads = 0;
     t.maxGapMs = 0;
     t.rts = [];
@@ -576,7 +764,7 @@ export class PlayRecord {
       this.written.delete(`${venue}|${key}|${side}`);
       this.held.delete(`${venue}|${key}|${side}`);
     }
-    this.put(key, ["h", VENUE_CODE[venue], ms, why.slice(0, 80)]);
+    this.put(key, ["h", VENUE_CODE[venue], ms, why.slice(0, 80), ...this.mark(key)]);
   }
 
   /** The game as the reference feed lists it: written when it is new to this run or has changed. */
@@ -649,23 +837,45 @@ export class PlayRecord {
     for (const id of [...this.refWritten.keys()]) if (id.startsWith(`${key}|`)) this.refWritten.delete(id);
     this.heads.delete(key);
     this.scores.delete(key);
+    // last: what was written above of a game in its time ahead says so
+    this.aheadKeys.delete(key);
   }
 
-  /** Once a second: the sizes that have waited their turn become lines, and every game's waiting lines go to its file. */
+  /**
+   * Once a second: the sizes that have waited their turn become lines, and every game's waiting
+   * lines go to its file. A game in its time ahead is written every `aheadFlushMs`, each at a
+   * moment of its own, so that a week's games ahead are not as many more appends every second
+   * beside the games being played. A game forgotten, or whose own reading has begun, is no
+   * longer one of those: what waits of it is written by the next flush.
+   */
   flush(nowMs = this.now()): void {
     for (const [id, h] of [...this.held]) {
       const had = this.written.get(id);
-      if (had && nowMs - had.ms < this.sizeEveryMs) continue;
+      if (had && nowMs - had.ms < (this.aheadKeys.has(h.key) ? this.aheadSizeEveryMs : this.sizeEveryMs)) continue;
       this.held.delete(id);
       this.writeQuote(h.venue, h.key, h.side, h.q);
     }
     const day = utcDay(nowMs);
-    if (this.day.day !== day) this.day = { day, bytes: 0, full: false };
+    if (this.day.day !== day) this.day = { day, bytes: 0, full: false, aheadBytes: 0, aheadFull: false };
     for (const [key, list] of [...this.waiting]) {
+      const due = this.aheadKeys.get(key);
+      const ahead = due !== undefined;
+      if (ahead) {
+        if (!due) {
+          // each game at its own place in the stretch, by its name: not all in the same second
+          let at = 0;
+          for (let i = 0; i < key.length; i += 1) at = (at * 31 + key.charCodeAt(i)) % this.aheadFlushMs;
+          this.aheadKeys.set(key, nowMs + at);
+          continue;
+        }
+        if (nowMs < due) continue;
+        this.aheadKeys.set(key, nowMs + this.aheadFlushMs);
+      }
       this.waiting.delete(key);
       if (!list.length) continue;
-      if (this.day.full) {
-        this.lost += list.length;
+      if (ahead ? this.day.aheadFull || this.day.full : this.day.full) {
+        if (ahead) this.aheadLost += list.length;
+        else this.lost += list.length;
         continue;
       }
       const name = playFileKey(key) as string;
@@ -678,14 +888,24 @@ export class PlayRecord {
         this.appendImpl(join(this.dir, `${name}.play.jsonl`), text);
       });
       if (!ok) {
-        this.lost += list.length;
+        if (ahead) this.aheadLost += list.length;
+        else this.lost += list.length;
         // a head that did not land is written again with the next lines of the game
         this.heads.delete(key);
         continue;
       }
       this.lines += list.length;
       this.day.bytes += text.length;
-      if (this.day.bytes > this.maxBytesADay) {
+      if (ahead) {
+        this.aheadLines += list.length;
+        this.day.aheadBytes += text.length;
+        if (this.day.aheadBytes > this.aheadMaxBytesADay && !this.day.aheadFull) {
+          this.day.aheadFull = true;
+          this.log(`[sports-venues] play record: the time ahead has written its day's limit of ${Math.round(this.aheadMaxBytesADay / 1_048_576)} MB; no more of it is recorded until the next UTC day (SPORTS_PLAY_AHEAD_MAX_MB_A_DAY). The games being played are written as before`);
+        }
+      }
+      // the games being played have the day's ceiling to themselves: what the time ahead wrote is not counted against it
+      if (this.day.bytes - this.day.aheadBytes > this.maxBytesADay && !this.day.full) {
         this.day.full = true;
         this.log(`[sports-venues] play record: the day's limit of ${Math.round(this.maxBytesADay / 1_048_576)} MB is reached; nothing more is recorded until the next UTC day (SPORTS_PLAY_MAX_MB_A_DAY)`);
       }
@@ -713,6 +933,10 @@ export class PlayRecord {
         kept += 1;
       }
       if (f.gz || openNames.has(f.name) || nowMs - f.mtimeMs < PLAY_CLOSED_AFTER_MS || gzipped >= most) continue;
+      // A game that has not started is not over, however long its file has been quiet: one let
+      // go in its time ahead is added to when it is played, and gzipped before then the game
+      // would be in two files that no pass could make one.
+      if ((playFileStartMs(f.path) ?? 0) > nowMs) continue;
       const r = await compressDayFile(f.path);
       if (r.ok) {
         gzipped += 1;
@@ -743,6 +967,18 @@ export class PlayRecord {
       keepDays: this.keepDays,
       ...(this.day.full ? { stoppedForTheDay: true } : {}),
       ...(this.lost ? { linesNotWritten: this.lost } : {}),
+      ...(this.aheadKeys.size || this.aheadLines || this.aheadLost
+        ? {
+            ahead: {
+              games: this.aheadKeys.size,
+              linesThisRun: this.aheadLines,
+              writtenTodayMb: Math.round((this.day.aheadBytes / 1_048_576) * 10) / 10,
+              maxMbADay: Math.round(this.aheadMaxBytesADay / 1_048_576),
+              ...(this.day.aheadFull ? { stoppedForTheDay: true } : {}),
+              ...(this.aheadLost ? { linesNotWritten: this.aheadLost } : {}),
+            },
+          }
+        : {}),
       ...(this.lastGz ? { lastGzipped: this.lastGz } : {}),
       ...(this.keptPastDays ? { keptPastTheirDays: this.keptPastDays } : {}),
     };

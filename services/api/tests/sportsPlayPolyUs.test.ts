@@ -22,6 +22,7 @@ import { WebSocketServer } from "ws";
 import { polyUsSignerFromSecret } from "../src/eventCollar/crossVenue/polymarketUs";
 import { playFromEnv } from "../src/sportsVenues/collector";
 import type { LiveEvent, LiveSignal } from "../src/sportsVenues/playLive";
+import { parsePlay } from "../src/sportsVenues/playRecord";
 import { PlayRecorder } from "../src/sportsVenues/playRecorder";
 import { PolyUsPlay, type PlaySink, type PlaySource } from "../src/sportsVenues/playSources";
 import { POLY_US_STREAM_BATCH, PolyUsPlayStream, polyUsStreamKeyFromEnv } from "../src/sportsVenues/polyUsStream";
@@ -78,9 +79,13 @@ function catcher(): PlaySink & { got: unknown[][] } {
   };
 }
 
-/** The venue's stream, stood in for: what each handshake carried, what was asked for, and the sockets to speak through. */
-async function standIn(): Promise<{ url: string; handshakes: Array<{ path: string; headers: IncomingHttpHeaders }>; asked: any[]; sockets: any[]; refuse: boolean; say: (frame: object) => void; close: () => Promise<void> }> {
-  const self = { url: "", handshakes: [] as Array<{ path: string; headers: IncomingHttpHeaders }>, asked: [] as any[], sockets: [] as any[], refuse: false, say: (_: object): void => {}, close: async (): Promise<void> => {} };
+/**
+ * The venue's stream, stood in for: what each handshake carried, what was asked for (the books
+ * in `asked`, the trades in `askedTrades`, and every request's id in the order they came in
+ * `order`), and the sockets to speak through.
+ */
+async function standIn(): Promise<{ url: string; handshakes: Array<{ path: string; headers: IncomingHttpHeaders }>; asked: any[]; askedTrades: any[]; order: string[]; sockets: any[]; refuse: boolean; say: (frame: object) => void; close: () => Promise<void> }> {
+  const self = { url: "", handshakes: [] as Array<{ path: string; headers: IncomingHttpHeaders }>, asked: [] as any[], askedTrades: [] as any[], order: [] as string[], sockets: [] as any[], refuse: false, say: (_: object): void => {}, close: async (): Promise<void> => {} };
   const wss = new WebSocketServer({
     port: 0,
     host: "127.0.0.1",
@@ -93,7 +98,11 @@ async function standIn(): Promise<{ url: string; handshakes: Array<{ path: strin
   await new Promise<void>((r) => wss.on("listening", () => r()));
   wss.on("connection", (ws: any) => {
     self.sockets.push(ws);
-    ws.on("message", (raw: Buffer) => void self.asked.push(JSON.parse(String(raw))));
+    ws.on("message", (raw: Buffer) => {
+      const frame = JSON.parse(String(raw));
+      self.order.push(String(frame?.subscribe?.requestId));
+      (frame?.subscribe?.subscriptionType === "SUBSCRIPTION_TYPE_TRADE" ? self.askedTrades : self.asked).push(frame);
+    });
   });
   self.url = `ws://127.0.0.1:${(wss.address() as { port: number }).port}`;
   self.say = (frame) => self.sockets[self.sockets.length - 1].send(JSON.stringify(frame));
@@ -560,4 +569,368 @@ test("a venue whose stream dropped does not count on the strength of the stream'
   say("polymarket_us", 49, "p");
   assert.deepEqual(signals(), ["polymarket_us away"]);
   rec.stop();
+});
+
+// ---------------------------------------------------------------------------
+// the time ahead (playRecorder.ts): a game still hours from its start
+// ---------------------------------------------------------------------------
+
+const AHEAD_KEY = "nba:BOS:NYK:2026-11-10";
+const AHEAD_SLUG = "aec-nba-bos-nyk-2026-11-10";
+const LATER_KEY = "nba:LAL:DEN:2026-11-10";
+const LATER_SLUG = "aec-nba-lal-den-2026-11-10";
+const aheadGame = (key: string, slug: string, away: string, home: string, startMs: number): Game => ({ ...GAME, key, awayCode: away, homeCode: home, startsAt: new Date(startMs).toISOString(), listings: [listing("polymarket_us", slug, 0.095)] });
+const AHEAD_GAME = aheadGame(AHEAD_KEY, AHEAD_SLUG, "BOS", "NYK", T0 + 20 * 3_600_000);
+const LATER_GAME = aheadGame(LATER_KEY, LATER_SLUG, "LAL", "DEN", T0 + 22 * 3_600_000);
+const marketOf = (slug: string, away: string, home: string) => ({ ...MARKET, slug, marketSides: [{ long: true, team: { abbreviation: away }, description: away }, { long: false, team: { abbreviation: home }, description: home }] });
+/** the markets as the host that reads the board has looked them up */
+const KNOWN: Record<string, ReturnType<typeof marketOf>> = { [KEY]: MARKET as ReturnType<typeof marketOf>, [AHEAD_KEY]: marketOf(AHEAD_SLUG, "bos", "nyk"), [LATER_KEY]: marketOf(LATER_SLUG, "lal", "den") };
+
+test("a game ahead with no stream: the public address is asked for one such game at a time and no more than once in five seconds, each game once a minute, after the games being played, and a refusal slows these reads alone", async () => {
+  const asked: string[] = [];
+  let refuse = "";
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    asked.push(url.pathname);
+    if (refuse && url.pathname.includes(refuse)) return json({ error: "too many requests" }, 429);
+    if (url.pathname.endsWith("/book")) return json({ marketData: { bids: [level("0.24", "100")], offers: [level("0.26", "200")], transactTime: "2026-11-10T00:31:00.250Z" } });
+    return json({}, 404);
+  }) as typeof fetch;
+  let now = T0 + 60 * S;
+  // a game whose market the host has not found is not looked up here: the lookup is a megabyte, and the host's to make
+  const unknown = aheadGame("nba:MIA:ORL:2026-11-10", "aec-nba-mia-orl-2026-11-10", "MIA", "ORL", T0 + 23 * 3_600_000);
+  const src = new PolyUsPlay({ fetchImpl, now: () => now, marketOf: (key) => KNOWN[key] ?? null });
+  const sink = catcher();
+  src.watch([GAME], [AHEAD_GAME, LATER_GAME, unknown]);
+  const pass = async (afterMs: number, reads: string[]): Promise<void> => {
+    now += afterMs;
+    const before = asked.length;
+    await src.once();
+    await until(`${reads.length} reads`, () => asked.length >= before + reads.length);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(asked.slice(before), reads.map((slug) => `/v1/markets/${slug}/book`));
+  };
+  src.start(sink);
+  await until("the first pass and the read ahead it started", () => src.health().passes === 1 && asked.length === 2);
+  src.stop();
+  // the game being played first, then one game ahead: the one soonest given
+  assert.deepEqual(asked, [`/v1/markets/${SLUG}/book`, `/v1/markets/${AHEAD_SLUG}/book`]);
+  assert.deepEqual(sink.got.slice(3), [
+    ["q", "polymarket_us", AHEAD_KEY, "away", T0 + 60_250, 24, 100, 26, 200],
+    ["q", "polymarket_us", AHEAD_KEY, "home", T0 + 60_250, 74, 200, 76, 100],
+    ["k", "polymarket_us", AHEAD_KEY, "p"],
+  ]);
+  // inside five seconds of that read no other game ahead is asked for, whatever is waiting
+  await pass(4_000, [SLUG]);
+  // then the other game ahead, which has waited longest
+  await pass(1_000, [SLUG, LATER_SLUG]);
+  // and each again only once its minute has passed
+  await pass(30_000, [SLUG]);
+  await pass(25_000, [SLUG, AHEAD_SLUG]);
+  await pass(5_000, [SLUG, LATER_SLUG]);
+  const ahead = (): Record<string, unknown> => src.health().ahead as Record<string, unknown>;
+  assert.deepEqual([src.health().games, src.health().gamesAhead, ahead()], [1, 3, { oneReadEverySec: 5, booksPolled: 4, failed: 0 }]);
+
+  // the venue refuses a read ahead: these reads wait twice as long, and the game being played is read as before
+  refuse = AHEAD_SLUG;
+  await pass(60_000, [SLUG, AHEAD_SLUG]);
+  assert.deepEqual([ahead().oneReadEverySec, ahead().slowedFromSec, ahead().failed, src.health().everySec, src.health().slowedFromSec, src.health().failed], [10, 5, 1, 30, undefined, 0]);
+  assert.match(String(ahead().lastError), /^nba:BOS:NYK:2026-11-10: /);
+  await pass(5_000, [SLUG]);
+  refuse = "";
+  await pass(5_000, [SLUG, LATER_SLUG]);
+  assert.deepEqual([ahead().oneReadEverySec, ahead().slowedFromSec], [5, undefined]);
+  // a pass the venue refuses of the game being played is not followed by a read ahead
+  refuse = SLUG;
+  await pass(60_000, [SLUG]);
+  refuse = "";
+  // nothing was looked up: not a market of a game ahead, and not the one the host has not found
+  assert.equal(asked.some((a) => !a.endsWith("/book")), false);
+  assert.equal(asked.some((a) => a.includes("mia-orl")), false);
+});
+
+test("a game ahead with the stream: its market is one more of the same connection, asked for after the games being played; its book is the stream's and the public copy only checks it, every five minutes; and a stream found behind by that check is not dropped while it holds a game being played", async () => {
+  const venue = await standIn();
+  const asked: string[] = [];
+  const copies: Record<string, object> = {};
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    asked.push(url.pathname);
+    const slug = url.pathname.split("/")[3];
+    if (url.pathname.endsWith("/book")) return json({ marketData: copies[slug] ?? { bids: [level("0.24", "100")], offers: [level("0.26", "200")], transactTime: iso(T0) } });
+    return json({}, 404);
+  }) as typeof fetch;
+  let now = T0 + 60 * S;
+  const src = new PolyUsPlay({ fetchImpl, now: () => now, signer: SIGNER, log: () => {}, marketOf: (key) => KNOWN[key] ?? null, stream: { url: venue.url, backoffMs: [60_000] } });
+  const sink = catcher();
+  const book = (slug: string, bid: string, ask: string, ms: number): void => venue.say({ marketData: { marketSlug: slug, bids: [level(bid, "300")], offers: [level(ask, "150")], state: "MARKET_STATE_OPEN", transactTime: iso(ms) } });
+  const reads = (slug: string): number => asked.filter((a) => a === `/v1/markets/${slug}/book`).length;
+  try {
+    src.watch([GAME], [AHEAD_GAME]);
+    src.start(sink);
+    await until("the subscription", () => venue.asked.length === 1);
+    // one connection and one subscription: the game being played, then the game ahead
+    assert.deepEqual([venue.handshakes.length, venue.asked], [1, [{ subscribe: { requestId: "play-1-1", subscriptionType: "SUBSCRIPTION_TYPE_MARKET_DATA", marketSlugs: [SLUG, AHEAD_SLUG] } }]]);
+    await until("the first pass and its read ahead", () => src.health().passes === 1 && reads(AHEAD_SLUG) === 1);
+    sink.got.length = 0;
+    book(SLUG, "0.40", "0.42", T0 + 61_000);
+    book(AHEAD_SLUG, "0.30", "0.32", T0 + 61_500);
+    await until("both books", () => sink.got.filter((g) => g[0] === "q").length === 4);
+    assert.deepEqual(sink.got.filter((g) => g[0] === "q" && g[2] === AHEAD_KEY), [
+      ["q", "polymarket_us", AHEAD_KEY, "away", T0 + 61_500, 30, 300, 32, 150],
+      ["q", "polymarket_us", AHEAD_KEY, "home", T0 + 61_500, 68, 150, 70, 300],
+    ]);
+    // a line a second that the stream was being heard, of the game ahead too
+    await until("a line that it was being heard", () => sink.got.some((g) => g[0] === "k" && g[2] === AHEAD_KEY && g[3] === "s"), 3000);
+    // held by the stream, the game ahead is asked of the public address only to check the stream by: not once in
+    // four and a half minutes of passes, and once when five minutes have gone since it was last asked
+    const before = reads(AHEAD_SLUG);
+    // the copy that check will read is the later of the two by the venue's own stamps, and at other prices
+    copies[AHEAD_SLUG] = { bids: [level("0.35", "100")], offers: [level("0.37", "200")], transactTime: iso(T0 + 300 * S) };
+    const beats = (): number => (src.health().stream as { heartbeats: number }).heartbeats;
+    for (let i = 1; i <= 10; i += 1) {
+      now += 30 * S;
+      if (i === 10) sink.got.length = 0;
+      const had = beats();
+      venue.say({ heartbeat: {} });
+      await until("the heartbeat", () => beats() === had + 1);
+      await src.once();
+      await new Promise((r) => setTimeout(r, 10));
+      if (i < 10) assert.equal(reads(AHEAD_SLUG), before);
+    }
+    await until("the check", () => reads(AHEAD_SLUG) === before + 1 && sink.got.some((g) => g[0] === "q" && g[2] === AHEAD_KEY));
+    // the stream is behind on this game. It also holds a game being played, so it is not dropped (that would be a hole
+    // in that game): the later copy is written, and the stream is left to the checks of the game being played
+    assert.deepEqual(sink.got.filter((g) => g[2] === AHEAD_KEY && g[3] !== "s"), [
+      ["q", "polymarket_us", AHEAD_KEY, "away", T0 + 300 * S, 35, 100, 37, 200],
+      ["q", "polymarket_us", AHEAD_KEY, "home", T0 + 300 * S, 63, 200, 65, 100],
+      ["k", "polymarket_us", AHEAD_KEY, "p"],
+    ]);
+    const stream = src.health().stream as { state: string; holes: number; connects: number };
+    assert.deepEqual([stream.state, stream.holes, stream.connects, sink.got.filter((g) => g[0] === "h")], ["live", 0, 1, []]);
+    const ahead = src.health().ahead as Record<string, unknown>;
+    assert.deepEqual([ahead.streamChecks, ahead.foundBehind, ahead.booksPolled, (src.health().streamChecks as { foundBehind: number }).foundBehind], [1, 1, 2, 0]);
+    // the game's own reading begins: only its book is written again, and nothing is asked of the stream for it
+    src.watch([GAME, AHEAD_GAME], []);
+    sink.got.length = 0;
+    src.resend(new Set([AHEAD_KEY]));
+    assert.deepEqual(sink.got.map((g) => [g[0], g[2], g[3]]), [["q", AHEAD_KEY, "away"], ["q", AHEAD_KEY, "home"]]);
+    assert.equal(venue.asked.length, 1);
+    // with no game being played held by the stream, the same finding drops it: nothing is lost by a hole but the time ahead
+    src.watch([], [AHEAD_GAME]);
+    sink.got.length = 0;
+    copies[AHEAD_SLUG] = { bids: [level("0.45", "100")], offers: [level("0.47", "200")], transactTime: iso(now) };
+    for (let i = 1; i <= 10; i += 1) {
+      now += 30 * S;
+      const had = beats();
+      venue.say({ heartbeat: {} });
+      await until("the heartbeat", () => beats() === had + 1);
+      await src.once();
+    }
+    await until("the hole", () => sink.got.some((g) => g[0] === "h"));
+    assert.deepEqual(sink.got.filter((g) => g[0] === "h").map((g) => [g[2], String(g[3]).replace(/\d+s behind/, "N s behind")]), [[AHEAD_KEY, `its book of ${AHEAD_SLUG} was N s behind the venue's public copy`]]);
+  } finally {
+    src.stop();
+    await venue.close();
+  }
+});
+
+// ---- trades ----------------------------------------------------------------------------------
+
+/** a second game, whose market is priced in the HOME club: New York is its long side */
+const KEY2 = "nba:BOS:NYK:2026-11-09";
+const SLUG2 = "aec-nba-nyk-bos-2026-11-09";
+const GAME2: Game = { ...GAME, key: KEY2, awayCode: "BOS", homeCode: "NYK", awayName: "Boston Celtics", homeName: "New York Knicks", listings: [listing("polymarket_us", SLUG2, 0.095)] };
+const MARKET2 = { ...MARKET, slug: SLUG2, marketSides: [{ long: true, team: { abbreviation: "nyk" }, description: "Knicks" }, { long: false, team: { abbreviation: "bos" }, description: "Celtics" }] };
+const amount = (value: string): { value: string; currency: string } => ({ value, currency: "USD" });
+/** a trade as the venue's documents show one: the price and the size as amounts, each party's side and intent */
+const tradeFrame = (slug: string, price: string, qty: string, atMs: number, taker: object | null, maker: object = { side: "ORDER_SIDE_BUY", intent: "ORDER_INTENT_BUY_LONG" }): object => ({
+  requestId: "play-trades-1-1",
+  subscriptionType: "SUBSCRIPTION_TYPE_TRADE",
+  trade: { marketSlug: slug, price: amount(price), quantity: amount(qty), tradeTime: iso(atMs), maker, ...(taker ? { taker } : {}) },
+});
+
+test("Polymarket US's trades: asked of the same connection after the books, each written on the side of the club the market is priced in, at that club's price, bought when the order that took the price bought that club; and a trade that does not say which way it went, when, for how much or how many is counted and never written", async () => {
+  const venue = await standIn();
+  const pub = publicBook();
+  const now = T0 + 60 * S;
+  const src = new PolyUsPlay({ fetchImpl: pub.fetchImpl, now: () => now, signer: SIGNER, log: () => {}, marketOf: (key) => (key === KEY ? MARKET : key === KEY2 ? MARKET2 : null) as never, stream: { url: venue.url, backoffMs: [60_000] } });
+  const sink = catcher();
+  const trades = (): unknown[][] => sink.got.filter((g) => g[0] === "t");
+  const told = (): Record<string, unknown> => (src.health().stream as { trades: Record<string, unknown> }).trades;
+  try {
+    src.watch([GAME, GAME2]);
+    src.start(sink);
+    await until("both subscriptions", () => venue.asked.length === 1 && venue.askedTrades.length === 1);
+    // one connection; the books asked for first, the trades after them and under an id of their own
+    assert.equal(venue.handshakes.length, 1);
+    assert.deepEqual(venue.order, ["play-1-1", "play-trades-1-1"]);
+    assert.deepEqual(venue.askedTrades, [{ subscribe: { requestId: "play-trades-1-1", subscriptionType: "SUBSCRIPTION_TYPE_TRADE", marketSlugs: [SLUG, SLUG2] } }]);
+
+    // ---- Cleveland is the long side of its market, and the away club: its trades are on the away side
+    // an order that sold Cleveland took 55.5 for half a contract
+    venue.say(tradeFrame(SLUG, "0.555", "0.50", now + 1 * S, { side: "ORDER_SIDE_SELL", intent: "ORDER_INTENT_SELL_LONG" }));
+    // one that bought Cleveland took 56 for twelve
+    venue.say(tradeFrame(SLUG, "0.56", "12", now + 2 * S, { side: "ORDER_SIDE_BUY", intent: "ORDER_INTENT_BUY_LONG" }));
+    // one that bought CHARLOTTE at 58: the venue gives Cleveland's price, 42, and that order sold Cleveland, whatever its `side` says
+    venue.say(tradeFrame(SLUG, "0.42", "3", now + 3 * S, { side: "ORDER_SIDE_BUY", intent: "ORDER_INTENT_BUY_SHORT" }));
+    // one that sold Charlotte: it bought Cleveland
+    venue.say(tradeFrame(SLUG, "0.43", "4", now + 4 * S, { side: "ORDER_SIDE_SELL", intent: "ORDER_INTENT_SELL_SHORT" }));
+    // the other spelling, the size bare, and no intent: the side is all there is to read
+    venue.say({ trade: { market_slug: SLUG, price: { value: "0.44" }, quantity: "7", trade_time: iso(now + 5 * S), taker: { side: "ORDER_SIDE_BUY" } } });
+    // ---- New York is the long side of its market, and the HOME club: its trades are on the home side
+    venue.say(tradeFrame(SLUG2, "0.61", "5", now + 6 * S, { side: "ORDER_SIDE_BUY", intent: "ORDER_INTENT_BUY_LONG" }));
+    venue.say(tradeFrame(SLUG2, "0.60", "9", now + 7 * S, { side: "ORDER_SIDE_BUY", intent: "ORDER_INTENT_BUY_SHORT" }));
+
+    // ---- never written: a direction is not made up, nor a time, a price or a size
+    venue.say(tradeFrame(SLUG, "0.50", "1", now + 8 * S, null));
+    venue.say(tradeFrame(SLUG, "0.50", "1", now + 8 * S, { side: "ORDER_SIDE_BUY", intent: "ORDER_INTENT_OF_A_KIND_NOT_KNOWN" }));
+    venue.say(tradeFrame(SLUG, "0.50", "1", now + 8 * S, { side: "ORDER_SIDE_OF_A_KIND_NOT_KNOWN" }));
+    venue.say({ trade: { marketSlug: SLUG, price: amount("0.50"), quantity: amount("1"), taker: { intent: "ORDER_INTENT_BUY_LONG" } } });
+    venue.say(tradeFrame(SLUG, "0", "1", now + 8 * S, { intent: "ORDER_INTENT_BUY_LONG" }));
+    venue.say(tradeFrame(SLUG, "1.00", "1", now + 8 * S, { intent: "ORDER_INTENT_BUY_LONG" }));
+    venue.say(tradeFrame(SLUG, "0.50", "", now + 8 * S, { intent: "ORDER_INTENT_BUY_LONG" }));
+    // a size under a hundredth of a contract: none the record can hold
+    venue.say(tradeFrame(SLUG, "0.50", "0.004", now + 8 * S, { intent: "ORDER_INTENT_BUY_LONG" }));
+    // made a minute before this connection opened: heard on the one before, or by nobody
+    venue.say(tradeFrame(SLUG, "0.50", "1", now - 60 * S, { intent: "ORDER_INTENT_BUY_LONG" }));
+    // a market that was not asked for
+    venue.say(tradeFrame("aec-nba-mia-orl-2026-11-09", "0.50", "1", now + 8 * S, { intent: "ORDER_INTENT_BUY_LONG" }));
+    // the venue answers the subscription to trades with an error: the trades' own, the books are as they were
+    venue.say({ requestId: "play-trades-1-1", error: "trades are not given to this key" });
+    // the last, so that everything before it has been heard
+    venue.say(tradeFrame(SLUG, "0.57", "2.25", now + 9 * S, { side: "ORDER_SIDE_BUY", intent: "ORDER_INTENT_BUY_LONG" }));
+    await until("the last trade", () => trades().length === 8);
+
+    assert.deepEqual(trades(), [
+      ["t", "polymarket_us", KEY, "away", now + 1 * S, 55.5, 0.5, false],
+      ["t", "polymarket_us", KEY, "away", now + 2 * S, 56, 12, true],
+      ["t", "polymarket_us", KEY, "away", now + 3 * S, 42, 3, false],
+      ["t", "polymarket_us", KEY, "away", now + 4 * S, 43, 4, true],
+      ["t", "polymarket_us", KEY, "away", now + 5 * S, 44, 7, true],
+      ["t", "polymarket_us", KEY2, "home", now + 6 * S, 61, 5, true],
+      ["t", "polymarket_us", KEY2, "home", now + 7 * S, 60, 9, false],
+      ["t", "polymarket_us", KEY, "away", now + 9 * S, 57, 2.25, true],
+    ]);
+    assert.deepEqual(told(), {
+      state: "asked for",
+      marketsAskedFor: 2,
+      heard: 18,
+      handedOn: 8,
+      fromBeforeTheConnection: 1,
+      withoutADirection: 3,
+      withoutATime: 1,
+      withoutAPriceOrSize: 4,
+      notAskedFor: 1,
+      errors: 1,
+      lastTradeAt: iso(now + 9 * S),
+      lastError: "the venue answered the subscription to trades with an error: trades are not given to this key",
+    });
+    const stream = src.health().stream as Record<string, unknown>;
+    assert.deepEqual([src.health().streamTrades, stream.state, stream.errors, stream.lastError, stream.holes, stream.otherFrames, src.streaming], [8, "live", 0, undefined, 0, 0, true]);
+  } finally {
+    src.stop();
+    await venue.close();
+  }
+});
+
+test("Polymarket US's trades on file: a line of venue p in the record's own units, in the game's time ahead as in the game, and nothing of a trade reaches the live engine; switched off, the stream is asked for the books alone", async () => {
+  const venue = await standIn();
+  const pub = publicBook();
+  const dir = tmp("trades");
+  let now = T0 - 3 * 3_600_000;
+  const poly = new PolyUsPlay({ fetchImpl: pub.fetchImpl, now: () => now, signer: SIGNER, log: () => {}, marketOf: () => MARKET as never, stream: { url: venue.url, backoffMs: [60_000] } });
+  const rec = new PlayRecorder({ dir, now: () => now, log: () => {}, sources: [poly], live: true, aheadMs: { nba: 6 * 3_600_000 } });
+  const events: LiveEvent[] = [];
+  rec.live!.listen((e) => void events.push(e));
+  const heard = (): number => ((poly.health().stream as { trades: { handedOn: number } }).trades.handedOn);
+  try {
+    // three hours before the start: the game is in its time ahead
+    rec.watch([GAME], now);
+    rec.start();
+    await until("both subscriptions", () => venue.asked.length === 1 && venue.askedTrades.length === 1);
+    assert.deepEqual([rec.games().length, rec.gamesAhead().length], [0, 1]);
+    venue.say(tradeFrame(SLUG, "0.555", "0.50", now + 1 * S, { side: "ORDER_SIDE_SELL", intent: "ORDER_INTENT_SELL_LONG" }));
+    await until("the trade ahead", () => heard() === 1);
+    // five minutes before the start: the game's own reading
+    now = T0 - 5 * 60_000;
+    rec.watch([GAME], now);
+    assert.deepEqual([rec.games().length, rec.gamesAhead().length], [1, 0]);
+    venue.say(tradeFrame(SLUG, "0.4275", "125.5", now + 2 * S, { side: "ORDER_SIDE_BUY", intent: "ORDER_INTENT_BUY_LONG" }));
+    await until("the trade in the game", () => heard() === 2);
+    rec.stop();
+    const text = readFileSync(join(dir, "nba_CLE_CHA_2026-11-09.play.jsonl"), "utf8");
+    const lines = text.split("\n").filter((l) => l.startsWith('["t"'));
+    // hundredths of a cent and hundredths of a contract, whole numbers; the one of the time ahead marked as its lines are
+    assert.deepEqual(lines, [`["t","p","a",${T0 - 3 * 3_600_000 + 1 * S},5550,50,0,1]`, `["t","p","a",${T0 - 5 * 60_000 + 2 * S},4275,12550,1]`]);
+    const game = parsePlay(text);
+    assert.deepEqual(game.trades, [{ venue: "polymarket_us", side: "away", ms: T0 - 5 * 60_000 + 2 * S, price: 4275, qty: 12550, buy: true }]);
+    assert.deepEqual(game.ahead.trades, [{ venue: "polymarket_us", side: "away", ms: T0 - 3 * 3_600_000 + 1 * S, price: 5550, qty: 50, buy: false }]);
+    assert.deepEqual(events.filter((e) => e.type === "signal" || e.type === "gap"), []);
+  } finally {
+    rec.stop();
+    await venue.close();
+  }
+
+  // ---- switched off: no subscription to trades, and a trade the venue sent all the same is not read as one
+  assert.deepEqual([(playFromEnv({ SPORTS_PLAY_POLY_TRADES: "off" })?.polyUs as { trades?: boolean }).trades, "trades" in (playFromEnv({})?.polyUs ?? {})], [false, false]);
+  const quiet = await standIn();
+  const src = new PolyUsPlay({ fetchImpl: pub.fetchImpl, now: () => T0, signer: SIGNER, log: () => {}, marketOf: () => MARKET as never, trades: false, stream: { url: quiet.url, backoffMs: [60_000] } });
+  const sink = catcher();
+  try {
+    src.watch([GAME]);
+    src.start(sink);
+    await until("the subscription", () => quiet.asked.length === 1);
+    quiet.say(tradeFrame(SLUG, "0.555", "0.50", T0 + 1 * S, { side: "ORDER_SIDE_SELL", intent: "ORDER_INTENT_SELL_LONG" }));
+    quiet.say({ marketData: { marketSlug: SLUG, bids: [level("0.40", "300")], offers: [level("0.42", "150")], state: "MARKET_STATE_OPEN", transactTime: iso(T0) } });
+    await until("the stream's book", () => (src.health().stream as { books: number }).books === 1);
+    const stream = src.health().stream as Record<string, unknown>;
+    assert.deepEqual([quiet.askedTrades, quiet.order, sink.got.filter((g) => g[0] === "t"), stream.trades, stream.otherFrames], [[], ["play-1-1"], [], "off: not asked for (SPORTS_PLAY_POLY_TRADES)", 1]);
+  } finally {
+    src.stop();
+    await quiet.close();
+  }
+});
+
+test("the books come first: a stream the venue closes twice running just after trades were asked for, with none heard, is opened again without them, and they are asked for again when the rest is over", async () => {
+  const venue = await standIn();
+  let now = T0;
+  const lines: string[] = [];
+  const got: unknown[] = [];
+  const stream = new PolyUsPlayStream({ signer: SIGNER, now: () => now, log: (l) => void lines.push(l), url: venue.url, backoffMs: [20], onBook: () => {}, onHole: () => {}, onTrade: (slug, t) => void got.push([slug, t.priceCents, t.qty, t.takerBoughtLong]) });
+  const state = (): string => String((stream.status().trades as { state: string }).state);
+  const opened = async (n: number): Promise<void> => until(`connection ${n}`, () => venue.sockets.length === n && venue.asked.length === n && stream.status().state === "live");
+  try {
+    stream.watch([SLUG]);
+    await opened(1);
+    await until("trades asked for", () => venue.askedTrades.length === 1);
+    // a trade was heard on this connection: its closing says nothing against the trades
+    venue.say(tradeFrame(SLUG, "0.50", "1", now + 1, { intent: "ORDER_INTENT_BUY_LONG" }));
+    await until("the trade", () => got.length === 1);
+    assert.deepEqual(got, [[SLUG, 50, 1, true]]);
+    venue.sockets[0].close();
+    await opened(2);
+    await until("trades asked for again", () => venue.askedTrades.length === 2);
+    // closed at once, trades asked for and none heard: once is not held against them
+    venue.sockets[1].close();
+    await opened(3);
+    await until("trades asked for a third time", () => venue.askedTrades.length === 3);
+    assert.equal(state(), "asked for");
+    // and a second time running: they rest, and the stream is opened for the books alone
+    venue.sockets[2].close();
+    await opened(4);
+    await new Promise((r) => setTimeout(r, 60));
+    assert.deepEqual([venue.askedTrades.length, venue.order.slice(-2)], [3, ["play-trades-3-3", "play-4-4"]]);
+    assert.equal(state(), `resting until ${iso(T0 + 6 * 3_600_000)}: the venue closed the stream twice running just after trades were asked for, and none was heard`);
+    assert.equal(lines.filter((l) => l.includes("trades are not asked for again for 6h")).length, 1);
+    // the board's next look, with the rest not over: still not asked for. Six hours on: asked for on the connection that is open
+    stream.watch([SLUG]);
+    now += 6 * 3_600_000 + 1;
+    stream.watch([SLUG]);
+    await until("trades asked for after the rest", () => venue.askedTrades.length === 4);
+    assert.deepEqual([venue.handshakes.length, venue.order.slice(-1), state()], [4, ["play-trades-4-4"], "asked for"]);
+  } finally {
+    stream.stop();
+    await venue.close();
+  }
 });

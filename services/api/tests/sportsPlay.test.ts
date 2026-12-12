@@ -21,8 +21,13 @@ import { WebSocketServer } from "ws";
 import { streamKeyFromEnv, type StreamKey } from "../src/btcCurve/macro/stream";
 import type { BookTick, PriceSource } from "../src/sportsVenues/bookWatch";
 import { PLAY_CAPS, PLAY_PATHS, SportsCollector, playFromEnv } from "../src/sportsVenues/collector";
-import { PLAY_CLOSED_AFTER_MS, PlayRecord, listPlayFiles, parsePlay, playFileKey, readPlayFile, type PlayHead, type PlayQuote, type PlayScore } from "../src/sportsVenues/playRecord";
-import { PLAY_AFTER_FINAL_MS, PLAY_LEAD_MS, PlayRecorder, playHeadOf } from "../src/sportsVenues/playRecorder";
+import { cardOf } from "../src/sportsVenues/playCard";
+import { playWhole } from "../src/sportsVenues/playFair";
+import { playThrough } from "../src/sportsVenues/playLive";
+import { PLAY_AHEAD_FLUSH_MS, PLAY_AHEAD_SEEN_EVERY_MS, PLAY_AHEAD_SIZE_EVERY_MS, PLAY_CLOSED_AFTER_MS, PlayRecord, listPlayFiles, parsePlay, playAheadCounts, playFileKey, readPlayFile, type PlayHead, type PlayQuote, type PlayScore } from "../src/sportsVenues/playRecord";
+import { PLAY_AFTER_FINAL_MS, PLAY_AHEAD_MAX_MS, PLAY_AHEAD_UNLISTED_MS, PLAY_LEAD_MS, PlayRecorder, playHeadOf } from "../src/sportsVenues/playRecorder";
+import { playAheadFrom } from "../src/sportsVenues/playService";
+import { PlayWork } from "../src/sportsVenues/playWork";
 import { PLAY_CLOCK_MAX_LATE_MS, PLAY_CLOCK_USUAL_MAX_MS, PLAY_RULES, analysePlay, playOwnTimes, playRulesFrom, playView, summarisePlay } from "../src/sportsVenues/playReplay";
 import { KalshiPlay, PolyUsPlay, ScoreFeed, scoreRowFor, scoreRowsOf, type PlaySink, type PlaySource } from "../src/sportsVenues/playSources";
 import { LEAGUE_TEMPLATES } from "../src/eventCollar/crossVenue/resolutionWhitelist";
@@ -116,7 +121,7 @@ test("the record: a price change is a line at once, a size alone waits its turn,
   rec.quote("kalshi", KEY, "away", q(T0 + 1200, 4900, 40_000, 5100, 50_000));
   rec.quote("kalshi", KEY, "away", q(T0 + 1500, 4900, 30_000, 5100, 50_000));
   rec.flush(T0 + 1600);
-  assert.deepEqual(linesOf(dir), [{ k: "g", v: 2, ...HEAD }, ["q", "k", "a", T0, 0, 4900, 50_000, 5100, 50_000]]);
+  assert.deepEqual(linesOf(dir), [{ k: "g", v: 3, ...HEAD }, ["q", "k", "a", T0, 0, 4900, 50_000, 5100, 50_000]]);
   // two seconds after the line before it, the size that waited is written with the time it was read
   rec.flush(T0 + 2000);
   assert.deepEqual(linesOf(dir)[2], ["q", "k", "a", T0 + 1500, 0, 4900, 30_000, 5100, 50_000]);
@@ -214,7 +219,7 @@ test("the record's limits: a day's writing stops at its ceiling and starts again
   refused.head(HEAD);
   refused.quote("novig", KEY, "home", q(T0 + 2000, 5000, 100, 5200, 100));
   refused.flush(T0 + 3000);
-  assert.deepEqual(linesOf(dir2), [{ k: "g", v: 2, ...HEAD }, ["q", "n", "h", T0 + 2000, 0, 5000, 100, 5200, 100]]);
+  assert.deepEqual(linesOf(dir2), [{ k: "g", v: 3, ...HEAD }, ["q", "n", "h", T0 + 2000, 0, 5000, 100, 5200, 100]]);
 });
 
 test("the hourly pass: a game that is over is gzipped and still reads the same, one being read is left, one past its days goes", async () => {
@@ -524,7 +529,7 @@ test("the recorder: a game is read from ten minutes before its start until the s
   rec.tick("cryptocom", later.key, "away", { symbol: "y", t: T0 + 20, bid: 1, bidQty: 1, ask: 2, askQty: 1 });
   rec.record.flush(T0 + 1000);
   assert.deepEqual(linesOf(dir), [
-    { k: "g", v: 2, ...HEAD },
+    { k: "g", v: 3, ...HEAD },
     ["q", "n", "a", T0, 0, 4850, 50_000, 5100, 50_000],
     ["q", "n", "h", T0, 0, 4900, 1000, 0, 0],
     ["t", "k", "a", T0 + 5, 5100, 1250, 1],
@@ -1101,4 +1106,606 @@ test("a stream that stamps its changes is timed by its own clock, so a moment th
   assert.deepEqual([left.clock, left.clockLeft], [undefined, "its stamps are usually 4.0s older than the fastest arrival: not the time its book changed"]);
   assert.deepEqual(trails.jumps[0].order.map((o) => [o.venue, o.ms]), [["prophetx", at(60.6)], ["kalshi", at(60.9)], ["novig", at(62.5)]]);
   assert.equal(PLAY_CLOCK_USUAL_MAX_MS, 2_000);
+});
+
+// ---------------------------------------------------------------------------
+// the time ahead: Kalshi and Polymarket US read from hours before a game's start
+// ---------------------------------------------------------------------------
+
+const HOUR = 3_600_000;
+/** where a three-hour time ahead of the game begins */
+const A0 = T0 - 3 * HOUR;
+
+test("the record's time ahead: each line says it is of the time ahead, a size waits thirty seconds and a count of reads a minute, the lines go to the disk every ten seconds, and the game's own lines begin as in a file that began there", () => {
+  const dir = tmp("ahead-record");
+  const rec = new PlayRecord(dir, undefined, { log: () => {} });
+  const path = join(dir, "nba_CLE_CHA_2026-11-09.play.jsonl");
+  rec.ahead(KEY, true);
+  rec.head(HEAD);
+  rec.quote("kalshi", KEY, "away", q(A0, 4900, 50_000, 5100, 50_000));
+  // the first flush gives the game its own moment inside the ten seconds, and writes nothing yet
+  rec.flush(A0);
+  assert.equal(existsSync(path), false);
+  rec.flush(A0 + PLAY_AHEAD_FLUSH_MS);
+  assert.deepEqual(linesOf(dir), [{ k: "g", v: 3, ...HEAD }, ["q", "k", "a", A0, 0, 4900, 50_000, 5100, 50_000, 1]]);
+  // a size alone: held past the two seconds of a game being played, written thirty seconds after the line before it
+  rec.quote("kalshi", KEY, "away", q(A0 + 11_000, 4900, 40_000, 5100, 50_000));
+  rec.flush(A0 + 2 * PLAY_AHEAD_FLUSH_MS);
+  assert.equal(linesOf(dir).length, 2);
+  rec.flush(A0 + PLAY_AHEAD_SIZE_EVERY_MS);
+  assert.deepEqual(linesOf(dir).slice(2), [["q", "k", "a", A0 + 11_000, 0, 4900, 40_000, 5100, 50_000, 1]]);
+  // a price change is a line at once, and it waits for the game's next turn at the disk
+  rec.quote("kalshi", KEY, "away", q(A0 + 31_000, 5000, 40_000, 5200, 50_000, A0 + 30_990));
+  rec.flush(A0 + 31_000);
+  assert.equal(linesOf(dir).length, 3);
+  // a second of the stream heard, every second for a minute: one line, not six
+  for (let i = 0; i <= 60; i += 1) rec.read("kalshi", KEY, A0 + i * 1000, 0, "s");
+  rec.trade(KEY, { venue: "polymarket_us", side: "away", ms: A0 + 40_000, price: 5100, qty: 2500, buy: false });
+  rec.hole("polymarket_us", KEY, A0 + 50_000, "the connection closed");
+  rec.flush(A0 + 60_000);
+  assert.deepEqual(linesOf(dir).slice(3), [
+    ["q", "k", "a", A0 + 31_000, A0 + 30_990, 5000, 40_000, 5200, 50_000, 1],
+    ["k", "k", A0 + PLAY_AHEAD_SEEN_EVERY_MS, 61, 1000, 0, "s", 1],
+    ["t", "p", "a", A0 + 40_000, 5100, 2500, 0, 1],
+    ["h", "p", A0 + 50_000, "the connection closed", 1],
+  ]);
+
+  // the game's own reading begins: the size that was waiting and the reads not yet summed are lines of the time
+  // ahead, and the book as it was a moment ago is a line again, as the first of a file that began here
+  const B0 = T0 - PLAY_LEAD_MS;
+  rec.quote("kalshi", KEY, "away", q(B0 - 5_000, 5000, 30_000, 5200, 50_000));
+  rec.read("kalshi", KEY, B0 - 1_000, 0, "s");
+  rec.ahead(KEY, false);
+  rec.quote("kalshi", KEY, "away", q(B0, 5000, 30_000, 5200, 50_000));
+  rec.trade(KEY, { venue: "kalshi", side: "home", ms: B0 + 500, price: 4900, qty: 100, buy: true });
+  rec.read("kalshi", KEY, B0, 0, "s");
+  rec.hole("novig", KEY, B0 + 600, "no answer");
+  // and it is written every second from here, as any game being played
+  rec.flush(B0 + 1_000);
+  assert.deepEqual(linesOf(dir).slice(7), [
+    ["q", "k", "a", B0 - 5_000, 0, 5000, 30_000, 5200, 50_000, 1],
+    ["k", "k", B0 - 1_000, 1, B0 - 1_000 - (A0 + 60_000), 0, "s", 1],
+    ["q", "k", "a", B0, 0, 5000, 30_000, 5200, 50_000],
+    ["t", "k", "h", B0 + 500, 4900, 100, 1],
+    ["h", "n", B0 + 600, "no answer"],
+  ]);
+
+  // read back: the game's own lists hold its own lines and nothing of the time ahead, which is kept beside them
+  const game = readPlayFile(listPlayFiles(dir)[0])!;
+  assert.deepEqual([game.version, game.unread], [3, 0]);
+  assert.deepEqual(game.quotes, { kalshi: { away: [q(B0, 5000, 30_000, 5200, 50_000)], home: [] } });
+  assert.deepEqual(game.trades, [{ venue: "kalshi", side: "home", ms: B0 + 500, price: 4900, qty: 100, buy: true }]);
+  assert.deepEqual([game.seen, game.holes], [{}, [{ venue: "novig", ms: B0 + 600, why: "no answer" }]]);
+  assert.deepEqual(game.ahead.quotes.kalshi!.away.map((x) => [x.ms - A0, x.venueMs ? x.venueMs - A0 : 0, x.bid, x.bidQty]), [[0, 0, 4900, 50_000], [11_000, 0, 4900, 40_000], [31_000, 30_990, 5000, 40_000], [B0 - 5_000 - A0, 0, 5000, 30_000]]);
+  assert.deepEqual(game.ahead.trades, [{ venue: "polymarket_us", side: "away", ms: A0 + 40_000, price: 5100, qty: 2500, buy: false }]);
+  assert.deepEqual(game.ahead.seen.kalshi!.map((x) => [x.ms, x.reads, x.how]), [[A0 + 60_000, 61, "s"], [B0 - 1_000, 1, "s"]]);
+  assert.deepEqual(game.ahead.holes, [{ venue: "polymarket_us", ms: A0 + 50_000, why: "the connection closed" }]);
+  assert.deepEqual(playAheadCounts(game), { fromMs: A0, toMs: B0 - 1_000, venues: [{ venue: "kalshi", quotes: 4, trades: 0, holes: 0 }, { venue: "polymarket_us", quotes: 0, trades: 1, holes: 1 }], only: false });
+  // a file with no time ahead has none to count, and one that holds nothing else is of a game not played yet
+  assert.equal(playAheadCounts(parsePlay(replayGame())), null);
+  const lines = readFileSync(path, "utf8").split("\n");
+  assert.equal(playAheadCounts(parsePlay(lines.slice(0, 9).join("\n")))!.only, true);
+  // the mark is read whatever version the head was written under
+  assert.equal(parsePlay(readFileSync(path, "utf8").replace('"v":3', '"v":2')).quotes.kalshi!.away.length, 1);
+});
+
+test("the time ahead's limit: it stops at a day's ceiling of its own and the games being played are written on, and what it wrote is not counted against theirs", () => {
+  const dir = tmp("ahead-cap");
+  const logs: string[] = [];
+  const rec = new PlayRecord(dir, undefined, { maxMbADay: 2, aheadMaxMbADay: 1, log: (l) => logs.push(l) });
+  const PLAYED = "nba:BOS:NYK:2026-11-09";
+  rec.ahead(KEY, true);
+  rec.head(HEAD);
+  rec.head({ ...HEAD, key: PLAYED });
+  // 30,000 trades of 35 bytes and a line break each: a little over 1 MB of the time ahead
+  for (let i = 0; i < 30_000; i += 1) rec.trade(KEY, { venue: "kalshi", side: "away", ms: A0 + i, price: 5000, qty: 100, buy: true });
+  rec.flush(A0 + 30_000);
+  rec.flush(A0 + 40_000);
+  assert.equal(linesOf(dir).length, 30_001);
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], /the time ahead has written its day's limit of 1 MB; no more of it is recorded until the next UTC day \(SPORTS_PLAY_AHEAD_MAX_MB_A_DAY\)\. The games being played are written as before/);
+  // more of the time ahead is not written, and is counted
+  rec.trade(KEY, { venue: "kalshi", side: "away", ms: A0 + 50_000, price: 5000, qty: 100, buy: true });
+  rec.flush(A0 + 51_000);
+  assert.equal(linesOf(dir).length, 30_001);
+  const ahead = rec.health().ahead as Record<string, unknown>;
+  assert.deepEqual([ahead.games, ahead.linesThisRun, ahead.maxMbADay, ahead.stoppedForTheDay, ahead.linesNotWritten], [1, 30_001, 1, true, 1]);
+  // a game being played is written all the same: 1.5 MB of it, which with the megabyte ahead is past the day's 2 MB
+  // and is still under it, because the day's ceiling is the games' own
+  for (let i = 0; i < 45_000; i += 1) rec.trade(PLAYED, { venue: "kalshi", side: "away", ms: A0 + i, price: 5000, qty: 100, buy: true });
+  rec.flush(A0 + 52_000);
+  assert.equal(linesOf(dir, PLAYED).length, 45_001);
+  assert.deepEqual([rec.health().stoppedForTheDay, rec.health().linesNotWritten, logs.length], [undefined, undefined, 1]);
+  rec.trade(PLAYED, { venue: "kalshi", side: "away", ms: A0 + 53_000, price: 5000, qty: 100, buy: true });
+  rec.flush(A0 + 54_000);
+  assert.equal(linesOf(dir, PLAYED).length, 45_002);
+  // the next UTC day the time ahead is written again
+  rec.trade(KEY, { venue: "kalshi", side: "away", ms: A0 + 86_400_000, price: 5000, qty: 100, buy: true });
+  rec.flush(A0 + 86_400_000);
+  assert.equal(linesOf(dir).length, 30_002);
+});
+
+/** A source that is heard on a stream: it remembers the games it was given, those ahead apart, and writes a book again when asked to. */
+function heardSource(what: Venue): PlaySource & { games: string[]; ahead: string[]; sink: PlaySink | null; resent: string[][]; book: SideQuote } {
+  const self = {
+    what,
+    games: [] as string[],
+    ahead: [] as string[],
+    sink: null as PlaySink | null,
+    resent: [] as string[][],
+    book: { bidCents: 49, askCents: 51, bidQty: 500, askQty: 500 } as SideQuote,
+    streaming: true,
+    watch(games: Game[], ahead: Game[] = []) {
+      self.games = games.map((g) => g.key);
+      self.ahead = ahead.map((g) => g.key);
+    },
+    start(sink: PlaySink) {
+      self.sink = sink;
+    },
+    stop() {},
+    resend(keys?: ReadonlySet<string>) {
+      self.resent.push([...(keys ?? [])]);
+      for (const key of keys ?? []) self.sink?.quote(what as Venue, key, "away", RESENT_AT, 0, self.book);
+    },
+    health: () => ({ feed: "by hand" }),
+  };
+  return self;
+}
+/** when a heard source writes its book again in these tests: the moment the game's own reading begins */
+const RESENT_AT = T0 - PLAY_LEAD_MS;
+
+test("the recorder's time ahead: off unless a league is given one; then Kalshi and Polymarket US alone are read of a game from that long before its start, in the record and nowhere else, and at ten minutes the game is read as it always was", () => {
+  const two = (bid: number, ask: number, qty = 500): SideQuote => ({ bidCents: bid, askCents: ask, bidQty: qty, askQty: qty });
+  const B0 = T0 - PLAY_LEAD_MS;
+  // a source that is asked, which remembers what it was given as games ahead (none, ever)
+  const asked = (what: Venue | "scores") => {
+    const self = Object.assign(handSource(what), { ahead: [] as string[] });
+    const games = self.watch.bind(self);
+    self.watch = (list: Game[], ahead: Game[] = []) => {
+      games(list);
+      self.ahead = ahead.map((g) => g.key);
+    };
+    return self;
+  };
+  const sources = () => ({ kalshi: heardSource("kalshi"), poly: heardSource("polymarket_us"), novig: asked("novig"), scores: asked("scores") });
+
+  // ---- off: no league has a time ahead unless it is given one ----
+  const offDir = tmp("ahead-off");
+  const off = sources();
+  let now = A0;
+  const plain = new PlayRecorder({ dir: offDir, log: () => {}, now: () => now, sources: Object.values(off), live: true });
+  plain.watch([GAME], A0);
+  plain.watch([GAME], B0 - 1);
+  assert.deepEqual([off.kalshi.games, off.kalshi.ahead, plain.gamesAhead(), plain.writing(), existsSync(join(offDir, "nba_CLE_CHA_2026-11-09.play.jsonl"))], [[], [], [], [], false]);
+  assert.match(String(plain.health().ahead), /^off: no league is read ahead of its start \(SPORTS_PLAY_AHEAD_HOURS\)$/);
+  // a league given no more than the ten minutes it has anyway has none either
+  assert.match(String(new PlayRecorder({ dir: offDir, log: () => {}, sources: [], aheadMs: { nba: PLAY_LEAD_MS } }).health().ahead), /^off: /);
+
+  // ---- on for the NBA: three hours ----
+  const dir = tmp("ahead-on");
+  const on = sources();
+  const rec = new PlayRecorder({ dir, log: () => {}, now: () => now, sources: Object.values(on), live: true, aheadMs: { NBA: 3 * HOUR } });
+  // another league's game the same night, one with a date and no time, and one no order can be placed on anywhere
+  const nhl: Game = { ...gameAt(T0 + HOUR, "nhl:BOS:NYR:2026-11-09"), league: "nhl" };
+  const dateOnly: Game = { ...gameAt(T0, "nba:LAL:DEN:2026-11-09"), startSource: "date_only" };
+  const elsewhere = gameAt(T0 + HOUR, "nba:MIA:ORL:2026-11-09", [listing("novig", "nv-9", 0.03)]);
+  const board = [GAME, nhl, dateOnly, elsewhere];
+  rec.watch(board, A0 - 1);
+  assert.deepEqual([on.kalshi.ahead, rec.gamesAhead()], [[], []]);
+  rec.watch(board, A0);
+  // Kalshi's and Polymarket US's readers are given the game as one ahead; no other source hears of it, the score least of all
+  assert.deepEqual([on.kalshi.ahead, on.poly.ahead, on.kalshi.games, on.poly.games], [[KEY], [KEY], [], []]);
+  assert.deepEqual([on.novig.games, on.scores.games, on.novig.ahead, on.scores.ahead], [[], [], [], []]);
+  // it is not one of the games being read: nothing that asks which games are being played is told of it
+  assert.deepEqual([rec.watching(KEY), rec.games(), rec.gamesAhead().map((g) => g.key), rec.writing(), rec.watchingFile("nba_CLE_CHA_2026-11-09")], [false, [], [KEY], [KEY], true]);
+  rec.start();
+  const sink = on.kalshi.sink!;
+  now = A0 + 1000;
+  sink.quote("kalshi", KEY, "away", now, 0, two(49, 51));
+  sink.quote("polymarket_us", KEY, "home", now, now - 40, two(48, 50));
+  sink.read("kalshi", KEY, now, 0, "s");
+  sink.trade("kalshi", KEY, "away", now + 5, 51, 12.5, true);
+  sink.hole("polymarket_us", KEY, now + 10, "the connection closed");
+  // every other venue's book of the game, its score and Crypto.com's contracts are not written, should anything hand them on
+  sink.quote("novig", KEY, "away", now, 0, two(48.5, 51));
+  sink.read("novig", KEY, now, 40, "p");
+  sink.trade("novig", KEY, "away", now, 51, 1, true);
+  sink.hole("prophetx", KEY, now, "no answer");
+  sink.score(KEY, { ms: now, away: 0, home: 0, period: 0, clock: "", status: "SCHEDULED", note: "", situation: "" });
+  rec.tick("cryptocom", KEY, "away", { symbol: "x", t: now, bid: 4700, bidQty: 30_000, ask: 5000, askQty: 20_000 });
+  // nor anything of a game that is not in its time ahead
+  sink.quote("kalshi", nhl.key, "away", now, 0, two(30, 31));
+  rec.record.flush(now);
+  rec.record.flush(now + PLAY_AHEAD_FLUSH_MS);
+  assert.deepEqual(linesOf(dir), [
+    { k: "g", v: 3, ...HEAD },
+    ["q", "k", "a", now, 0, 4900, 50_000, 5100, 50_000, 1],
+    ["q", "p", "h", now, now - 40, 4800, 50_000, 5000, 50_000, 1],
+    ["t", "k", "a", now + 5, 5100, 1250, 1, 1],
+    ["h", "p", now + 10, "the connection closed", 1],
+  ]);
+  assert.equal(listPlayFiles(dir).length, 1);
+  // the live engine has not heard of the game: no board of it, no middle, nothing to send
+  assert.deepEqual([rec.live!.board(now), (rec.health() as { gamesBeingRead: number }).gamesBeingRead, (rec.health() as { gamesAhead: number }).gamesAhead], [[], 0, 1]);
+  const health = rec.health().ahead as { hoursBeforeTheStart: unknown; venues: unknown; games: unknown; written: { linesThisRun: number } };
+  assert.deepEqual([health.hoursBeforeTheStart, health.venues, health.games, health.written.linesThisRun], [{ nba: 3 }, ["kalshi", "polymarket_us"], [KEY], 5]);
+
+  // a pause of this process is a hole in the two books of the time ahead, in the record alone
+  rec.stalled(now + 20_000, 2_000);
+  // the board not answering once is not the game gone: it is read on for ten minutes, then let go
+  rec.watch([], now + 60_000);
+  assert.deepEqual(on.kalshi.ahead, [KEY]);
+  rec.watch([], now + 60_000 + PLAY_AHEAD_UNLISTED_MS + 1);
+  assert.deepEqual([on.kalshi.ahead, rec.writing()], [[], []]);
+  rec.watch(board, now + 20 * 60_000);
+  assert.deepEqual(on.kalshi.ahead, [KEY]);
+  rec.record.flush(now + 21 * 60_000);
+  rec.record.flush(now + 21 * 60_000 + PLAY_AHEAD_FLUSH_MS);
+  assert.deepEqual(linesOf(dir).slice(5), [
+    ["h", "k", now + 18_000, "this recorder did nothing for 2.0s", 1],
+    ["h", "p", now + 18_000, "this recorder did nothing for 2.0s", 1],
+    ["k", "k", now, 1, 0, 0, "s", 1],
+    { k: "g", v: 3, ...HEAD },
+  ]);
+
+  // ---- ten minutes before the start: the game's own reading begins ----
+  const at = linesOf(dir).length;
+  on.kalshi.book = two(49, 51);
+  now = B0;
+  sink.quote("kalshi", KEY, "away", B0 - 1000, 0, two(49, 51));
+  rec.watch(board, B0);
+  assert.deepEqual([on.kalshi.games, on.poly.games, on.novig.games, on.scores.games, on.kalshi.ahead, on.poly.ahead], [[KEY], [KEY], [KEY], [KEY], [], []]);
+  assert.deepEqual([rec.watching(KEY), rec.gamesAhead()], [true, []]);
+  // each source heard on a stream was asked to write its books of this game again, and of no other
+  assert.deepEqual([on.kalshi.resent, on.poly.resent], [[[KEY]], [[KEY]]]);
+  // from here every venue is written, the score with them, and the live engine is told
+  sink.quote("novig", KEY, "away", B0 + 100, 0, two(48.5, 51));
+  sink.score(KEY, { ms: B0 + 200, away: 0, home: 0, period: 0, clock: "", status: "SCHEDULED", note: "", situation: "" });
+  rec.tick("cryptocom", KEY, "away", { symbol: "x", t: B0 + 300, bid: 4700, bidQty: 30_000, ask: 5000, askQty: 20_000 });
+  rec.record.flush(B0 + 1000);
+  const own = linesOf(dir).slice(at);
+  assert.deepEqual(own, [
+    // the last of the time ahead
+    ["q", "k", "a", B0 - 1000, 0, 4900, 50_000, 5100, 50_000, 1],
+    // Kalshi's book as it stood a second before is a line again, and Polymarket US's with it: the game's own lines begin whole
+    ["q", "k", "a", B0, 0, 4900, 50_000, 5100, 50_000],
+    ["q", "p", "a", B0, 0, 4900, 50_000, 5100, 50_000],
+    ["q", "n", "a", B0 + 100, 0, 4850, 50_000, 5100, 50_000],
+    ["s", B0 + 200, 0, 0, 0, "", "SCHEDULED", "", ""],
+    ["q", "c", "a", B0 + 300, 0, 4700, 30_000, 5000, 20_000],
+  ]);
+  const heard = rec.live!.board(B0 + 500) as Array<{ game: string; venues: Array<{ venue: string }> }>;
+  assert.deepEqual([heard.length, heard[0].game, heard[0].venues.map((v) => v.venue).sort()], [1, KEY, ["cryptocom", "kalshi", "novig", "polymarket_us"]]);
+  rec.stop();
+
+  // ---- the same game read with no time ahead: its own lines are the same lines ----
+  const sameDir = tmp("ahead-same");
+  const same = sources();
+  const without = new PlayRecorder({ dir: sameDir, log: () => {}, now: () => now, sources: Object.values(same), live: true });
+  without.watch(board, B0);
+  without.start();
+  // a stream's first word of a book is the book: what the sources above wrote again
+  for (const venue of ["kalshi", "polymarket_us"] as Venue[]) same.kalshi.sink!.quote(venue, KEY, "away", B0, 0, two(49, 51));
+  same.kalshi.sink!.quote("novig", KEY, "away", B0 + 100, 0, two(48.5, 51));
+  same.kalshi.sink!.score(KEY, { ms: B0 + 200, away: 0, home: 0, period: 0, clock: "", status: "SCHEDULED", note: "", situation: "" });
+  without.tick("cryptocom", KEY, "away", { symbol: "x", t: B0 + 300, bid: 4700, bidQty: 30_000, ask: 5000, askQty: 20_000 });
+  without.stop();
+  const marked = (l: unknown): boolean => Array.isArray(l) && l[l.length - 1] === 1 && l.length === ({ q: 10, t: 8, k: 8, h: 5 } as Record<string, number>)[String(l[0])];
+  const rest = (lines: unknown[]): unknown[] => lines.filter((l) => !marked(l) && !(l as { k?: string }).k);
+  assert.deepEqual(rest(linesOf(dir)), rest(linesOf(sameDir)));
+  const [a, b] = [readPlayFile(listPlayFiles(dir)[0])!, readPlayFile(listPlayFiles(sameDir)[0])!];
+  assert.deepEqual({ ...a, ahead: b.ahead }, b);
+  assert.equal(playAheadCounts(a)!.venues.length, 2);
+
+  // ---- no more than so many at once, the soonest to start first ----
+  const few = sources();
+  const capped = new PlayRecorder({ dir: tmp("ahead-few"), log: () => {}, sources: Object.values(few), aheadMs: { nba: 3 * HOUR }, aheadMaxGames: 1 });
+  const sooner = gameAt(T0 - 30 * 60_000, "nba:BOS:NYK:2026-11-09");
+  capped.watch([GAME, sooner], A0);
+  assert.deepEqual([few.kalshi.ahead, (capped.health().ahead as { leftOutAtTheLastLook: number }).leftOutAtTheLastLook], [[sooner.key], 1]);
+  // a time ahead is never longer than three days, whatever it is set to
+  const long = new PlayRecorder({ dir: tmp("ahead-long"), log: () => {}, sources: [], aheadMs: { nba: 400 * HOUR } });
+  assert.deepEqual((long.health().ahead as { hoursBeforeTheStart: unknown }).hoursBeforeTheStart, { nba: PLAY_AHEAD_MAX_MS / HOUR });
+});
+
+test("a restart inside the time ahead: the next run goes on in the same file, which is left ungzipped until the game has been played, and a stop writes what was waiting", async () => {
+  const dir = tmp("ahead-restart");
+  const path = join(dir, "nba_CLE_CHA_2026-11-09.play.jsonl");
+  const two = (bid: number, ask: number, qty = 500): SideQuote => ({ bidCents: bid, askCents: ask, bidQty: qty, askQty: qty });
+  let now = A0 + 60_000;
+  const run = (): { rec: PlayRecorder; kalshi: ReturnType<typeof heardSource> } => {
+    const kalshi = heardSource("kalshi");
+    const rec = new PlayRecorder({ dir, log: () => {}, now: () => now, sources: [kalshi, handSource("novig")], aheadMs: { nba: 3 * HOUR } });
+    return { rec, kalshi };
+  };
+  // ---- the first run: half a second of the time ahead, then the process is stopped (a deploy) ----
+  const first = run();
+  first.rec.watch([GAME], now);
+  first.rec.start();
+  first.kalshi.sink!.quote("kalshi", KEY, "away", now, 0, two(49, 51));
+  first.kalshi.sink!.quote("kalshi", KEY, "away", now + 400, 0, two(49, 51, 300));
+  first.kalshi.sink!.read("kalshi", KEY, now + 400, 0, "s");
+  // nothing has had its turn at the disk yet: the stop writes all of it, the size that was waiting and the count of reads too
+  assert.equal(existsSync(path), false);
+  first.rec.stop();
+  assert.deepEqual(linesOf(dir), [
+    { k: "g", v: 3, ...HEAD },
+    ["q", "k", "a", now, 0, 4900, 50_000, 5100, 50_000, 1],
+    ["q", "k", "a", now + 400, 0, 4900, 30_000, 5100, 30_000, 1],
+    ["k", "k", now + 400, 1, 0, 0, "s", 1],
+  ]);
+
+  // ---- the second run, a minute later: the same file is gone on with, its head said again ----
+  now += 60_000;
+  const second = run();
+  second.rec.watch([GAME], now);
+  second.rec.start();
+  assert.deepEqual([second.kalshi.ahead, second.rec.watchingFile("nba_CLE_CHA_2026-11-09")], [[KEY], true]);
+  // the book as it was before the stop is a line again: this run has not written it
+  second.kalshi.sink!.quote("kalshi", KEY, "away", now, 0, two(49, 51, 300));
+  second.rec.record.flush(now);
+  second.rec.record.flush(now + PLAY_AHEAD_FLUSH_MS);
+  assert.deepEqual(linesOf(dir).slice(4), [{ k: "g", v: 3, ...HEAD }, ["q", "k", "a", now, 0, 4900, 30_000, 5100, 30_000, 1]]);
+  // hours of a quiet book later the hourly pass leaves the file as it is: the game is being written
+  const quiet = (ageMs: number): void => utimesSync(path, (now - ageMs) / 1000, (now - ageMs) / 1000);
+  now += 2 * HOUR;
+  quiet(2 * HOUR);
+  await second.rec.maintain(now);
+  assert.deepEqual(listPlayFiles(dir).map((f) => [f.name, f.gz]), [["nba_CLE_CHA_2026-11-09", false]]);
+  // and should the game be let go (off the board for more than ten minutes), its file is still not gzipped while the
+  // game has not started: gzipped now, the game would be in two files once it is played
+  second.rec.watch([], now);
+  second.rec.watch([], now + PLAY_AHEAD_UNLISTED_MS + 1);
+  assert.equal(second.rec.watchingFile("nba_CLE_CHA_2026-11-09"), false);
+  await second.rec.maintain(now + PLAY_AHEAD_UNLISTED_MS + 2);
+  assert.deepEqual(listPlayFiles(dir).map((f) => [f.name, f.gz]), [["nba_CLE_CHA_2026-11-09", false]]);
+  // nor is a card made of it: a card is for a game that is over
+  const cards = await new PlayWork(dir).answer("/api/play/cards/build", new URLSearchParams(), now + PLAY_AHEAD_UNLISTED_MS + 2);
+  assert.deepEqual([(cards.body as { built: unknown[] }).built, (cards.body as { onFile: number }).onFile, (cards.body as { failures: unknown[] }).failures], [[], 0, []]);
+
+  // ---- the game's own reading begins, in the same file ----
+  now = T0 - PLAY_LEAD_MS;
+  second.rec.watch([GAME], now);
+  assert.equal(second.rec.watching(KEY), true);
+  second.kalshi.sink!.quote("novig", KEY, "away", now + 100, 0, two(48, 50));
+  second.rec.stop();
+  const game = readPlayFile(listPlayFiles(dir)[0])!;
+  assert.deepEqual([listPlayFiles(dir).length, game.unread, game.head], [1, 0, HEAD]);
+  // the time ahead of both runs, and the game's own lines apart from it
+  assert.deepEqual(game.ahead.quotes.kalshi!.away.map((x) => [x.ms - A0, x.bidQty]), [[60_000, 50_000], [60_400, 30_000], [120_000, 30_000]]);
+  assert.deepEqual([Object.keys(game.quotes), game.quotes.novig!.away.length], [["novig"], 1]);
+  // once the game has started and its file has been quiet an hour, it is gzipped as any other
+  now = T0 + 7 * HOUR;
+  quiet(2 * HOUR);
+  second.rec.watch([], now);
+  await second.rec.maintain(now);
+  assert.deepEqual(listPlayFiles(dir).map((f) => [f.name, f.gz]), [["nba_CLE_CHA_2026-11-09", true]]);
+  assert.deepEqual(readPlayFile(listPlayFiles(dir)[0]), game);
+});
+
+/** The replay's game with a time ahead before it: three hours of Kalshi and Polymarket US at other prices, trades, holes, and a restart. */
+function replayGameAhead(): string {
+  const [head, ...rest] = replayGame().trimEnd().split("\n");
+  const S = 1000;
+  const lines: unknown[] = [];
+  // Kalshi far from where the game begins, moving ten cents and back, and Polymarket US crossing it: read as the
+  // game's own, each of these would be a jump, a gap between two venues and a stale price
+  const both = (v: string, ms: number, bid: number, ask: number): void => {
+    lines.push(["q", v, "a", ms, ms - 5, bid * 100, 70_000, ask * 100, 70_000, 1]);
+    lines.push(["q", v, "h", ms, ms - 5, (100 - ask) * 100, 70_000, (100 - bid) * 100, 70_000, 1]);
+  };
+  for (let min = 0; min < 170; min += 1) {
+    const ms = A0 + min * 60 * S;
+    both("k", ms, min % 2 ? 30 : 40, min % 2 ? 32 : 42);
+    both("p", ms + 500, min % 2 ? 45 : 25, min % 2 ? 47 : 27);
+    lines.push(["k", "k", ms + 59 * S, 60, 1000, 0, "s", 1]);
+    lines.push(["k", "p", ms + 59 * S, 2, 30_000, 25, "p", 1]);
+    lines.push(["t", "k", min % 2 ? "a" : "h", ms + 700, 4100, 12_300, min % 2, 1]);
+    lines.push(["t", "p", "a", ms + 800, 2600, 500, 1, 1]);
+    if (min === 60) lines.push(["h", "k", ms + 900, "the connection closed", 1], JSON.parse(head));
+    if (min === 90) lines.push(["h", "p", ms + 900, "this recorder did nothing for 2.0s", 1]);
+  }
+  return `${[head, ...lines.map((l) => JSON.stringify(l)), ...rest].join("\n")}\n`;
+}
+
+test("a file that begins hours before the game is read the same from where the game's own reading begins: the replay, the summary, the whole of it, the live engine put through it, the card and the pages give what they give of the file without the time ahead", async () => {
+  const [plain, withAhead] = [parsePlay(replayGame()), parsePlay(replayGameAhead())];
+  // the time ahead is there, and it is in none of the lists a reader of the game takes
+  assert.deepEqual([withAhead.ahead.quotes.kalshi!.away.length, withAhead.ahead.quotes.polymarket_us!.home.length, withAhead.ahead.trades.length, withAhead.ahead.seen.kalshi!.length, withAhead.ahead.holes.length, withAhead.unread], [170, 170, 340, 170, 2, 0]);
+  assert.deepEqual({ ...withAhead, ahead: plain.ahead }, plain);
+  // the replay: every jump, gap, stale price, coverage and note
+  assert.deepEqual(analysePlay(withAhead), analysePlay(plain));
+  assert.ok(analysePlay(plain).jumps.length > 0 && analysePlay(plain).signals.length > 0);
+  assert.deepEqual(summarisePlay([analysePlay(withAhead)]), summarisePlay([analysePlay(plain)]));
+  assert.deepEqual(playView(analysePlay(withAhead), PLAY_RULES), playView(analysePlay(plain), PLAY_RULES));
+  // the whole of it (the sportsbooks beside it and the fair price tested), the live engine put through the file, and the card
+  assert.deepEqual(playWhole(withAhead), playWhole(plain));
+  const [liveA, liveB] = [playThrough(withAhead, { tradable: ["kalshi", "polymarket_us", "novig", "prophetx"], minUsd: 0 }).events, playThrough(plain, { tradable: ["kalshi", "polymarket_us", "novig", "prophetx"], minUsd: 0 }).events];
+  const shape = (events: typeof liveA): unknown[] => events.map((e) => ({ ...e, id: undefined, seq: undefined }));
+  assert.ok(liveB.length > 0);
+  assert.deepEqual(shape(liveA), shape(liveB));
+  assert.deepEqual(cardOf(withAhead, playWhole(withAhead), PLAY_RULES, { file: null }), cardOf(plain, playWhole(plain), PLAY_RULES, { file: null }));
+
+  // the pages, worked from the files as the service works them
+  const [dirA, dirB] = [tmp("ahead-replay"), tmp("plain-replay")];
+  writeFileSync(join(dirA, "nba_CLE_CHA_2026-11-09.play.jsonl"), replayGameAhead());
+  writeFileSync(join(dirB, "nba_CLE_CHA_2026-11-09.play.jsonl"), replayGame());
+  // and beside the first, a game not played yet: its file holds its time ahead and nothing else
+  const notYet = replayGameAhead().split("\n").filter((l) => l.startsWith('{"k":"g"') || l.endsWith(",1]")).join("\n").replaceAll("nba:CLE:CHA:2026-11-09", "nba:BOS:NYK:2026-11-10");
+  writeFileSync(join(dirA, "nba_BOS_NYK_2026-11-10.play.jsonl"), `${notYet}\n`);
+  const [workA, workB] = [new PlayWork(dirA), new PlayWork(dirB)];
+  const sumA = (await workA.answer("/api/play/summary", new URLSearchParams("days=14"))).body;
+  const sumB = (await workB.answer("/api/play/summary", new URLSearchParams("days=14"))).body;
+  // the game not played yet is no game to add up, and is said
+  assert.equal(sumA.notPlayedYet, 1);
+  assert.deepEqual({ ...sumA, notPlayedYet: undefined }, { ...sumB, notPlayedYet: undefined });
+  assert.equal((sumB.summary as { games: number }).games, 1);
+  const gameA = (await workA.answer("/api/play/game", new URLSearchParams(`key=${KEY}`))).body;
+  const gameB = (await workB.answer("/api/play/game", new URLSearchParams(`key=${KEY}`))).body;
+  // the replay of the game is the same; the time ahead is said beside it, in counts
+  assert.deepEqual({ ...gameA, ahead: undefined }, { ...gameB, ahead: undefined });
+  assert.deepEqual([gameB.ahead, (gameA.ahead as { only: boolean; venues: unknown[] }).only, (gameA.ahead as { venues: unknown[] }).venues], [undefined, false, [{ venue: "kalshi", quotes: 340, trades: 170, holes: 1 }, { venue: "polymarket_us", quotes: 340, trades: 170, holes: 1 }]]);
+  const yet = (await workA.answer("/api/play/game", new URLSearchParams("key=nba:BOS:NYK:2026-11-10"))).body;
+  assert.equal((yet.ahead as { only: boolean }).only, true);
+});
+
+test("the time ahead's settings: a league and its hours, off unless set, and what cannot be read is left out and said", () => {
+  assert.deepEqual(playAheadFrom(undefined), { aheadMs: {}, problem: null });
+  assert.deepEqual(playAheadFrom(""), { aheadMs: {}, problem: null });
+  assert.deepEqual(playAheadFrom("nfl:36"), { aheadMs: { nfl: 36 * HOUR }, problem: null });
+  assert.deepEqual(playAheadFrom(" NFL:36 , nba:1.5, nhl:off "), { aheadMs: { nfl: 36 * HOUR, nba: 1.5 * HOUR }, problem: null });
+  const bad = playAheadFrom("nfl:36,mlb:4,nba:soon,nhl:100,nfl:1:2");
+  assert.deepEqual(bad.aheadMs, { nfl: 36 * HOUR });
+  assert.match(String(bad.problem), /^SPORTS_PLAY_AHEAD_HOURS: "mlb:4" names none of nfl, nba, nhl; "nba:soon" must be a league and its hours, more than 0 and no more than 72; "nhl:100" must be .*; "nfl:1:2" names none of nfl, nba, nhl: left out$/);
+  // as the service reads them: nothing set, nothing changes
+  const unset = playFromEnv({ SPORTS_PLAY: "1" });
+  assert.deepEqual([unset?.aheadMs, unset?.aheadProblem, unset?.record], [undefined, undefined, { maxMbADay: undefined, keepDays: undefined }]);
+  const set = playFromEnv({ SPORTS_PLAY: "1", SPORTS_PLAY_AHEAD_HOURS: "nfl:36", SPORTS_PLAY_AHEAD_MAX_MB_A_DAY: "50" });
+  assert.deepEqual([set?.aheadMs, set?.record], [{ nfl: 36 * HOUR }, { maxMbADay: undefined, keepDays: undefined, aheadMaxMbADay: 50 }]);
+  assert.match(String(playFromEnv({ SPORTS_PLAY: "1", SPORTS_PLAY_AHEAD_HOURS: "nfl" })?.aheadProblem), /"nfl" must be a league and its hours/);
+});
+
+const AHEAD_KEY = "nba:BOS:NYK:2026-11-10";
+const AHEAD_TICKERS = ["KXNBAGAME-26NOV10BOSNYK-BOS", "KXNBAGAME-26NOV10BOSNYK-NYK"];
+/** a game of the next night, still twenty hours from its start */
+const AHEAD_GAME = gameAt(T0 + 20 * HOUR, AHEAD_KEY, [listing("kalshi", AHEAD_TICKERS.join("|"), 0.07), listing("novig", "nv-2", 0.03)]);
+
+test("Kalshi without a key, a game ahead: its books are a read of their own every thirty seconds, made after the read of the games being played and never in it, and a refusal of it slows it alone", async () => {
+  const asked: string[][] = [];
+  let refuseAhead = false;
+  let refuseAll = false;
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const tickers = new URL(String(input)).searchParams.getAll("tickers");
+    asked.push(tickers);
+    if (refuseAll || (refuseAhead && tickers.includes(AHEAD_TICKERS[0]))) return json({ error: "too many requests" }, 429);
+    return json({ orderbooks: tickers.map((ticker) => ({ ticker, orderbook_fp: { yes_dollars: [["0.4100", "120.00"]], no_dollars: [["0.5700", "40.00"]] } })) });
+  }) as typeof fetch;
+  let now = T0;
+  const src = new KalshiPlay({ fetchImpl, everyMs: 1000, now: () => now });
+  const sink = catcher();
+  src.watch([GAME], [AHEAD_GAME]);
+  src.start(sink);
+  await until("the first pass and the read ahead it started", () => src.health().passes === 1 && asked.length === 2);
+  src.stop();
+  // two reads: the games being played, then the games ahead, never the two in one
+  assert.deepEqual(asked, [TICKERS, AHEAD_TICKERS]);
+  assert.deepEqual(sink.got, [
+    ["q", "kalshi", KEY, "away", 0, 41, 120, 43, 40],
+    ["k", "kalshi", KEY, "p"],
+    ["q", "kalshi", KEY, "home", 0, 41, 120, 43, 40],
+    ["q", "kalshi", AHEAD_KEY, "away", 0, 41, 120, 43, 40],
+    ["k", "kalshi", AHEAD_KEY, "p"],
+    ["q", "kalshi", AHEAD_KEY, "home", 0, 41, 120, 43, 40],
+  ]);
+  // the book of a game ahead is not kept for its depth: nothing asks for it
+  assert.deepEqual([src.asks(KEY, "away")?.length, src.asks(AHEAD_KEY, "away")], [1, null]);
+  // a second later the games being played are read again and the games ahead are not: thirty seconds are theirs
+  const pass = async (afterMs: number, reads: number): Promise<void> => {
+    now += afterMs;
+    const before = asked.length;
+    await src.once();
+    await until(`${reads} reads`, () => asked.length === before + reads);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(asked.length, before + reads);
+  };
+  await pass(1000, 1);
+  await pass(28_000, 1);
+  await pass(1000, 2);
+  assert.deepEqual(asked.slice(-2), [TICKERS, AHEAD_TICKERS]);
+  const ahead = (): Record<string, unknown> => src.health().ahead as Record<string, unknown>;
+  assert.deepEqual([src.health().games, src.health().gamesAhead, src.health().booksPolled, ahead()], [1, 1, 8, { everySec: 30, booksPolled: 4, failed: 0 }]);
+
+  // Kalshi refuses the read ahead: that read waits twice as long, and the games being played are read as before
+  refuseAhead = true;
+  await pass(30_000, 2);
+  assert.deepEqual([ahead().everySec, ahead().slowedFromSec, ahead().failed, src.health().everySec, src.health().slowedFromSec, src.health().failed], [60, 30, 1, 1, undefined, 0]);
+  await pass(30_000, 1);
+  await pass(30_000, 2);
+  assert.deepEqual([ahead().everySec, ahead().failed, src.health().everySec, src.health().failed], [120, 2, 1, 0]);
+  // answered again, it is back to thirty seconds
+  refuseAhead = false;
+  await pass(120_000, 2);
+  assert.deepEqual([ahead().everySec, ahead().slowedFromSec], [30, undefined]);
+  // a read of the games being played that Kalshi refuses is not followed by a read ahead
+  refuseAll = true;
+  await pass(30_000, 1);
+  assert.equal(src.health().failed, 1);
+  refuseAll = false;
+
+  // the game's own reading begins: its markets are read with the rest, every second
+  src.watch([GAME, AHEAD_GAME], []);
+  await pass(1000, 1);
+  assert.deepEqual([asked[asked.length - 1], src.asks(AHEAD_KEY, "away")?.length], [[...TICKERS, ...AHEAD_TICKERS], 1]);
+  // and a source that is no reader of the time ahead leaves such a game alone
+  const scores = new ScoreFeed({ fetchImpl: (async () => json({ events: [] })) as typeof fetch, host: "https://scores.test/" });
+  scores.watch([], [AHEAD_GAME]);
+  assert.deepEqual([scores.health().games, scores.health().gamesAhead], [0, undefined]);
+});
+
+test("Kalshi with a key, a game ahead: its markets are more of the two subscriptions already open, asked for after those of the games being played, with their trades, and only its own book is written again when its reading begins", async () => {
+  const ed = generateKeyPairSync("ed25519");
+  const key = streamKeyFromEnv({ KALSHI_API_KEY_ID: "key-1", KALSHI_PRIVATE_KEY_PEM: String(ed.privateKey.export({ type: "pkcs8", format: "pem" })) }).key as StreamKey;
+  const sockets: any[] = [];
+  const subscribed: string[][] = [];
+  const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+  await new Promise<void>((r) => wss.on("listening", () => r()));
+  let sid = 0;
+  wss.on("connection", (ws: any) => {
+    sockets.push(ws);
+    ws.on("message", (raw: Buffer) => {
+      const m = JSON.parse(String(raw));
+      if (m.cmd !== "subscribe") return;
+      sid += 1;
+      subscribed.push(m.params.market_tickers);
+      ws.send(JSON.stringify({ id: m.id, type: "subscribed", msg: { channel: m.params.channels[0], sid } }));
+    });
+  });
+  let polls = 0;
+  const fetchImpl = (async () => {
+    polls += 1;
+    return json({ orderbooks: [] });
+  }) as typeof fetch;
+  const src = new KalshiPlay({ fetchImpl, key, log: () => {}, stream: { url: `ws://127.0.0.1:${(wss.address() as { port: number }).port}/trade-api/ws/v2`, backoffMs: [60_000] } });
+  const sink = catcher();
+  try {
+    src.watch([GAME], [AHEAD_GAME]);
+    src.start(sink);
+    await until("both subscriptions", () => subscribed.length === 2);
+    // one connection, the two channels, the games being played first
+    assert.deepEqual([sockets.length, subscribed], [1, [[...TICKERS, ...AHEAD_TICKERS], [...TICKERS, ...AHEAD_TICKERS]]]);
+    const say = (m: object): void => sockets[0].send(JSON.stringify(m));
+    say({ type: "orderbook_snapshot", sid: 1, seq: 1, msg: { market_ticker: AHEAD_TICKERS[0], yes_dollars_fp: [["0.3000", "500.00"]], no_dollars_fp: [["0.6800", "700.00"]] } });
+    say({ type: "orderbook_snapshot", sid: 1, seq: 2, msg: { market_ticker: TICKERS[0], yes_dollars_fp: [["0.4100", "120.00"]], no_dollars_fp: [["0.5700", "40.00"]] } });
+    say({ type: "trade", sid: 2, seq: 1, msg: { market_ticker: AHEAD_TICKERS[1], yes_price_dollars: "0.6900", no_price_dollars: "0.3100", count_fp: "8.00", taker_side: "no", ts_ms: T0 + 700 } });
+    await until("the trade", () => sink.got.some((g) => g[0] === "t"));
+    assert.deepEqual(sink.got.filter((g) => g[0] !== "k"), [
+      ["q", "kalshi", AHEAD_KEY, "away", 0, 30, 500, 32, 700],
+      ["q", "kalshi", KEY, "away", 0, 41, 120, 43, 40],
+      // the order that took the price sold the home club at 69 cents
+      ["t", "kalshi", AHEAD_KEY, "home", T0 + 700, 69, 8, false],
+    ]);
+    // a line a second that the stream was being heard, of the game ahead as of the one being played
+    await until("a second of the stream heard of both", () => [KEY, AHEAD_KEY].every((k) => sink.got.some((g) => g[0] === "k" && g[2] === k && g[3] === "s")), 2500);
+    // while the stream is up nothing is polled, of either
+    const before = polls;
+    await src.once();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(polls, before);
+    // the game's own reading begins: its book is written again, and no other
+    src.watch([GAME, AHEAD_GAME], []);
+    const at = sink.got.length;
+    src.resend(new Set([AHEAD_KEY]));
+    assert.deepEqual(sink.got.slice(at).filter((g) => g[0] === "q"), [["q", "kalshi", AHEAD_KEY, "away", 0, 30, 500, 32, 700]]);
+    // nothing was asked for again: the markets were on the stream already
+    assert.equal(subscribed.length, 2);
+    // the connection drops: a hole in the game ahead as in the one being played
+    src.watch([GAME], [AHEAD_GAME]);
+    sockets[0].terminate();
+    await until("the holes", () => sink.got.filter((g) => g[0] === "h").length === 2);
+    assert.deepEqual(sink.got.filter((g) => g[0] === "h").map((g) => g[2]), [KEY, AHEAD_KEY]);
+  } finally {
+    src.stop();
+    for (const ws of sockets) ws.terminate();
+    await new Promise<void>((r) => wss.close(() => r()));
+  }
 });

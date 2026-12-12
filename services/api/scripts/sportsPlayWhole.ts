@@ -7,7 +7,7 @@
  */
 
 import { FAIR_RULES, PLAY_WHOLE_RULES, fairWeightsFrom, playWhole, summariseFair, type FairRow } from "../src/sportsVenues/playFair";
-import { listPlayFiles, readPlayFile } from "../src/sportsVenues/playRecord";
+import { listPlayFiles, playAheadCounts, readPlayFile } from "../src/sportsVenues/playRecord";
 import { summariseRef } from "../src/sportsVenues/playRef";
 import { PLAY_RULES, type PlayParts } from "../src/sportsVenues/playReplay";
 
@@ -37,6 +37,11 @@ for (const f of listPlayFiles(dir).sort((a, b) => a.name.localeCompare(b.name)))
   const t0 = Date.now();
   const g = readPlayFile(f);
   if (!g) continue;
+  // the time ahead of a game not played yet is no game to work
+  if (playAheadCounts(g)?.only) {
+    console.log(`${pad(f.name, 44)} not played yet: the file holds its time ahead alone`);
+    continue;
+  }
   const p = playWhole(g, PLAY_RULES, more);
   parts.push(p);
   console.log(`${pad(f.name, 44)} worked in ${pad(`${Date.now() - t0} ms`, 9)} books ${p.ref ? p.ref.books.length : 0}  jumps ${p.jumps.length}  moments before ${p.fair?.moments.before ?? 0}, in play ${p.fair?.moments.play ?? 0}`);
