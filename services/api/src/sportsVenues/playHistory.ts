@@ -1,27 +1,39 @@
 /**
- * PLAY HISTORY: a season of Kalshi's game-winner markets by the minute, and what it says about
- * three things the engine in play (play*.ts) has had no history for.
+ * PLAY HISTORY: Kalshi's game-winner markets by the minute, two seasons of the NFL and one of
+ * the other leagues, and what they say about three things the engine in play (play*.ts) has
+ * had no history for.
  *
  * WHAT IS READ. Kalshi's public one-minute bars for the two markets of each settled game (one
  * market a club; kalshiTape.ts), no key, GET only. A bar is one minute of one market: the best
  * bid and the best offer when the minute ended, the highest the bid was and the lowest the
  * offer was inside it, and the highest and lowest price traded in it. These are the exchange's
  * own quotes, kept by it; nothing here is worked out from trades. The game's start and result
- * are the ones already in kalshiSeed/games.jsonl: the start is the SCHEDULED one, from the
- * public schedule, and the winner is the market Kalshi paid $1 on.
+ * are the ones already in the two games files (kalshiSeed/games.jsonl, and
+ * playHistorySeed/olderGames.jsonl for the games from before it begins; playHistoryGames.ts):
+ * the start is the SCHEDULED one, from the public schedule, and the winner is the market
+ * Kalshi paid $1 on.
+ *
+ * THE SEASONS. The NFL has two: the one that began in September 2025, with its playoffs as far
+ * as Kalshi's game-winner markets traded them (to the divisional round), and the one that
+ * began in September 2026. One season of the NFL is under three hundred games, and what it
+ * says of favourites is that season's luck as much as the price: the two here lean opposite
+ * ways, and together neither. The other leagues have the autumn of 2026 only. The tables take
+ * a league's games together, the NFL's two seasons as one. A game keeps its own scheduled
+ * start in the bars, so a reader can part the seasons: no NFL game is played from March to
+ * August.
  *
  * THE BARS (playHistorySeed/bars.json.gz, written by scripts/sportsPlayHistoryBuild.ts). For
  * each game and each club, one row a minute from 60 minutes before the scheduled start to the
  * market's last bar. A minute is named by where it ENDS, counted from the scheduled start:
  * minute 0 ends at the start, so it is the last bar before the game; minute 30 ends half an
- * hour in. Prices are whole cents, which is what these markets trade in (not one bar of the
- * season read had another price; one that did would be rounded). No bid is 0 and no offer is
- * 100, as the exchange writes them. The exchange gives no bar for some minutes: on this season
- * 3 rows in 100, and nine times in ten the bid and offer after such a gap are the ones
- * before it, so a minute in which nothing moved. Such a minute is a HOLE. It is filled with the
- * bid and offer of the minute before and no trade, and its place is kept in `holes`: every
- * figure below reads a hole as "nothing changed", and a reader who would rather not can leave
- * them out.
+ * hour in. Prices are whole cents, which is what these markets trade in (not one bar read had
+ * another price; one that did would be rounded). No bid is 0 and no offer is 100, as the
+ * exchange writes them. The exchange gives no bar for some minutes: on this record 2 rows in
+ * 100 (3 in 100 in the autumn of 2026, next to none in the NFL season before it), and nine
+ * times in ten the bid and offer after such a gap are the ones before it, so a minute in which
+ * nothing moved. Such a minute is a HOLE. It is filled with the bid and offer of the minute
+ * before and no trade, and its place is kept in `holes`: every figure below reads a hole as
+ * "nothing changed", and a reader who would rather not can leave them out.
  *
  * THE MID is half way between the bid and the offer at a minute's end. It is read only when the
  * offer is no more than HISTORY_SPREAD_MAX cents over the bid: wider than that, the middle of
@@ -145,8 +157,8 @@
  *   Anything inside a minute but its high, its low and its end. A level reached and a result
  *   are set a minute apart at the finest.
  *   Fees. Every price here is before Kalshi's fee.
- *   One season of one exchange: some weeks of four leagues. A bucket with few games says
- *   little, and `reachOf` says nothing under REACH_MIN_GAMES.
+ *   One exchange, and not much of it: some weeks of three leagues and two seasons of a fourth.
+ *   A bucket with few games says little, and `reachOf` says nothing under REACH_MIN_GAMES.
  */
 
 import { existsSync, readFileSync } from "node:fs";
@@ -185,7 +197,7 @@ export const MOVES_MIN_MINUTES = 30;
 
 /**
  * Kalshi's leagues, as kalshiTape.ts lists them. Written out here and only its type taken from
- * there: the recorder loads this file for the season's tables (playHedgeHistory.ts), and
+ * there: the recorder loads this file for the history's tables (playHedgeHistory.ts), and
  * kalshiTape.ts and what it imports are files a change to which does not redeploy the
  * recorder (render-play-recorder.yaml). What is made of a game of the games file is in
  * playHistoryGames.ts, which only the build and the tests load.

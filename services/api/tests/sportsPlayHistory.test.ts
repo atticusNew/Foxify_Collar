@@ -53,7 +53,7 @@ import {
   type KalshiBar,
   type PlayHistoryBars,
 } from "../src/sportsVenues/playHistory";
-import { historyFactsOf, historyGameOf, historyStanding, olderEventsOf } from "../src/sportsVenues/playHistoryGames";
+import { PLAY_HISTORY_OLDER_GAMES_PATH, historyFactsOf, historyGameOf, historyStanding, olderEventsOf } from "../src/sportsVenues/playHistoryGames";
 import type { Side } from "../src/sportsVenues/types";
 
 /** Nov 16, 2026, 8:00 PM EST, in seconds */
@@ -466,7 +466,7 @@ test("the two files: the bars and the tables written and read back the same, ano
   assert.equal(playHistoryStepsBack(cover(1100, "2026-09-11", "2026-11-19"), cover(1099, "2026-09-11", "2026-11-19")), "it holds 1099 games and the record in place holds 1100");
 });
 
-test("the record shipped with the code: the season's games by the minute, small enough to ship, and tables that are the bars' own when made again", () => {
+test("the record shipped with the code: two NFL seasons and one of the other leagues by the minute, small enough to ship, and tables that are the bars' own when made again", () => {
   const bars = loadPlayHistoryBars();
   const tables = loadPlayHistoryTables();
   assert.ok(bars && tables, "playHistorySeed/bars.json.gz and playHistoryTables.json");
@@ -474,9 +474,20 @@ test("the record shipped with the code: the season's games by the minute, small 
   assert.ok(statSync(PLAY_HISTORY_TABLES_PATH).size <= 100_000, "the tables are some tens of KB");
   assert.deepEqual(playHistoryTablesOf(bars), tables);
 
-  // every game is one of the games file, with its start and the winner Kalshi paid, once, in order of start
-  const listed = kalshiFactsOfGamesFile(readFileSync(KALSHI_GAMES_PATH, "utf8"));
+  // the older games: none of them in the games file, each with the schedule's game, final, for its own two markets
+  const inRecord = kalshiFactsOfGamesFile(readFileSync(KALSHI_GAMES_PATH, "utf8"));
+  const older = kalshiFactsOfGamesFile(readFileSync(PLAY_HISTORY_OLDER_GAMES_PATH, "utf8"));
+  assert.ok(older.size >= 250);
+  for (const g of older.values()) {
+    assert.ok(!inRecord.has(g.event) && g.game?.final && historyStanding(g) === "asked", g.event);
+    assert.deepEqual([g.game.tickers.away, g.game.tickers.home].sort(), g.markets.map((m) => m.ticker).sort(), g.event);
+  }
+
+  // every game is one of the two games files, with its start and the winner Kalshi paid, once, in order of start, and no game of the schedule twice
+  const listed = historyFactsOf([readFileSync(KALSHI_GAMES_PATH, "utf8"), readFileSync(PLAY_HISTORY_OLDER_GAMES_PATH, "utf8")]);
+  assert.equal(listed.size, inRecord.size + older.size);
   assert.equal(new Set(bars.games.map((g) => g.key)).size, bars.games.length);
+  assert.equal(new Set(bars.games.map((g) => `${g.league} ${listed.get(g.key)?.game?.scheduleId}`)).size, bars.games.length);
   for (const [i, g] of bars.games.entries()) {
     const f = listed.get(g.key);
     assert.ok(f?.game, g.key);
@@ -490,15 +501,23 @@ test("the record shipped with the code: the season's games by the minute, small 
       assert.ok(c.holes.every((h) => h > 0 && h < rows && c.tradeHigh[h] === 0 && c.bid[h] === c.bid[h - 1] && c.ask[h] === c.ask[h - 1]), `${g.key} ${side}`);
     }
   }
-  // all but a handful of the games file are there, and the ones that are not are counted by why
+  // all but a handful of the games files' games are there, and the ones that are not are counted by why
   const left = Object.values(bars.left).reduce((a, b) => a + b, 0);
   assert.equal(bars.listed, listed.size);
   assert.equal(bars.games.length + left, bars.listed);
   assert.ok(bars.games.length > 1000 && left < bars.listed / 50);
   assert.equal(KALSHI_LEAGUES.reduce((n, l) => n + tables.coverage[l].games, 0), tables.coverage.ALL.games);
   assert.equal(tables.coverage.ALL.games, bars.games.length);
-  assert.ok(tables.coverage.ALL.firstDay >= "2026-09-01" && tables.coverage.ALL.lastDay >= "2026-11-18");
+  assert.ok(tables.coverage.ALL.firstDay >= "2025-09-01" && tables.coverage.ALL.lastDay >= "2026-11-18");
   for (const l of ["NBA", "NHL", "NFL"] as const) assert.ok(tables.coverage[l].games >= 100, l);
+  // each game keeps its own start, so the NFL's two seasons can be told apart: the one that began in September 2025 and ended in
+  // January 2026, and the one that began in September 2026. The other leagues have the one
+  const nfl = bars.games.filter((g) => g.league === "NFL").map((g) => new Date(g.startMs).toISOString().slice(0, 10));
+  const [first, second] = [nfl.filter((d) => d < "2026-03-01"), nfl.filter((d) => d >= "2026-09-01")];
+  assert.equal(first.length + second.length, nfl.length);
+  assert.ok(first.length >= 250 && first[0] >= "2025-09-01" && second.length >= 100, `${first.length} and ${second.length}`);
+  assert.deepEqual([tables.coverage.NFL.firstDay < "2025-10-01", tables.coverage.ALL.firstDay], [true, tables.coverage.NFL.firstDay]);
+  assert.ok(bars.games.every((g) => g.league === "NFL" || g.startMs >= Date.UTC(2026, 8, 1)));
 
   // the tables hold together: a moment's buckets add to its games, a price near 50 before the start wins about half the time,
   // and a level is reached less often the further off it is

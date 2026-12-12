@@ -1156,6 +1156,17 @@ September 2026 when the record was first built). Older games are under `/histori
 the same code would read them, at about three and a half hours for two months like these. A
 game in the games file stays in the record after it leaves the list.
 
+The play history (`src/sportsVenues/playHistory.ts`) reads bars, not trades, and holds the
+NFL's 2025 season from that older list. `sportsKalshiBuild.ts --older` lists it, asks the
+schedule for each game's start and result the same way, and writes the games to
+`src/sportsVenues/playHistorySeed/olderGames.jsonl`, reading no trades. Those games are in
+neither the games file nor the record; `scripts/sportsPlayHistoryBuild.ts` reads both files.
+
+```
+npx tsx services/api/scripts/sportsKalshiBuild.ts --older --leagues NFL --from 2025-09-01 --to 2026-02-28
+npx tsx services/api/scripts/sportsPlayHistoryBuild.ts
+```
+
 **The first record (built 20 November 2026).** 1,111 games listed, 1,102 counted (NFL 145, NBA
 288, NHL 405, MLB 264), from 11 September to 18 November 2026. Not counted: 3 the schedule has
 no one game for, 2 it does not bear out, 2 settled with no winner, 2 with a market that is not
