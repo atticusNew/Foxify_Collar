@@ -683,6 +683,18 @@ test("a venue is not timed on a price it had taken back before the measure opene
   ];
   const led = playWhole(parsePlay(court(lead, [], "fx-12")), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES });
   assert.deepEqual(led.jumps.map((j) => [j.ms, j.sinceMs, j.order.map((o) => [o.venue, o.ms])]), [[at(60), at(70), [["kalshi", at(60)], ["novig", at(100)], ["prophetx", at(100.5)]]]]);
+
+  // The way back from a dip is no jump. The shape of Islanders at Hurricanes, 12 Dec 2026, 01:27: every venue
+  // 72 / 73 at 0, three cents down at 60 for four seconds and back, and half a cent up at 92. At 92 the venues'
+  // middle is 3.5 cents from where it was thirty seconds before, which was in the dip. Every venue was at the new
+  // price when the look began, so none is timed and there is no jump. Timed from the measure's opening whatever
+  // it was before, each was "first" at 64 and the way back was a jump of 69.5 to 73
+  const dip: Array<[string, number, number, number]> = [
+    ["k", 0, 72, 73], ["n", 0, 72, 73], ["x", 0, 72, 73],
+    ["k", 60, 69, 70], ["n", 60.2, 69, 70], ["x", 60.4, 69, 70], ["k", 64, 72, 73], ["n", 64.2, 72, 73], ["x", 64.4, 72, 73],
+    ["k", 92, 72.5, 73.5], ["n", 92.2, 72.5, 73.5], ["k", 290, 72.5, 73.5],
+  ];
+  assert.deepEqual(playWhole(parsePlay(court(dip, [], "fx-17")), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES }).jumps, []);
 });
 
 test("whether there was a move is asked of quotes that stand: a side taken away on two venues at once is no jump, though each venue's time in a jump is still its first tick", () => {
