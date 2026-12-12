@@ -598,14 +598,14 @@ export function priceSheetOf(games: readonly Game[], lines: ReadonlyMap<string, 
 // in words
 // ---------------------------------------------------------------------------
 
-const cents = (units: number): string => `${round(units / 100, 2)}c`;
-const dollars = (micro: number, places = 2): string =>
+export const cents = (units: number): string => `${round(units / 100, 2)}c`;
+export const dollars = (micro: number, places = 2): string =>
   `${micro < 0 ? "-" : ""}$${(Math.round((Math.abs(micro) * 10 ** places) / MICRO_PER_DOLLAR) / 10 ** places).toLocaleString("en-US", { minimumFractionDigits: places, maximumFractionDigits: places })}`;
-const whole = (qty: number): string => round(qty / 100, 2).toLocaleString("en-US");
+export const whole = (qty: number): string => round(qty / 100, 2).toLocaleString("en-US");
 const pct = (x: number, places = 0): string => `${round(x * 100, places)}%`;
 const count = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 const against = (gap: number, which: string): string => (gap >= 0 ? `${cents(gap)} under the ${which}` : `${cents(-gap)} over the ${which}`);
-const easternTime = (iso: string): string =>
+export const easternTime = (iso: string): string =>
   new Date(iso).toLocaleString("en-US", { timeZone: "America/New_York", weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) + " New York";
 
 /** Chances as whole numbers in a hundred that add to a hundred: each rounded down, and the ones left over given to the largest remainders. */
