@@ -826,11 +826,41 @@ test("the scoreboard's change is given to the jump that went the scorer's way, a
     ["k", 170, 45, 47], ["n", 170.5, 45, 47], ["x", 171, 45, 47], ["k", 290, 45, 47],
   ];
   const parts = playWhole(parsePlay(court(quotes, [], "fx-16", [[0, 4, 3], [225, 4, 4]])), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES });
-  assert.deepEqual(parts.jumps.map((j) => [j.ms, j.toCents, j.score ? [j.score.away, j.score.home, j.score.boardLagMs] : null]), [
+  const tags = (p: typeof parts): unknown[] => p.jumps.map((j) => [j.ms, j.toCents, j.score ? [j.score.away, j.score.home, j.score.boardLagMs] : null]);
+  // the move at 170 is the goal's second leg, back to back with the first: the score is the first leg's
+  assert.deepEqual(tags(parts), [
     [at(60), 92.5, null],
     [at(130), 50.5, [4, 4, 95_000]],
     [at(170), 46, null],
   ]);
+
+  // The shapes of Spurs at Celtics, 12 Dec 2026. Every venue 50 / 52, at 0. The home club scores at each move down.
+  //    40.0  the venues go to 46 / 48: a basket. The board shows 0-2 at 52
+  //   150.0  to 42 / 44: a second basket, 110 s after the first. The board shows 0-4 at 159, 9 s after it
+  //   163.0  the board shows 0-6: a basket that moved no price enough to be a jump
+  //   240.0  the board shows 0-8, ahead of the venues, which go to 37 / 39 at 248
+  // The change at 159 is within three minutes of both moves down. It is the second's: the last move the home club's
+  // way before it. The change at 163 finds the same jump, which has its score: it is given to none. So is the change
+  // at 240: the last jump the home club's way in the three minutes before it has its score. A board ahead of the
+  // venues is looked for only where no such jump came before
+  const baskets: Array<[string, number, number, number]> = [
+    ["k", 0, 50, 52], ["n", 0, 50, 52], ["x", 0, 50, 52],
+    ["k", 40, 46, 48], ["n", 40.5, 46, 48], ["x", 41, 46, 48],
+    ["k", 150, 42, 44], ["n", 150.5, 42, 44], ["x", 151, 42, 44],
+    ["k", 248, 37, 39], ["n", 248.5, 37, 39], ["x", 249, 37, 39], ["k", 290, 37, 39],
+  ];
+  const run = playWhole(parsePlay(court(baskets, [], "fx-19", [[0, 0, 0], [52, 0, 2], [159, 0, 4], [163, 0, 6], [240, 0, 8]])), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES });
+  assert.deepEqual(tags(run), [
+    [at(40), 47, [0, 2, 12_000]],
+    [at(150), 43, [0, 4, 9_000]],
+    [at(248), 38, null],
+  ]);
+  // with no move before it, a board ahead of the venues by 8 s is the move's, and its lag is under zero; one ahead by 20 s is not
+  const ahead: Array<[string, number, number, number]> = [["k", 0, 50, 52], ["n", 0, 50, 52], ["x", 0, 50, 52], ["k", 248, 45, 47], ["n", 248.5, 45, 47], ["x", 249, 45, 47], ["k", 290, 45, 47]];
+  assert.deepEqual(tags(playWhole(parsePlay(court(ahead, [], "fx-20", [[0, 0, 0], [240, 0, 2]])), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES })), [[at(248), 46, [0, 2, -8_000]]]);
+  assert.deepEqual(tags(playWhole(parsePlay(court(ahead, [], "fx-21", [[0, 0, 0], [228, 0, 2]])), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES })), [[at(248), 46, null]]);
+  // the other club's score is no move's that went the home club's way
+  assert.deepEqual(tags(playWhole(parsePlay(court(ahead, [], "fx-22", [[0, 0, 0], [255, 2, 0]])), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES })), [[at(248), 46, null]]);
 });
 
 test("a book that owes the move before is not timed: two jumps the same way back to back, and a slow book's answer to the first lands in the window of the second", () => {

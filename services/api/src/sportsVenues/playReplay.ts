@@ -244,7 +244,7 @@ export interface PlayJump {
   follows?: true;
   /** the venues had stopped quoting both sides when its measure ended: the move that closed the market (a winner in overtime). `toCents` is then made of the sides they still showed. Not kept in a card */
   closed?: true;
-  /** the scoreboard's first change after it by the club the move went to, when there is one within three minutes that no earlier jump has */
+  /** the scoreboard's change that is this move's: by the club the move went to, within three minutes after it, with no later jump that club's way before the change. `boardLagMs` is the change less the jump, and is under zero for a board that was ahead */
   score?: { away: number; home: number; note: string; boardLagMs: number };
 }
 
@@ -717,6 +717,10 @@ export function playStood(tr: PlayTrack, live: (t: number) => boolean, oneSide =
   return out;
 }
 
+/** a scoreboard's change is looked for a jump in the three minutes before it, and failing that in the 15 s after */
+export const SCORE_BEFORE_MS = 180_000;
+export const SCORE_AFTER_MS = 15_000;
+
 /** Work one game's record into its jumps, gaps and signals. `books` is the record set out already, when the caller has it. */
 export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES, books: PlayBooks = playBooks(game, rules)): PlayParts {
   const { key, head, fromMs, toMs, venues, tracks, coverage, times, isLive, quoteAt, middleAt, gapAt, feeOf } = books;
@@ -854,7 +858,6 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES, books
   };
   const { scores, changes, begunMs, winner } = playScoreFacts(game);
   const jumps: PlayJump[] = [];
-  const given = new Set<PlayScoreFacts["changes"][number]>();
   let next = -Infinity;
   // where the last jump found was measured to: the next is measured from no earlier (one move is one jump)
   let measured = -Infinity;
@@ -961,11 +964,21 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES, books
         continue;
       }
     }
-    // the board's change is the jump's when the club the move went to is the one that scored, and it is given once:
-    // a drift up before the other club's goal is not that goal
-    const tied = changes.find((c) => c.ms >= first - 15_000 && c.ms <= first + 180_000 && !given.has(c) && (c.by === null || (c.by === "away") === dir > 0));
-    if (tied) given.add(tied);
-    jumps.push({ key, ms: first, fromCents: cents(ref), toCents: cents(end), order, sinceMs: since, ...(follows ? { follows: true as const } : {}), ...(closed ? { closed: true as const } : {}), ...(tied ? { score: { away: tied.away, home: tied.home, note: tied.note, boardLagMs: tied.ms - first } } : {}) });
+    jumps.push({ key, ms: first, fromCents: cents(ref), toCents: cents(end), order, sinceMs: since, ...(follows ? { follows: true as const } : {}), ...(closed ? { closed: true as const } : {}) });
+  }
+
+  // ---- the scoreboard's changes, each given to one jump at the most ----
+  // The board is behind the venues by seconds to minutes, so a change belongs to the LAST jump the scorer's way that
+  // began in the three minutes before it: an earlier, smaller move the same way is not this score. With none, to the
+  // first such jump in the 15 s after it (a board ahead of slow venues). A move made in legs, back to back the same
+  // way, is one score: the change goes to the first leg that has none. A jump keeps the first change it is given.
+  for (const c of changes) {
+    const way = (j: PlayJump): boolean => c.by === null || (c.by === "away") === j.toCents > j.fromCents;
+    let at = -1;
+    for (let i = 0; i < jumps.length && jumps[i].ms <= c.ms; i += 1) if (jumps[i].ms >= c.ms - SCORE_BEFORE_MS && way(jumps[i])) at = i;
+    if (at < 0) at = jumps.findIndex((j) => j.ms > c.ms && j.ms <= c.ms + SCORE_AFTER_MS && way(j));
+    while (at > 0 && jumps[at].follows && !jumps[at - 1].score && way(jumps[at - 1])) at -= 1;
+    if (at >= 0 && !jumps[at].score) jumps[at].score = { away: c.away, home: c.home, note: c.note, boardLagMs: c.ms - jumps[at].ms };
   }
 
   // ---- what was sent as it happened, followed from when it was sent ----
