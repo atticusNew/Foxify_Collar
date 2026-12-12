@@ -21,7 +21,11 @@
  *   and is not the move. A middle that swings back across halfway is not a move taken back: for
  *   some ten seconds after a goal a venue's quote is wide (a bid at 17 under an ask at 39) and
  *   its middle goes where the far side is put, while the side the news took away stays gone.
- *   Nor is one step back in a climb (69 / 71, then 67 / 69, then 70 / 71 a second on).
+ *   Nor is one step back in a climb (69 / 71, then 67 / 69, then 70 / 71 a second on). A venue
+ *   is looked at from fifteen seconds before the measure opens, so that one well ahead of the
+ *   rest is timed where it went; but one whose middle was on the old side of halfway as the
+ *   measure opened is timed from there on: what it did before and took back (in basketball, a
+ *   basket answered by a basket) was not this move.
  *
  *   HOW LONG A GAP LIVES. A gap is one club bought on one venue and the other club on another
  *   for less than the $1 the pair pays, after both venues' taker fees in play: the lock the
@@ -832,6 +836,17 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES, books
       if (i >= 0 && isLive(v, from)) {
         const m = st[i];
         if (m !== null) before = (m - half) * dir < 0;
+      }
+      // The move is measured from `since`. A venue on the old side of halfway as the measure opened had not made
+      // this move, whatever it did before: a price that went past halfway and came back in the seconds before
+      // (a basket answered by a basket) was something else, and the venue is timed from the opening on
+      if (since > from) {
+        const k = lastAt(tr.ms, since);
+        const m = k > i ? st[k] : null;
+        if (m !== null && (m - half) * dir < 0) {
+          i = k;
+          before = true;
+        }
       }
       for (i += 1; i < tr.ms.length && tr.ms[i] <= t + rules.settleMs; i += 1) {
         const m = st[i];

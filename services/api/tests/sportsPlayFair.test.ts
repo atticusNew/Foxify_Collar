@@ -643,6 +643,47 @@ test("a quote pulled wide is not a venue's move: it moves neither the venues' mi
   assert.deepEqual(scored.jumps.map((j) => [j.ms, j.fromCents, j.toCents, j.order.map((o) => [o.venue, o.ms])]), [[at(60), 11.5, 17, [["kalshi", at(60)], ["novig", at(60.5)], ["prophetx", at(61)]]]]);
 });
 
+test("a venue is not timed on a price it had taken back before the measure opened: a basket answered by a basket, and the move that came after", () => {
+  // The shape of a basketball game, 12 Dec 2026, 02:36:00. Every venue 30 / 31 (middle 30.5), FanDuel worth 30.5,
+  // at 0. Seconds from the start:
+  //    60.0  Kalshi 32.5 / 33.5.   60.1  Novig 31 / 35.   61.0  ProphetX 32.5 / 33.5    2.5 cents up: no jump
+  //    66.0  Kalshi 31 / 32, then 30 / 31 at 67, 29 / 30 at 70, 28 / 29 at 71           and back, and under
+  //    68.0  Novig 29 / 32.        68.0  ProphetX 30 / 31
+  //    74.0  Kalshi 31 / 32, then 32.5 / 33.5 at 75.   75.5  Novig 31 / 35.   76.0  ProphetX 32.5 / 33.5
+  //    90.0  Kalshi 33 / 34, then 34 / 35 at 91.       91.2  Novig 33 / 36.   91.5  ProphetX 34 / 35
+  //    92.0  FanDuel 35.5 and 66.5: worth 34.5
+  //    99.5  Kalshi 34 / 36.      100.0  ProphetX 34 / 36
+  // The venues' middle is 30.5 at 70 and 35 at 100: the jump, measured from 70, halfway 32.75. Kalshi's middle was
+  // first at 33 at 60.0 and stood there six seconds, longer than the five a move taken back is looked for. Timed
+  // from fifteen seconds before the measure, as a venue is so that one ahead of the rest is not missed, each venue's
+  // time was that first price (60.0, 60.1, 61.0), ten seconds before the measure opened; the book's window then
+  // closed at 81 and FanDuel "did not make" a move it made at 92. Each venue was on the old side of halfway at 70,
+  // so each is timed from there: Kalshi 75.0, Novig 75.5, ProphetX 76.0
+  const quotes: Array<[string, number, number, number]> = [
+    ["k", 0, 30, 31], ["n", 0, 30, 31], ["x", 0, 30, 31],
+    ["k", 60, 32.5, 33.5], ["n", 60.1, 31, 35], ["x", 61, 32.5, 33.5],
+    ["k", 66, 31, 32], ["k", 67, 30, 31], ["n", 68, 29, 32], ["x", 68, 30, 31], ["k", 70, 29, 30], ["k", 71, 28, 29],
+    ["k", 74, 31, 32], ["k", 75, 32.5, 33.5], ["n", 75.5, 31, 35], ["x", 76, 32.5, 33.5],
+    ["k", 90, 33, 34], ["k", 91, 34, 35], ["n", 91.2, 33, 36], ["x", 91.5, 34, 35], ["k", 99.5, 34, 36], ["x", 100, 34, 36], ["k", 290, 34, 36],
+  ];
+  const parts = playWhole(parsePlay(court(quotes, [["fanduel", 0, 31.5, 70.5], ["fanduel", 92, 35.5, 66.5]], "fx-11")), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES });
+  assert.deepEqual(parts.jumps.map((j) => [j.ms, j.sinceMs, j.fromCents, j.toCents, j.order.map((o) => [o.venue, o.ms])]), [[at(75), at(70), 30.5, 35, [["kalshi", at(75)], ["novig", at(75.5)], ["prophetx", at(76)]]]]);
+  // Kalshi began at 74, a cent up from where it was as the measure opened and staying
+  assert.deepEqual(parts.ref!.jumps[0].began, [at(74), at(75.5), at(76)]);
+  assert.deepEqual(parts.ref!.jumps[0].made, [{ book: "fanduel", ms: at(92), offMs: null, gapMs: REF_GAP_UNKNOWN_MS }]);
+  assert.deepEqual(summariseRef([parts], ADDITIVE).books[0].pairs, [{ venue: "kalshi", both: 1, bookFirst: 0, venueFirst: 1, tooClose: 0, venueBehindMs: -17_000 }]);
+
+  // A venue that went past halfway before the measure opened and stayed there is still timed where it went: every
+  // venue 30 / 31 at 0, Kalshi 34 / 35 at 60 and the other two forty seconds on. The measure opens at 70; Kalshi,
+  // past halfway since 60, is first by 40 s
+  const lead: Array<[string, number, number, number]> = [
+    ["k", 0, 30, 31], ["n", 0, 30, 31], ["x", 0, 30, 31],
+    ["k", 60, 34, 35], ["n", 100, 34, 35], ["x", 100.5, 34, 35], ["k", 290, 34, 35],
+  ];
+  const led = playWhole(parsePlay(court(lead, [], "fx-12")), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES });
+  assert.deepEqual(led.jumps.map((j) => [j.ms, j.sinceMs, j.order.map((o) => [o.venue, o.ms])]), [[at(60), at(70), [["kalshi", at(60)], ["novig", at(100)], ["prophetx", at(100.5)]]]]);
+});
+
 test("a book that owes the move before is not timed: two jumps the same way back to back, and a slow book's answer to the first lands in the window of the second", () => {
   // The shape of Spurs at Celtics, 11 Dec 2026, 01:48:29 and 01:49:11. Every venue 35 / 37 (middle 36), both books
   // worth 36, at 0. Seconds from the start:
