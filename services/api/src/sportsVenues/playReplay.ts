@@ -11,8 +11,13 @@
  *   inside the look-back of the last venue of the one before, is that one's next leg (a goal
  *   moves the venues at once on wide quotes and again some ten seconds on as their books
  *   re-form): the jump's end price is carried on, and who was first stays who was first. A
- *   venue is past halfway only when it stays there (`jumpHoldMs`): a bid pulled for three
- *   seconds and put back takes the middle past halfway and is not the move.
+ *   venue's time is its middle's first reading past halfway, unless it took the move back:
+ *   within `jumpHoldMs` its whole quote was on the old side of halfway again (in a fall its bid
+ *   above halfway, in a rise its ask below). A bid pulled for three seconds and put back takes
+ *   the middle past halfway and is not the move. A middle that swings back across halfway is
+ *   not a move taken back: for some ten seconds after a goal a venue's quote is wide (a bid at
+ *   17 under an ask at 39) and its middle goes where the far side is put, while the side the
+ *   news took away stays gone.
  *
  *   HOW LONG A GAP LIVES. A gap is one club bought on one venue and the other club on another
  *   for less than the $1 the pair pays, after both venues' taker fees in play: the lock the
@@ -102,7 +107,7 @@ export interface PlayRules {
   jumpWithinMs: number;
   /** and still at least half as far this long after */
   settleMs: number;
-  /** a venue's middle is past halfway of a move when it stays past for this long */
+  /** a venue that is past halfway of a move and has its whole quote back on the old side of halfway within this long took the move back: that reading was not its move */
   jumpHoldMs: number;
   /** a gap is a lock worth at least this after fees, cents a contract */
   lockEdgeCents: number;
@@ -753,12 +758,12 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES, books
         if (m === null) continue;
         const past = (m - half) * dir >= 0;
         if (past && before === true) {
-          // past halfway, and back short of it within the hold: a flicker (a quote pulled and put back), not its move
+          // past halfway, and its whole quote back on the old side within the hold: a quote pulled and put back, not
+          // its move. The middle alone coming back says nothing: on a wide quote it goes where the far side is put
           let held = true;
           for (let k = i + 1; held && k < tr.ms.length && tr.ms[k] <= tr.ms[i] + rules.jumpHoldMs; k += 1) {
-            if (!isLive(v, tr.ms[k])) continue;
-            const mk = midOf({ bid: tr.bid[k], ask: tr.ask[k] });
-            if (mk !== null && (mk - half) * dir < 0) held = false;
+            if (!isLive(v, tr.ms[k]) || midOf({ bid: tr.bid[k], ask: tr.ask[k] }) === null) continue;
+            if (dir < 0 ? tr.bid[k] > half : tr.ask[k] < half) held = false;
           }
           if (!held) continue;
           order.push({ venue: v, ms: tr.ms[i], readGapMs: gapAt(v, tr.ms[i]) });

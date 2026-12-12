@@ -784,7 +784,7 @@ test("the replay: who moved first and by how much more than a read gap, how long
   assert.throws(() => playRulesFrom((n) => (n === "jump" ? "abc" : null)), /jump must be a number from 0\.5 to 50/);
 });
 
-test("one move is one jump: it is not measured again from a price in the middle of it, a second leg soon after is the same move going on, and a quote pulled and put back is not a venue's move", () => {
+test("one move is one jump: it is not measured again from a price in the middle of it, a second leg soon after is the same move going on, a quote pulled and put back is not a venue's move, and a wide quote whose middle swings back is", () => {
   const S = 1000;
   const QTY = 50_000;
   // two venues, so the middle is halfway between them: it moves when either does
@@ -837,10 +837,26 @@ test("one move is one jump: it is not measured again from a price in the middle 
   // three venues at 49 / 51, the middle the middle one of the three. At 54.5 s ProphetX and Novig pull their bids
   // (39 / 51 and 41 / 51: middles 45 and 46) and at 57.5 s put them back. The real move is at 66.5 s: Kalshi 39 / 41,
   // Novig at 66.6 s, ProphetX at 66.8 s. The middle of the three went 50, 46 (the pulled bids), 50, 40: the jump is
-  // found at 54.5 s, 50 to 40, halfway 45. ProphetX's middle touched 45 at 54.5 s and was back at 50 three seconds
-  // on: not its move. Its move is at 66.8 s, and Kalshi was first at 66.5 s
+  // found at 54.5 s, 50 to 40, halfway 45. ProphetX's middle touched 45 at 54.5 s and three seconds on its whole
+  // quote was back above 45 (a bid at 49): it took that back, and it was not its move. Its move is at 66.8 s, and
+  // Kalshi was first at 66.5 s
   assert.deepEqual(jumpsOf(three, [["x", 54.5, 39, 51], ["n", 54.5, 41, 51], ["x", 57.5, 49, 51], ["n", 57.5, 49, 51], ["k", 66.5, 39, 41], ["n", 66.6, 39, 41], ["x", 66.8, 39, 41], ["k", 198, 39, 41.5]]), [
     [66.5, 50, 40, ["kalshi 66.5", "novig 66.6", "prophetx 66.8"], null],
+  ]);
+
+  // ---- a wide quote after a goal ----
+  // a goal against the away club at 60 s: Kalshi 39 / 41. ProphetX's bid goes at 60.5 s and its ask is slow to come
+  // down (35 / 47: its middle 41); two seconds on its ask is put up out of the way (35 / 59: its middle 47, back
+  // over the halfway of 45) and only at 68 s is its book re-formed at 39 / 41. Novig is at 39 / 41 at 61 s. The bid
+  // that was at 49 never came back: ProphetX moved at 60.5 s, its first reading past halfway, not at 68 s when its
+  // middle last crossed. (Timed at 68 s, a book off its board at 64 s would read as ahead of it.)
+  assert.deepEqual(jumpsOf(three, [["k", 60, 39, 41], ["x", 60.5, 35, 47], ["n", 61, 39, 41], ["x", 62.5, 35, 59], ["x", 68, 39, 41], ["k", 198, 39, 41.5]]), [
+    [60, 50, 40, ["kalshi 60", "prophetx 60.5", "novig 61"], null],
+  ]);
+  // the same in a rise: the ask goes first (53 / 65), then the bid is pulled out of the way (41 / 65: middle 53, back
+  // under the halfway of 55): the ask that was at 51 never came back
+  assert.deepEqual(jumpsOf(three, [["k", 60, 59, 61], ["x", 60.5, 53, 65], ["n", 61, 59, 61], ["x", 62.5, 41, 65], ["x", 68, 59, 61], ["k", 198, 59, 61.5]]), [
+    [60, 50, 60, ["kalshi 60", "prophetx 60.5", "novig 61"], null],
   ]);
 });
 
