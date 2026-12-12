@@ -11,6 +11,9 @@
  *   inside the look-back of the last venue of the one before, is that one's next leg (a goal
  *   moves the venues at once on wide quotes and again some ten seconds on as their books
  *   re-form): the jump's end price is carried on, and who was first stays who was first. A
+ *   venue's middle here is the middle of its standing quote: a quote that only widened about
+ *   where it stood (bid down and ask up: pulled at a whistle) or is crossed has not moved, and
+ *   moves neither the venues' middle nor the venue's time (playStood). A
  *   venue's time is its middle's first reading past halfway, unless it took the move back:
  *   within `jumpHoldMs` its whole quote was on the old side of halfway again (in a fall its bid
  *   above halfway, in a rise its ask below) and its middle was not past halfway again before
@@ -616,6 +619,41 @@ export function playFollow(b: PlayBooks, rules: Pick<PlayRules, "delaysMs" | "ho
   });
 }
 
+/**
+ * A venue's middle as a jump reads it, one for each reading of the track: the middle of its
+ * STANDING quote. A reading whose bid is lower than the standing bid and whose ask is higher
+ * than the standing ask has only widened about where the venue stood (a quote pulled at a
+ * whistle: 32 / 33, then 27.5 / 60), and one whose bid is above its ask says nothing: neither
+ * is a move, and the standing quote stays. Any other reading with both sides is the new
+ * standing quote. Null where the venue was not being read or a side was missing, and the
+ * standing quote is then lost.
+ *
+ * A bid taken away with the ask left where it was is not touched by this (it is a first tick of
+ * a fall as often as a pulled bid: the hold rule tells those apart), only both sides going apart.
+ */
+export function playStood(tr: PlayTrack, live: (t: number) => boolean): Array<number | null> {
+  const out: Array<number | null> = [];
+  let bid = 0;
+  let ask = 0;
+  let has = false;
+  for (let i = 0; i < tr.ms.length; i += 1) {
+    if (playMid({ bid: tr.bid[i], ask: tr.ask[i] }) === null || !live(tr.ms[i])) {
+      has = false;
+      out.push(null);
+      continue;
+    }
+    if (tr.bid[i] > tr.ask[i] || (has && tr.bid[i] < bid && tr.ask[i] > ask)) {
+      out.push(has ? (bid + ask) / 2 : null);
+      continue;
+    }
+    bid = tr.bid[i];
+    ask = tr.ask[i];
+    has = true;
+    out.push((bid + ask) / 2);
+  }
+  return out;
+}
+
 /** Work one game's record into its jumps, gaps and signals. `books` is the record set out already, when the caller has it. */
 export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES, books: PlayBooks = playBooks(game, rules)): PlayParts {
   const { key, head, fromMs, toMs, venues, tracks, coverage, times, isLive, quoteAt, middleAt, gapAt, feeOf } = books;
@@ -626,6 +664,14 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES, books
   const theta = rules.signalCents * 100;
 
   // ---- one pass: the middle of the away side, the gaps, the signals ----
+  // the middle a jump is found in is made of standing quotes: a quote pulled wide is not a move
+  const stood = new Map<Venue, Array<number | null>>();
+  for (const v of venues) stood.set(v, playStood((tracks.get(v) as Record<Side, Track>).away, (t) => isLive(v, t)));
+  const stoodAt = (v: Venue, t: number): number | null => {
+    if (!isLive(v, t)) return null;
+    const i = lastAt((tracks.get(v) as Record<Side, Track>).away.ms, t);
+    return i < 0 ? null : (stood.get(v) as Array<number | null>)[i];
+  };
   const consT: number[] = [];
   const consV: Array<number | null> = [];
   const locks: PlayLock[] = [];
@@ -642,7 +688,8 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES, books
       const m = midOf((q.get(v) as Record<Side, ReturnType<typeof quoteAt>>)[side]);
       if (m !== null) mids[side].push({ v, m });
     }
-    const c = mids.away.length >= 2 ? (median(mids.away.map((x) => x.m)) as number) : null;
+    const standing = venues.map((v) => stoodAt(v, t)).filter((m): m is number => m !== null);
+    const c = standing.length >= 2 ? (median(standing) as number) : null;
     if (!consV.length || consV[consV.length - 1] !== c) {
       consT.push(t);
       consV.push(c);
@@ -752,16 +799,16 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES, books
     const order: PlayJump["order"] = [];
     for (const v of venues) {
       const tr = (tracks.get(v) as Record<Side, Track>).away;
+      const st = stood.get(v) as Array<number | null>;
       let i = lastAt(tr.ms, from);
       // where it stood as the window opened: it must have been on the old side to be timed
       let before: boolean | null = null;
       if (i >= 0 && isLive(v, from)) {
-        const m = midOf({ bid: tr.bid[i], ask: tr.ask[i] });
+        const m = st[i];
         if (m !== null) before = (m - half) * dir < 0;
       }
       for (i += 1; i < tr.ms.length && tr.ms[i] <= t + rules.settleMs; i += 1) {
-        if (!isLive(v, tr.ms[i])) continue;
-        const m = midOf({ bid: tr.bid[i], ask: tr.ask[i] });
+        const m = st[i];
         if (m === null) continue;
         const past = (m - half) * dir >= 0;
         if (past && before === true) {
@@ -770,8 +817,7 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES, books
           // goes where the far side is put), and a quote that is back for a reading and past again is a step in a climb
           let held = true;
           for (let k = i + 1; k < tr.ms.length && tr.ms[k] <= tr.ms[i] + rules.jumpHoldMs; k += 1) {
-            if (!isLive(v, tr.ms[k])) continue;
-            const mk = midOf({ bid: tr.bid[k], ask: tr.ask[k] });
+            const mk = st[k];
             if (mk === null) continue;
             if (dir < 0 ? tr.bid[k] > half : tr.ask[k] < half) held = false;
             else if ((mk - half) * dir >= 0) held = true;

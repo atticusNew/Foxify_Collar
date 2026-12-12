@@ -47,11 +47,20 @@
  *   more the jump's way from where it was when the measure opened, up to its halfway time.
  *   (A cent it went that way for something else inside the look-back, and kept, counts as its
  *   beginning too: in hockey a penalty's cent before the goal. That can hide a true lead.)
- *   "Ahead of every venue" is ahead of every venue's beginning. And the same the other way: a
- *   venue is first of a book only when its time is before the book began, which for a book that
- *   came off its board is when it came off, and for one that moved on its board is the first of
- *   its prices from which it stood a cent or more its way from where it was. Both can only
- *   withhold a lead, never make one.
+ *   A venue that went the other way first has not begun: first means first toward the price
+ *   the move ended at. "Ahead of every venue" is ahead of every venue's beginning.
+ *   The other way it is like with like, at both ends: a venue is first of a book when it was
+ *   past halfway before the book's first word AND began before the book began, each by more
+ *   than the feed's reading of the book. A book that came off its board began when it came
+ *   off. One that moved on its board began at the first of its prices that stood a cent or
+ *   more the jump's way from the price it had as the first venue began (less the feed's
+ *   reading of it), and stayed so to its word. From that price, not from the window's opening:
+ *   a book prints every 3 to 30 seconds, and a drift of a cent before any venue moved, or the
+ *   tail of its answer to the play before, is not its beginning of this move. (Setting the
+ *   venue's halfway against the book's beginning, as was tried, withheld sound calls on a move
+ *   made in two steps: the book's answer to the first step comes before the venue's halfway at
+ *   the second.) A venue is read every second and its beginning sits close to its halfway;
+ *   that is why the two ways are not asked alike. Both rules can only withhold a lead.
  *
  *   A BOOK THAT OWES THE MOVE BEFORE. When a jump's measure opens where the last one's ended
  *   (two moves back to back, the same way) and a book priced across the last one had not made
@@ -97,7 +106,7 @@
  */
 
 import { PLAY_SEEN_EVERY_MS, type PlayGame } from "./playRecord";
-import { lastAt, median, playMid, playScoreFacts, type PlayBooks, type PlayJump, type PlayParts, type PlayRules } from "./playReplay";
+import { lastAt, median, playMid, playScoreFacts, playStood, type PlayBooks, type PlayJump, type PlayParts, type PlayRules } from "./playReplay";
 import { SIDES, type Side, type Venue } from "./types";
 
 export type NoVig = "proportional" | "additive" | "power";
@@ -284,7 +293,8 @@ export interface RefJumpBook {
   already?: true;
   /**
    * when its price began to move, where that was before `ms`: the first of its prices from which it stood a cent or
-   * more its way from where it was when the measure opened. Null when that price came by a read, so no time is known
+   * more the jump's way from the price it had as the first venue began (less its gap). Null when that price came by a
+   * read, so no time is known
    */
   begMs?: number | null;
   /** the jump was back to back with one the same way that the book had not made: its move may be its answer to that one */
@@ -439,6 +449,12 @@ export function refOf(game: PlayGame, b: PlayBooks, parts: Pick<PlayParts, "jump
   }
 
   // ---- each jump: the books priced across its window, and when each was past halfway of its own move ----
+  // each venue's middle as a jump reads it: of its standing quote, a quote pulled wide not being a move
+  const stood = new Map<Venue, Array<number | null>>();
+  for (const v of b.venues) {
+    const tr = b.tracks.get(v)?.away;
+    if (tr) stood.set(v, playStood(tr, (t) => b.isLive(v, t)));
+  }
   // the jump before: which way it went, and the books priced across it that had not made it
   let last: { dir: number; owing: Set<string> } | null = null;
   const jumps: PlayRefParts["jumps"] = parts.jumps.map((j: PlayJump) => {
@@ -452,12 +468,13 @@ export function refOf(game: PlayGame, b: PlayBooks, parts: Pick<PlayParts, "jump
     // it was when the measure opened, up to its halfway time
     const began = j.order.map((o) => {
       const tr = b.tracks.get(o.venue)?.away;
-      const m0 = midAt(o.venue, from);
-      if (!tr || m0 === null) return o.ms;
+      const st = stood.get(o.venue);
+      const at0 = tr ? lastAt(tr.ms, from) : -1;
+      const m0 = st && at0 >= 0 && b.isLive(o.venue, from) ? st[at0] : null;
+      if (!tr || !st || m0 === null) return o.ms;
       let at: number | null = null;
-      for (let i = lastAt(tr.ms, from) + 1; i < tr.ms.length && tr.ms[i] <= o.ms; i += 1) {
-        if (!b.isLive(o.venue, tr.ms[i])) continue;
-        const m = playMid({ bid: tr.bid[i], ask: tr.ask[i] });
+      for (let i = at0 + 1; i < tr.ms.length && tr.ms[i] <= o.ms; i += 1) {
+        const m = st[i];
         if (m === null) continue;
         if ((m - m0) * dir >= REF_OFF_MOVE) at ??= tr.ms[i];
         else at = null;
@@ -497,7 +514,9 @@ export function refOf(game: PlayGame, b: PlayBooks, parts: Pick<PlayParts, "jump
       // its time is where it went past halfway and stayed to the window's end: a price that went past and came back
       // short (a basket answered by a basket) was not its move, and nor was a spell it came back from short
       let word: RefJumpBook | null = null;
-      // where its price began: the first from which it stood a cent or more its way from where it was
+      // where its price began: the first from which it stood a cent or more its way from the price it had as the
+      // first venue began (less the feed's reading of it: its stamp can be that late)
+      const b0 = Math.max(i0, lastPriced(line, lastAt(line.ms, Math.min(...began) - line.gapMs)));
       let beg = -1;
       for (let i = i0 + 1; i <= i1; i += 1) {
         if (Number.isNaN(line.fair[i])) {
@@ -510,7 +529,7 @@ export function refOf(game: PlayGame, b: PlayBooks, parts: Pick<PlayParts, "jump
           continue;
         }
         off = false;
-        if ((line.fair[i] - f0) * dir < REF_OFF_MOVE) beg = -1;
+        if (i <= b0 || (line.fair[i] - line.fair[b0]) * dir < REF_OFF_MOVE) beg = -1;
         else if (beg < 0) beg = i;
         if ((line.fair[i] - half) * dir >= 0) {
           word ??= {
@@ -739,10 +758,11 @@ export class RefAdder {
           pair.waits.push(wait);
           // the book's time is late by up to its gap and the venue's by up to its own: a lead is one longer than the gap
           // that could explain it.
-          // And each is first only of one that had not begun to move
+          // The book is first only of a venue that had not begun to move; the venue is first when it was ahead at
+          // both ends, its beginning of the book's and its halfway of the book's word
           const mine = refBeganMs(m);
           if (began(k) - word > o.readGapMs) pair.bookFirst += 1;
-          else if (mine !== null && mine - o.ms > m.gapMs) pair.venueFirst += 1;
+          else if (-wait > m.gapMs && mine !== null && mine - began(k) > m.gapMs) pair.venueFirst += 1;
           else pair.tooClose += 1;
           at.pair.set(o.venue, pair);
         });

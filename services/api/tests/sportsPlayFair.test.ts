@@ -17,7 +17,7 @@ import { liveSendsFrom } from "../src/sportsVenues/playKeeper";
 import { PlayLive, type LiveEvent, type LiveSignal } from "../src/sportsVenues/playLive";
 import { parsePlay, type PlayHead } from "../src/sportsVenues/playRecord";
 import { REF_BACK_WAIT_MS, REF_GAP_LEAST_MS, REF_GAP_UNKNOWN_MS, REF_OFF_LATE_MS, REF_RULES, bookLines, noVig, refOf, refView, refWordMs, summariseRef } from "../src/sportsVenues/playRef";
-import { PLAY_RULES, analysePlay, playBooks } from "../src/sportsVenues/playReplay";
+import { PLAY_RULES, analysePlay, playBooks, playStood } from "../src/sportsVenues/playReplay";
 import type { Venue } from "../src/sportsVenues/types";
 
 const T0 = Date.parse("2026-12-12T01:00:00Z");
@@ -524,6 +524,94 @@ test("a book ahead of every venue's beginning is still first: the rule withholds
   const pin = summariseRef([parts], ADDITIVE).books[0];
   assert.deepEqual([pin.jumps.timed, pin.jumps.first, pin.jumps.firstClear, pin.jumps.behindFirstMs], [1, 1, 1, -11_000]);
   assert.deepEqual(pin.pairs, [{ venue: "kalshi", both: 1, bookFirst: 1, venueFirst: 0, tooClose: 0, venueBehindMs: 11_000 }]);
+});
+
+test("a venue is first of a book when it was ahead at both ends: a move in two steps that the venue led at each, and a book's drift before any venue moved, are still the venue first", () => {
+  // The shape of Spurs at Celtics, 11 Dec 2026, 02:07:37 (two baskets). Every venue 54 / 56 (middle 55), DraftKings
+  // worth 55, at 0. Seconds from the start:
+  //    60.0  Kalshi 52 / 54 (middle 53).  60.5 Novig.  61.0 ProphetX        two cents: no jump of its own
+  //    72.0  DraftKings 54 and 48: worth 53                                 its answer to the first step, 12 s on
+  //    80.0  Kalshi 47 / 49 (middle 48).  80.5 Novig.  81.0 ProphetX        the jump, 55 to 48, halfway 51.5
+  //    92.0  DraftKings 49 and 53: worth 48                                 its answer to the second, 12 s on
+  // Kalshi began at 60 and was past halfway at 80; DraftKings began at 72 and was past halfway at 92. Kalshi led each
+  // step by 12 s, more than the 10 s the feed's unmeasured reading of the book is taken as: the venue first. Set
+  // against the book's BEGINNING alone (72, before Kalshi's halfway at 80) it read as too close to call
+  const two: Array<[string, number, number, number]> = [
+    ["k", 0, 54, 56], ["n", 0, 54, 56], ["x", 0, 54, 56],
+    ["k", 60, 52, 54], ["n", 60.5, 52, 54], ["x", 61, 52, 54],
+    ["k", 80, 47, 49], ["n", 80.5, 47, 49], ["x", 81, 47, 49], ["k", 290, 47, 49],
+  ];
+  const steps = playWhole(parsePlay(court(two, [["draftkings", 0, 56, 46], ["draftkings", 72, 54, 48], ["draftkings", 92, 49, 53]], "fx-7")), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES });
+  assert.deepEqual(steps.jumps.map((j) => [j.ms, j.fromCents, j.toCents]), [[at(80), 55, 48]]);
+  assert.deepEqual(steps.ref!.jumps[0].began, [at(60), at(60.5), at(61)]);
+  assert.deepEqual(steps.ref!.jumps[0].made, [{ book: "draftkings", ms: at(92), offMs: null, gapMs: REF_GAP_UNKNOWN_MS, begMs: at(72) }]);
+  assert.deepEqual(summariseRef([steps], ADDITIVE).books[0].pairs, [{ venue: "kalshi", both: 1, bookFirst: 0, venueFirst: 1, tooClose: 0, venueBehindMs: -12_000 }]);
+
+  // The shape of the same game at 01:29:39. Every venue 54 / 56, FanDuel worth 55, at 0:
+  //    55.0  FanDuel 54.5 and 47.5: worth 53.5                              a drift, 25 s before any venue moved
+  //    80.0  Kalshi 49 / 51 (middle 50).  80.5 Novig.  81.0 ProphetX        the jump, 55 to 50
+  //    85.0  FanDuel 55 and 47: worth 54                                    back up
+  //    92.0  FanDuel 51 and 51: worth 50                                    its answer, 12 s after Kalshi
+  // The jump's measure opens at 50.5, so the drift is inside the book's window, and it stood a cent from the window's
+  // opening price all the way to the word: measured from there the book "began" at 55 and the call was too close.
+  // Its beginning is measured from the price it had as the first venue began, less the feed's reading (70 s: 53.5).
+  // From that it first stood a cent the jump's way at 92: the venue first by 12 s at both ends
+  const one: Array<[string, number, number, number]> = [
+    ["k", 0, 54, 56], ["n", 0, 54, 56], ["x", 0, 54, 56],
+    ["k", 80, 49, 51], ["n", 80.5, 49, 51], ["x", 81, 49, 51], ["k", 290, 49, 51],
+  ];
+  const drift = playWhole(parsePlay(court(one, [["fanduel", 0, 56, 46], ["fanduel", 55, 54.5, 47.5], ["fanduel", 85, 55, 47], ["fanduel", 92, 51, 51]], "fx-8")), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES });
+  assert.deepEqual(drift.jumps.map((j) => [j.ms, j.sinceMs, j.fromCents, j.toCents]), [[at(80), at(50.5), 55, 50]]);
+  assert.deepEqual(drift.ref!.jumps[0].made, [{ book: "fanduel", ms: at(92), offMs: null, gapMs: REF_GAP_UNKNOWN_MS }]);
+  assert.deepEqual(summariseRef([drift], ADDITIVE).books[0].pairs, [{ venue: "kalshi", both: 1, bookFirst: 0, venueFirst: 1, tooClose: 0, venueBehindMs: -12_000 }]);
+});
+
+test("a quote pulled wide is not a venue's move: it moves neither the venues' middle nor the venue's time, and the jump is found where the venues did move", () => {
+  // a venue's standing quote: 32 / 33; pulled to 27.5 / 60 and 27.5 / 57 (bid down and ask up: still 32.5); a crossed
+  // reading (still 32.5); 33.5 / 40 (the bid is up: its new quote, 36.75); 30 / 41 (wider both ways: still 36.75);
+  // 30 / 40 (the bid is down and the ask where it stood: its new quote, 35); not being read (nothing, and the standing quote is lost); 20 / 60
+  // (the first after that: it is the standing quote)
+  const tr = { ms: [0, 1, 2, 3, 4, 5, 6, 7, 8], bid: [3200, 2750, 2750, 3030, 3350, 3000, 3000, 3000, 2000], bidQty: [], ask: [3300, 6000, 5700, 2247, 4000, 4100, 4000, 4000, 6000], askQty: [] };
+  assert.deepEqual(playStood(tr, (t) => t !== 7), [3250, 3250, 3250, 3250, 3675, 3675, 3500, null, 4000]);
+
+  // The shape of a penalty in Islanders at Hurricanes, 12 Dec 2026, 02:16:08. Every venue 32 / 33, every book worth
+  // 32.5, at 0. Seconds from the start:
+  //    60.0  Novig pulls its quote: 27.5 / 60 (middle 43.75), then 27.5 / 57 at 62
+  //    60.4  DraftKings takes the game off its board
+  //    61.0  ProphetX crossed, 30.3 / 22.47; then pulled, 19 / 61 (middle 40), at 64
+  //    61.0  Kalshi 30 / 31, then 28 / 31 at 63: the wrong way
+  //    88.2  BookMaker takes the game off its board
+  //    89.4  DraftKings back at 37.5 and 64.5: worth 36.5
+  //    97.9  Kalshi 36 / 37.   98.0  Novig 33.5 / 40.   98.5  ProphetX 36 / 37
+  //   130.0  BookMaker back at 37.5 and 64.5
+  // By the middles as given, two pulled quotes of three lift the venues' middle to 40 at 64 and a jump is found there,
+  // Novig "first" at 60.0: thirty-eight seconds before any venue moved; and when the venues do move, their middle
+  // comes DOWN from 40. By standing quotes the venues' middle is 32.5 until 98.0, and the jump is 32.5 to 36.5 with
+  // Kalshi first at 97.9
+  const quotes: Array<[string, number, number, number]> = [
+    ["k", 0, 32, 33], ["n", 0, 32, 33], ["x", 0, 32, 33],
+    ["n", 60, 27.5, 60], ["k", 61, 30, 31], ["x", 61, 30.3, 22.47], ["n", 62, 27.5, 57], ["k", 63, 28, 31], ["x", 64, 19, 61],
+    ["k", 97.9, 36, 37], ["n", 98, 33.5, 40], ["x", 98.5, 36, 37], ["k", 290, 36, 37],
+  ];
+  const prices: Array<[string, number, number, number]> = [
+    ["draftkings", 0, 33.5, 68.5], ["bookmaker", 0, 33.5, 68.5],
+    ["draftkings", 60.4, 0, 0], ["bookmaker", 88.2, 0, 0], ["draftkings", 89.4, 37.5, 64.5], ["bookmaker", 130, 37.5, 64.5],
+  ];
+  const parts = playWhole(parsePlay(court(quotes, prices, "fx-9")), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES });
+  assert.deepEqual(parts.jumps.map((j) => [j.ms, j.sinceMs, j.fromCents, j.toCents, j.order.map((o) => [o.venue, o.ms])]), [[at(97.9), at(68), 32.5, 36.5, [["kalshi", at(97.9)], ["novig", at(98)], ["prophetx", at(98.5)]]]]);
+  // no venue began before it was past halfway: Kalshi's two cents the other way are not a beginning, nor is a pulled quote
+  assert.deepEqual(parts.ref!.jumps[0].began, [at(97.9), at(98), at(98.5)]);
+  // What this cannot show, and says so: DraftKings came off its board 37.5 s before the first venue, more than the
+  // 15 s a spell may begin before it, so it is counted as off its board already and is not timed, though by the
+  // lines it had the whistle first. BookMaker, off 9.7 s before, is the book first
+  assert.deepEqual(parts.ref!.jumps[0].made, [
+    { book: "bookmaker", ms: at(130), offMs: at(88.2), gapMs: REF_GAP_UNKNOWN_MS, spell: true },
+    { book: "draftkings", ms: at(89.4), offMs: at(60.4), gapMs: REF_GAP_UNKNOWN_MS, spell: true, already: true },
+  ]);
+  const sum = summariseRef([parts], ADDITIVE);
+  const [bm, dk] = ["bookmaker", "draftkings"].map((name) => sum.books.find((b) => b.book === name)!);
+  assert.deepEqual(bm.pairs, [{ venue: "kalshi", both: 1, bookFirst: 1, venueFirst: 0, tooClose: 0, venueBehindMs: 9700 }]);
+  assert.deepEqual([dk.jumps.made, dk.jumps.timed, dk.jumps.offAlready], [1, 0, 1]);
 });
 
 test("a book that owes the move before is not timed: two jumps the same way back to back, and a slow book's answer to the first lands in the window of the second", () => {
