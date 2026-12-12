@@ -784,6 +784,37 @@ test("the replay: who moved first and by how much more than a read gap, how long
   assert.throws(() => playRulesFrom((n) => (n === "jump" ? "abc" : null)), /jump must be a number from 0\.5 to 50/);
 });
 
+test("one move is one jump: it is not found again while the look-back still holds it, nor when the middle goes on moving with the venues crossing where they already had", () => {
+  const S = 1000;
+  const QTY = 50_000;
+  // two venues, so the middle is halfway between them: it moves when either does
+  const head: PlayHead = { ...HEAD, venues: { kalshi: { id: "k", fee: { theta: 0 } }, prophetx: { id: "x", fee: { theta: 0 } } } };
+  const build = (more: Array<[string, number, number, number]>): string => {
+    const lines: unknown[] = [{ k: "g", v: 1, ...head }];
+    const both = (v: string, sec: number, bid: number, ask: number): void => {
+      lines.push(["q", v, "a", T0 + sec * S, 0, bid * 100, QTY, ask * 100, QTY]);
+      lines.push(["q", v, "h", T0 + sec * S, 0, (100 - ask) * 100, QTY, (100 - bid) * 100, QTY]);
+    };
+    for (const v of ["k", "x"]) both(v, 0, 49, 51);
+    for (const m of more) both(...m);
+    for (let sec = 10; sec <= 200; sec += 10) for (const v of ["k", "x"]) lines.push(["k", v, T0 + sec * S, 10, 1000, 30, "p"]);
+    return `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`;
+  };
+  const jumpsOf = (more: Array<[string, number, number, number]>): Array<[number, number, number, string[]]> => analysePlay(parsePlay(build(more))).jumps.map((j) => [(j.ms - T0) / S, j.fromCents, j.toCents, j.order.map((o) => `${o.venue} ${(o.ms - T0) / S}`)]);
+  // Kalshi goes to 60 at 60 s and ProphetX at 61 s: the middle 50, 55, 60, found at 60 s and 60 twenty seconds on. At
+  // 85 s Kalshi ticks up a cent. Looking back 30 seconds from 85 the middle was still 50, so the same ten cents are
+  // there to be found again: they are not, since the next jump is looked for only from 90 s
+  assert.deepEqual(jumpsOf([["k", 60, 59, 61], ["x", 61, 59, 61], ["k", 85, 60, 62], ["k", 190, 60, 62.5]]), [[60, 50, 60, ["kalshi 60", "prophetx 61"]]]);
+  // ProphetX ten seconds behind, and Kalshi's tick at 95 s, past the 90: looking back from 95 the middle was 55 at 65 s
+  // and is 60.5, a move of 5.5 whose halfway both venues passed at 60 s and 70 s, where the first jump has them. The same move
+  assert.deepEqual(jumpsOf([["k", 60, 59, 61], ["x", 70, 59, 61], ["k", 95, 60, 62], ["k", 190, 60, 62.5]]), [[60, 50, 60, ["kalshi 60", "prophetx 70"]]]);
+  // a move of its own, later, is a second jump: both venues to 67 at 150 s
+  assert.deepEqual(jumpsOf([["k", 60, 59, 61], ["x", 70, 59, 61], ["k", 95, 60, 62], ["k", 150, 66, 68], ["x", 150.5, 66, 68], ["k", 190, 66, 68.5]]), [
+    [60, 50, 60, ["kalshi 60", "prophetx 70"]],
+    [150, 60.5, 67, ["kalshi 150", "prophetx 150.5"]],
+  ]);
+});
+
 test("the replay leaves out what it cannot stand behind: a stretch a venue was not read, a book that dropped, and a price that came back", () => {
   const S = 1000;
   const QTY = 50_000;
