@@ -1,0 +1,353 @@
+THE PRICE SHEET: NFL, 14 games still to start, read 2026-12-12T05:45:38.297Z
+Paper only: prices as read, after published fees, the best price of each book and the size shown there. No order is placed. No winner is picked: the sheet says where a club costs less than it is worth, and passes where none does.
+
+The fair price of a club is the middle of the sharp sources read, each one's price of it with its margin taken out. The margin is taken out two ways, by shares and by the power way, which takes more of it from the longshot; the range is the least and the most any source gives by either. A club counts as under fair only against the lowest.
+Books read: Pinnacle (14 games, from OpticOdds), Circa Sports (14 games, from OpticOdds), BookMaker (14 games, from OpticOdds), Betfair Exchange (14 games, from OpticOdds), Novig (14 games, from OpticOdds), DraftKings (14 games, from ESPN's scoreboard).
+Between the sources: 1.11c apart on average, and more than 2.4c apart on 2 clubs, marked unsure. A gap smaller than that is not a gap.
+The rule: buy at the offer where it costs 1c or more under the lowest fair price with the fee; else leave a bid resting where that would; else pass. The stake is 25% of the share of a $7,000.00 bankroll that grows it fastest at that gap, and never over $200.00 a club. The loss is limited by the size of the stake, not by a stop.
+Fees: as each venue publishes them. A price is written on the step of its venue: a whole cent on Kalshi, a quarter of a cent on a Polymarket US game winner.
+An order left resting on Kalshi is cancelled when a market it paused reopens: look at it after any halt and put it back. Neither app takes a stop order.
+
+IN SHORT
+  28 clubs, 28 with a fair price. At the offer 0 cost less than the lowest fair price; on average a club costs 2.91c over the lowest fair price.
+  The rule: to buy at the offer 0, to leave a bid resting 0, to pass 28. If every one of its orders fills: $0.00 in all, and that is the most that can be lost.
+
+AT $500 A GAME: one club of each game by the cheapest way in, with the sales that go with it
+This part is not the rule speaking: it always gives a way in. Beside each club is the rule's own word and Kelly's stake, which is nothing where the price is not under fair.
+The club of a game is the one whose price stands better against the middle fair price. The order is by the price against the LOWEST fair price any source gives, the best first.
+
+  BY HAND, on the app:
+    1. Rest a limit buy at the price given. A bid left resting on Polymarket US pays no fee.
+    2. When it fills, rest the sales, good till cancelled. Each stands alone: none needs another to fill.
+    3. Not filled 30 minutes before the start: cancel it and skip the game.
+    4. Once the game is on, do nothing. Never sell at the market.
+    On Kalshi, look at the sales after any halt: it cancels resting orders when a paused market reopens.
+  WITH AN ENGINE that watches the bid: the same buy and sales, and a stop that sells what is left when the bid is 67% of the price paid or less. The stop comes down once every sale has filled.
+    Its figures are ESTIMATES: the stop is counted as sold at its own price at the API's taker fee, and a price that jumps sells lower. Neither app takes a stop order.
+  The chances are those of a fair price that moves without jumps, at the middle fair price: a sale fills that often at the most, and the whole stake is lost that often at the least.
+  If every buy fills, over the 14 games: by hand $71 on average, a week $893 from that either way, -$6,995 at the worst; with the engine $16, $570 either way, -$2,548 at the worst.
+
+  WHAT THE RECORD SHOWS of each shape: every club of 148 NFL games by the minute on Kalshi, bought at the bid of its scheduled start, per $500
+    shape                    lost it all lost part no loss   sales filled         on average one result   worst
+    held to the end                  50%        0%     50%                     -$3 (+/- $50)   +/- $603   -$500
+    the ladder                       11%       17%     72%    88% 76% 57%       $3 (+/- $21)   +/- $257   -$500
+    the ladder with a stop            0%       51%     49%    70% 56% 39%     -$10 (+/- $15)   +/- $180   -$281
+    No shape's average is told from another's: the give or take of each is larger than the differences. The shapes change how results are spread, not what they come to.
+    A bid is counted as filled at the bid of the scheduled start. How often one fills is not known from these bars.
+
+ 1. New Orleans Saints (NO) against Carolina Panthers, Sun, Dec 13, 1:00 PM New York
+    Buy      1,702 at 29c on Kalshi by a bid left resting: $499.88 with the fee. Taken now it costs 31.47c on Kalshi with the fee.
+    Price    fair 29.93c, 29.61c to 31.24c over 5 sources. The stake is $10 under fair at the middle, $4 under at the lowest, $32 under at the highest.
+    Rule     PASS, no edge. Kelly's stake: nothing.
+    Sales    496 at 34c, 443 at 38c, 391 at 43c. All filled, the stake is back and 372 ride for nothing.
+    By hand  Wins $372 (30 in 100). Loses: -$500 (12), -$333 (9), -$167 (9). Stake back and no more (40).
+    Engine   stop at 19c. Wins $372 (20 in 100). Stopped: -$195 (27), -$117 (15), -$30 (12). Stake back and no more (26). An estimate.
+    No view  in place of $250 on each club, which is this and a pair that pays only its fees: 494 of NO at 29c on Kalshi, $145.09. Sales 144 at 34c, 129 at 38c, 114 at 43c. Wins $107 (30 in 100). Loses: -$145 (12), -$97 (9), -$48 (9). Stake back and no more (40).
+
+ 2. Indianapolis Colts (IND) against Philadelphia Eagles, Sun, Dec 13, 1:00 PM New York
+    Buy      1,237 at 40c on Kalshi by a bid left resting: $500.00 with the fee. Taken now it costs 42.7c on Kalshi with the fee.
+    Price    fair 41.18c, 40.74c to 43.5c over 5 sources. The stake is $9 under fair at the middle, $4 under at the lowest, $38 under at the highest. The sources disagree: unsure.
+    Rule     PASS, no edge. Kelly's stake: nothing.
+    Sales    366 at 46c, 330 at 51c, 285 at 59c. All filled, the stake is back and 256 ride for nothing.
+    By hand  Wins $257 (41 in 100). Loses: -$500 (10), -$333 (9), -$166 (11). Stake back and no more (29).
+    Engine   stop at 26c. Wins $257 (27 in 100). Stopped: -$195 (24), -$119 (15), -$33 (15). Stake back and no more (19). An estimate.
+    No view  in place of $250 on each club, which is this and a pair that pays only its fees: 192 of IND at 40c on Kalshi, $77.61. Sales 57 at 46c, 51 at 51c, 44 at 59c. Wins $40 (41 in 100). Loses: -$78 (10), -$52 (9), -$26 (11). Stake back and no more (29).
+
+ 3. Tampa Bay Buccaneers (TB) against Baltimore Ravens, Sun, Dec 13, 1:00 PM New York
+    Buy      1,151 at 43c on Kalshi by a bid left resting: $499.88 with the fee. Taken now it costs 45.73c on Kalshi with the fee.
+    Price    fair 44.12c, 43.73c to 44.74c over 5 sources. The stake is $8 under fair at the middle, $3 under at the lowest, $15 under at the highest.
+    Rule     PASS, no edge. Kelly's stake: nothing.
+    Sales    343 at 49c, 305 at 55c, 266 at 63c. All filled, the stake is back and 237 ride for nothing.
+    By hand  Wins $237 (44 in 100). Loses: -$500 (10), -$333 (10), -$167 (10). Stake back and no more (26).
+    Engine   stop at 28c. Wins $237 (29 in 100). Stopped: -$194 (23), -$119 (17), -$33 (14). Stake back and no more (17). An estimate.
+    No view  in place of $250 on each club, which is this and a pair that pays only its fees: 129 of TB at 43c on Kalshi, $56.02. Sales 38 at 49c, 34 at 55c, 30 at 63c. Wins $27 (44 in 100). Loses: -$56 (10), -$38 (10), -$19 (10). Stake back and no more (26).
+
+ 4. Buffalo Bills (BUF) against Green Bay Packers, Sun, Dec 13, 8:20 PM New York
+    Buy      885 at 56c on Kalshi by a bid left resting: $499.49 with the fee. Taken now it costs 58.72c on Kalshi with the fee.
+    Price    fair 57.41c, 56.64c to 57.68c over 5 sources. The stake is $9 under fair at the middle, $2 under at the lowest, $11 under at the highest.
+    Rule     PASS, no edge. Kelly's stake: nothing.
+    Sales    262 at 64c, 236 at 71c, 206 at 81c. All filled, the stake is back and 181 ride for nothing.
+    By hand  Wins $181 (57 in 100). Loses: -$499 (10), -$333 (9), -$166 (10). Stake back and no more (14).
+    Engine   stop at 37c. Wins $181 (38 in 100). Stopped: -$187 (24), -$113 (15), -$29 (14). Stake back and no more (9). An estimate.
+    No view  in place of $250 on each club, which is this and a pair that pays only its fees: 138 of GB at 43c on Polymarket US, $59.34. Sales 41 at 48c, 37 at 53.75c, 32 at 61.5c. Wins $28 (43 in 100). Loses: -$59 (11), -$40 (9), -$20 (10). Stake back and no more (27).
+
+ 5. Cincinnati Bengals (CIN) against Kansas City Chiefs, Sun, Dec 13, 1:00 PM New York
+    Buy      1,183 at 42.25c on Polymarket US by a bid left resting: $499.82. Taken now it costs 44.72c on Kalshi with the fee.
+    Price    fair 42.87c, 42.32c to 43.79c over 5 sources. The stake is $7 under fair at the middle, $1 under at the lowest, $18 under at the highest.
+    Rule     PASS, no edge. Kelly's stake: nothing.
+    Sales    354 at 47c, 314 at 53c, 275 at 60.5c. All filled, the stake is back and 240 ride for nothing.
+    By hand  Wins $239 (43 in 100). Loses: -$500 (9), -$333 (10), -$167 (10). Stake back and no more (28).
+    Engine   stop at 28c. Wins $239 (27 in 100). Stopped: -$174 (22), -$105 (19), -$25 (14). Stake back and no more (18). An estimate.
+    No view  in place of $250 on each club, which is this and a pair that pays only its fees: 156 of CIN at 42.25c on Polymarket US, $65.91. Sales 47 at 47c, 41 at 53c, 36 at 60.5c. Wins $32 (43 in 100). Loses: -$66 (9), -$44 (10), -$22 (10). Stake back and no more (28).
+
+ 6. Atlanta Falcons (ATL) against Cleveland Browns, Sun, Dec 13, 1:00 PM New York
+    Buy      1,301 at 38c on Kalshi by a bid left resting: $499.84 with the fee. Taken now it costs 40.67c on Kalshi with the fee.
+    Price    fair 38.68c, 38.36c to 39.44c over 5 sources. The stake is $3 under fair at the middle, $1 over at the lowest, $13 under at the highest.
+    Rule     PASS, no edge. Kelly's stake: nothing.
+    Sales    382 at 44c, 343 at 49c, 300 at 56c. All filled, the stake is back and 276 ride for nothing.
+    By hand  Wins $276 (39 in 100). Loses: -$500 (12), -$333 (9), -$167 (10). Stake back and no more (30).
+    Engine   stop at 25c. Wins $276 (25 in 100). Stopped: -$192 (28), -$116 (15), -$30 (13). Stake back and no more (19). An estimate.
+    No view  in place of $250 on each club, which is this and a pair that pays only its fees: 240 of ATL at 38c on Kalshi, $92.21. Sales 71 at 44c, 63 at 49c, 55 at 56c. Wins $51 (39 in 100). Loses: -$92 (12), -$61 (9), -$31 (10). Stake back and no more (30).
+
+ 7. Los Angeles Chargers (LAC) against Las Vegas Raiders, Sun, Dec 13, 4:05 PM New York
+    Buy      1,290 at 38.75c on Polymarket US by a bid left resting: $499.88. Taken now it costs 41.68c on Kalshi with the fee.
+    Price    fair 39.21c, 38.65c to 40.37c over 5 sources. The stake is $6 under fair at the middle, $1 over at the lowest, $21 under at the highest.
+    Rule     PASS, no edge. Kelly's stake: nothing.
+    Sales    385 at 43.25c, 344 at 48.5c, 300 at 55.5c. All filled, the stake is back and 261 ride for nothing.
+    By hand  Wins $261 (39 in 100). Loses: -$500 (9), -$333 (10), -$167 (10). Stake back and no more (32).
+    Engine   stop at 25.75c. Wins $261 (25 in 100). Stopped: -$173 (23), -$104 (18), -$24 (14). Stake back and no more (20). An estimate.
+    No view  in place of $250 on each club, which is this and a pair that pays only its fees: 231 of LAC at 38.75c on Polymarket US, $89.51. Sales 69 at 43.25c, 62 at 48.5c, 54 at 55.5c. Wins $46 (39 in 100). Loses: -$90 (9), -$60 (10), -$30 (10). Stake back and no more (32).
+
+ 8. Houston Texans (HOU) against Washington Commanders, Sun, Dec 13, 1:00 PM New York
+    Buy      829 at 60.25c on Polymarket US by a bid left resting: $499.47. Taken now it costs 62.67c on Kalshi with the fee.
+    Price    fair 60.79c, 59.94c to 61.05c over 5 sources. The stake is $4 under fair at the middle, $3 over at the lowest, $7 under at the highest.
+    Rule     PASS, no edge. Kelly's stake: nothing.
+    Sales    248 at 67c, 221 at 75.5c, 193 at 86.25c. All filled, the stake is back and 167 ride for nothing.
+    By hand  Wins $167 (61 in 100). Loses: -$499 (9), -$333 (10), -$166 (10). Stake back and no more (10).
+    Engine   stop at 40c. Wins $167 (39 in 100). Stopped: -$172 (23), -$104 (18), -$24 (14). Stake back and no more (6). An estimate.
+    No view  in place of $250 on each club, which is this and a pair that pays only its fees: 222 of WAS at 39.25c on Polymarket US, $87.14. Sales 66 at 43.75c, 59 at 49.25c, 52 at 56.25c. Wins $45 (39 in 100). Loses: -$87 (10), -$58 (10), -$29 (10). Stake back and no more (31).
+
+ 9. Jacksonville Jaguars (JAC) against Pittsburgh Steelers, Mon, Dec 14, 8:15 PM New York
+    Buy      690 at 72c on Kalshi by a bid left resting: $499.28 with the fee. Taken now it costs 74.38c on Kalshi with the fee.
+    Price    fair 73.37c, 71.98c to 74.39c over 5 sources. The stake is $7 under fair at the middle, $3 over at the lowest, $14 under at the highest.
+    Rule     PASS, no edge. Kelly's stake: nothing.
+    Sales    206 at 81c, 183 at 91c. A further sale would rest over 97c and is left off: 301 ride.
+    By hand  Wins $134 (73 in 100). Loses: -$499 (10), -$333 (10), -$167 (7).
+    Engine   stop at 48c. Wins $134 (49 in 100). Stopped: -$180 (23), -$109 (18), -$28 (10). An estimate.
+    No view  in place of $250 on each club, which is this and a pair that pays only its fees: 580 of PIT at 27c on Polymarket US, $156.60. Sales 174 at 30c, 155 at 33.75c, 135 at 38.75c. Wins $116 (27 in 100). Loses: -$157 (11), -$104 (10), -$52 (10). Stake back and no more (42).
+
+10. Detroit Lions (DET) against Tennessee Titans, Sun, Dec 13, 1:00 PM New York
+    Buy      622 at 80c on Kalshi by a bid left resting: $499.34 with the fee. Taken now it costs 82.08c on Kalshi with the fee.
+    Price    fair 81.98c, 79.81c to 82.42c over 5 sources. The stake is $11 under fair at the middle, $3 over at the lowest, $13 under at the highest.
+    Rule     PASS, no edge. Kelly's stake: nothing.
+    Sales    185 at 90c. A further sale would rest over 97c and is left off: 437 ride.
+    By hand  Wins $104 (82 in 100). Loses: -$499 (9), -$333 (9).
+    Engine   stop at 53c. Wins $104 (62 in 100). Stopped: -$181 (22), -$109 (16). An estimate.
+    No view  in place of $250 on each club, which is this and a pair that pays only its fees: 1,057 of TEN at 18c on Kalshi, $193.01. Sales 311 at 21c, 272 at 24c, 241 at 27c. Wins $233 (18 in 100). Loses: -$193 (14), -$129 (11), -$64 (8). Stake back and no more (49).
+
+11. Seattle Seahawks (SEA) against New York Giants, Sun, Dec 13, 4:25 PM New York
+    Buy      632 at 79c on Polymarket US by a bid left resting: $499.28. Taken now it costs 81.12c on Kalshi with the fee.
+    Price    fair 80.09c, 78.49c to 80.39c over 5 sources. The stake is $7 under fair at the middle, $3 over at the lowest, $9 under at the highest.
+    Rule     PASS, no edge. Kelly's stake: nothing.
+    Sales    189 at 88c. A further sale would rest over 97c and is left off: 443 ride.
+    By hand  Wins $110 (80 in 100). Loses: -$499 (9), -$333 (11).
+    Engine   stop at 52.5c. Wins $110 (58 in 100). Stopped: -$171 (22), -$103 (20). An estimate.
+    No view  in place of $250 on each club, which is this and a pair that pays only its fees: 918 of NYG at 20.25c on Polymarket US, $185.90. Sales 275 at 22.5c, 243 at 25.5c, 214 at 29c. Wins $186 (20 in 100). Loses: -$186 (12), -$124 (10), -$62 (9). Stake back and no more (49).
+
+12. New York Jets (NYJ) against Denver Broncos, Sun, Dec 13, 1:00 PM New York
+    Buy      1,237 at 40c on Kalshi by a bid left resting: $500.00 with the fee. Taken now it costs 42.7c on Kalshi with the fee.
+    Price    fair 40.68c, 39.83c to 41.24c over 5 sources. The stake is $3 under fair at the middle, $7 over at the lowest, $10 under at the highest.
+    Rule     PASS, no edge. Kelly's stake: nothing.
+    Sales    366 at 46c, 330 at 51c, 285 at 59c. All filled, the stake is back and 256 ride for nothing.
+    By hand  Wins $257 (41 in 100). Loses: -$500 (11), -$333 (9), -$166 (11). Stake back and no more (28).
+    Engine   stop at 26c. Wins $257 (26 in 100). Stopped: -$195 (27), -$119 (15), -$33 (14). Stake back and no more (18). An estimate.
+    No view  in place of $250 on each club, which is this and a pair that pays only its fees: 196 of NYJ at 40c on Kalshi, $79.22. Sales 58 at 46c, 52 at 51c, 45 at 59c. Wins $41 (41 in 100). Loses: -$79 (11), -$53 (9), -$27 (11). Stake back and no more (28).
+
+13. San Francisco 49ers (SF) against Los Angeles Rams, Sun, Dec 13, 4:25 PM New York
+    Buy      719 at 69.5c on Polymarket US by a bid left resting: $499.71. Taken now it costs 72.08c on Polymarket US with the fee.
+    Price    fair 69.88c, 68.35c to 70.84c over 5 sources. The stake is $3 under fair at the middle, $8 over at the lowest, $10 under at the highest.
+    Rule     PASS, no edge. Kelly's stake: nothing.
+    Sales    216 at 77.25c, 191 at 87c. A further sale would rest over 97c and is left off: 312 ride.
+    By hand  Wins $145 (70 in 100). Loses: -$500 (10), -$333 (10), -$167 (10).
+    Engine   stop at 46.25c. Wins $145 (44 in 100). Stopped: -$171 (24), -$103 (18), -$24 (14). An estimate.
+    No view  in place of $250 on each club, which is this and a pair that pays only its fees: 466 of LAR at 30.25c on Polymarket US, $140.97. Sales 139 at 33.75c, 124 at 38c, 109 at 43.25c. Wins $94 (30 in 100). Loses: -$141 (11), -$94 (10), -$47 (10). Stake back and no more (39).
+
+14. Chicago Bears (CHI) against Miami Dolphins, Sun, Dec 13, 1:00 PM New York
+    Buy      543 at 92c on Polymarket US by a bid left resting: $499.56. Taken now it costs 93.27c on Polymarket US with the fee.
+    Price    fair 92.97c, 89.26c to 93.53c over 5 sources. The stake is $5 under fair at the middle, $15 over at the lowest, $8 under at the highest.
+    Rule     PASS, no edge. Kelly's stake: nothing.
+    Sales    none: no price under 97c brings a share of the stake back.
+    By hand  Wins $43 (93 in 100). Loses: -$500 (7).
+    Engine   stop at 61.25c. Wins $43 (82 in 100). Stopped: -$170 (18). An estimate.
+    No view  in place of $250 on each club, which is this and a pair that pays only its fees: 3,239 of MIA at 7c on Kalshi, $230.62. Sales 869 at 9c, 781 at 10c, 710 at 11c. Wins $879 (7 in 100). Loses: -$231 (22), -$154 (8), -$77 (6). Stake back and no more (57).
+
+THE RULE'S OWN SHEET: every club, the widest gap first
+
+ 1. Indianapolis Colts (IND) against Philadelphia Eagles, Sun, Dec 13, 1:00 PM New York
+    Fair    41.18c, the middle of 5 sources (Pinnacle 40.74c, Circa Sports 40.74c, BookMaker 43.16c, Betfair Exchange 41.51c, Novig 41.18c); 40.74c to 43.5c by either way of taking the margin out. They stand 2.42c apart: this fair price is unsure. Beside them, not counted: DraftKings 41.69c.
+    Offer   41c on Kalshi, 42.7c with the fee: 1.96c over the lowest fair price, 1.52c over the middle.
+    Bid     40c on Kalshi, 40.42c with the fee if it fills: 0.32c under the lowest fair price, 0.76c under the middle.
+    Do      PASS. Nothing here is 1c under the lowest fair price.
+
+ 2. Tampa Bay Buccaneers (TB) against Baltimore Ravens, Sun, Dec 13, 1:00 PM New York
+    Fair    44.12c, the middle of 5 sources (Pinnacle 43.92c, Circa Sports 44.43c, BookMaker 44.43c, Betfair Exchange 44.12c, Novig 43.73c); 43.73c to 44.74c by either way of taking the margin out. Beside them, not counted: DraftKings 44.13c.
+    Offer   44c on Kalshi, 45.73c with the fee: 2c over the lowest fair price, 1.61c over the middle.
+    Bid     43c on Kalshi, 43.43c with the fee if it fills: 0.3c under the lowest fair price, 0.69c under the middle.
+    Do      PASS. Nothing here is 1c under the lowest fair price.
+
+ 3. New Orleans Saints (NO) against Carolina Panthers, Sun, Dec 13, 1:00 PM New York
+    Fair    29.93c, the middle of 5 sources (Pinnacle 29.93c, Circa Sports 30.31c, BookMaker 29.72c, Betfair Exchange 30.15c, Novig 29.61c); 29.61c to 31.24c by either way of taking the margin out. Beside them, not counted: DraftKings 30.52c.
+    Offer   30c on Kalshi, 31.47c with the fee: 1.86c over the lowest fair price, 1.54c over the middle.
+    Bid     29c on Kalshi, 29.37c with the fee if it fills: 0.24c under the lowest fair price, 0.56c under the middle.
+    Do      PASS. Nothing here is 1c under the lowest fair price.
+
+ 4. Buffalo Bills (BUF) against Green Bay Packers, Sun, Dec 13, 8:20 PM New York
+    Fair    57.41c, the middle of 5 sources (Pinnacle 57.13c, Circa Sports 57.5c, BookMaker 57.68c, Betfair Exchange 57.41c, Novig 56.84c); 56.64c to 57.68c by either way of taking the margin out. Beside them, not counted: DraftKings 57.12c.
+    Offer   57c on Kalshi, 58.72c with the fee: 2.08c over the lowest fair price, 1.31c over the middle.
+    Bid     56c on Kalshi, 56.44c with the fee if it fills: 0.2c under the lowest fair price, 0.97c under the middle.
+    Do      PASS. Nothing here is 1c under the lowest fair price.
+
+ 5. Cincinnati Bengals (CIN) against Kansas City Chiefs, Sun, Dec 13, 1:00 PM New York
+    Fair    42.87c, the middle of 5 sources (Pinnacle 42.32c, Circa Sports 43.44c, BookMaker 42.87c, Betfair Exchange 42.96c, Novig 42.69c); 42.32c to 43.79c by either way of taking the margin out. Beside them, not counted: DraftKings 42.79c.
+    Offer   43c on Kalshi, 44.72c with the fee: 2.4c over the lowest fair price, 1.85c over the middle.
+    Bid     42.25c on Polymarket US, 42.25c with the fee if it fills: 0.07c under the lowest fair price, 0.62c under the middle.
+    Do      PASS. Nothing here is 1c under the lowest fair price.
+
+ 6. Atlanta Falcons (ATL) against Cleveland Browns, Sun, Dec 13, 1:00 PM New York
+    Fair    38.68c, the middle of 5 sources (Pinnacle 38.96c, Circa Sports 38.36c, BookMaker 38.36c, Betfair Exchange 38.73c, Novig 38.68c); 38.36c to 39.44c by either way of taking the margin out. Beside them, not counted: DraftKings 38.42c.
+    Offer   39c on Kalshi, 40.67c with the fee: 2.31c over the lowest fair price, 1.99c over the middle.
+    Bid     38c on Kalshi, 38.42c with the fee if it fills: 0.06c over the lowest fair price, 0.26c under the middle.
+    Do      PASS. Nothing here is 1c under the lowest fair price.
+
+ 7. Los Angeles Chargers (LAC) against Las Vegas Raiders, Sun, Dec 13, 4:05 PM New York
+    Fair    39.21c, the middle of 5 sources (Pinnacle 38.96c, Circa Sports 39.91c, BookMaker 38.65c, Betfair Exchange 39.27c, Novig 39.21c); 38.65c to 40.37c by either way of taking the margin out. Beside them, not counted: DraftKings 38.8c.
+    Offer   40c on Kalshi, 41.68c with the fee: 3.03c over the lowest fair price, 2.47c over the middle.
+    Bid     38.75c on Polymarket US, 38.75c with the fee if it fills: 0.1c over the lowest fair price, 0.46c under the middle.
+    Do      PASS. Nothing here is 1c under the lowest fair price.
+
+ 8. Washington Commanders (WAS) against Houston Texans, Sun, Dec 13, 1:00 PM New York
+    Fair    39.21c, the middle of 5 sources (Pinnacle 39.27c, Circa Sports 39.12c, BookMaker 38.95c, Betfair Exchange 39.59c, Novig 39.21c); 38.95c to 40.06c by either way of taking the margin out. Beside them, not counted: DraftKings 40.32c.
+    Offer   40c on Kalshi, 41.68c with the fee: 2.73c over the lowest fair price, 2.47c over the middle.
+    Bid     39.25c on Polymarket US, 39.25c with the fee if it fills: 0.3c over the lowest fair price, 0.04c over the middle.
+    Do      PASS. Nothing here is 1c under the lowest fair price.
+
+ 9. Houston Texans (HOU) against Washington Commanders, Sun, Dec 13, 1:00 PM New York
+    Fair    60.79c, the middle of 5 sources (Pinnacle 60.73c, Circa Sports 60.88c, BookMaker 61.05c, Betfair Exchange 60.41c, Novig 60.79c); 59.94c to 61.05c by either way of taking the margin out. Beside them, not counted: DraftKings 59.68c.
+    Offer   61c on Kalshi, 62.67c with the fee: 2.73c over the lowest fair price, 1.88c over the middle.
+    Bid     60.25c on Polymarket US, 60.25c with the fee if it fills: 0.31c over the lowest fair price, 0.54c under the middle.
+    Do      PASS. Nothing here is 1c under the lowest fair price.
+
+10. Jacksonville Jaguars (JAC) against Pittsburgh Steelers, Mon, Dec 14, 8:15 PM New York
+    Fair    73.37c, the middle of 5 sources (Pinnacle 73.15c, Circa Sports 73.63c, BookMaker 74.39c, Betfair Exchange 73.37c, Novig 72.9c); 71.98c to 74.39c by either way of taking the margin out. Beside them, not counted: DraftKings 73.07c.
+    Offer   73c on Kalshi, 74.38c with the fee: 2.4c over the lowest fair price, 1.01c over the middle.
+    Bid     72c on Kalshi, 72.36c with the fee if it fills: 0.38c over the lowest fair price, 1.01c under the middle.
+    Do      PASS. Nothing here is 1c under the lowest fair price.
+
+11. Cleveland Browns (CLE) against Atlanta Falcons, Sun, Dec 13, 1:00 PM New York
+    Fair    61.32c, the middle of 5 sources (Pinnacle 61.04c, Circa Sports 61.64c, BookMaker 61.64c, Betfair Exchange 61.27c, Novig 61.32c); 60.56c to 61.64c by either way of taking the margin out. Beside them, not counted: DraftKings 61.58c.
+    Offer   62c on Kalshi, 63.65c with the fee: 3.09c over the lowest fair price, 2.33c over the middle.
+    Bid     61c on Polymarket US, 61c with the fee if it fills: 0.44c over the lowest fair price, 0.32c under the middle.
+    Do      PASS. Nothing here is 1c under the lowest fair price.
+
+12. Detroit Lions (DET) against Tennessee Titans, Sun, Dec 13, 1:00 PM New York
+    Fair    81.98c, the middle of 5 sources (Pinnacle 81.57c, Circa Sports 82.42c, BookMaker 82.42c, Betfair Exchange 81.89c, Novig 81.98c); 79.81c to 82.42c by either way of taking the margin out. Beside them, not counted: DraftKings 84.84c.
+    Offer   81c on Kalshi, 82.08c with the fee: 2.27c over the lowest fair price, 0.1c over the middle.
+    Bid     80c on Kalshi, 80.28c with the fee if it fills: 0.47c over the lowest fair price, 1.7c under the middle.
+    Do      PASS. Nothing here is 1c under the lowest fair price.
+
+13. Denver Broncos (DEN) against New York Jets, Sun, Dec 13, 1:00 PM New York
+    Fair    59.32c, the middle of 5 sources (Pinnacle 60.17c, Circa Sports 59.26c, BookMaker 59.18c, Betfair Exchange 60.09c, Novig 59.32c); 58.76c to 60.17c by either way of taking the margin out. Beside them, not counted: DraftKings 59.35c.
+    Offer   60c on Kalshi, 61.68c with the fee: 2.92c over the lowest fair price, 2.36c over the middle.
+    Bid     59.25c on Polymarket US, 59.25c with the fee if it fills: 0.49c over the lowest fair price, 0.07c under the middle.
+    Do      PASS. Nothing here is 1c under the lowest fair price.
+
+14. Seattle Seahawks (SEA) against New York Giants, Sun, Dec 13, 4:25 PM New York
+    Fair    80.09c, the middle of 5 sources (Pinnacle 80.15c, Circa Sports 80.09c, BookMaker 80.39c, Betfair Exchange 79.94c, Novig 79.77c); 78.49c to 80.39c by either way of taking the margin out. Beside them, not counted: DraftKings 80.8c.
+    Offer   80c on Kalshi, 81.12c with the fee: 2.63c over the lowest fair price, 1.03c over the middle.
+    Bid     79c on Polymarket US, 79c with the fee if it fills: 0.51c over the lowest fair price, 1.09c under the middle.
+    Do      PASS. Nothing here is 1c under the lowest fair price.
+
+15. New York Jets (NYJ) against Denver Broncos, Sun, Dec 13, 1:00 PM New York
+    Fair    40.68c, the middle of 5 sources (Pinnacle 39.83c, Circa Sports 40.74c, BookMaker 40.82c, Betfair Exchange 39.91c, Novig 40.68c); 39.83c to 41.24c by either way of taking the margin out. Beside them, not counted: DraftKings 40.65c.
+    Offer   41c on Kalshi, 42.7c with the fee: 2.87c over the lowest fair price, 2.02c over the middle.
+    Bid     40c on Kalshi, 40.42c with the fee if it fills: 0.59c over the lowest fair price, 0.26c under the middle.
+    Do      PASS. Nothing here is 1c under the lowest fair price.
+
+16. New York Giants (NYG) against Seattle Seahawks, Sun, Dec 13, 4:25 PM New York
+    Fair    19.91c, the middle of 5 sources (Pinnacle 19.85c, Circa Sports 19.91c, BookMaker 19.61c, Betfair Exchange 20.06c, Novig 20.23c); 19.61c to 21.51c by either way of taking the margin out. Beside them, not counted: DraftKings 19.2c.
+    Offer   21c on Kalshi, 22.17c with the fee: 2.56c over the lowest fair price, 2.26c over the middle.
+    Bid     20.25c on Polymarket US, 20.25c with the fee if it fills: 0.64c over the lowest fair price, 0.34c over the middle.
+    Do      PASS. Nothing here is 1c under the lowest fair price.
+
+17. Miami Dolphins (MIA) against Chicago Bears, Sun, Dec 13, 1:00 PM New York
+    Fair    7.03c, the middle of 5 sources (Pinnacle 6.47c, Circa Sports 6.67c, BookMaker 8.16c, Betfair Exchange 7.32c, Novig 7.03c); 6.47c to 10.74c by either way of taking the margin out. Beside them, not counted: DraftKings 6.9c.
+    Offer   8c on Kalshi, 8.52c with the fee: 2.05c over the lowest fair price, 1.49c over the middle.
+    Bid     7c on Kalshi, 7.12c with the fee if it fills: 0.65c over the lowest fair price, 0.09c over the middle.
+    Do      PASS. Nothing here is 1c under the lowest fair price.
+
+18. Tennessee Titans (TEN) against Detroit Lions, Sun, Dec 13, 1:00 PM New York
+    Fair    18.02c, the middle of 5 sources (Pinnacle 18.43c, Circa Sports 17.58c, BookMaker 17.58c, Betfair Exchange 18.11c, Novig 18.02c); 17.58c to 20.19c by either way of taking the margin out. Beside them, not counted: DraftKings 15.16c.
+    Offer   19c on Kalshi, 20.08c with the fee: 2.5c over the lowest fair price, 2.06c over the middle.
+    Bid     18c on Kalshi, 18.26c with the fee if it fills: 0.68c over the lowest fair price, 0.24c over the middle.
+    Do      PASS. Nothing here is 1c under the lowest fair price.
+
+19. Green Bay Packers (GB) against Buffalo Bills, Sun, Dec 13, 8:20 PM New York
+    Fair    42.59c, the middle of 5 sources (Pinnacle 42.87c, Circa Sports 42.5c, BookMaker 42.32c, Betfair Exchange 42.59c, Novig 43.16c); 42.32c to 43.36c by either way of taking the margin out. Beside them, not counted: DraftKings 42.88c.
+    Offer   44c on Kalshi, 45.73c with the fee: 3.41c over the lowest fair price, 3.14c over the middle.
+    Bid     43c on Polymarket US, 43c with the fee if it fills: 0.68c over the lowest fair price, 0.41c over the middle.
+    Do      PASS. Nothing here is 1c under the lowest fair price.
+
+20. Baltimore Ravens (BAL) against Tampa Bay Buccaneers, Sun, Dec 13, 1:00 PM New York
+    Fair    55.88c, the middle of 5 sources (Pinnacle 56.08c, Circa Sports 55.57c, BookMaker 55.57c, Betfair Exchange 55.88c, Novig 56.27c); 55.26c to 56.27c by either way of taking the margin out. Beside them, not counted: DraftKings 55.87c.
+    Offer   57c on Kalshi, 58.72c with the fee: 3.46c over the lowest fair price, 2.84c over the middle.
+    Bid     56c on Polymarket US, 56c with the fee if it fills: 0.74c over the lowest fair price, 0.12c over the middle.
+    Do      PASS. Nothing here is 1c under the lowest fair price.
+
+21. Las Vegas Raiders (LV) against Los Angeles Chargers, Sun, Dec 13, 4:05 PM New York
+    Fair    60.79c, the middle of 5 sources (Pinnacle 61.04c, Circa Sports 60.09c, BookMaker 61.35c, Betfair Exchange 60.73c, Novig 60.79c); 59.63c to 61.35c by either way of taking the margin out. Beside them, not counted: DraftKings 61.2c.
+    Offer   61c on Kalshi, 62.67c with the fee: 3.04c over the lowest fair price, 1.88c over the middle.
+    Bid     60c on Kalshi, 60.42c with the fee if it fills: 0.79c over the lowest fair price, 0.37c under the middle.
+    Do      PASS. Nothing here is 1c under the lowest fair price.
+
+22. Los Angeles Rams (LAR) against San Francisco 49ers, Sun, Dec 13, 4:25 PM New York
+    Fair    30.12c, the middle of 5 sources (Pinnacle 30.74c, Circa Sports 29.16c, BookMaker 29.36c, Betfair Exchange 30.35c, Novig 30.12c); 29.16c to 31.65c by either way of taking the margin out. Beside them, not counted: DraftKings 28.96c.
+    Offer   31c on Kalshi, 32.5c with the fee: 3.34c over the lowest fair price, 2.38c over the middle.
+    Bid     30.25c on Polymarket US, 30.25c with the fee if it fills: 1.09c over the lowest fair price, 0.13c over the middle.
+    Do      PASS. Nothing here is 1c under the lowest fair price.
+
+23. San Francisco 49ers (SF) against Los Angeles Rams, Sun, Dec 13, 4:25 PM New York
+    Fair    69.88c, the middle of 5 sources (Pinnacle 69.26c, Circa Sports 70.84c, BookMaker 70.64c, Betfair Exchange 69.65c, Novig 69.88c); 68.35c to 70.84c by either way of taking the margin out. Beside them, not counted: DraftKings 71.04c.
+    Offer   69.75c on Polymarket US, 72.08c with the fee: 3.73c over the lowest fair price, 2.2c over the middle.
+    Bid     69.5c on Polymarket US, 69.5c with the fee if it fills: 1.15c over the lowest fair price, 0.38c under the middle.
+    Do      PASS. Nothing here is 1c under the lowest fair price.
+
+24. Kansas City Chiefs (KC) against Cincinnati Bengals, Sun, Dec 13, 1:00 PM New York
+    Fair    57.13c, the middle of 5 sources (Pinnacle 57.68c, Circa Sports 56.56c, BookMaker 57.13c, Betfair Exchange 57.04c, Novig 57.31c); 56.21c to 57.68c by either way of taking the margin out. Beside them, not counted: DraftKings 57.21c.
+    Offer   58c on Kalshi, 59.71c with the fee: 3.5c over the lowest fair price, 2.58c over the middle.
+    Bid     57c on Kalshi, 57.43c with the fee if it fills: 1.22c over the lowest fair price, 0.3c over the middle.
+    Do      PASS. Nothing here is 1c under the lowest fair price.
+
+25. Carolina Panthers (CAR) against New Orleans Saints, Sun, Dec 13, 1:00 PM New York
+    Fair    70.07c, the middle of 5 sources (Pinnacle 70.07c, Circa Sports 69.69c, BookMaker 70.28c, Betfair Exchange 69.85c, Novig 70.39c); 68.76c to 70.39c by either way of taking the margin out. Beside them, not counted: DraftKings 69.48c.
+    Offer   71c on Kalshi, 72.45c with the fee: 3.69c over the lowest fair price, 2.38c over the middle.
+    Bid     70c on Polymarket US, 70c with the fee if it fills: 1.24c over the lowest fair price, 0.07c under the middle.
+    Do      PASS. Nothing here is 1c under the lowest fair price.
+
+26. Pittsburgh Steelers (PIT) against Jacksonville Jaguars, Mon, Dec 14, 8:15 PM New York
+    Fair    26.63c, the middle of 5 sources (Pinnacle 26.85c, Circa Sports 26.37c, BookMaker 25.61c, Betfair Exchange 26.63c, Novig 27.1c); 25.61c to 28.02c by either way of taking the margin out. Beside them, not counted: DraftKings 26.93c.
+    Offer   28c on Kalshi, 29.42c with the fee: 3.81c over the lowest fair price, 2.79c over the middle.
+    Bid     27c on Polymarket US, 27c with the fee if it fills: 1.39c over the lowest fair price, 0.37c over the middle.
+    Do      PASS. Nothing here is 1c under the lowest fair price.
+
+27. Philadelphia Eagles (PHI) against Indianapolis Colts, Sun, Dec 13, 1:00 PM New York
+    Fair    58.82c, the middle of 5 sources (Pinnacle 59.26c, Circa Sports 59.26c, BookMaker 56.84c, Betfair Exchange 58.49c, Novig 58.82c); 56.5c to 59.26c by either way of taking the margin out. They stand 2.42c apart: this fair price is unsure. Beside them, not counted: DraftKings 58.31c.
+    Offer   59c on Polymarket US, 61.67c with the fee: 5.17c over the lowest fair price, 2.85c over the middle.
+    Bid     58.75c on Polymarket US, 58.75c with the fee if it fills: 2.25c over the lowest fair price, 0.07c under the middle.
+    Do      PASS. Nothing here is 1c under the lowest fair price.
+
+28. Chicago Bears (CHI) against Miami Dolphins, Sun, Dec 13, 1:00 PM New York
+    Fair    92.97c, the middle of 5 sources (Pinnacle 93.53c, Circa Sports 93.33c, BookMaker 91.84c, Betfair Exchange 92.68c, Novig 92.97c); 89.26c to 93.53c by either way of taking the margin out. Beside them, not counted: DraftKings 93.1c.
+    Offer   92.5c on Polymarket US, 93.27c with the fee: 4.01c over the lowest fair price, 0.3c over the middle.
+    Bid     92c on Polymarket US, 92c with the fee if it fills: 2.74c over the lowest fair price, 0.97c under the middle.
+    Do      PASS. Nothing here is 1c under the lowest fair price.
+
+BOTH CLUBS OF A GAME: one contract of each pays $1 whoever wins, so a pair bought for less is a lock
+  At the offer no pair costs under $1: the cheapest is CHI at MIA, 101.79c with the fees.
+  By a bid left resting on each club, with the fees, if both fill:
+    TEN at DET    98.54c the pair: 1.46c locked. Bids: TEN 18c on Kalshi, DET 80c on Kalshi.
+    CHI at MIA    99.12c the pair: 0.88c locked. Bids: CHI 92c on Polymarket US, MIA 7c on Kalshi.
+    IND at PHI    99.17c the pair: 0.83c locked. Bids: IND 40c on Kalshi, PHI 58.75c on Polymarket US.
+    LAC at LV     99.17c the pair: 0.83c locked. Bids: LAC 38.75c on Polymarket US, LV 60c on Kalshi.
+    NYG at SEA    99.25c the pair: 0.75c locked. Bids: NYG 20.25c on Polymarket US, SEA 79c on Polymarket US.
+    PIT at JAC    99.36c the pair: 0.64c locked. Bids: PIT 27c on Polymarket US, JAC 72c on Kalshi.
+    NO at CAR     99.37c the pair: 0.63c locked. Bids: NO 29c on Kalshi, CAR 70c on Polymarket US.
+    ATL at CLE    99.42c the pair: 0.58c locked. Bids: ATL 38c on Kalshi, CLE 61c on Polymarket US.
+    TB at BAL     99.43c the pair: 0.57c locked. Bids: TB 43c on Kalshi, BAL 56c on Polymarket US.
+    BUF at GB     99.44c the pair: 0.56c locked. Bids: BUF 56c on Kalshi, GB 43c on Polymarket US.
+    HOU at WAS     99.5c the pair: 0.5c locked. Bids: HOU 60.25c on Polymarket US, WAS 39.25c on Polymarket US.
+    DEN at NYJ    99.67c the pair: 0.33c locked. Bids: DEN 59.25c on Polymarket US, NYJ 40c on Kalshi.
+    KC at CIN     99.68c the pair: 0.32c locked. Bids: KC 57c on Kalshi, CIN 42.25c on Polymarket US.
+    LAR at SF     99.75c the pair: 0.25c locked. Bids: LAR 30.25c on Polymarket US, SF 69.5c on Polymarket US.
+  Two bids that both fill are a market maker's trade: it earns the gap between them whoever wins. One that fills alone is a club bought at its bid, and the club's own row says whether that is under fair.
+
+TO BE GRADED after the games (scripts/sportsPlayGrade.ts), on four things: whether each buy filled; what was paid against the fair price at the last reading before the start; which sales filled; and dollars, against the chances written here.

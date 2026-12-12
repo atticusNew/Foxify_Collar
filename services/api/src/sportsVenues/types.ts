@@ -40,6 +40,8 @@ export interface VenueListing {
   feeTheta: number;
   /** the coefficient the venue charges once the game is live, when it differs from feeTheta */
   feeThetaLive?: number;
+  /** the least step of a price on this market, hundredths of a cent, where the venue says it (Polymarket US: a quarter of a cent on a game's winner). Absent, a whole cent. */
+  tick?: number;
   /**
    * The share of a market's net winnings the venue takes at settlement, as a fraction (ProphetX
    * outside its maker/taker leagues: 0.02). Nothing is charged at the trade. Absent on a venue

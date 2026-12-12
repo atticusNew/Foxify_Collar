@@ -269,7 +269,8 @@ export class PlayLive {
   readonly rules: PlayRules;
   /** when this run began: with an event's `seq` it places the event, and tells a listener the count began again */
   readonly boot: number;
-  private readonly now: () => number;
+  /** the engine's clock. What reads the engine (the stream, the state, the hedge) reads it at this clock and no other */
+  readonly now: () => number;
   private readonly record: (key: string, line: LiveLine) => void;
   private readonly ringSize: number;
   private readonly games_ = new Map<string, GameNow>();

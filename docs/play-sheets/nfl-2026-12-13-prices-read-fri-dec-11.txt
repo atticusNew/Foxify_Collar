@@ -1,0 +1,204 @@
+THE PRICE SHEET: NFL, 14 games still to start, read 2026-12-11T23:44:37.093Z
+Paper only: prices as read, after published fees, the best price of each book and the size shown there. No order is placed. No winner is picked: the sheet says where a club costs less than it is worth, and passes where none does.
+
+The fair price of a club is a sportsbook's price of it with the book's margin taken out. That is done two ways, by shares and by the power way, which takes more of the margin from the longshot. A club counts as under fair only against the lower of the two.
+Books read: DraftKings (14 games, from ESPN's scoreboard). None of the sharp books (Pinnacle, Circa Sports, BookMaker) was read: a retail book's line is softer, and its fair price is a looser one.
+The rule: buy at the offer where it costs 1c or more under fair with the fee; else leave a bid resting where that would; else pass. The stake is 25% of the share of a $7,000.00 bankroll that grows it fastest at that gap, and never over $200.00 a club. The loss is limited by the size of the stake, not by a stop.
+
+IN SHORT
+  28 clubs, 28 with a fair price. At the offer 1 costs less than the lower fair price; on average a club costs 2.49c over the lower fair price.
+  To buy at the offer: 0. To leave a bid resting: 3. To pass: 25. If every order fills: $265.79 in all, and that is the most that can be lost.
+
+THE CLUBS, the widest gap first
+
+ 1. Detroit Lions (DET) against Tennessee Titans, Sun, Dec 13, 1:00 PM New York
+    Fair    82.62c to 84.67c. DraftKings charges 85.92c for it and 104c for the two clubs together.
+    Offer   81c on Kalshi, 82.08c with the fee: 0.54c under the lower fair price, 2.59c under the higher fair price.
+    Bid     80c on Kalshi, 80.28c with the fee if it fills: 2.34c under the lower fair price, 4.39c under the higher fair price.
+    Do      REST A BID for 249 at 80c on Kalshi: $199.90 if it fills (the gap asks for 3% of the bankroll: held to $200.00 a club). That is the most it can lose. Take it down if a later reading puts the fair price under it.
+    Second  optional. Once in, rest a sale of 223 at 90c on Kalshi: filled, the $199.90 is back and 26 ride, $26.45 if DET wins and nothing lost if not. At a fair price it fills 94% of the time at the most; it did for 85% of the season's 39 clubs bought near this price.
+
+ 2. Cincinnati Bengals (CIN) against Kansas City Chiefs, Sun, Dec 13, 1:00 PM New York
+    Fair    43.54c to 43.91c. DraftKings charges 45.66c for it and 103.99c for the two clubs together.
+    Offer   43c on Kalshi, 44.72c with the fee: 1.18c over the lower fair price, 0.81c over the higher fair price.
+    Bid     42.25c on Polymarket US, 42.25c with the fee if it fills: 1.29c under the lower fair price, 1.66c under the higher fair price.
+    Do      REST A BID for 92 at 42.25c on Polymarket US: $38.87 if it fills (0.6% of the bankroll). That is the most it can lose. Take it down if a later reading puts the fair price under it.
+    Second  optional. Once in, rest a sale of 65 at 60c on Polymarket US: filled, the $38.87 is back and 27 ride, $27.13 if CIN wins and nothing lost if not. At a fair price it fills 73% of the time at the most; it did for 70% of the season's 77 clubs bought near this price.
+
+ 3. New Orleans Saints (NO) against Carolina Panthers, Sun, Dec 13, 1:00 PM New York
+    Fair    30.47c to 31.6c. DraftKings charges 32.89c for it and 104.07c for the two clubs together.
+    Offer   30c on Polymarket US, 32.31c with the fee: 1.84c over the lower fair price, 0.71c over the higher fair price.
+    Bid     29c on Kalshi, 29.37c with the fee if it fills: 1.1c under the lower fair price, 2.23c under the higher fair price.
+    Do      REST A BID for 92 at 29c on Kalshi: $27.02 if it fills (0.4% of the bankroll). That is the most it can lose. Take it down if a later reading puts the fair price under it.
+    Second  optional. Once in, rest a sale of 60 at 46c on Kalshi: filled, the $27.02 is back and 32 ride, $32.32 if NO wins and nothing lost if not. At a fair price it fills 69% of the time at the most; it did for 58% of the season's 62 clubs bought near this price.
+
+ 4. Washington Commanders (WAS) against Houston Texans, Sun, Dec 13, 1:00 PM New York
+    Fair    40.32c to 40.88c. DraftKings charges 42.55c for it and 104.09c for the two clubs together.
+    Offer   40c on Kalshi, 41.68c with the fee: 1.36c over the lower fair price, 0.8c over the higher fair price.
+    Bid     39c on Kalshi, 39.42c with the fee if it fills: 0.9c under the lower fair price, 1.46c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+ 5. Miami Dolphins (MIA) against Chicago Bears, Sun, Dec 13, 1:00 PM New York
+    Fair    7.82c to 10.45c. DraftKings charges 10.87c for it and 104.02c for the two clubs together.
+    Offer   8c on Kalshi, 8.52c with the fee: 0.7c over the lower fair price, 1.93c under the higher fair price.
+    Bid     7c on Kalshi, 7.12c with the fee if it fills: 0.7c under the lower fair price, 3.33c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+ 6. Tampa Bay Buccaneers (TB) against Baltimore Ravens, Sun, Dec 13, 1:00 PM New York
+    Fair    44.13c to 44.47c. DraftKings charges 46.3c for it and 104.11c for the two clubs together.
+    Offer   44c on Kalshi, 45.73c with the fee: 1.6c over the lower fair price, 1.26c over the higher fair price.
+    Bid     43c on Kalshi, 43.43c with the fee if it fills: 0.7c under the lower fair price, 1.04c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+ 7. Indianapolis Colts (IND) against Philadelphia Eagles, Sun, Dec 13, 1:00 PM New York
+    Fair    41.08c to 41.6c. DraftKings charges 43.29c for it and 104.07c for the two clubs together.
+    Offer   41c on Kalshi, 42.7c with the fee: 1.62c over the lower fair price, 1.1c over the higher fair price.
+    Bid     40c on Kalshi, 40.42c with the fee if it fills: 0.66c under the lower fair price, 1.18c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+ 8. Las Vegas Raiders (LV) against Los Angeles Chargers, Sun, Dec 13, 4:05 PM New York
+    Fair    60.63c to 61.28c. DraftKings charges 63.1c for it and 104.08c for the two clubs together.
+    Offer   61c on Kalshi, 62.67c with the fee: 2.04c over the lower fair price, 1.39c over the higher fair price.
+    Bid     60.25c on Polymarket US, 60.25c with the fee if it fills: 0.38c under the lower fair price, 1.03c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+ 9. San Francisco 49ers (SF) against Los Angeles Rams, Sun, Dec 13, 4:25 PM New York
+    Fair    69.77c to 70.99c. DraftKings charges 72.6c for it and 104.05c for the two clubs together.
+    Offer   69.75c on Polymarket US, 72.08c with the fee: 2.31c over the lower fair price, 1.09c over the higher fair price.
+    Bid     69.5c on Polymarket US, 69.5c with the fee if it fills: 0.27c under the lower fair price, 1.49c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+10. Buffalo Bills (BUF) against Green Bay Packers, Sun, Dec 13, 8:20 PM New York
+    Fair    56.71c to 57.12c. DraftKings charges 59.02c for it and 104.07c for the two clubs together.
+    Offer   57c on Kalshi, 58.72c with the fee: 2.01c over the lower fair price, 1.6c over the higher fair price.
+    Bid     56c on Kalshi, 56.44c with the fee if it fills: 0.27c under the lower fair price, 0.68c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+11. New York Jets (NYJ) against Denver Broncos, Sun, Dec 13, 1:00 PM New York
+    Fair    40.65c to 41.21c. DraftKings charges 42.92c for it and 104.16c for the two clubs together.
+    Offer   41c on Kalshi, 42.7c with the fee: 2.05c over the lower fair price, 1.49c over the higher fair price.
+    Bid     40c on Kalshi, 40.42c with the fee if it fills: 0.23c under the lower fair price, 0.79c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+12. Atlanta Falcons (ATL) against Cleveland Browns, Sun, Dec 13, 1:00 PM New York
+    Fair    38.49c to 39.13c. DraftKings charges 40.65c for it and 103.89c for the two clubs together.
+    Offer   39c on Kalshi, 40.67c with the fee: 2.18c over the lower fair price, 1.54c over the higher fair price.
+    Bid     38c on Kalshi, 38.42c with the fee if it fills: 0.07c under the lower fair price, 0.71c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+13. Seattle Seahawks (SEA) against New York Giants, Sun, Dec 13, 4:25 PM New York
+    Fair    79.32c to 81.14c. DraftKings charges 82.49c for it and 104c for the two clubs together.
+    Offer   80c on Kalshi, 81.12c with the fee: 1.8c over the lower fair price, 0.02c under the higher fair price.
+    Bid     79.25c on Polymarket US, 79.25c with the fee if it fills: 0.07c under the lower fair price, 1.89c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+14. Pittsburgh Steelers (PIT) against Jacksonville Jaguars, Mon, Dec 14, 8:15 PM New York
+    Fair    26.93c to 28.27c. DraftKings charges 29.41c for it and 104.03c for the two clubs together.
+    Offer   28c on Kalshi, 29.42c with the fee: 2.49c over the lower fair price, 1.15c over the higher fair price.
+    Bid     27c on Polymarket US, 27c with the fee if it fills: 0.07c over the lower fair price, 1.27c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+15. Green Bay Packers (GB) against Buffalo Bills, Sun, Dec 13, 8:20 PM New York
+    Fair    42.88c to 43.29c. DraftKings charges 45.05c for it and 104.07c for the two clubs together.
+    Offer   44c on Kalshi, 45.73c with the fee: 2.85c over the lower fair price, 2.44c over the higher fair price.
+    Bid     43c on Polymarket US, 43c with the fee if it fills: 0.12c over the lower fair price, 0.29c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+16. Cleveland Browns (CLE) against Atlanta Falcons, Sun, Dec 13, 1:00 PM New York
+    Fair    60.87c to 61.51c. DraftKings charges 63.24c for it and 103.89c for the two clubs together.
+    Offer   62c on Kalshi, 63.65c with the fee: 2.78c over the lower fair price, 2.14c over the higher fair price.
+    Bid     61c on Polymarket US, 61c with the fee if it fills: 0.13c over the lower fair price, 0.51c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+17. Los Angeles Chargers (LAC) against Las Vegas Raiders, Sun, Dec 13, 4:05 PM New York
+    Fair    38.72c to 39.37c. DraftKings charges 40.98c for it and 104.08c for the two clubs together.
+    Offer   40c on Kalshi, 41.68c with the fee: 2.96c over the lower fair price, 2.31c over the higher fair price.
+    Bid     39c on Polymarket US, 39c with the fee if it fills: 0.28c over the lower fair price, 0.37c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+18. Philadelphia Eagles (PHI) against Indianapolis Colts, Sun, Dec 13, 1:00 PM New York
+    Fair    58.4c to 58.92c. DraftKings charges 60.78c for it and 104.07c for the two clubs together.
+    Offer   59c on Polymarket US, 61.67c with the fee: 3.27c over the lower fair price, 2.75c over the higher fair price.
+    Bid     58.75c on Polymarket US, 58.75c with the fee if it fills: 0.35c over the lower fair price, 0.17c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+19. Denver Broncos (DEN) against New York Jets, Sun, Dec 13, 1:00 PM New York
+    Fair    58.79c to 59.35c. DraftKings charges 61.24c for it and 104.16c for the two clubs together.
+    Offer   60c on Kalshi, 61.68c with the fee: 2.89c over the lower fair price, 2.33c over the higher fair price.
+    Bid     59.25c on Polymarket US, 59.25c with the fee if it fills: 0.46c over the lower fair price, 0.1c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+20. Baltimore Ravens (BAL) against Tampa Bay Buccaneers, Sun, Dec 13, 1:00 PM New York
+    Fair    55.53c to 55.87c. DraftKings charges 57.81c for it and 104.11c for the two clubs together.
+    Offer   57c on Kalshi, 58.72c with the fee: 3.19c over the lower fair price, 2.85c over the higher fair price.
+    Bid     56c on Polymarket US, 56c with the fee if it fills: 0.47c over the lower fair price, 0.13c over the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+21. Jacksonville Jaguars (JAC) against Pittsburgh Steelers, Mon, Dec 14, 8:15 PM New York
+    Fair    71.73c to 73.07c. DraftKings charges 74.62c for it and 104.03c for the two clubs together.
+    Offer   73c on Kalshi, 74.38c with the fee: 2.65c over the lower fair price, 1.31c over the higher fair price.
+    Bid     72c on Kalshi, 72.36c with the fee if it fills: 0.63c over the lower fair price, 0.71c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+22. Houston Texans (HOU) against Washington Commanders, Sun, Dec 13, 1:00 PM New York
+    Fair    59.12c to 59.68c. DraftKings charges 61.54c for it and 104.09c for the two clubs together.
+    Offer   61c on Kalshi, 62.67c with the fee: 3.55c over the lower fair price, 2.99c over the higher fair price.
+    Bid     60.25c on Polymarket US, 60.25c with the fee if it fills: 1.13c over the lower fair price, 0.57c over the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+23. Kansas City Chiefs (KC) against Cincinnati Bengals, Sun, Dec 13, 1:00 PM New York
+    Fair    56.09c to 56.46c. DraftKings charges 58.33c for it and 103.99c for the two clubs together.
+    Offer   58c on Kalshi, 59.71c with the fee: 3.62c over the lower fair price, 3.25c over the higher fair price.
+    Bid     57.25c on Polymarket US, 57.25c with the fee if it fills: 1.16c over the lower fair price, 0.79c over the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+24. Los Angeles Rams (LAR) against San Francisco 49ers, Sun, Dec 13, 4:25 PM New York
+    Fair    29.01c to 30.23c. DraftKings charges 31.45c for it and 104.05c for the two clubs together.
+    Offer   31c on Kalshi, 32.5c with the fee: 3.49c over the lower fair price, 2.27c over the higher fair price.
+    Bid     30.25c on Polymarket US, 30.25c with the fee if it fills: 1.24c over the lower fair price, 0.02c over the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+25. New York Giants (NYG) against Seattle Seahawks, Sun, Dec 13, 4:25 PM New York
+    Fair    18.86c to 20.68c. DraftKings charges 21.51c for it and 104c for the two clubs together.
+    Offer   21c on Kalshi, 22.17c with the fee: 3.31c over the lower fair price, 1.49c over the higher fair price.
+    Bid     20c on Kalshi, 20.28c with the fee if it fills: 1.42c over the lower fair price, 0.4c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+26. Carolina Panthers (CAR) against New Orleans Saints, Sun, Dec 13, 1:00 PM New York
+    Fair    68.4c to 69.53c. DraftKings charges 71.18c for it and 104.07c for the two clubs together.
+    Offer   71c on Kalshi, 72.45c with the fee: 4.05c over the lower fair price, 2.92c over the higher fair price.
+    Bid     70c on Polymarket US, 70c with the fee if it fills: 1.6c over the lower fair price, 0.47c over the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+27. Chicago Bears (CHI) against Miami Dolphins, Sun, Dec 13, 1:00 PM New York
+    Fair    89.55c to 92.18c. DraftKings charges 93.15c for it and 104.02c for the two clubs together.
+    Offer   92.5c on Polymarket US, 93.27c with the fee: 3.72c over the lower fair price, 1.09c over the higher fair price.
+    Bid     92c on Kalshi, 92.13c with the fee if it fills: 2.58c over the lower fair price, 0.05c under the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+28. Tennessee Titans (TEN) against Detroit Lions, Sun, Dec 13, 1:00 PM New York
+    Fair    15.33c to 17.38c. DraftKings charges 18.08c for it and 104c for the two clubs together.
+    Offer   19c on Kalshi, 20.08c with the fee: 4.75c over the lower fair price, 2.7c over the higher fair price.
+    Bid     18c on Kalshi, 18.26c with the fee if it fills: 2.93c over the lower fair price, 0.88c over the higher fair price.
+    Do      PASS. Nothing here is 1c under the lower fair price.
+
+BOTH CLUBS OF A GAME: one contract of each pays $1 whoever wins, so a pair bought for less is a lock
+  At the offer no pair costs under $1: the cheapest is CHI at MIA, 101.79c with the fees.
+  By a bid left resting on each club, with the fees, if both fill:
+    TEN at DET    98.54c the pair: 1.46c locked. Bids: TEN 18c on Kalshi, DET 80c on Kalshi.
+    IND at PHI    99.17c the pair: 0.83c locked. Bids: IND 40c on Kalshi, PHI 58.75c on Polymarket US.
+    CHI at MIA    99.25c the pair: 0.75c locked. Bids: CHI 92c on Kalshi, MIA 7c on Kalshi.
+    LAC at LV     99.25c the pair: 0.75c locked. Bids: LAC 39c on Polymarket US, LV 60.25c on Polymarket US.
+    PIT at JAC    99.36c the pair: 0.64c locked. Bids: PIT 27c on Polymarket US, JAC 72c on Kalshi.
+    NO at CAR     99.37c the pair: 0.63c locked. Bids: NO 29c on Kalshi, CAR 70c on Polymarket US.
+    ATL at CLE    99.42c the pair: 0.58c locked. Bids: ATL 38c on Kalshi, CLE 61c on Polymarket US.
+    TB at BAL     99.43c the pair: 0.57c locked. Bids: TB 43c on Kalshi, BAL 56c on Polymarket US.
+    BUF at GB     99.44c the pair: 0.56c locked. Bids: BUF 56c on Kalshi, GB 43c on Polymarket US.
+    KC at CIN      99.5c the pair: 0.5c locked. Bids: KC 57.25c on Polymarket US, CIN 42.25c on Polymarket US.
+    NYG at SEA    99.53c the pair: 0.47c locked. Bids: NYG 20c on Kalshi, SEA 79.25c on Polymarket US.
+    DEN at NYJ    99.67c the pair: 0.33c locked. Bids: DEN 59.25c on Polymarket US, NYJ 40c on Kalshi.
+    HOU at WAS    99.67c the pair: 0.33c locked. Bids: HOU 60.25c on Polymarket US, WAS 39c on Kalshi.
+    LAR at SF     99.75c the pair: 0.25c locked. Bids: LAR 30.25c on Polymarket US, SF 69.5c on Polymarket US.
+  Two bids that both fill are a market maker's trade: it earns the gap between them whoever wins. One that fills alone is a club bought at its bid, and the club's own row says whether that is under fair.
+
+TO BE GRADED after the games, on three things: what was paid against the fair price at the last reading before the start; how many bids filled; and dollars.
