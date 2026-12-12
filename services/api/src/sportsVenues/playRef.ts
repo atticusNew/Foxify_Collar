@@ -502,16 +502,14 @@ export function refOf(game: PlayGame, b: PlayBooks, parts: Pick<PlayParts, "jump
       } else i1 = lastPriced(line, i1);
       // The move that closed the market: a book that took the game off its board for it and never put it back made
       // the move, and its first word is the moment it came off. There is no price to come back with
-      if (j.closed && o >= 0 && i1 < 0 && i0 >= 0) {
-        // the spell it did not come back from: off its board from its first such reading for as long as a book is
-        // waited for, or to the record's end
+      if (j.closed && o >= 0 && i1 < 0) {
+        // the spell it did not come back from: on its board at the reading before, and no price from it again for
+        // as long as a book is waited for. What the feed did not say in that time (a hole) is not a return
         let s = o;
-        while (s - 1 > i0 && offAt(s - 1)) s -= 1;
-        let k = o;
-        while (k < line.ms.length && offAt(k)) k += 1;
-        let known = (k === line.ms.length || line.ms[k] > Math.min(toMs, to + REF_BACK_WAIT_MS)) && !Number.isNaN(line.fair[s - 1]);
-        for (let i = i0; i < s; i += 1) if (line.away[i] < 0 || line.home[i] < 0) known = false;
-        if (!known) continue;
+        while (s > 0 && offAt(s - 1)) s -= 1;
+        let back = false;
+        for (let k = o + 1; k < line.ms.length && line.ms[k] <= Math.min(toMs, to + REF_BACK_WAIT_MS); k += 1) if (!Number.isNaN(line.fair[k])) back = true;
+        if (back || s === 0 || Number.isNaN(line.fair[s - 1])) continue;
         const offMs = line.heard[s] ? line.ms[s] : null;
         seen.push(book);
         made.push({

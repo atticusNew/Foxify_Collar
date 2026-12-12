@@ -440,8 +440,9 @@ test("a move that goes on in a second leg is one jump for the books as well: a b
  * [book, second, away, home] (0 and 0: off its board). Kalshi by stream, Novig and ProphetX by
  * poll every second. Under way from the first second. A side given as 0 is a side not there
  * (99 bid and nothing offered). `board` is the scoreboard as [second, away, home]; 0-0 when left out.
+ * `more` is lines as the record has them.
  */
-function court(quotes: Array<[string, number, number, number]>, prices: Array<[string, number, number, number]>, fixture: string, board: Array<[number, number, number]> = [[0, 0, 0]]): string {
+function court(quotes: Array<[string, number, number, number]>, prices: Array<[string, number, number, number]>, fixture: string, board: Array<[number, number, number]> = [[0, 0, 0]], more: unknown[] = []): string {
   const QTY = 50_000;
   const lines: unknown[] = [{ k: "g", v: 1, ...HEAD }];
   for (const [v, sec, bid, ask] of quotes) {
@@ -460,6 +461,7 @@ function court(quotes: Array<[string, number, number, number]>, prices: Array<[s
     lines.push(["r", name, "h", at(sec), at(sec) - 80, Math.round(home * 100)]);
   }
   for (const [sec, away, home] of board) lines.push(["s", at(sec), away, home, 1, "12:00", "IN_PROGRESS", "", ""]);
+  lines.push(...more);
   return `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`;
 }
 
@@ -737,6 +739,7 @@ test("the move that closes the market is a jump: the venues stop quoting both si
   //   202.8  DraftKings takes the game off its board, and does not put it back
   //   204.0  Kalshi 98 / 99
   //   213.0  Kalshi 99 bid and nothing offered.   213.1  ProphetX the same.   213.2  Novig 98 bid and nothing offered
+  //   280.0  the feed's stream closes: the books are not known from here
   // Twenty seconds after the venues' middle moved there is no middle: no venue quotes both sides. The jump was
   // dropped for that, and with it the largest move of the game. Its end is the middle of the sides they show, 99
   const quotes: Array<[string, number, number, number]> = [
@@ -745,9 +748,10 @@ test("the move that closes the market is a jump: the venues stop quoting both si
     ["k", 213, 99, 0], ["x", 213.1, 99, 0], ["n", 213.2, 98, 0], ["k", 290, 99, 0],
   ];
   const prices: Array<[string, number, number, number]> = [["draftkings", 0, 50.5, 51.5], ["bookmaker", 0, 50.5, 51.5], ["draftkings", 202.8, 0, 0]];
-  const parts = playWhole(parsePlay(court(quotes, prices, "fx-14")), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES });
+  const parts = playWhole(parsePlay(court(quotes, prices, "fx-14", undefined, [["rh", at(280), "the stream closed"]])), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES });
   assert.deepEqual(parts.jumps.map((j) => [j.ms, j.fromCents, j.toCents, j.closed, j.order.map((o) => [o.venue, o.ms])]), [[at(200), 49.5, 99, true, [["kalshi", at(200)], ["novig", at(200.1)], ["prophetx", at(200.2)]]]]);
-  // DraftKings is timed by the moment it came off, with no time of return. BookMaker never moved: seen, not made
+  // DraftKings is timed by the moment it came off, with no time of return: it gave no price again, and what the
+  // feed did not say after 280 is not a return. BookMaker never moved: seen, not made
   assert.deepEqual(parts.ref!.jumps[0].seen, ["bookmaker", "draftkings"]);
   assert.deepEqual(parts.ref!.jumps[0].made, [{ book: "draftkings", ms: null, offMs: at(202.8), gapMs: REF_GAP_UNKNOWN_MS, spell: true }]);
   const dk = summariseRef([parts], ADDITIVE).books.find((b) => b.book === "draftkings")!;
@@ -762,6 +766,19 @@ test("the move that closes the market is a jump: the venues stop quoting both si
   const went = playWhole(parsePlay(court(open, prices, "fx-15")), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES });
   assert.deepEqual(went.jumps.map((j) => [j.ms, j.closed]), [[at(200), undefined]]);
   assert.deepEqual([went.ref!.jumps[0].seen, went.ref!.jumps[0].made], [["bookmaker"], []]);
+
+  // The shape of Islanders at Hurricanes, 02:45:41: the feed's stream broke a second before the goal. The same
+  // venues; FanDuel and Pinnacle worth 49.5 at 0.
+  //   199.0  the stream closes.   201.0  both books read as they stand, at their old prices
+  //   201.6  FanDuel takes the game off its board.   202.0  Pinnacle does
+  //   230.0  the stream closes again.   232.0  Pinnacle is read back on its board at its old price
+  // FanDuel was on its board at 201 and off it at 201.6, for good: timed there, though what it did between 199 and
+  // 201 is not known. Pinnacle gave a price again inside the wait: what it did is not known, and it is not counted
+  const broke: Array<[string, number, number, number]> = [["fanduel", 0, 50.5, 51.5], ["pinnacle", 0, 50.5, 51.5], ["fanduel", 201.6, 0, 0], ["pinnacle", 202, 0, 0]];
+  const read = (book: string, sec: number): unknown[] => [["r", book, "a", at(sec), at(sec) - 80, 5050, 1], ["r", book, "h", at(sec), at(sec) - 80, 5150, 1]];
+  const lines = [["rh", at(199), "the stream closed"], ...read("fanduel", 201), ...read("pinnacle", 201), ["rh", at(230), "the stream closed"], ...read("pinnacle", 232)];
+  const cut = playWhole(parsePlay(court(quotes, broke, "fx-18", undefined, lines)), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES });
+  assert.deepEqual([cut.ref!.jumps[0].seen, cut.ref!.jumps[0].made], [["fanduel"], [{ book: "fanduel", ms: null, offMs: at(201.6), gapMs: REF_GAP_UNKNOWN_MS, spell: true }]]);
 });
 
 test("the scoreboard's change is given to the jump that went the scorer's way, and to one jump only", () => {
