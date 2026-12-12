@@ -236,6 +236,8 @@ export interface PlayJump {
   sinceMs?: number;
   /** its measure opened where the last jump's ended: the two moves were back to back. Not kept in a card */
   follows?: true;
+  /** the venues had stopped quoting both sides when its measure ended: the move that closed the market (a winner in overtime). `toCents` is then made of the sides they still showed. Not kept in a card */
+  closed?: true;
   /** the scoreboard's first change after it by the club the move went to, when there is one within three minutes that no earlier jump has */
   score?: { away: number; home: number; note: string; boardLagMs: number };
 }
@@ -823,7 +825,24 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES, books
     const ref = consAt(since);
     if (ref === null || Math.abs(now - ref) < J) continue;
     const dir = now > ref ? 1 : -1;
-    const end = t + rules.settleMs > toMs ? null : consAt(t + rules.settleMs);
+    let end = t + rules.settleMs > toMs ? null : consAt(t + rules.settleMs);
+    // The move that closes the market (a winner in overtime) leaves no middle to end at: the venues are still being
+    // read and show one side or none (99 bid and nothing offered). Its end is made of the sides they do show
+    let closed = false;
+    if (end === null && t + rules.settleMs <= toMs) {
+      const sides: number[] = [];
+      for (const v of venues) {
+        const q = quoteAt(v, "away", t + rules.settleMs);
+        if (!q) continue;
+        if (q.bid > 0 && q.ask > q.bid) sides.push((q.bid + q.ask) / 2);
+        else if (q.bid > 0 && q.ask <= 0) sides.push(q.bid);
+        else if (q.ask > 0 && q.bid <= 0) sides.push(q.ask);
+      }
+      if (sides.length >= 2) {
+        end = median(sides) as number;
+        closed = true;
+      }
+    }
     // it must still be at least half as far: a price that went and came back is not a move anyone led
     if (end === null || (end - ref) * dir < J / 2) continue;
     next = t + rules.settleMs;
@@ -894,7 +913,7 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES, books
     // a drift up before the other club's goal is not that goal
     const tied = changes.find((c) => c.ms >= first - 15_000 && c.ms <= first + 180_000 && !given.has(c) && (c.by === null || (c.by === "away") === dir > 0));
     if (tied) given.add(tied);
-    jumps.push({ key, ms: first, fromCents: cents(ref), toCents: cents(end), order, sinceMs: since, ...(follows ? { follows: true as const } : {}), ...(tied ? { score: { away: tied.away, home: tied.home, note: tied.note, boardLagMs: tied.ms - first } } : {}) });
+    jumps.push({ key, ms: first, fromCents: cents(ref), toCents: cents(end), order, sinceMs: since, ...(follows ? { follows: true as const } : {}), ...(closed ? { closed: true as const } : {}), ...(tied ? { score: { away: tied.away, home: tied.home, note: tied.note, boardLagMs: tied.ms - first } } : {}) });
   }
 
   // ---- what was sent as it happened, followed from when it was sent ----

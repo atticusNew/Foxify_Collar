@@ -28,6 +28,9 @@
  *   (`REF_BACK_WAIT_MS`), and its move is taken to that. In hockey a book is back half a minute
  *   to a minute and a half after a goal (seen 11 Dec 2026), well after the window. One that is
  *   not back by then is not counted as priced across the jump: what it did is not known.
+ *   The one case in which it is known is the move that closed the market (a winner in
+ *   overtime: the venues stopped quoting both sides, `closed`): a book that took the game
+ *   off its board for it and never put it back made the move, and is timed by that moment.
  *   When a book came off its board on the way to the move, the moment is kept, and it is the
  *   spell it came back from with the move that counts: a spell it came back from at its old
  *   price was for something else. A spell that began long before the first venue moved
@@ -282,7 +285,7 @@ export function bookLines(game: PlayGame, rules: Pick<RefRules, "how" | "sharp">
 /** One book in one jump. */
 export interface RefJumpBook {
   book: string;
-  /** when its price, margin out, was past halfway of its own move; null when it made the move but came back onto the board with it by a read, so no time is known */
+  /** when its price, margin out, was past halfway of its own move; null when it made the move but came back onto the board with it by a read, so no time is known, or never came back (the move closed the market) */
   ms: number | null;
   /** when it took the bet off its board, for the spell it came back from with the move; null when it made the move with no such spell, or the spell's start was found by a read */
   offMs: number | null;
@@ -497,6 +500,31 @@ export function refOf(game: PlayGame, b: PlayBooks, parts: Pick<PlayParts, "jump
         while (k < line.ms.length && offAt(k)) k += 1;
         i1 = k < line.ms.length && !Number.isNaN(line.fair[k]) && line.ms[k] <= Math.min(toMs, to + REF_BACK_WAIT_MS) ? k : -1;
       } else i1 = lastPriced(line, i1);
+      // The move that closed the market: a book that took the game off its board for it and never put it back made
+      // the move, and its first word is the moment it came off. There is no price to come back with
+      if (j.closed && o >= 0 && i1 < 0 && i0 >= 0) {
+        // the spell it did not come back from: off its board from its first such reading for as long as a book is
+        // waited for, or to the record's end
+        let s = o;
+        while (s - 1 > i0 && offAt(s - 1)) s -= 1;
+        let k = o;
+        while (k < line.ms.length && offAt(k)) k += 1;
+        let known = (k === line.ms.length || line.ms[k] > Math.min(toMs, to + REF_BACK_WAIT_MS)) && !Number.isNaN(line.fair[s - 1]);
+        for (let i = i0; i < s; i += 1) if (line.away[i] < 0 || line.home[i] < 0) known = false;
+        if (!known) continue;
+        const offMs = line.heard[s] ? line.ms[s] : null;
+        seen.push(book);
+        made.push({
+          book,
+          ms: null,
+          offMs,
+          gapMs: line.gapMs,
+          spell: true as const,
+          ...(offMs !== null && j.ms - offMs > REF_OFF_OWN_MS ? { already: true as const } : {}),
+          ...(owing?.has(book) ? { owed: true as const } : {}),
+        });
+        continue;
+      }
       // priced as the window opened and again by its end (or once back on its board), with nothing not known between
       if (i0 < 0 || i1 < 0) continue;
       let known = true;

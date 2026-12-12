@@ -685,6 +685,40 @@ test("a venue is not timed on a price it had taken back before the measure opene
   assert.deepEqual(led.jumps.map((j) => [j.ms, j.sinceMs, j.order.map((o) => [o.venue, o.ms])]), [[at(60), at(70), [["kalshi", at(60)], ["novig", at(100)], ["prophetx", at(100.5)]]]]);
 });
 
+test("the move that closes the market is a jump: the venues stop quoting both sides, its end is made of the sides they still show, and a book that took the game off its board and never put it back made it", () => {
+  // The shape of Rangers at Red Wings, 12 Dec 2026, 02:43:49: the winner in overtime. Every venue 49 / 50, DraftKings
+  // and BookMaker worth 49.5, at 0. Seconds from the start:
+  //   200.0  Kalshi 77 / 95.   200.1  Novig 51.5 / 99.9.   200.2  ProphetX 79 / 91
+  //   202.8  DraftKings takes the game off its board, and does not put it back
+  //   204.0  Kalshi 98 / 99
+  //   213.0  Kalshi 99 bid and nothing offered.   213.1  ProphetX the same.   213.2  Novig 98 bid and nothing offered
+  // Twenty seconds after the venues' middle moved there is no middle: no venue quotes both sides. The jump was
+  // dropped for that, and with it the largest move of the game. Its end is the middle of the sides they show, 99
+  const quotes: Array<[string, number, number, number]> = [
+    ["k", 0, 49, 50], ["n", 0, 49, 50], ["x", 0, 49, 50],
+    ["k", 200, 77, 95], ["n", 200.1, 51.5, 99.9], ["x", 200.2, 79, 91], ["k", 204, 98, 99],
+    ["k", 213, 99, 0], ["x", 213.1, 99, 0], ["n", 213.2, 98, 0], ["k", 290, 99, 0],
+  ];
+  const prices: Array<[string, number, number, number]> = [["draftkings", 0, 50.5, 51.5], ["bookmaker", 0, 50.5, 51.5], ["draftkings", 202.8, 0, 0]];
+  const parts = playWhole(parsePlay(court(quotes, prices, "fx-14")), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES });
+  assert.deepEqual(parts.jumps.map((j) => [j.ms, j.fromCents, j.toCents, j.closed, j.order.map((o) => [o.venue, o.ms])]), [[at(200), 49.5, 99, true, [["kalshi", at(200)], ["novig", at(200.1)], ["prophetx", at(200.2)]]]]);
+  // DraftKings is timed by the moment it came off, with no time of return. BookMaker never moved: seen, not made
+  assert.deepEqual(parts.ref!.jumps[0].seen, ["bookmaker", "draftkings"]);
+  assert.deepEqual(parts.ref!.jumps[0].made, [{ book: "draftkings", ms: null, offMs: at(202.8), gapMs: REF_GAP_UNKNOWN_MS, spell: true }]);
+  const dk = summariseRef([parts], ADDITIVE).books.find((b) => b.book === "draftkings")!;
+  assert.deepEqual(dk.pairs, [{ venue: "kalshi", both: 1, bookFirst: 0, venueFirst: 0, tooClose: 1, venueBehindMs: -2800 }]);
+
+  // In a jump that did not close the market, a book off its board to the end of the record is still not counted:
+  // the same game with the venues quoting both sides to the end
+  const open: Array<[string, number, number, number]> = [
+    ["k", 0, 49, 50], ["n", 0, 49, 50], ["x", 0, 49, 50],
+    ["k", 200, 77, 95], ["n", 200.1, 51.5, 99.9], ["x", 200.2, 79, 91], ["k", 204, 97, 98], ["k", 290, 97, 98],
+  ];
+  const went = playWhole(parsePlay(court(open, prices, "fx-15")), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES });
+  assert.deepEqual(went.jumps.map((j) => [j.ms, j.closed]), [[at(200), undefined]]);
+  assert.deepEqual([went.ref!.jumps[0].seen, went.ref!.jumps[0].made], [["bookmaker"], []]);
+});
+
 test("the scoreboard's change is given to the jump that went the scorer's way, and to one jump only", () => {
   // The shape of Rangers at Red Wings, 12 Dec 2026, 02:37 to 02:40. The away club leads 4-3; every venue 88 / 90.
   //    60.0  the venues go to 92 / 93: the clock running down, no score
