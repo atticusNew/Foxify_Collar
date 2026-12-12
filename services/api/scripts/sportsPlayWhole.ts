@@ -51,8 +51,8 @@ if (ref.books.length) {
   );
   console.log("\nWho moved first (a jump is the venues' middle moving and staying moved; a book led only by more than the venue's read gap):");
   table(
-    ["book", "jumps seen", "made", "timed", "ahead of every venue", "by more than the read gap", "its time less the first venue's ms", "off board first", "by ms"],
-    ref.books.map((b) => [b.book, b.jumps.seen, b.jumps.made, b.jumps.timed, b.jumps.first, b.jumps.firstClear, n(b.jumps.behindFirstMs, 0), b.jumps.offFirst, n(b.jumps.offAheadMs, 0)]),
+    ["book", "jumps seen", "made", "timed", "ahead of every venue", "by more than the read gap", "its time less the first venue's ms", "off board for the move", "that less the first venue's ms", "off board first", "by ms", "off board already"],
+    ref.books.map((b) => [b.book, b.jumps.seen, b.jumps.made, b.jumps.timed, b.jumps.first, b.jumps.firstClear, n(b.jumps.behindFirstMs, 0), b.jumps.offTimed, n(b.jumps.offBehindFirstMs, 0), b.jumps.offFirst, n(b.jumps.offAheadMs, 0), b.jumps.offAlready]),
   );
   console.log("");
   table(

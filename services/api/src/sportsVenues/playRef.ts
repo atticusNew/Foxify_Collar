@@ -23,6 +23,14 @@
  *   margin out, past the halfway point of its OWN move across the window. Its own move, because
  *   a book can sit a cent from the venues all game and that is a difference of level, not of
  *   time. A book that did not move at least half the jump's size did not make the move.
+ *   A book that is off its board when the window ends has not said its new price yet: its next
+ *   price is waited for (`REF_BACK_WAIT_MS`), and its move is taken to that. In hockey a book
+ *   is back half a minute or more after a goal (seen 11 Dec 2026), well after the window. One
+ *   that is not back by then is not counted as priced across the jump: what it did is not known.
+ *   When a book came off its board on the way to the move, the moment is kept, and it is the
+ *   spell it came back from with the move that counts: a spell it came back from at its old
+ *   price was for something else. A spell that began long before the first venue moved
+ *   (`REF_OFF_OWN_MS`) was not for this move either, and is marked as off its board already.
  *
  *   OFF THE BOARD. A book takes a bet off its board when something is happening and puts it
  *   back at the new price. The moment it comes off says nothing of which way, but it is the
@@ -64,6 +72,10 @@ export const REF_GAP_UNKNOWN_MS = 10_000;
 const SAME_READ_MS = 200;
 /** stamps a game must hold before the feed's reading of a book is measured from them */
 const GAP_MIN_STAMPS = 20;
+/** a book off its board when a jump's window ends is waited this long for its next price */
+export const REF_BACK_WAIT_MS = 90_000;
+/** a spell off the board is a jump's own when it began no more than this before the first venue moved */
+export const REF_OFF_OWN_MS = 15_000;
 /** what a venue did around a book going off the board is looked at this long before and after */
 export const REF_OFF_WINDOW_MS = 10_000;
 /** a venue has "moved" in that window when its middle is this far from where it was, hundredths of a cent */
@@ -218,9 +230,11 @@ export interface RefJumpBook {
   book: string;
   /** when its price, margin out, was past halfway of its own move; null when it made the move but came back onto the board with it by a read, so no time is known */
   ms: number | null;
-  /** when it took the bet off its board inside the window before that; null when it did not */
+  /** when it took the bet off its board, for the spell it came back from with the move; null when it made the move with no such spell, or the spell's start was found by a read */
   offMs: number | null;
   gapMs: number;
+  /** that spell began more than REF_OFF_OWN_MS before the first venue moved: it was off its board already, for something else */
+  already?: true;
 }
 
 /** A spell a book had a game off its board. */
@@ -355,8 +369,15 @@ export function refOf(game: PlayGame, b: PlayBooks, parts: Pick<PlayParts, "jump
     for (const book of set.books) {
       const line = set.lines.get(book) as BookLine;
       const i0 = lastPriced(line, lastAt(line.ms, from));
-      const i1 = lastPriced(line, lastAt(line.ms, to));
-      // priced as the window opened and again by its end, with nothing not known between
+      let i1 = lastAt(line.ms, to);
+      const offAt = (i: number): boolean => Number.isNaN(line.fair[i]) && line.away[i] >= 0 && line.home[i] >= 0;
+      if (i1 >= 0 && offAt(i1)) {
+        // off its board as the window ends: its new price is the next one it gives, if that comes in time
+        let k = i1 + 1;
+        while (k < line.ms.length && offAt(k)) k += 1;
+        i1 = k < line.ms.length && !Number.isNaN(line.fair[k]) && line.ms[k] <= Math.min(toMs, to + REF_BACK_WAIT_MS) ? k : -1;
+      } else i1 = lastPriced(line, i1);
+      // priced as the window opened and again by its end (or once back on its board), with nothing not known between
       if (i0 < 0 || i1 < 0) continue;
       let known = true;
       for (let i = i0; i <= i1; i += 1) if (line.away[i] < 0 || line.home[i] < 0) known = false;
@@ -367,15 +388,21 @@ export function refOf(game: PlayGame, b: PlayBooks, parts: Pick<PlayParts, "jump
       if ((f1 - f0) * dir < J / 2) continue;
       const half = (f0 + f1) / 2;
       let offMs: number | null = null;
+      let off = false;
       for (let i = i0 + 1; i <= i1; i += 1) {
         if (Number.isNaN(line.fair[i])) {
-          if (offMs === null && line.heard[i]) offMs = line.ms[i];
+          // the start of a spell off the board; one found by a read has no time
+          if (!off) offMs = line.heard[i] ? line.ms[i] : null;
+          off = true;
           continue;
         }
+        off = false;
         if ((line.fair[i] - half) * dir >= 0) {
-          made.push({ book, ms: line.heard[i] ? line.ms[i] : null, offMs, gapMs: line.gapMs });
+          made.push({ book, ms: line.heard[i] ? line.ms[i] : null, offMs, gapMs: line.gapMs, ...(offMs !== null && j.ms - offMs > REF_OFF_OWN_MS ? { already: true as const } : {}) });
           break;
         }
+        // back on its board short of the move: that spell was for something else
+        offMs = null;
       }
     }
     return { seen, made };
@@ -432,6 +459,11 @@ export interface RefBookSum {
     /** it took the bet off its board before the first venue moved, and by how long, the middle one */
     offFirst: number;
     offAheadMs: number | null;
+    /** jumps it came off its board for with a time known, and that time less the first venue's, the middle one: below zero is ahead */
+    offTimed: number;
+    offBehindFirstMs: number | null;
+    /** jumps it was off its board already, for something else, when the first venue moved */
+    offAlready: number;
   };
   /** against each venue an order can be placed on, over the jumps both made */
   pairs: Array<{ venue: Venue; both: number; bookFirst: number; venueFirst: number; tooClose: number; venueBehindMs: number | null }>;
@@ -475,9 +507,10 @@ interface RefBookAcc {
   waysApart: number | null;
   vs: number[];
   vsAbs: number[];
-  j: { seen: number; made: number; timed: number; first: number; firstClear: number; offFirst: number };
+  j: { seen: number; made: number; timed: number; first: number; firstClear: number; offFirst: number; offTimed: number; offAlready: number };
   behind: number[];
   offAhead: number[];
+  offBehind: number[];
   pair: Map<Venue, { both: number; bookFirst: number; venueFirst: number; tooClose: number; waits: number[] }>;
   offs: number;
   lives: number[];
@@ -503,7 +536,7 @@ export class RefAdder {
   private book(name: string): RefBookAcc {
     let at = this.books.get(name);
     if (!at) {
-      at = { games: 0, prices: 0, stream: 0, gaps: [], onBoard: [], margins: [], waysApart: null, vs: [], vsAbs: [], j: { seen: 0, made: 0, timed: 0, first: 0, firstClear: 0, offFirst: 0 }, behind: [], offAhead: [], pair: new Map(), offs: 0, lives: [], cameBack: 0, cameBackMoved: 0, venues: new Map() };
+      at = { games: 0, prices: 0, stream: 0, gaps: [], onBoard: [], margins: [], waysApart: null, vs: [], vsAbs: [], j: { seen: 0, made: 0, timed: 0, first: 0, firstClear: 0, offFirst: 0, offTimed: 0, offAlready: 0 }, behind: [], offAhead: [], offBehind: [], pair: new Map(), offs: 0, lives: [], cameBack: 0, cameBackMoved: 0, venues: new Map() };
       this.books.set(name, at);
     }
     return at;
@@ -543,9 +576,14 @@ export class RefAdder {
         const m = rj.made.find((x) => x.book === name);
         if (!m) continue;
         j.made += 1;
-        if (m.offMs !== null && m.offMs < jump.ms) {
-          j.offFirst += 1;
-          at.offAhead.push(jump.ms - m.offMs);
+        if (m.already) j.offAlready += 1;
+        else if (m.offMs !== null) {
+          j.offTimed += 1;
+          at.offBehind.push(m.offMs - jump.ms);
+          if (m.offMs < jump.ms) {
+            j.offFirst += 1;
+            at.offAhead.push(jump.ms - m.offMs);
+          }
         }
         if (m.ms === null) continue;
         j.timed += 1;
@@ -607,7 +645,7 @@ export class RefAdder {
         waysApartCents: cents(at.waysApart),
         vsVenuesCents: cents(median(at.vs)),
         vsVenuesAbsCents: cents(median(at.vsAbs)),
-        jumps: { ...at.j, behindFirstMs: round(median(at.behind), 0), offAheadMs: round(median(at.offAhead), 0) },
+        jumps: { ...at.j, behindFirstMs: round(median(at.behind), 0), offAheadMs: round(median(at.offAhead), 0), offBehindFirstMs: round(median(at.offBehind), 0) },
         pairs: [...at.pair.entries()].map(([venue, x]) => ({ venue, both: x.both, bookFirst: x.bookFirst, venueFirst: x.venueFirst, tooClose: x.tooClose, venueBehindMs: round(median(x.waits), 0) })),
         off: {
           count: at.offs,
@@ -668,7 +706,7 @@ export function refView(p: Pick<PlayParts, "jumps"> & { ref?: PlayRefParts | nul
         fromCents: jump.fromCents,
         toCents: jump.toCents,
         venues: jump.order.map((o) => ({ venue: o.venue, afterFirstVenueMs: o.ms - jump.ms, readGapMs: o.readGapMs })),
-        books: rj.made.map((m) => ({ book: m.book, afterFirstVenueMs: m.ms === null ? null : m.ms - jump.ms, offTheBoardBeforeFirstVenueMs: m.offMs === null ? null : jump.ms - m.offMs, feedReadsItEveryMs: m.gapMs })),
+        books: rj.made.map((m) => ({ book: m.book, afterFirstVenueMs: m.ms === null ? null : m.ms - jump.ms, offTheBoardBeforeFirstVenueMs: m.offMs === null ? null : jump.ms - m.offMs, ...(m.already ? { offTheBoardAlready: true } : {}), feedReadsItEveryMs: m.gapMs })),
         pricedButDidNotMove: rj.seen.filter((book) => !rj.made.some((m) => m.book === book)),
       })),
     offTheBoard: ref.offs.slice(-most).map((o) => ({
