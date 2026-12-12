@@ -578,9 +578,15 @@ test("a quote pulled wide is not a venue's move: it moves neither the venues' mi
   //   (not being read)        nothing, and the standing quote is lost
   //   20 / 60                 the first after that: its quote, 40
   //   19 / 75                 the bid down a cent and no more: a first tick, 47
-  const tr = { ms: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], bid: [3200, 2750, 3150, 3030, 3350, 3300, 3000, 3000, 2000, 1900], bidQty: [], ask: [3300, 6000, 6000, 2247, 4000, 5500, 5600, 5600, 6000, 7500], askQty: [] };
+  //   49.5 / 49.5             locked, bid and ask the same: says nothing, 40. Were it the standing quote, the
+  //   49 / 51                 ordinary quote after it would be a widening of it; it is the new quote, 50
+  const tr = { ms: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], bid: [3200, 2750, 3150, 3030, 3350, 3300, 3000, 3000, 2000, 1900, 4950, 4900], bidQty: [], ask: [3300, 6000, 6000, 2247, 4000, 5500, 5600, 5600, 6000, 7500, 4950, 5100], askQty: [] };
   assert.equal(PLAY_PULLED, 100);
-  assert.deepEqual(playStood(tr, (t) => t !== 7), [3250, 3250, 3250, 3250, 3675, 4400, 3675, null, 4000, 4700]);
+  assert.deepEqual(playStood(tr, (t) => t !== 7), [3250, 3250, 3250, 3250, 3675, 4400, 3675, null, 4000, 4700, 4000, 5000]);
+  // a venue locked at 49.5 and then quoting about it, 47.6 / 51 and 44.2 / 50.7: with the locked reading left out
+  // those are its quotes. With it standing they were a pull, held at 49.5
+  const locked = { ms: [0, 1, 2, 3], bid: [4900, 4950, 4760, 4420], bidQty: [], ask: [5000, 4950, 5100, 5070], askQty: [] };
+  assert.deepEqual(playStood(locked, () => true), [4950, 4950, 4930, 4745]);
 
   // The shape of a penalty in Islanders at Hurricanes, 12 Dec 2026, 02:16:08. Every venue 32 / 33, every book worth
   // 32.5, at 0. Seconds from the start:

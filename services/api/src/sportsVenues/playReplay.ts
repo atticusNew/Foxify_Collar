@@ -634,14 +634,17 @@ export const PLAY_PULLED = 100;
  *   - a goal's first tick: 11.5 / 12, then 10.5 / 27. One side was taken away and the other
  *     gave a cent or less. That is a move: the reading's own middle counts. The standing quote
  *     stays, so that what comes after is still measured from where the venue stood.
- * A reading whose bid is above its ask says nothing: the standing middle. Any other reading
- * with both sides is the new standing quote. Null where the venue was not being read or a side
+ * A reading whose bid is above its ask, or the same as it, says nothing: the standing middle.
+ * (One venue gives hundreds of such readings a game.) Any other reading with both sides is the
+ * new standing quote. Null where the venue was not being read or a side
  * was missing, and the standing quote is then lost.
  *
  * Seen 12 Dec 2026 (Islanders at Hurricanes, a penalty): two venues of four pulled their quotes,
  * their middles rose 7 and 11 cents, the venues' middle with them, and a jump was found 29.6 s
  * before any venue moved. Holding every widened reading, as was tried first, timed 6 of 28 venues
- * 1 to 5 s late at goals, and one goal 9 s late.
+ * 1 to 5 s late at goals, and one goal 9 s late. A venue that does pull its quote at a goal
+ * (Novig: 63 / 70.5 to 42 / 80) is timed when its quote re-forms, a second or two after its
+ * still pulled middle happens to pass halfway.
  */
 export function playStood(tr: PlayTrack, live: (t: number) => boolean): Array<number | null> {
   const out: Array<number | null> = [];
@@ -657,7 +660,9 @@ export function playStood(tr: PlayTrack, live: (t: number) => boolean): Array<nu
       out.push(null);
       continue;
     }
-    if (tr.bid[i] > tr.ask[i]) {
+    // crossed, or locked (bid and ask the same): no quote to stand on. Were a locked reading the standing quote,
+    // every ordinary quote after it would be a widening of it
+    if (tr.bid[i] >= tr.ask[i]) {
       out.push(has ? (bid + ask) / 2 : null);
       continue;
     }
