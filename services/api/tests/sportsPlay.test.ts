@@ -784,7 +784,7 @@ test("the replay: who moved first and by how much more than a read gap, how long
   assert.throws(() => playRulesFrom((n) => (n === "jump" ? "abc" : null)), /jump must be a number from 0\.5 to 50/);
 });
 
-test("one move is one jump: it is not measured again from a price in the middle of it, a second leg soon after is the same move going on, a quote pulled and put back is not a venue's move, and a wide quote whose middle swings back is", () => {
+test("one move is one jump: it is not measured again from a price in the middle of it, a second leg soon after is the same move going on, a quote pulled and put back is not a venue's move, and a wide quote whose middle swings back or a step back in a climb is", () => {
   const S = 1000;
   const QTY = 50_000;
   // two venues, so the middle is halfway between them: it moves when either does
@@ -857,6 +857,19 @@ test("one move is one jump: it is not measured again from a price in the middle 
   // under the halfway of 55): the ask that was at 51 never came back
   assert.deepEqual(jumpsOf(three, [["k", 60, 59, 61], ["x", 60.5, 53, 65], ["n", 61, 59, 61], ["x", 62.5, 41, 65], ["x", 68, 59, 61], ["k", 198, 59, 61.5]]), [
     [60, 50, 60, ["kalshi 60", "prophetx 60.5", "novig 61"], null],
+  ]);
+
+  // ---- a step back in a climb ----
+  // the same rise, ProphetX climbing in steps on a narrow quote: 54 / 58 at 60.5 s (its middle 56, past the halfway
+  // of 55), 52 / 54.8 a second on (the whole quote under 55 by a fifth of a cent, and its bid above the ask it had
+  // before the goal), 59 / 61 a second after that. It took nothing back: it moved at 60.5 s, not at 62.5 s
+  assert.deepEqual(jumpsOf(three, [["k", 60, 59, 61], ["x", 60.5, 54, 58], ["n", 61, 59, 61], ["x", 61.5, 52, 54.8], ["x", 62.5, 59, 61], ["k", 198, 59, 61.5]]), [
+    [60, 50, 60, ["kalshi 60", "prophetx 60.5", "novig 61"], null],
+  ]);
+  // but one that goes back and is still back when the five seconds are up did take it back: ProphetX at 49 / 51 again
+  // from 61.5 s until 68 s is timed at 68 s
+  assert.deepEqual(jumpsOf(three, [["k", 60, 59, 61], ["x", 60.5, 54, 58], ["n", 61, 59, 61], ["x", 61.5, 49, 51], ["x", 68, 59, 61], ["k", 198, 59, 61.5]]), [
+    [60, 50, 60, ["kalshi 60", "novig 61", "prophetx 68"], null],
   ]);
 });
 

@@ -13,11 +13,12 @@
  *   re-form): the jump's end price is carried on, and who was first stays who was first. A
  *   venue's time is its middle's first reading past halfway, unless it took the move back:
  *   within `jumpHoldMs` its whole quote was on the old side of halfway again (in a fall its bid
- *   above halfway, in a rise its ask below). A bid pulled for three seconds and put back takes
- *   the middle past halfway and is not the move. A middle that swings back across halfway is
- *   not a move taken back: for some ten seconds after a goal a venue's quote is wide (a bid at
- *   17 under an ask at 39) and its middle goes where the far side is put, while the side the
- *   news took away stays gone.
+ *   above halfway, in a rise its ask below) and its middle was not past halfway again before
+ *   that time was up. A bid pulled for three seconds and put back takes the middle past halfway
+ *   and is not the move. A middle that swings back across halfway is not a move taken back: for
+ *   some ten seconds after a goal a venue's quote is wide (a bid at 17 under an ask at 39) and
+ *   its middle goes where the far side is put, while the side the news took away stays gone.
+ *   Nor is one step back in a climb (69 / 71, then 67 / 69, then 70 / 71 a second on).
  *
  *   HOW LONG A GAP LIVES. A gap is one club bought on one venue and the other club on another
  *   for less than the $1 the pair pays, after both venues' taker fees in play: the lock the
@@ -107,7 +108,7 @@ export interface PlayRules {
   jumpWithinMs: number;
   /** and still at least half as far this long after */
   settleMs: number;
-  /** a venue that is past halfway of a move and has its whole quote back on the old side of halfway within this long took the move back: that reading was not its move */
+  /** a venue past halfway of a move whose whole quote is back on the old side of halfway within this long, and is still short of halfway when it is up, took the move back: that reading was not its move */
   jumpHoldMs: number;
   /** a gap is a lock worth at least this after fees, cents a contract */
   lockEdgeCents: number;
@@ -758,12 +759,16 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES, books
         if (m === null) continue;
         const past = (m - half) * dir >= 0;
         if (past && before === true) {
-          // past halfway, and its whole quote back on the old side within the hold: a quote pulled and put back, not
-          // its move. The middle alone coming back says nothing: on a wide quote it goes where the far side is put
+          // past halfway, then its whole quote back on the old side and not past halfway again within the hold: a
+          // quote pulled and put back, not its move. The middle alone coming back says nothing (on a wide quote it
+          // goes where the far side is put), and a quote that is back for a reading and past again is a step in a climb
           let held = true;
-          for (let k = i + 1; held && k < tr.ms.length && tr.ms[k] <= tr.ms[i] + rules.jumpHoldMs; k += 1) {
-            if (!isLive(v, tr.ms[k]) || midOf({ bid: tr.bid[k], ask: tr.ask[k] }) === null) continue;
+          for (let k = i + 1; k < tr.ms.length && tr.ms[k] <= tr.ms[i] + rules.jumpHoldMs; k += 1) {
+            if (!isLive(v, tr.ms[k])) continue;
+            const mk = midOf({ bid: tr.bid[k], ask: tr.ask[k] });
+            if (mk === null) continue;
             if (dir < 0 ? tr.bid[k] > half : tr.ask[k] < half) held = false;
+            else if ((mk - half) * dir >= 0) held = true;
           }
           if (!held) continue;
           order.push({ venue: v, ms: tr.ms[i], readGapMs: gapAt(v, tr.ms[i]) });
