@@ -438,14 +438,15 @@ test("a move that goes on in a second leg is one jump for the books as well: a b
  * A game written out line by line, for the shapes a basketball game gave on 11 Dec 2026: each
  * venue's quote of the away club as [venue, second, bid, ask], each book's two prices as
  * [book, second, away, home] (0 and 0: off its board). Kalshi by stream, Novig and ProphetX by
- * poll every second. Under way from the first second.
+ * poll every second. Under way from the first second. A side given as 0 is a side not there
+ * (99 bid and nothing offered). `board` is the scoreboard as [second, away, home]; 0-0 when left out.
  */
-function court(quotes: Array<[string, number, number, number]>, prices: Array<[string, number, number, number]>, fixture: string): string {
+function court(quotes: Array<[string, number, number, number]>, prices: Array<[string, number, number, number]>, fixture: string, board: Array<[number, number, number]> = [[0, 0, 0]]): string {
   const QTY = 50_000;
   const lines: unknown[] = [{ k: "g", v: 1, ...HEAD }];
   for (const [v, sec, bid, ask] of quotes) {
-    lines.push(["q", v, "a", at(sec), 0, bid * 100, QTY, ask * 100, QTY]);
-    lines.push(["q", v, "h", at(sec), 0, (100 - ask) * 100, QTY, (100 - bid) * 100, QTY]);
+    lines.push(["q", v, "a", at(sec), 0, Math.round(bid * 100), bid ? QTY : 0, Math.round(ask * 100), ask ? QTY : 0]);
+    lines.push(["q", v, "h", at(sec), 0, ask ? Math.round((100 - ask) * 100) : 0, ask ? QTY : 0, bid ? Math.round((100 - bid) * 100) : 0, bid ? QTY : 0]);
   }
   for (let sec = 10; sec <= 300; sec += 10) {
     lines.push(["k", "k", at(sec), 10, 1000, 0, "s"]);
@@ -458,7 +459,7 @@ function court(quotes: Array<[string, number, number, number]>, prices: Array<[s
     lines.push(["r", name, "a", at(sec), at(sec) - 80, Math.round(away * 100)]);
     lines.push(["r", name, "h", at(sec), at(sec) - 80, Math.round(home * 100)]);
   }
-  lines.push(["s", at(0), 0, 0, 1, "12:00", "IN_PROGRESS", "", ""]);
+  for (const [sec, away, home] of board) lines.push(["s", at(sec), away, home, 1, "12:00", "IN_PROGRESS", "", ""]);
   return `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`;
 }
 
@@ -682,6 +683,28 @@ test("a venue is not timed on a price it had taken back before the measure opene
   ];
   const led = playWhole(parsePlay(court(lead, [], "fx-12")), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES });
   assert.deepEqual(led.jumps.map((j) => [j.ms, j.sinceMs, j.order.map((o) => [o.venue, o.ms])]), [[at(60), at(70), [["kalshi", at(60)], ["novig", at(100)], ["prophetx", at(100.5)]]]]);
+});
+
+test("the scoreboard's change is given to the jump that went the scorer's way, and to one jump only", () => {
+  // The shape of Rangers at Red Wings, 12 Dec 2026, 02:37 to 02:40. The away club leads 4-3; every venue 88 / 90.
+  //    60.0  the venues go to 92 / 93: the clock running down, no score
+  //   130.0  the home club scores: the venues go to 50 / 51
+  //   170.0  and on down to 45 / 47
+  //   225.0  the scoreboard shows 4-4, 95 s after the goal
+  // The board's change is within three minutes after all three. It was given to the first, a move UP at a goal
+  // against, and to the goal as well. It is the goal's: the first jump the home club's way
+  const quotes: Array<[string, number, number, number]> = [
+    ["k", 0, 88, 90], ["n", 0, 88, 90], ["x", 0, 88, 90],
+    ["k", 60, 92, 93], ["n", 60.5, 92, 93], ["x", 61, 92, 93],
+    ["k", 130, 50, 51], ["n", 130.5, 50, 51], ["x", 131, 50, 51],
+    ["k", 170, 45, 47], ["n", 170.5, 45, 47], ["x", 171, 45, 47], ["k", 290, 45, 47],
+  ];
+  const parts = playWhole(parsePlay(court(quotes, [], "fx-16", [[0, 4, 3], [225, 4, 4]])), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES });
+  assert.deepEqual(parts.jumps.map((j) => [j.ms, j.toCents, j.score ? [j.score.away, j.score.home, j.score.boardLagMs] : null]), [
+    [at(60), 92.5, null],
+    [at(130), 50.5, [4, 4, 95_000]],
+    [at(170), 46, null],
+  ]);
 });
 
 test("a book that owes the move before is not timed: two jumps the same way back to back, and a slow book's answer to the first lands in the window of the second", () => {

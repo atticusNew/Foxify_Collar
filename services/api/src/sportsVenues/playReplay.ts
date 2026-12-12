@@ -236,7 +236,7 @@ export interface PlayJump {
   sinceMs?: number;
   /** its measure opened where the last jump's ended: the two moves were back to back. Not kept in a card */
   follows?: true;
-  /** the scoreboard's change nearest after it, when there is one within three minutes */
+  /** the scoreboard's first change after it by the club the move went to, when there is one within three minutes that no earlier jump has */
   score?: { away: number; home: number; note: string; boardLagMs: number };
 }
 
@@ -574,8 +574,8 @@ export function playBooks(game: PlayGame, rules: Pick<PlayRules, "liveGapMs"> = 
 export interface PlayScoreFacts {
   /** the scoreboard's readings in time order */
   scores: PlayScore[];
-  /** each reading whose score was not the one before it */
-  changes: Array<{ ms: number; away: number; home: number; note: string }>;
+  /** each reading whose score was not the one before it, and the club that scored (null when both scores changed, or one went down) */
+  changes: Array<{ ms: number; away: number; home: number; note: string; by: Side | null }>;
   /** when the scoreboard first showed the game under way; null when it never did */
   begunMs: number | null;
   /** the club ahead when the scoreboard said FINAL; null until then, and for a tie */
@@ -586,7 +586,9 @@ export function playScoreFacts(game: PlayGame): PlayScoreFacts {
   const scores = [...game.scores].sort((a, b) => a.ms - b.ms);
   const changes: PlayScoreFacts["changes"] = [];
   for (let i = 1; i < scores.length; i += 1) {
-    if (scores[i].away !== scores[i - 1].away || scores[i].home !== scores[i - 1].home) changes.push({ ms: scores[i].ms, away: scores[i].away, home: scores[i].home, note: scores[i].note });
+    const da = scores[i].away - scores[i - 1].away;
+    const dh = scores[i].home - scores[i - 1].home;
+    if (da !== 0 || dh !== 0) changes.push({ ms: scores[i].ms, away: scores[i].away, home: scores[i].home, note: scores[i].note, by: da > 0 && dh === 0 ? "away" : dh > 0 && da === 0 ? "home" : null });
   }
   const begun = scores.find((x) => x.status === "IN_PROGRESS" || (x.period >= 1 && !NOT_BEGUN.test(x.status)));
   const ended = scores[scores.length - 1];
@@ -808,6 +810,7 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES, books
   };
   const { scores, changes, begunMs, winner } = playScoreFacts(game);
   const jumps: PlayJump[] = [];
+  const given = new Set<PlayScoreFacts["changes"][number]>();
   let next = -Infinity;
   // where the last jump found was measured to: the next is measured from no earlier (one move is one jump)
   let measured = -Infinity;
@@ -887,7 +890,10 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES, books
         continue;
       }
     }
-    const tied = changes.find((c) => c.ms >= first - 15_000 && c.ms <= first + 180_000);
+    // the board's change is the jump's when the club the move went to is the one that scored, and it is given once:
+    // a drift up before the other club's goal is not that goal
+    const tied = changes.find((c) => c.ms >= first - 15_000 && c.ms <= first + 180_000 && !given.has(c) && (c.by === null || (c.by === "away") === dir > 0));
+    if (tied) given.add(tied);
     jumps.push({ key, ms: first, fromCents: cents(ref), toCents: cents(end), order, sinceMs: since, ...(follows ? { follows: true as const } : {}), ...(tied ? { score: { away: tied.away, home: tied.home, note: tied.note, boardLagMs: tied.ms - first } } : {}) });
   }
 
