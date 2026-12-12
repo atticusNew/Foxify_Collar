@@ -685,6 +685,39 @@ test("a venue is not timed on a price it had taken back before the measure opene
   assert.deepEqual(led.jumps.map((j) => [j.ms, j.sinceMs, j.order.map((o) => [o.venue, o.ms])]), [[at(60), at(70), [["kalshi", at(60)], ["novig", at(100)], ["prophetx", at(100.5)]]]]);
 });
 
+test("whether there was a move is asked of quotes that stand: a side taken away on two venues at once is no jump, though each venue's time in a jump is still its first tick", () => {
+  // a venue's middle as a jump is FOUND in, reading by reading, and as its time in a jump is read:
+  //   89.69 / 91.67           its quote: 90.68                                            and 90.68
+  //   46.51 / 91.67           the bid taken away, the ask where it was: still 90.68        its ask not higher: its quote, 69.09
+  //   87.65 / 91.30           the bid two cents off, the ask within a cent: still 90.68    its quote, 89.475
+  //   46.51 / 90.91           the bid gone again, the ask a third of a cent in: 90.68      its quote, 68.71
+  //   89 / 91                 both sides within a cent of where it stood: its quote, 90    90
+  //   6 / 20                  both sides went down: a move, 13                             13
+  const side = { ms: [0, 1, 2, 3, 4, 5], bid: [8969, 4651, 8765, 4651, 8900, 600], bidQty: [], ask: [9167, 9167, 9130, 9091, 9100, 2000], askQty: [] };
+  assert.deepEqual(playStood(side, () => true, true), [9068, 9068, 9068, 9068, 9000, 1300]);
+  assert.deepEqual(playStood(side, () => true), [9068, 6909, 8947.5, 6871, 9000, 1300]);
+  // a goal's first tick, 11.5 / 12 to 10.5 / 27 and then 12 / 39, is held while a jump is looked for and counts in
+  // the venue's time; 16 / 18 is its new quote either way
+  const tick = { ms: [0, 1, 2, 3], bid: [1150, 1050, 1200, 1600], bidQty: [], ask: [1200, 2700, 3900, 1800], askQty: [] };
+  assert.deepEqual(playStood(tick, () => true, true), [1175, 1175, 1175, 1700]);
+  assert.deepEqual(playStood(tick, () => true), [1175, 1875, 2550, 1700]);
+
+  // The shape of Rangers at Red Wings, 12 Dec 2026, 02:35:26: four minutes left, nothing happening. Every venue
+  // 89 / 91 at 0. Seconds from the start:
+  //    60.0  ProphetX 46.5 / 91: its bid taken away.   62.0  87.5 / 91.   68.0  46.5 / 91 again.   70.0  87.5 / 91
+  //    69.0  Novig 55 / 91.5: its bid taken away.      71.0  86 / 91
+  //    78.0  Kalshi 87 / 88
+  // By the middles as given the venues' middle is 73.25 at 69 (two of three with a bid gone) and 88.5 at 89: a jump
+  // of 90 to 88.5, ProphetX "first" at 60. By quotes that stand it never left 90: Kalshi alone went two cents
+  const quotes: Array<[string, number, number, number]> = [
+    ["k", 0, 89, 91], ["n", 0, 89, 91], ["x", 0, 89, 91],
+    ["x", 60, 46.5, 91], ["x", 62, 87.5, 91], ["x", 68, 46.5, 91], ["n", 69, 55, 91.5], ["x", 70, 87.5, 91], ["n", 71, 86, 91],
+    ["k", 78, 87, 88], ["k", 290, 87, 88],
+  ];
+  const parts = playWhole(parsePlay(court(quotes, [], "fx-13")), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES });
+  assert.deepEqual(parts.jumps, []);
+});
+
 test("the move that closes the market is a jump: the venues stop quoting both sides, its end is made of the sides they still show, and a book that took the game off its board and never put it back made it", () => {
   // The shape of Rangers at Red Wings, 12 Dec 2026, 02:43:49: the winner in overtime. Every venue 49 / 50, DraftKings
   // and BookMaker worth 49.5, at 0. Seconds from the start:
