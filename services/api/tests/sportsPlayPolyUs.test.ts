@@ -561,3 +561,167 @@ test("a venue whose stream dropped does not count on the strength of the stream'
   assert.deepEqual(signals(), ["polymarket_us away"]);
   rec.stop();
 });
+
+// ---------------------------------------------------------------------------
+// the time ahead (playRecorder.ts): a game still hours from its start
+// ---------------------------------------------------------------------------
+
+const AHEAD_KEY = "nba:BOS:NYK:2026-11-10";
+const AHEAD_SLUG = "aec-nba-bos-nyk-2026-11-10";
+const LATER_KEY = "nba:LAL:DEN:2026-11-10";
+const LATER_SLUG = "aec-nba-lal-den-2026-11-10";
+const aheadGame = (key: string, slug: string, away: string, home: string, startMs: number): Game => ({ ...GAME, key, awayCode: away, homeCode: home, startsAt: new Date(startMs).toISOString(), listings: [listing("polymarket_us", slug, 0.095)] });
+const AHEAD_GAME = aheadGame(AHEAD_KEY, AHEAD_SLUG, "BOS", "NYK", T0 + 20 * 3_600_000);
+const LATER_GAME = aheadGame(LATER_KEY, LATER_SLUG, "LAL", "DEN", T0 + 22 * 3_600_000);
+const marketOf = (slug: string, away: string, home: string) => ({ ...MARKET, slug, marketSides: [{ long: true, team: { abbreviation: away }, description: away }, { long: false, team: { abbreviation: home }, description: home }] });
+/** the markets as the host that reads the board has looked them up */
+const KNOWN: Record<string, ReturnType<typeof marketOf>> = { [KEY]: MARKET as ReturnType<typeof marketOf>, [AHEAD_KEY]: marketOf(AHEAD_SLUG, "bos", "nyk"), [LATER_KEY]: marketOf(LATER_SLUG, "lal", "den") };
+
+test("a game ahead with no stream: the public address is asked for one such game at a time and no more than once in five seconds, each game once a minute, after the games being played, and a refusal slows these reads alone", async () => {
+  const asked: string[] = [];
+  let refuse = "";
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    asked.push(url.pathname);
+    if (refuse && url.pathname.includes(refuse)) return json({ error: "too many requests" }, 429);
+    if (url.pathname.endsWith("/book")) return json({ marketData: { bids: [level("0.24", "100")], offers: [level("0.26", "200")], transactTime: "2026-11-10T00:31:00.250Z" } });
+    return json({}, 404);
+  }) as typeof fetch;
+  let now = T0 + 60 * S;
+  // a game whose market the host has not found is not looked up here: the lookup is a megabyte, and the host's to make
+  const unknown = aheadGame("nba:MIA:ORL:2026-11-10", "aec-nba-mia-orl-2026-11-10", "MIA", "ORL", T0 + 23 * 3_600_000);
+  const src = new PolyUsPlay({ fetchImpl, now: () => now, marketOf: (key) => KNOWN[key] ?? null });
+  const sink = catcher();
+  src.watch([GAME], [AHEAD_GAME, LATER_GAME, unknown]);
+  const pass = async (afterMs: number, reads: string[]): Promise<void> => {
+    now += afterMs;
+    const before = asked.length;
+    await src.once();
+    await until(`${reads.length} reads`, () => asked.length >= before + reads.length);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(asked.slice(before), reads.map((slug) => `/v1/markets/${slug}/book`));
+  };
+  src.start(sink);
+  await until("the first pass and the read ahead it started", () => src.health().passes === 1 && asked.length === 2);
+  src.stop();
+  // the game being played first, then one game ahead: the one soonest given
+  assert.deepEqual(asked, [`/v1/markets/${SLUG}/book`, `/v1/markets/${AHEAD_SLUG}/book`]);
+  assert.deepEqual(sink.got.slice(3), [
+    ["q", "polymarket_us", AHEAD_KEY, "away", T0 + 60_250, 24, 100, 26, 200],
+    ["q", "polymarket_us", AHEAD_KEY, "home", T0 + 60_250, 74, 200, 76, 100],
+    ["k", "polymarket_us", AHEAD_KEY, "p"],
+  ]);
+  // inside five seconds of that read no other game ahead is asked for, whatever is waiting
+  await pass(4_000, [SLUG]);
+  // then the other game ahead, which has waited longest
+  await pass(1_000, [SLUG, LATER_SLUG]);
+  // and each again only once its minute has passed
+  await pass(30_000, [SLUG]);
+  await pass(25_000, [SLUG, AHEAD_SLUG]);
+  await pass(5_000, [SLUG, LATER_SLUG]);
+  const ahead = (): Record<string, unknown> => src.health().ahead as Record<string, unknown>;
+  assert.deepEqual([src.health().games, src.health().gamesAhead, ahead()], [1, 3, { oneReadEverySec: 5, booksPolled: 4, failed: 0 }]);
+
+  // the venue refuses a read ahead: these reads wait twice as long, and the game being played is read as before
+  refuse = AHEAD_SLUG;
+  await pass(60_000, [SLUG, AHEAD_SLUG]);
+  assert.deepEqual([ahead().oneReadEverySec, ahead().slowedFromSec, ahead().failed, src.health().everySec, src.health().slowedFromSec, src.health().failed], [10, 5, 1, 30, undefined, 0]);
+  assert.match(String(ahead().lastError), /^nba:BOS:NYK:2026-11-10: /);
+  await pass(5_000, [SLUG]);
+  refuse = "";
+  await pass(5_000, [SLUG, LATER_SLUG]);
+  assert.deepEqual([ahead().oneReadEverySec, ahead().slowedFromSec], [5, undefined]);
+  // a pass the venue refuses of the game being played is not followed by a read ahead
+  refuse = SLUG;
+  await pass(60_000, [SLUG]);
+  refuse = "";
+  // nothing was looked up: not a market of a game ahead, and not the one the host has not found
+  assert.equal(asked.some((a) => !a.endsWith("/book")), false);
+  assert.equal(asked.some((a) => a.includes("mia-orl")), false);
+});
+
+test("a game ahead with the stream: its market is one more of the same connection, asked for after the games being played; its book is the stream's and the public copy only checks it, every five minutes; and a stream found behind by that check is not dropped while it holds a game being played", async () => {
+  const venue = await standIn();
+  const asked: string[] = [];
+  const copies: Record<string, object> = {};
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    asked.push(url.pathname);
+    const slug = url.pathname.split("/")[3];
+    if (url.pathname.endsWith("/book")) return json({ marketData: copies[slug] ?? { bids: [level("0.24", "100")], offers: [level("0.26", "200")], transactTime: iso(T0) } });
+    return json({}, 404);
+  }) as typeof fetch;
+  let now = T0 + 60 * S;
+  const src = new PolyUsPlay({ fetchImpl, now: () => now, signer: SIGNER, log: () => {}, marketOf: (key) => KNOWN[key] ?? null, stream: { url: venue.url, backoffMs: [60_000] } });
+  const sink = catcher();
+  const book = (slug: string, bid: string, ask: string, ms: number): void => venue.say({ marketData: { marketSlug: slug, bids: [level(bid, "300")], offers: [level(ask, "150")], state: "MARKET_STATE_OPEN", transactTime: iso(ms) } });
+  const reads = (slug: string): number => asked.filter((a) => a === `/v1/markets/${slug}/book`).length;
+  try {
+    src.watch([GAME], [AHEAD_GAME]);
+    src.start(sink);
+    await until("the subscription", () => venue.asked.length === 1);
+    // one connection and one subscription: the game being played, then the game ahead
+    assert.deepEqual([venue.handshakes.length, venue.asked], [1, [{ subscribe: { requestId: "play-1-1", subscriptionType: "SUBSCRIPTION_TYPE_MARKET_DATA", marketSlugs: [SLUG, AHEAD_SLUG] } }]]);
+    await until("the first pass and its read ahead", () => src.health().passes === 1 && reads(AHEAD_SLUG) === 1);
+    sink.got.length = 0;
+    book(SLUG, "0.40", "0.42", T0 + 61_000);
+    book(AHEAD_SLUG, "0.30", "0.32", T0 + 61_500);
+    await until("both books", () => sink.got.filter((g) => g[0] === "q").length === 4);
+    assert.deepEqual(sink.got.filter((g) => g[0] === "q" && g[2] === AHEAD_KEY), [
+      ["q", "polymarket_us", AHEAD_KEY, "away", T0 + 61_500, 30, 300, 32, 150],
+      ["q", "polymarket_us", AHEAD_KEY, "home", T0 + 61_500, 68, 150, 70, 300],
+    ]);
+    // a line a second that the stream was being heard, of the game ahead too
+    await until("a line that it was being heard", () => sink.got.some((g) => g[0] === "k" && g[2] === AHEAD_KEY && g[3] === "s"), 3000);
+    // held by the stream, the game ahead is asked of the public address only to check the stream by: not once in
+    // four and a half minutes of passes, and once when five minutes have gone since it was last asked
+    const before = reads(AHEAD_SLUG);
+    // the copy that check will read is the later of the two by the venue's own stamps, and at other prices
+    copies[AHEAD_SLUG] = { bids: [level("0.35", "100")], offers: [level("0.37", "200")], transactTime: iso(T0 + 300 * S) };
+    const beats = (): number => (src.health().stream as { heartbeats: number }).heartbeats;
+    for (let i = 1; i <= 10; i += 1) {
+      now += 30 * S;
+      if (i === 10) sink.got.length = 0;
+      const had = beats();
+      venue.say({ heartbeat: {} });
+      await until("the heartbeat", () => beats() === had + 1);
+      await src.once();
+      await new Promise((r) => setTimeout(r, 10));
+      if (i < 10) assert.equal(reads(AHEAD_SLUG), before);
+    }
+    await until("the check", () => reads(AHEAD_SLUG) === before + 1 && sink.got.some((g) => g[0] === "q" && g[2] === AHEAD_KEY));
+    // the stream is behind on this game. It also holds a game being played, so it is not dropped (that would be a hole
+    // in that game): the later copy is written, and the stream is left to the checks of the game being played
+    assert.deepEqual(sink.got.filter((g) => g[2] === AHEAD_KEY && g[3] !== "s"), [
+      ["q", "polymarket_us", AHEAD_KEY, "away", T0 + 300 * S, 35, 100, 37, 200],
+      ["q", "polymarket_us", AHEAD_KEY, "home", T0 + 300 * S, 63, 200, 65, 100],
+      ["k", "polymarket_us", AHEAD_KEY, "p"],
+    ]);
+    const stream = src.health().stream as { state: string; holes: number; connects: number };
+    assert.deepEqual([stream.state, stream.holes, stream.connects, sink.got.filter((g) => g[0] === "h")], ["live", 0, 1, []]);
+    const ahead = src.health().ahead as Record<string, unknown>;
+    assert.deepEqual([ahead.streamChecks, ahead.foundBehind, ahead.booksPolled, (src.health().streamChecks as { foundBehind: number }).foundBehind], [1, 1, 2, 0]);
+    // the game's own reading begins: only its book is written again, and nothing is asked of the stream for it
+    src.watch([GAME, AHEAD_GAME], []);
+    sink.got.length = 0;
+    src.resend(new Set([AHEAD_KEY]));
+    assert.deepEqual(sink.got.map((g) => [g[0], g[2], g[3]]), [["q", AHEAD_KEY, "away"], ["q", AHEAD_KEY, "home"]]);
+    assert.equal(venue.asked.length, 1);
+    // with no game being played held by the stream, the same finding drops it: nothing is lost by a hole but the time ahead
+    src.watch([], [AHEAD_GAME]);
+    sink.got.length = 0;
+    copies[AHEAD_SLUG] = { bids: [level("0.45", "100")], offers: [level("0.47", "200")], transactTime: iso(now) };
+    for (let i = 1; i <= 10; i += 1) {
+      now += 30 * S;
+      const had = beats();
+      venue.say({ heartbeat: {} });
+      await until("the heartbeat", () => beats() === had + 1);
+      await src.once();
+    }
+    await until("the hole", () => sink.got.some((g) => g[0] === "h"));
+    assert.deepEqual(sink.got.filter((g) => g[0] === "h").map((g) => [g[2], String(g[3]).replace(/\d+s behind/, "N s behind")]), [[AHEAD_KEY, `its book of ${AHEAD_SLUG} was N s behind the venue's public copy`]]);
+  } finally {
+    src.stop();
+    await venue.close();
+  }
+});

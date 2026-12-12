@@ -99,7 +99,9 @@
 #               best price alone, and the message says which.
 #               PLAY_RECORDER_LIVE=off switches the engine off.
 #
-# THE DISK holds each game's file from ten minutes before its start. An hour
+# THE DISK holds each game's file from ten minutes before its start (from
+# hours before it for a league given a time ahead, SPORTS_PLAY_AHEAD_HOURS
+# below: off unless set). An hour
 # after a game's last line its file is gzipped and sent to the bucket; it
 # stays here SPORTS_PLAY_KEEP_DAYS days more for the page, and is removed
 # only if the bucket holds it. With no bucket set the disk is the only copy
@@ -109,7 +111,8 @@
 # PLAY_RECORDER_MAX_RSS_MB) writes every line still waiting first. The games
 # on the board are taken up again within about a minute; the stretch in
 # between is missing from each game being played, and the replay counts
-# nothing across it. So: merge what changes this service in the morning,
+# nothing across it. A game in its time ahead is taken up again the same way,
+# in the same file. So: merge what changes this service in the morning,
 # Eastern time, not during games.
 # The filter under buildFilter keeps merges that do not touch it from
 # deploying it.
@@ -313,4 +316,20 @@ services:
       #   SPORTS_PLAY_OPTIC_BOOKS=Pinnacle,Circa Sports,BookMaker,DraftKings,FanDuel
       #                                     the books followed, at most 5
       #   SPORTS_PLAY_LEAD_MIN=10           minutes before a start its reading begins
+      #   SPORTS_PLAY_AHEAD_HOURS           unset: no league is read ahead of its start, and
+      #                                     every game is read as it always was. Proposed for
+      #                                     football: nfl:36 (set it in the dashboard; nothing
+      #                                     in this file sets it). Then Kalshi's and Polymarket
+      #                                     US's best bid and ask with sizes, and their trades,
+      #                                     are written of each NFL game from 36 hours before
+      #                                     its start, on the streams already open; the other
+      #                                     venues, the score, the sportsbooks and the live
+      #                                     engine begin ten minutes before, as now. Measured
+      #                                     12 December 2026 on 14 NFL games 36 hours ahead:
+      #                                     about 320 lines and 15 KB an hour a game, so under
+      #                                     10 MB for a week of 16 games. Other leagues take
+      #                                     the same form (nfl:36,nba:3); at most 72 hours
+      #   SPORTS_PLAY_AHEAD_MAX_MB_A_DAY=100  the most the time ahead writes in a UTC day. It is
+      #                                     counted apart from SPORTS_PLAY_MAX_MB_A_DAY, which
+      #                                     stays the limit of the games being played alone
       #   PLAY_ARCHIVE_PREFIX=play          what every object's name starts with

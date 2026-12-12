@@ -37,6 +37,8 @@ export interface BoardReadOptions {
   nowMs: number;
   /** games starting within this long */
   horizonMs: number;
+  /** another horizon for the leagues it names, by league; one not named keeps `horizonMs` */
+  horizonMsOf?: Record<string, number>;
   /** also the games of an Eastern date this far back that Kalshi still has open: the ones played past midnight */
   backMs?: number;
   /** the ceiling on each source */
@@ -56,7 +58,7 @@ export interface BoardReadOptions {
 /** The games on the board now, each with every venue that lists it. `health` is filled in, one entry a source. */
 export async function readBoard(opts: BoardReadOptions, health: BoardHealth): Promise<Game[]> {
   const { nowMs, deadlineMs } = opts;
-  const kalshi: KalshiGame[] = (await timedRead("kalshi", health, deadlineMs, () => readKalshiGames({ nowMs, horizonMs: opts.horizonMs, backMs: opts.backMs, depth: !opts.listingsOnly }))) ?? [];
+  const kalshi: KalshiGame[] = (await timedRead("kalshi", health, deadlineMs, () => readKalshiGames({ nowMs, horizonMs: opts.horizonMs, horizonMsOf: opts.horizonMsOf, backMs: opts.backMs, depth: !opts.listingsOnly }))) ?? [];
   const games = kalshi.map((k) => k.game);
   const prophetxNotes: string[] = [];
   const cryptocomNotes: string[] = [];

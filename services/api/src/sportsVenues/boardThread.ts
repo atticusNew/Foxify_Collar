@@ -14,7 +14,7 @@ import type { Game, Side } from "./types";
 import { WorkThread } from "./workThread";
 
 /** What every read of the board uses; a read adds the time. */
-export type BoardSettings = Pick<BoardReadOptions, "horizonMs" | "backMs" | "deadlineMs" | "cryptocomFee">;
+export type BoardSettings = Pick<BoardReadOptions, "horizonMs" | "horizonMsOf" | "backMs" | "deadlineMs" | "cryptocomFee">;
 
 export interface BoardAsk {
   id: number;

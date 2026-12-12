@@ -11,6 +11,21 @@
  * A game with no published start (Kalshi's tickers carry a date only) is not read: there is no
  * knowing when it is played.
  *
+ * THE TIME AHEAD. For a league it is switched on for (`aheadMs`, by league; off for every
+ * league unless set), a game is also read from that long before its start until its own
+ * reading begins at `leadMs`: the two venues an order can be placed on, their best bid and ask
+ * with sizes and their trades, and nothing else. In that time the game is not one of the
+ * games being read: no score is asked for, the reference feed is not told of it, Crypto.com's
+ * contracts are not read, and nothing of it reaches the live engine, which first hears of
+ * the game when its own reading begins. Its lines are marked in the file (playRecord.ts) and
+ * written sparingly, under a day's limit of their own. Three things keep it from costing the
+ * games being played anything: it rides on the streams that are already open and adds no
+ * connection; what must be asked for is asked seldom, apart from the reads of the games being
+ * played and never ahead of them (playSources.ts); and no more than `aheadMaxGames` games are
+ * read ahead at once, the soonest to start first. When the game's own reading begins, each
+ * book held is written again, so the game's own lines begin as they would in a file that
+ * began there.
+ *
  * Read-only: nothing here can place an order.
  */
 
@@ -30,6 +45,14 @@ import type { Game, Side, SideQuote, Venue } from "./types";
 export const PLAY_LEAD_MS = 10 * 60_000;
 export const PLAY_AFTER_MS = 6 * 3_600_000;
 export const PLAY_AFTER_FINAL_MS = 3 * 60_000;
+/** the venues read in a game's time ahead: those an order can be placed on */
+export const PLAY_AHEAD_VENUES: readonly Venue[] = ["kalshi", "polymarket_us"];
+/** the longest a league's time ahead may be set to */
+export const PLAY_AHEAD_MAX_MS = 72 * 3_600_000;
+/** the most games read ahead at once unless set otherwise: more than a week of one league holds */
+export const PLAY_AHEAD_MAX_GAMES = 24;
+/** a game being read ahead that the board stops listing, or lists for a while with no start, is read on this long before it is let go */
+export const PLAY_AHEAD_UNLISTED_MS = 10 * 60_000;
 /** a pause of this process shorter than this leaves a polled venue's record as it is (stalled, below) */
 export const PLAY_STALL_POLLED_MS = 1_000;
 
@@ -52,6 +75,16 @@ export interface PlayRecorderOptions {
   leadMs?: number;
   afterMs?: number;
   afterFinalMs?: number;
+  /**
+   * The time ahead, by league ("nfl"): how long before a game's start the two venues an order
+   * can be placed on are read of it, until its own reading begins at `leadMs`. A league not
+   * named, or named with nothing more than `leadMs`, is read as it always was.
+   */
+  aheadMs?: Record<string, number>;
+  /** the most games read ahead at once (PLAY_AHEAD_MAX_GAMES) */
+  aheadMaxGames?: number;
+  /** what could not be read of the time ahead as it was set, in words */
+  aheadProblem?: string | null;
   record?: PlayRecordOptions;
   /** where each finished game's file is copied to (playArchive.ts); with none the files on this disk are the only copy */
   archive?: ArchiveTarget | null;
@@ -107,6 +140,16 @@ export class PlayRecorder {
   private readonly afterFinalMs: number;
   /** the games being read, by key */
   private open = new Map<string, Game>();
+  /** the time ahead of each league that has one, ms before a start */
+  private readonly aheadMs: Record<string, number>;
+  private readonly aheadMaxGames: number;
+  private readonly aheadProblem: string | null;
+  /** the games in their time ahead, by key: never one of `open` */
+  private ahead = new Map<string, Game>();
+  /** since when a game being read ahead has not been on the board with a start */
+  private readonly aheadUnlisted = new Map<string, number>();
+  /** games in their time ahead that were left out at the last look because `aheadMaxGames` were already being read */
+  private aheadLeftOut = 0;
   /** when the scoreboard first had a game as over */
   private readonly finalAt = new Map<string, number>();
   private timer: NodeJS.Timeout | null = null;
@@ -122,6 +165,12 @@ export class PlayRecorder {
     this.leadMs = Math.max(0, opts.leadMs ?? PLAY_LEAD_MS);
     this.afterMs = Math.max(60_000, opts.afterMs ?? PLAY_AFTER_MS);
     this.afterFinalMs = Math.max(0, opts.afterFinalMs ?? PLAY_AFTER_FINAL_MS);
+    this.aheadMs = {};
+    for (const [league, ms] of Object.entries(opts.aheadMs ?? {})) {
+      if (Number.isFinite(ms) && ms > this.leadMs) this.aheadMs[league.toLowerCase()] = Math.min(PLAY_AHEAD_MAX_MS, Math.round(ms));
+    }
+    this.aheadMaxGames = Math.max(0, Math.round(opts.aheadMaxGames ?? PLAY_AHEAD_MAX_GAMES));
+    this.aheadProblem = opts.aheadProblem ?? null;
     this.record = new PlayRecord(opts.dir, opts.guard, { now: this.now, log: this.log, ...(opts.record ?? {}) });
     this.archive = opts.archive ? new PlayArchive(opts.archive, opts.dir, { fetchImpl: opts.fetchImpl, now: this.now, log: this.log, guard: opts.guard }) : null;
     this.archiveProblem = opts.archiveProblem ?? null;
@@ -166,23 +215,36 @@ export class PlayRecorder {
       ]),
       ...(optic ? [optic] : []),
     ];
+    // A game in its time ahead is written and nothing more: what is read of it goes to the
+    // record (which marks each line) and never to the live engine, and only from the two
+    // venues of that time.
+    const inAhead = (venue: Venue, key: string): boolean => this.ahead.has(key) && PLAY_AHEAD_VENUES.includes(venue);
     this.sink = {
       quote: (venue, key, side, ms, venueMs, q) => {
-        if (!this.open.has(key)) return;
+        if (!this.open.has(key)) {
+          if (inAhead(venue, key)) this.record.quote(venue, key, side, { ms, venueMs, ...unitsOf(q) });
+          return;
+        }
         const units = unitsOf(q);
         this.record.quote(venue, key, side, { ms, venueMs, ...units });
         this.live?.quote(venue, key, side, ms, venueMs, units);
       },
       read: (venue, key, ms, rtMs, how) => {
-        if (!this.open.has(key)) return;
+        if (!this.open.has(key)) {
+          if (inAhead(venue, key)) this.record.read(venue, key, ms, rtMs, how);
+          return;
+        }
         this.record.read(venue, key, ms, rtMs, how);
         this.live?.read(venue, key, ms, how);
       },
       trade: (venue, key, side, ms, priceCents, qty, buy) => {
-        if (this.open.has(key)) this.record.trade(key, { venue, side, ms, price: priceOf(priceCents), qty: quantityOf(qty), buy });
+        if (this.open.has(key) || inAhead(venue, key)) this.record.trade(key, { venue, side, ms, price: priceOf(priceCents), qty: quantityOf(qty), buy });
       },
       hole: (venue, key, ms, why) => {
-        if (!this.open.has(key)) return;
+        if (!this.open.has(key)) {
+          if (inAhead(venue, key)) this.record.hole(venue, key, ms, why);
+          return;
+        }
         this.record.hole(venue, key, ms, why);
         this.live?.hole(venue, key, ms);
       },
@@ -204,15 +266,58 @@ export class PlayRecorder {
     return this.open.has(key);
   }
 
-  /** The games being read now, each as the board last listed it. */
+  /** The games being read now, each as the board last listed it. A game in its time ahead is not one of them. */
   games(): Game[] {
     return [...this.open.values()];
   }
 
-  /** Is the game of this file name being read now. */
+  /** The games in their time ahead now: the two venues an order can be placed on are read of them, and nothing else. */
+  gamesAhead(): Game[] {
+    return [...this.ahead.values()];
+  }
+
+  /** The keys of the games whose files are being written now: those being read, and those in their time ahead. */
+  writing(): string[] {
+    return [...this.open.keys(), ...this.ahead.keys()];
+  }
+
+  /** Is the game of this file name being written now: read, or in its time ahead. */
   watchingFile(name: string): boolean {
     for (const key of this.open.keys()) if (playFileKey(key) === name) return true;
+    for (const key of this.ahead.keys()) if (playFileKey(key) === name) return true;
     return false;
+  }
+
+  /**
+   * The games in their time ahead, of the board as it was just read: those of a league that
+   * has one, between that long before the start and where the game's own reading begins,
+   * the soonest to start first and no more than `aheadMaxGames`. One already being read ahead
+   * that the board has stopped listing, or lists this once with no start, is read on for a
+   * few minutes: a venue's list not answering once is not the game gone.
+   */
+  private aheadOf(games: Game[], reading: ReadonlyMap<string, Game>, nowMs: number): Map<string, Game> {
+    const found = new Map<string, Game>();
+    for (const g of games) {
+      const aheadMs = this.aheadMs[g.league];
+      const startMs = Date.parse(g.startsAt);
+      if (!aheadMs || reading.has(g.key) || g.startSource !== "venue" || !Number.isFinite(startMs)) continue;
+      if (nowMs < startMs - aheadMs || nowMs >= startMs - this.leadMs) continue;
+      if (!g.listings.some((l) => PLAY_AHEAD_VENUES.includes(l.venue))) continue;
+      found.set(g.key, g);
+    }
+    for (const [key, g] of this.ahead) {
+      if (found.has(key) || reading.has(key)) {
+        this.aheadUnlisted.delete(key);
+        continue;
+      }
+      const since = this.aheadUnlisted.get(key) ?? nowMs;
+      this.aheadUnlisted.set(key, since);
+      if (nowMs - since <= PLAY_AHEAD_UNLISTED_MS && nowMs < Date.parse(g.startsAt) - this.leadMs) found.set(key, g);
+    }
+    for (const key of [...this.aheadUnlisted.keys()]) if (!found.has(key)) this.aheadUnlisted.delete(key);
+    const soonest = [...found.values()].sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt) || a.key.localeCompare(b.key));
+    this.aheadLeftOut = Math.max(0, soonest.length - this.aheadMaxGames);
+    return new Map(soonest.slice(0, this.aheadMaxGames).map((g) => [g.key, g]));
   }
 
   /** The board as the last cycle read it: the games being played are read from now on; a game is let go when it is over. */
@@ -236,19 +341,47 @@ export class PlayRecorder {
       if (over !== undefined && nowMs - over > this.afterFinalMs) continue;
       next.set(key, g);
     }
+    const ahead = Object.keys(this.aheadMs).length ? this.aheadOf(games, next, nowMs) : new Map<string, Game>();
     // what was open on a game that is let go is ended in its record before the record forgets it
     this.live?.games([...next.values()].map(playHeadOf), nowMs);
     for (const key of this.open.keys()) if (!next.has(key)) this.record.forget(key);
+    // a game whose own reading begins now: its time ahead is closed in the record, and the books held of it are written again below
+    const begun = new Set<string>();
+    for (const key of this.ahead.keys()) {
+      if (next.has(key)) {
+        this.record.ahead(key, false);
+        begun.add(key);
+      } else if (!ahead.has(key)) this.record.forget(key);
+    }
     // a game off the board and no longer read is forgotten whole; one still on it stays known as over
     for (const key of [...this.finalAt.keys()]) if (!listed.has(key) && !next.has(key)) this.finalAt.delete(key);
     this.open = next;
+    this.ahead = ahead;
     for (const g of next.values()) this.record.head(playHeadOf(g));
+    for (const g of ahead.values()) {
+      this.record.ahead(g.key, true);
+      this.record.head(playHeadOf(g));
+    }
     const list = [...next.values()];
+    const aheadList = [...ahead.values()];
     for (const s of this.sources) {
       try {
-        s.watch(list);
+        // only the two venues of the time ahead are told of those games: no other source, the score and the reference feed least of all
+        s.watch(list, PLAY_AHEAD_VENUES.includes(s.what as Venue) ? aheadList : []);
       } catch (err) {
         this.log(`[sports-venues] play record: ${s.what} could not take the games (${(err as Error).message.slice(0, 120)})`);
+      }
+    }
+    if (!begun.size) return;
+    // A stream says nothing of a book until it changes: each book held of a game whose own
+    // reading has just begun is written as it stands, for the record and the live engine both.
+    // A venue that is asked reads again by itself, and that read is a line whatever it finds.
+    for (const s of this.sources) {
+      if (!s.streaming || !PLAY_AHEAD_VENUES.includes(s.what as Venue)) continue;
+      try {
+        s.resend?.(begun);
+      } catch (err) {
+        this.log(`[sports-venues] play record: ${s.what} could not write its books again (${(err as Error).message.slice(0, 120)})`);
       }
     }
   }
@@ -287,6 +420,11 @@ export class PlayRecorder {
       // what was sent on a book this process was not reading is ended now, not at the moment it stopped looking
       this.live?.hole(l.venue, g.key, nowMs);
     }
+    // the time ahead: the same of its two venues, in the record alone
+    for (const g of this.ahead.values()) for (const l of g.listings) {
+      if (!PLAY_AHEAD_VENUES.includes(l.venue) || (!heard.has(l.venue) && lateMs < PLAY_STALL_POLLED_MS)) continue;
+      this.record.hole(l.venue, g.key, fromMs, why);
+    }
     if (heard.size) this.resendDue = true;
   }
 
@@ -322,6 +460,8 @@ export class PlayRecorder {
     this.timer = null;
     this.live?.stop();
     for (const key of this.open.keys()) this.record.forget(key);
+    // a game forgotten is no longer one whose lines wait their turn: those of the time ahead are written here with the rest
+    for (const key of this.ahead.keys()) this.record.forget(key);
     this.record.flush();
   }
 
@@ -333,7 +473,7 @@ export class PlayRecorder {
   async maintain(nowMs = this.now()): Promise<void> {
     const archive = this.archive;
     try {
-      const r = await this.record.maintain(nowMs, new Set(this.open.keys()), 8, archive ? (f) => archive.holds(f) : undefined);
+      const r = await this.record.maintain(nowMs, new Set(this.writing()), 8, archive ? (f) => archive.holds(f) : undefined);
       if (r.removed || r.gzipped) this.log(`[sports-venues] play record: ${r.removed} file${r.removed === 1 ? "" : "s"} older than ${this.record.keepDays} days removed, ${r.gzipped} gzipped`);
       if (r.kept) this.log(`[sports-venues] play record: ${r.kept} file${r.kept === 1 ? "" : "s"} past ${this.record.keepDays} days kept, because the archive does not hold ${r.kept === 1 ? "it" : "them"} yet`);
     } catch (err) {
@@ -371,11 +511,29 @@ export class PlayRecorder {
     return this.archiveProblem ? `off: ${this.archiveProblem}` : "off: no PLAY_ARCHIVE_* is set, so the files on this disk are the only copy";
   }
 
+  /** The time ahead as /healthz tells it: off in words, or each league's hours, the games in it now, and what the record wrote of it. */
+  private aheadHealth(written: unknown): unknown {
+    const leagues = Object.entries(this.aheadMs);
+    if (!leagues.length) return `off: no league is read ahead of its start (SPORTS_PLAY_AHEAD_HOURS)${this.aheadProblem ? `. ${this.aheadProblem}` : ""}`;
+    return {
+      hoursBeforeTheStart: Object.fromEntries(leagues.map(([league, ms]) => [league, Math.round((ms / 3_600_000) * 100) / 100])),
+      venues: PLAY_AHEAD_VENUES,
+      games: [...this.ahead.keys()],
+      mostAtOnce: this.aheadMaxGames,
+      ...(this.aheadLeftOut ? { leftOutAtTheLastLook: this.aheadLeftOut } : {}),
+      ...(written && typeof written === "object" ? { written } : {}),
+      ...(this.aheadProblem ? { note: this.aheadProblem } : {}),
+    };
+  }
+
   health(): Record<string, unknown> {
+    const { ahead: written, ...record } = this.record.health();
     return {
       gamesBeingRead: this.open.size,
       games: [...this.open.keys()],
-      ...this.record.health(),
+      gamesAhead: this.ahead.size,
+      ahead: this.aheadHealth(written),
+      ...record,
       archive: this.archiveHealth(),
       ...(this.live ? { live: this.live.health() } : {}),
       feeds: { ...Object.fromEntries(this.sources.map((s) => [s.what, s.health()])), ...(this.opticOff ? { reference: `off: ${this.opticOff}` } : {}) },

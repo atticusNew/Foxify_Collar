@@ -22,14 +22,14 @@ import { gzipSync } from "node:zlib";
 import type { BookTick, PriceSource } from "../src/sportsVenues/bookWatch";
 import { ARCHIVE_CHECK_OBJECT, ARCHIVE_MANIFEST, ARCHIVE_RETRY_MIN_MS, PlayArchive, archiveFromEnv, archiveObjectOf, s3Encode, signV4, type ArchiveTarget } from "../src/sportsVenues/playArchive";
 import { BoardThread, type BoardAnswer } from "../src/sportsVenues/boardThread";
-import { KEEPER_KEY_MIN, KEEPER_STALL_MS, PlayKeeper, playKeeperConfig, playKeeperRoute, type BoardReader, type ReplayReader } from "../src/sportsVenues/playKeeper";
+import { KEEPER_AHEAD_MARGIN_MS, KEEPER_HORIZON_MS, KEEPER_KEY_MIN, KEEPER_STALL_MS, PlayKeeper, keeperHorizonsOf, playKeeperConfig, playKeeperRoute, type BoardReader, type ReplayReader } from "../src/sportsVenues/playKeeper";
 import { PlayThread } from "../src/sportsVenues/playThread";
 import { PlayWork } from "../src/sportsVenues/playWork";
 import { PLAY_CLOSED_AFTER_MS, listPlayFiles, parsePlay } from "../src/sportsVenues/playRecord";
 import { PLAY_AFTER_FINAL_MS, PLAY_AFTER_MS, PLAY_LEAD_MS, PLAY_STALL_POLLED_MS, PlayRecorder } from "../src/sportsVenues/playRecorder";
 import { playContractsOf } from "../src/sportsVenues/playService";
 import type { PlaySink, PlaySource } from "../src/sportsVenues/playSources";
-import { POLY_US_MARKET_TTL_MS, POLY_US_MISSING_TTL_MS, etDate, readPolyUsListings, type PolyUsMarkets } from "../src/sportsVenues/readers";
+import { POLY_US_MARKET_TTL_MS, POLY_US_MISSING_TTL_MS, etDate, readKalshiGames, readPolyUsListings, type PolyUsMarkets } from "../src/sportsVenues/readers";
 import type { Game, SideQuote, Venue, VenueListing } from "../src/sportsVenues/types";
 
 const T0 = Date.parse("2026-12-11T03:00:00Z");
@@ -1078,4 +1078,72 @@ test("the archive is proved at the start: a few bytes written and read back; a k
   assert.equal(await other.prove(), false);
   assert.equal((other.health().check as { problem: string }).problem, "after the PUT the bucket holds the object under another SHA-256 than the one sent");
   b.objects.set = put;
+});
+
+// ---------------------------------------------------------------------------
+// the time ahead (playRecorder.ts): a league read from hours before its start
+// ---------------------------------------------------------------------------
+
+test("the keeper with a time ahead: the board is read further ahead for that league alone, a game in its time ahead is given to Kalshi's and Polymarket US's readers and to nothing else, and it is not a game being read", async () => {
+  const HOUR = 3_600_000;
+  // ---- how far ahead the board is read: the time ahead and six hours, for the league that has one ----
+  assert.deepEqual(keeperHorizonsOf(undefined, KEEPER_HORIZON_MS), {});
+  assert.deepEqual(keeperHorizonsOf({ NFL: 36 * HOUR }, KEEPER_HORIZON_MS), { nfl: 36 * HOUR + KEEPER_AHEAD_MARGIN_MS });
+  // never less than the board's own horizon, and no further than a time ahead may be
+  assert.deepEqual(keeperHorizonsOf({ nba: 2 * HOUR, nfl: 1000 * HOUR }, KEEPER_HORIZON_MS), { nba: KEEPER_HORIZON_MS, nfl: 72 * HOUR + KEEPER_AHEAD_MARGIN_MS });
+
+  // ---- Kalshi's games, read with that: football of the day after tomorrow is on the board, basketball of the same day is not ----
+  const market = (ticker: string) => ({ ticker, status: "open", yes_bid_dollars: "0.48", yes_ask_dollars: "0.50", yes_sub_title: ticker.slice(-3) });
+  const open: Record<string, object[]> = {
+    KXNFLGAME: [market("KXNFLGAME-26NOV15DALNYG-DAL"), market("KXNFLGAME-26NOV15DALNYG-NYG"), market("KXNFLGAME-26NOV14BUFMIA-BUF"), market("KXNFLGAME-26NOV14BUFMIA-MIA")],
+    KXNBAGAME: [market("KXNBAGAME-26NOV15DENGSW-DEN"), market("KXNBAGAME-26NOV15DENGSW-GSW"), market("KXNBAGAME-26NOV14LALBOS-LAL"), market("KXNBAGAME-26NOV14LALBOS-BOS")],
+  };
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    const series = url.searchParams.get("series_ticker");
+    return new Response(JSON.stringify(series ? { markets: open[series] ?? [] } : { series: { fee_type: "quadratic", fee_multiplier: 1 } }), { status: 200, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  // 04:00 UTC on the 14th: the 14th's games are 13 hours off by the date, the 15th's 37
+  const at = Date.parse("2026-11-14T04:00:00Z");
+  const keys = async (horizonMsOf?: Record<string, number>): Promise<string[]> => (await readKalshiGames({ fetchImpl, nowMs: at, horizonMs: 14 * HOUR, horizonMsOf, depth: false })).map((g) => g.game.key).sort();
+  assert.deepEqual(await keys(), ["nba:LAL:BOS:2026-11-14", "nfl:BUF:MIA:2026-11-14"]);
+  assert.deepEqual(await keys(keeperHorizonsOf({ nfl: 36 * HOUR }, 14 * HOUR)), ["nba:LAL:BOS:2026-11-14", "nfl:BUF:MIA:2026-11-14", "nfl:DAL:NYG:2026-11-15"]);
+
+  // ---- the keeper: a game three hours off, with a time ahead of four hours for its league ----
+  const dataDir = tmp("keeper-ahead");
+  const kalshi = { ...handSource("kalshi"), ahead: [] as string[] };
+  kalshi.watch = (games: Game[], ahead: Game[] = []) => {
+    kalshi.games = games.map((g) => g.key);
+    kalshi.ahead = ahead.map((g) => g.key);
+  };
+  const novig = handSource("novig");
+  const feed = handFeed();
+  let now = T0 - 3 * HOUR;
+  const keeper = new PlayKeeper({
+    dataDir,
+    play: { sources: [kalshi, novig], aheadMs: { nba: 4 * HOUR } },
+    cryptocomFee: { theta: 0, flatCents: 2 },
+    cryptocom: { source: feed },
+    now: () => now,
+    log: () => {},
+    board: async (_nowMs, health, cache) => {
+      health.kalshi = { ok: true, ms: 12 };
+      cache.pairs.set(EVENT, PAIR);
+      return [gameAt(T0)];
+    },
+  });
+  await keeper.cycle(now);
+  // Kalshi's reader has it as a game ahead; no other source, and Crypto.com's contracts are not watched for it
+  assert.deepEqual([kalshi.ahead, kalshi.games, novig.games, feed.watched], [[KEY], [], [], []]);
+  // it is not a game being read: the state is idle, and says the game is there
+  assert.deepEqual(keeper.state(now), { state: "idle", why: "no game is within its window; 1 more is in its time ahead" });
+  const play = keeper.health(now).play as { gamesBeingRead: number; gamesAhead: number; ahead: { games: string[]; hoursBeforeTheStart: unknown } };
+  assert.deepEqual([play.gamesBeingRead, play.gamesAhead, play.ahead.games, play.ahead.hoursBeforeTheStart], [0, 1, [KEY], { nba: 4 }]);
+  // its file is one being written: no card is made of it and it is not sent to the archive as a finished game
+  assert.equal(keeper.recorder.watchingFile("nba_DEN_GSW_2026-12-10"), true);
+  // ten minutes before the start it is a game being read, by every source and with its Crypto.com contracts
+  now = T0 - PLAY_LEAD_MS;
+  await keeper.cycle(now);
+  assert.deepEqual([kalshi.ahead, kalshi.games, novig.games, feed.watched, keeper.state(now)], [[], [KEY], [KEY], ["NBAWIN-DEN", "NBAWIN-GSW"], { state: "keeping", why: "1 game being read" }]);
+  keeper.stop();
 });

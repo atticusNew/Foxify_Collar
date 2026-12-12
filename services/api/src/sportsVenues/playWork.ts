@@ -14,7 +14,7 @@
 
 import { PLAY_CARD_PATHS, PlayCards } from "./playCard";
 import { FAIR_RULES, PLAY_WHOLE_RULES, fairView, fairWeightsFrom, playWhole, summariseFair, type FairWeights, type PlayWholeRules } from "./playFair";
-import { listPlayFiles, playFileKey, readPlayFile, type PlayFile } from "./playRecord";
+import { listPlayFiles, playAheadCounts, playFileKey, readPlayFile, type PlayAheadCounts, type PlayFile } from "./playRecord";
 import { refView, summariseRef } from "./playRef";
 import { playRulesFrom, playView, summarisePlay, type PlayParts, type PlayRules } from "./playReplay";
 
@@ -39,7 +39,7 @@ export interface PlayAnswer {
 
 export class PlayWork {
   /** one recorded game's findings, kept until its file is written again */
-  private readonly worked = new Map<string, { stamp: string; parts: PlayParts }>();
+  private readonly worked = new Map<string, { stamp: string; parts: PlayParts; ahead: PlayAheadCounts | null }>();
   /** the finished games' cards, and their sum */
   private readonly cards: PlayCards;
 
@@ -54,16 +54,20 @@ export class PlayWork {
     return `${f.bytes}|${f.mtimeMs}|${JSON.stringify(rules)}|${JSON.stringify(whole.fair.weights ?? null)}`;
   }
 
-  /** One recorded game's findings, worked again only when its file has been written since. */
-  private parts(f: PlayFile, rules: PlayRules, whole: PlayWholeRules): PlayParts | null {
+  /**
+   * One recorded game's findings, worked again only when its file has been written since, with
+   * what the file holds of the game's time ahead (playRecord.ts). The findings are of the
+   * game's own lines alone: the time ahead is counted beside them and is in none.
+   */
+  private work(f: PlayFile, rules: PlayRules, whole: PlayWholeRules): { parts: PlayParts; ahead: PlayAheadCounts | null } | null {
     const stamp = PlayWork.stamp(f, rules, whole);
     const held = this.worked.get(f.name);
-    if (held && held.stamp === stamp) return held.parts;
+    if (held && held.stamp === stamp) return held;
     const game = readPlayFile(f);
     if (!game) return null;
-    const parts = playWhole(game, rules, whole);
-    this.worked.set(f.name, { stamp, parts });
-    return parts;
+    const made = { stamp, parts: playWhole(game, rules, whole), ahead: playAheadCounts(game) };
+    this.worked.set(f.name, made);
+    return made;
   }
 
   /**
@@ -111,8 +115,10 @@ export class PlayWork {
       const name = playFileKey(params.get("key") ?? "");
       const f = name ? files.find((x) => x.name === name) : undefined;
       if (!f) return refuse(404, "No game of that key is recorded. Use key= from /api/play, as league:AWAY:HOME:date or with underscores.");
-      const parts = this.parts(f, rules, whole);
-      return parts ? { status: 200, body: { ok: true, label: PLAY_LABEL, ...playView(parts, rules), books: refView(parts), fair: fairView(parts) } } : refuse(404, "That game's file is gone.");
+      const made = this.work(f, rules, whole);
+      if (!made) return refuse(404, "That game's file is gone.");
+      // the time ahead is said beside the replay, in counts: the replay itself is of the game's own lines
+      return { status: 200, body: { ok: true, label: PLAY_LABEL, ...playView(made.parts, rules), books: refView(made.parts), fair: fairView(made.parts), ...(made.ahead ? { ahead: made.ahead } : {}) } };
     }
     const days = params.get("days") === null ? 3 : Number(params.get("days"));
     if (!Number.isFinite(days) || days <= 0 || days > PLAY_CAPS.maxDays) return refuse(400, `days must be a number above 0 and at most ${PLAY_CAPS.maxDays}.`);
@@ -124,6 +130,8 @@ export class PlayWork {
     const began = clock();
     let workedNow = 0;
     let waiting = 0;
+    // a file that holds a game's time ahead and nothing of the game itself is of a game not played yet: no game to add up
+    let notYet = 0;
     for (const f of taken) {
       if (this.worked.get(f.name)?.stamp !== PlayWork.stamp(f, rules, whole)) {
         // out of time: the games already worked are still added up, and at least one more is worked by every request
@@ -133,8 +141,9 @@ export class PlayWork {
         }
         workedNow += 1;
       }
-      const p = this.parts(f, rules, whole);
-      if (p) parts.push(p);
+      const made = this.work(f, rules, whole);
+      if (made?.ahead?.only) notYet += 1;
+      else if (made) parts.push(made.parts);
       // a game is a few megabytes of lines: the loop is given back between games
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
@@ -154,6 +163,7 @@ export class PlayWork {
                 .join(". "),
             }
           : {}),
+        ...(notYet ? { notPlayedYet: notYet } : {}),
         summary: summarisePlay(parts, rules),
         books: summariseRef(parts, whole.ref),
         fair: summariseFair(parts),

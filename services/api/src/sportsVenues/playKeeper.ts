@@ -30,7 +30,11 @@
  *
  * The board is read back twelve hours as well as forward: a game of yesterday's Eastern date
  * that Kalshi still has open is one being played past midnight, and after a restart it is
- * taken up again from the board.
+ * taken up again from the board. For a league with a time ahead (SPORTS_PLAY_AHEAD_HOURS,
+ * playRecorder.ts) it is read that much further forward, for that league alone: the other
+ * leagues' games are found as before. A game in its time ahead is not one being read: it is
+ * not in the count the state is made from, its Crypto.com contracts are not read, and the
+ * replay's work is not refused for it.
  *
  * The page and the record's data are worked from the files on a third thread (playThread.ts),
  * started by the first request and ended five minutes after the last: replaying an evening's
@@ -62,7 +66,7 @@ import { renderPlayHtml } from "./playHtml";
 import { FAIR_WAYS, fairWayFrom, fairWeightsFrom } from "./playFair";
 import { PLAY_MIN_USD, PLAY_TRADABLE, type LiveSends } from "./playLive";
 import { PLAY_CLOSED_AFTER_MS, listPlayFiles } from "./playRecord";
-import { PlayRecorder } from "./playRecorder";
+import { PLAY_AHEAD_MAX_MS, PlayRecorder } from "./playRecorder";
 import { PLAY_HEDGE_PATHS, PLAY_LIVE_PATHS, PLAY_PATHS, PlayPages, playContractsOf, playFromEnv, type PlayContract, type PlayReplayer, type PlaySettings } from "./playService";
 import { PlayThread } from "./playThread";
 import type { PlaySource } from "./playSources";
@@ -72,6 +76,26 @@ import { VENUES, type Game, type Venue } from "./types";
 export const KEEPER_BOARD_EVERY_MS = 60_000;
 export const KEEPER_HORIZON_MS = 12 * 3_600_000;
 export const KEEPER_BACK_MS = 12 * 3_600_000;
+/**
+ * For a league read from hours before its start (the recorder's time ahead), the board is
+ * read this much further ahead than those hours. The board takes a game by the Eastern date
+ * in Kalshi's ticker, counted from 17:00 UTC of it, and a game may start hours before that
+ * (one played in Europe) or half a day after.
+ */
+export const KEEPER_AHEAD_MARGIN_MS = 6 * 3_600_000;
+
+/**
+ * How far ahead the board is read for each league that has a time ahead: that time and the
+ * margin above, and never less than the board's own horizon. A league with none is not named,
+ * and is read as far ahead as it always was.
+ */
+export function keeperHorizonsOf(aheadMs: Record<string, number> | undefined, horizonMs: number): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [league, ms] of Object.entries(aheadMs ?? {})) {
+    if (Number.isFinite(ms) && ms > 0) out[league.toLowerCase()] = Math.max(horizonMs, Math.min(PLAY_AHEAD_MAX_MS, ms) + KEEPER_AHEAD_MARGIN_MS);
+  }
+  return out;
+}
 export const KEEPER_MAINTAIN_EVERY_MS = 10 * 60_000;
 export const KEEPER_STALL_CHECK_MS = 50;
 /** two fires of the timer this far apart are a stretch nothing was read in */
@@ -163,7 +187,9 @@ export class PlayKeeper {
     const horizonMs = opts.horizonMs ?? KEEPER_HORIZON_MS;
     const backMs = opts.backMs ?? KEEPER_BACK_MS;
     const deadlineMs = opts.deadlineMs ?? 45_000;
-    const settings = { horizonMs, backMs, deadlineMs, cryptocomFee: opts.cryptocomFee };
+    // a league read from hours before its start is looked for that much further ahead; the rest as before
+    const horizonMsOf = keeperHorizonsOf(opts.play.aheadMs, horizonMs);
+    const settings = { horizonMs, backMs, deadlineMs, cryptocomFee: opts.cryptocomFee, ...(Object.keys(horizonMsOf).length ? { horizonMsOf } : {}) };
     const here = opts.board ?? ((nowMs: number, health: BoardHealth, cache: CryptocomCache): Promise<Game[]> => readBoard({ nowMs, ...settings, cryptocomCache: cache, polyUsMarkets: this.polyUsMarkets, listingsOnly: true }, health));
     // each source may take its whole ceiling, Kalshi first and then the others side by side
     this.thread = opts.thread !== undefined ? opts.thread : opts.board ? null : new BoardThread({ settings, timeoutMs: 2 * deadlineMs + 30_000, log: this.log });
@@ -366,12 +392,14 @@ export class PlayKeeper {
    */
   state(nowMs = this.now(), play: Record<string, unknown> = this.recorder.health()): { state: "starting" | "keeping" | "idle" | "blind" | "failing"; why: string } {
     const reading = Number(play.gamesBeingRead ?? 0);
+    const ahead = Number(play.gamesAhead ?? 0);
+    const more = ahead ? `; ${ahead} more ${ahead === 1 ? "is" : "are"} in ${ahead === 1 ? "its" : "their"} time ahead` : "";
     if (this.diskFailure && nowMs - Date.parse(this.diskFailure.at) < 5 * 60_000) return { state: "failing", why: `the disk refused a write (${this.diskFailure.what}: ${this.diskFailure.reason})` };
     if (play.stoppedForTheDay) return { state: "failing", why: "the day's writing limit is reached (SPORTS_PLAY_MAX_MB_A_DAY): nothing more is written until midnight UTC" };
     if (!this.lastBoardAt) return nowMs - this.startedAt < 3 * 60_000 ? { state: "starting", why: "the board has not been read yet" } : { state: "blind", why: `the board has not been read since the start${this.lastError ? ` (${this.lastError})` : this.boardHealth.kalshi?.detail ? ` (Kalshi: ${this.boardHealth.kalshi.detail})` : ""}` };
     const ageMs = nowMs - this.lastBoardAt;
     if (ageMs > 5 * 60_000) return { state: "blind", why: `the board was last read ${Math.round(ageMs / 60_000)} minutes ago${this.boardHealth.kalshi?.detail ? ` (Kalshi: ${this.boardHealth.kalshi.detail})` : ""}; ${reading} game${reading === 1 ? " is" : "s are"} still being read` };
-    return reading ? { state: "keeping", why: `${reading} game${reading === 1 ? "" : "s"} being read` } : { state: "idle", why: "no game is within its window" };
+    return reading ? { state: "keeping", why: `${reading} game${reading === 1 ? "" : "s"} being read${more}` } : { state: "idle", why: `no game is within its window${more}` };
   }
 
   health(nowMs = this.now()): Record<string, unknown> {
