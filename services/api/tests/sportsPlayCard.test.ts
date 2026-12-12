@@ -603,7 +603,7 @@ test("the books and the fair price over the season: a card keeps what its game's
   // ---- by hand: six jumps in play in the three games (two in each), and Pinnacle back at the new price 2 s before Kalshi each time ----
   const [pin, dk] = sum.books.books;
   assert.deepEqual([sum.books.games, sum.books.of, pin.book, pin.games, pin.marginCents], [3, 4, "pinnacle", 3, 2]);
-  assert.deepEqual(pin.jumps, { seen: 6, made: 6, timed: 6, first: 6, firstClear: 6, offFirst: 6, offTimed: 6, offAlready: 0, behindFirstMs: -3000, offAheadMs: 3000, offBehindFirstMs: -3000, offForMs: 1000 });
+  assert.deepEqual(pin.jumps, { seen: 6, made: 6, timed: 6, first: 6, firstClear: 6, offFirst: 6, offTimed: 6, offAlready: 0, owed: 0, behindFirstMs: -3000, offAheadMs: 3000, offBehindFirstMs: -3000, offForMs: 1000 });
   assert.deepEqual(pin.pairs, [{ venue: "kalshi", both: 6, bookFirst: 6, venueFirst: 0, tooClose: 0, venueBehindMs: 3000 }]);
   // off its board for a second each time, and back six cents from where it left; Kalshi is read 10 s either side of five of them (the sixth is 8 s from the end of its record)
   assert.deepEqual([pin.off.count, pin.off.lifeMs, pin.off.cameBack, pin.off.cameBackMoved, pin.off.venues.map((v) => [v.venue, v.known, v.movedBefore, v.movedAfter])], [6, 1000, 6, 6, [["kalshi", 5, 0, 5]]]);

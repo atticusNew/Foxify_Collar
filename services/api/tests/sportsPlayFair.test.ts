@@ -191,11 +191,11 @@ test("each book is timed in a jump by the first thing it said of the move: Pinna
   // Pinnacle was ahead of every venue, and by more than the first venue's read gap (Kalshi is a stream: none)
   // it came off its board for the move, 3 s before the first venue moved: its own spell, not one it was in already.
   // That is its first word, and what it is timed by; it was then off its board for a second
-  assert.deepEqual(pin.jumps, { seen: 1, made: 1, timed: 1, first: 1, firstClear: 1, offFirst: 1, offTimed: 1, offAlready: 0, behindFirstMs: -3000, offAheadMs: 3000, offBehindFirstMs: -3000, offForMs: 1000 });
+  assert.deepEqual(pin.jumps, { seen: 1, made: 1, timed: 1, first: 1, firstClear: 1, offFirst: 1, offTimed: 1, offAlready: 0, owed: 0, behindFirstMs: -3000, offAheadMs: 3000, offBehindFirstMs: -3000, offForMs: 1000 });
   // Kalshi moved 3 s after Pinnacle came off its board: more than Kalshi's read gap, so the book led
   assert.deepEqual(pin.pairs, [{ venue: "kalshi", both: 1, bookFirst: 1, venueFirst: 0, tooClose: 0, venueBehindMs: 3000 }]);
   // DraftKings 6 s after Kalshi. The feed's reading of it was not measured (taken as 10 s), so 6 s proves nothing
-  assert.deepEqual(dk.jumps, { seen: 1, made: 1, timed: 1, first: 0, firstClear: 0, offFirst: 0, offTimed: 0, offAlready: 0, behindFirstMs: 6000, offAheadMs: null, offBehindFirstMs: null, offForMs: null });
+  assert.deepEqual(dk.jumps, { seen: 1, made: 1, timed: 1, first: 0, firstClear: 0, offFirst: 0, offTimed: 0, offAlready: 0, owed: 0, behindFirstMs: 6000, offAheadMs: null, offBehindFirstMs: null, offForMs: null });
   assert.deepEqual(dk.pairs, [{ venue: "kalshi", both: 1, bookFirst: 0, venueFirst: 0, tooClose: 1, venueBehindMs: -6000 }]);
   assert.deepEqual([fd.jumps.seen, fd.jumps.made, fd.jumps.timed, fd.pairs], [1, 1, 0, []]);
   // each book's row. Pinnacle: on its board all but one of 190 seconds; its margin 2 cents at both prices; set beside
@@ -372,16 +372,16 @@ test("a goal the books come off their boards for: each is waited for and timed b
   assert.deepEqual(sum.books.map((b) => b.book), ["pinnacle", "circa_sports", "bookmaker", "draftkings", "fanduel"]);
   const [pin, circa, bm, dk, fd] = sum.books;
   // Pinnacle: off its board 3.6 s after Kalshi moved, and off for 40.8 s. Ahead of nothing
-  assert.deepEqual(pin.jumps, { seen: 1, made: 1, timed: 1, first: 0, firstClear: 0, offFirst: 0, offTimed: 1, offAlready: 0, behindFirstMs: 3600, offAheadMs: null, offBehindFirstMs: 3600, offForMs: 40_800 });
+  assert.deepEqual(pin.jumps, { seen: 1, made: 1, timed: 1, first: 0, firstClear: 0, offFirst: 0, offTimed: 1, offAlready: 0, owed: 0, behindFirstMs: 3600, offAheadMs: null, offBehindFirstMs: 3600, offForMs: 40_800 });
   // 3.6 s is more than the feed's reading of Pinnacle (a second) could explain: the venue led. Timed by the price it
   // came back with, this read as Kalshi leading by 44.4 s, which is the length of the spell and not a lead
   assert.deepEqual(pin.pairs, [{ venue: "kalshi", both: 1, bookFirst: 0, venueFirst: 1, tooClose: 0, venueBehindMs: -3600 }]);
   assert.deepEqual([circa.jumps.seen, circa.jumps.made], [0, 0]);
   // BookMaker: 24.8 s after Kalshi, more than the 10 s its unmeasured reading is taken as; off for 80 s
-  assert.deepEqual(bm.jumps, { seen: 1, made: 1, timed: 1, first: 0, firstClear: 0, offFirst: 0, offTimed: 1, offAlready: 0, behindFirstMs: 24_800, offAheadMs: null, offBehindFirstMs: 24_800, offForMs: 80_000 });
+  assert.deepEqual(bm.jumps, { seen: 1, made: 1, timed: 1, first: 0, firstClear: 0, offFirst: 0, offTimed: 1, offAlready: 0, owed: 0, behindFirstMs: 24_800, offAheadMs: null, offBehindFirstMs: 24_800, offForMs: 80_000 });
   assert.deepEqual(bm.pairs, [{ venue: "kalshi", both: 1, bookFirst: 0, venueFirst: 1, tooClose: 0, venueBehindMs: -24_800 }]);
   // DraftKings said nothing of this move: not timed, in no pair, and counted as off already
-  assert.deepEqual(dk.jumps, { seen: 1, made: 1, timed: 0, first: 0, firstClear: 0, offFirst: 0, offTimed: 0, offAlready: 1, behindFirstMs: null, offAheadMs: null, offBehindFirstMs: null, offForMs: null });
+  assert.deepEqual(dk.jumps, { seen: 1, made: 1, timed: 0, first: 0, firstClear: 0, offFirst: 0, offTimed: 0, offAlready: 1, owed: 0, behindFirstMs: null, offAheadMs: null, offBehindFirstMs: null, offForMs: null });
   assert.deepEqual(dk.pairs, []);
   // FanDuel: 6.5 s after Kalshi, inside the 10 s its unmeasured reading is taken as: too close to call
   assert.deepEqual(fd.pairs, [{ venue: "kalshi", both: 1, bookFirst: 0, venueFirst: 0, tooClose: 1, venueBehindMs: -6500 }]);
@@ -428,9 +428,149 @@ test("a move that goes on in a second leg is one jump for the books as well: a b
   assert.deepEqual(parts.jumps.map((j) => [j.ms, j.fromCents, j.toCents, j.order.map((o) => o.venue), j.untilMs]), [[at(60), 50, 62, ["kalshi", "novig", "prophetx"], at(86)]]);
   // Pinnacle is priced across it once, and its move (50 to 62, past halfway at 87) is made once. The window runs to
   // 20 s after the second leg; ended after the first, the book would still stand at 50 and have made no move
-  assert.deepEqual(parts.ref!.jumps, [{ seen: ["pinnacle"], made: [{ book: "pinnacle", ms: at(87), offMs: null, gapMs: REF_GAP_UNKNOWN_MS }] }]);
+  // (each venue began where it was past halfway: it moved in one step)
+  assert.deepEqual(parts.ref!.jumps, [{ seen: ["pinnacle"], made: [{ book: "pinnacle", ms: at(87), offMs: null, gapMs: REF_GAP_UNKNOWN_MS }], began: [at(60), at(60.2), at(61)] }]);
   const pin = summariseRef([parts], ADDITIVE).books[0];
   assert.deepEqual([pin.jumps.seen, pin.jumps.made, pin.jumps.timed, pin.jumps.behindFirstMs, pin.jumps.offTimed], [1, 1, 1, 27_000, 0]);
+});
+
+/**
+ * A game written out line by line, for the shapes a basketball game gave on 11 Dec 2026: each
+ * venue's quote of the away club as [venue, second, bid, ask], each book's two prices as
+ * [book, second, away, home] (0 and 0: off its board). Kalshi by stream, Novig and ProphetX by
+ * poll every second. Under way from the first second.
+ */
+function court(quotes: Array<[string, number, number, number]>, prices: Array<[string, number, number, number]>, fixture: string): string {
+  const QTY = 50_000;
+  const lines: unknown[] = [{ k: "g", v: 1, ...HEAD }];
+  for (const [v, sec, bid, ask] of quotes) {
+    lines.push(["q", v, "a", at(sec), 0, bid * 100, QTY, ask * 100, QTY]);
+    lines.push(["q", v, "h", at(sec), 0, (100 - ask) * 100, QTY, (100 - bid) * 100, QTY]);
+  }
+  for (let sec = 10; sec <= 300; sec += 10) {
+    lines.push(["k", "k", at(sec), 10, 1000, 0, "s"]);
+    lines.push(["k", "n", at(sec), 10, 1000, 40, "p"]);
+    lines.push(["k", "x", at(sec), 10, 1000, 35, "p"]);
+    lines.push(["rk", at(sec), 4, 5000]);
+  }
+  lines.push({ k: "r", ms: at(0), fixture, away: "Denver Nuggets", home: "Golden State Warriors", startMs: T0 });
+  for (const [name, sec, away, home] of prices) {
+    lines.push(["r", name, "a", at(sec), at(sec) - 80, Math.round(away * 100)]);
+    lines.push(["r", name, "h", at(sec), at(sec) - 80, Math.round(home * 100)]);
+  }
+  lines.push(["s", at(0), 0, 0, 1, "12:00", "IN_PROGRESS", "", ""]);
+  return `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`;
+}
+
+test("who was first is asked of beginnings: a book is first of a venue only before the venue began to move, a venue of a book only before the book began, and a book that went less than half as far as the venues did not make the move", () => {
+  // The shape of Spurs at Celtics, 11 Dec 2026, 01:25:39: one basket, Kalshi a cent down at once and the rest nine
+  // seconds on, Pinnacle the whole way 0.8 s after Kalshi's first cent. Every venue 57 / 59 (middle 58), every book
+  // worth 58, at 0. Seconds from the start:
+  //    60.0  Kalshi 56 / 58 (middle 57: a cent of the four)
+  //    60.8  Pinnacle 55 and 47: worth 54
+  //    62.0  DraftKings 58 and 44: worth 57 (a cent of its four)
+  //    69.0  Kalshi 53 / 55 (middle 54).  69.5 Novig.  70.0 ProphetX
+  //    75.0  BookMaker 57.2 and 44.8: worth 56.2, and no further
+  //    80.0  FanDuel 56 and 48: worth 54, in one step
+  //    85.0  DraftKings 55 and 47: worth 54
+  // The jump is 58 to 54, halfway 56: Kalshi is past it at 69.0, which is the jump's time, and BEGAN at 60.0.
+  const quotes: Array<[string, number, number, number]> = [
+    ["k", 0, 57, 59], ["n", 0, 57, 59], ["x", 0, 57, 59],
+    ["k", 60, 56, 58], ["k", 69, 53, 55], ["n", 69.5, 53, 55], ["x", 70, 53, 55], ["k", 290, 53, 55],
+  ];
+  const prices: Array<[string, number, number, number]> = [
+    ["pinnacle", 0, 59, 43], ["draftkings", 0, 59, 43], ["bookmaker", 0, 59, 43], ["fanduel", 0, 59, 43],
+    ["pinnacle", 60.8, 55, 47], ["draftkings", 62, 58, 44], ["bookmaker", 75, 57.2, 44.8], ["fanduel", 80, 55, 47], ["draftkings", 85, 55, 47],
+  ];
+  const parts = playWhole(parsePlay(court(quotes, prices, "fx-4")), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES });
+  assert.deepEqual(parts.jumps.map((j) => [j.ms, j.fromCents, j.toCents, j.order.map((o) => [o.venue, o.ms])]), [[at(69), 58, 54, [["kalshi", at(69)], ["novig", at(69.5)], ["prophetx", at(70)]]]]);
+  const jump = parts.ref!.jumps[0];
+  assert.deepEqual(jump.began, [at(60), at(69.5), at(70)]);
+  // BookMaker went 1.8 cents of the venues' four: under half. Against half of the least jump (1.5 cents), as it was,
+  // it "made the move" at 75
+  assert.deepEqual(jump.seen, ["bookmaker", "draftkings", "fanduel", "pinnacle"]);
+  assert.deepEqual(jump.made, [
+    // DraftKings was past its halfway at 85, and began at 62
+    { book: "draftkings", ms: at(85), offMs: null, gapMs: REF_GAP_UNKNOWN_MS, begMs: at(62) },
+    { book: "fanduel", ms: at(80), offMs: null, gapMs: REF_GAP_UNKNOWN_MS },
+    { book: "pinnacle", ms: at(60.8), offMs: null, gapMs: REF_GAP_UNKNOWN_MS },
+  ]);
+  const sum = summariseRef([parts], ADDITIVE);
+  const [pin, bm, dk, fd] = ["pinnacle", "bookmaker", "draftkings", "fanduel"].map((name) => sum.books.find((b) => b.book === name)!);
+  // Pinnacle's price is 8.2 s before Kalshi was past halfway, and 0.8 s AFTER Kalshi began: it is not first of
+  // Kalshi, nor ahead of every venue. Set against Kalshi's halfway it read as the book first by 8.2 s
+  assert.deepEqual([pin.jumps.timed, pin.jumps.first, pin.jumps.firstClear, pin.jumps.behindFirstMs], [1, 0, 0, -8200]);
+  assert.deepEqual(pin.pairs, [{ venue: "kalshi", both: 1, bookFirst: 0, venueFirst: 0, tooClose: 1, venueBehindMs: 8200 }]);
+  // DraftKings was past halfway 16 s after Kalshi, more than the 10 s its unmeasured reading is taken as; but it had
+  // begun at 62, before Kalshi was past halfway. Too close, where it read as the venue first
+  assert.deepEqual(dk.pairs, [{ venue: "kalshi", both: 1, bookFirst: 0, venueFirst: 0, tooClose: 1, venueBehindMs: -16_000 }]);
+  // FanDuel moved in one step 11 s after Kalshi was past halfway: the venue first
+  assert.deepEqual(fd.pairs, [{ venue: "kalshi", both: 1, bookFirst: 0, venueFirst: 1, tooClose: 0, venueBehindMs: -11_000 }]);
+  assert.deepEqual([bm.jumps.seen, bm.jumps.made, bm.jumps.timed], [1, 0, 0]);
+  assert.deepEqual(bm.pairs, []);
+  const view = refView(parts) as { jumps: Array<{ venues: Array<Record<string, unknown>>; books: Array<Record<string, unknown>>; pricedButDidNotMove: string[] }> };
+  assert.deepEqual(view.jumps[0].venues[0], { venue: "kalshi", afterFirstVenueMs: 0, beganAfterFirstVenueMs: -9000, readGapMs: 0 });
+  assert.deepEqual(view.jumps[0].books.find((x) => x.book === "draftkings"), { book: "draftkings", firstWordAfterFirstVenueMs: 16_000, pricedAfterFirstVenueMs: 16_000, offTheBoardBeforeFirstVenueMs: null, priceBeganAfterFirstVenueMs: -7000, feedReadsItEveryMs: REF_GAP_UNKNOWN_MS });
+  assert.deepEqual(view.jumps[0].pricedButDidNotMove, ["bookmaker"]);
+});
+
+test("a book ahead of every venue's beginning is still first: the rule withholds a lead from a venue that had begun, and no other", () => {
+  // the same basket, and Pinnacle the whole way at 58.0, two seconds before Kalshi's first cent
+  const quotes: Array<[string, number, number, number]> = [
+    ["k", 0, 57, 59], ["n", 0, 57, 59], ["x", 0, 57, 59],
+    ["k", 60, 56, 58], ["k", 69, 53, 55], ["n", 69.5, 53, 55], ["x", 70, 53, 55], ["k", 290, 53, 55],
+  ];
+  const parts = playWhole(parsePlay(court(quotes, [["pinnacle", 0, 59, 43], ["pinnacle", 58, 55, 47]], "fx-5")), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES });
+  const pin = summariseRef([parts], ADDITIVE).books[0];
+  assert.deepEqual([pin.jumps.timed, pin.jumps.first, pin.jumps.firstClear, pin.jumps.behindFirstMs], [1, 1, 1, -11_000]);
+  assert.deepEqual(pin.pairs, [{ venue: "kalshi", both: 1, bookFirst: 1, venueFirst: 0, tooClose: 0, venueBehindMs: 11_000 }]);
+});
+
+test("a book that owes the move before is not timed: two jumps the same way back to back, and a slow book's answer to the first lands in the window of the second", () => {
+  // The shape of Spurs at Celtics, 11 Dec 2026, 01:48:29 and 01:49:11. Every venue 35 / 37 (middle 36), both books
+  // worth 36, at 0. Seconds from the start:
+  //    60.0  Kalshi 43 / 45 (middle 44).  60.3 Novig.  61.0 ProphetX        the first jump, 36 to 44
+  //    60.6  BookMaker 39 and 63: worth 38 (two cents of the eight)
+  //    62.0  Pinnacle 45 and 57: worth 44
+  //    85.5  BookMaker 44.5 and 57.5: worth 43.5                            its answer to the first, 25 s late
+  //   102.0  Kalshi 48 / 50 (middle 49).  102.4 Novig.  103.0 ProphetX      the second jump, 44 to 49
+  //   104.0  Pinnacle 50 and 52: worth 49
+  //   105.6  BookMaker off its board.   140.0  back at 50 and 52: worth 49
+  // The first jump is found at 60.3 and measured to 80.3, where the second's measure opens (it is found at 102.4, and
+  // 30 s before that is inside the first): the second follows the first. BookMaker went 2 cents of 8 across the
+  // first: priced across it, and it did not make it.
+  const quotes: Array<[string, number, number, number]> = [
+    ["k", 0, 35, 37], ["n", 0, 35, 37], ["x", 0, 35, 37],
+    ["k", 60, 43, 45], ["n", 60.3, 43, 45], ["x", 61, 43, 45],
+    ["k", 102, 48, 50], ["n", 102.4, 48, 50], ["x", 103, 48, 50], ["k", 290, 48, 50],
+  ];
+  const prices: Array<[string, number, number, number]> = [
+    ["bookmaker", 0, 37, 65], ["pinnacle", 0, 37, 65],
+    ["bookmaker", 60.6, 39, 63], ["pinnacle", 62, 45, 57], ["bookmaker", 85.5, 44.5, 57.5],
+    ["pinnacle", 104, 50, 52], ["bookmaker", 105.6, 0, 0], ["bookmaker", 140, 50, 52],
+  ];
+  const parts = playWhole(parsePlay(court(quotes, prices, "fx-6")), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES });
+  assert.deepEqual(parts.jumps.map((j) => [j.ms, j.sinceMs, j.fromCents, j.toCents, j.follows ?? false]), [[at(60), at(30.3), 36, 44, false], [at(102), at(80.3), 44, 49, true]]);
+  const [one, two] = parts.ref!.jumps;
+  assert.deepEqual([one.seen, one.made.map((m) => m.book)], [["bookmaker", "pinnacle"], ["pinnacle"]]);
+  // across the second BookMaker went 38 to 49, past halfway (43.5) at 85.5: 16.5 s before the first venue of the
+  // second jump, and 25.5 s after the first venue of the first. Which it answered cannot be told: it is not timed.
+  // Timed, it read as the book first of Kalshi by 16.5 s
+  assert.deepEqual(two.made, [
+    { book: "bookmaker", ms: at(85.5), offMs: null, gapMs: REF_GAP_UNKNOWN_MS, owed: true },
+    { book: "pinnacle", ms: at(104), offMs: null, gapMs: REF_GAP_UNKNOWN_MS },
+  ]);
+  assert.deepEqual(two.made.map(refWordMs), [null, at(104)]);
+  const sum = summariseRef([parts], ADDITIVE);
+  const [pin, bm] = ["pinnacle", "bookmaker"].map((name) => sum.books.find((b) => b.book === name)!);
+  assert.deepEqual([bm.jumps.seen, bm.jumps.made, bm.jumps.timed, bm.jumps.first, bm.jumps.owed], [2, 1, 0, 0, 1]);
+  assert.deepEqual(bm.pairs, []);
+  // Pinnacle made both, two seconds after Kalshi each time: inside the 10 s its unmeasured reading is taken as
+  assert.deepEqual([pin.jumps.seen, pin.jumps.made, pin.jumps.timed, pin.jumps.owed], [2, 2, 2, 0]);
+  assert.deepEqual(pin.pairs, [{ venue: "kalshi", both: 2, bookFirst: 0, venueFirst: 0, tooClose: 2, venueBehindMs: -2000 }]);
+  const view = refView(parts) as { jumps: Array<{ books: Array<Record<string, unknown>> }> };
+  assert.deepEqual(view.jumps[1].books.find((x) => x.book === "bookmaker"), { book: "bookmaker", firstWordAfterFirstVenueMs: null, pricedAfterFirstVenueMs: -16_500, offTheBoardBeforeFirstVenueMs: null, owedTheMoveBefore: true, feedReadsItEveryMs: REF_GAP_UNKNOWN_MS });
+  assert.match(booksSection(sum), /Owing the move before, not timed/);
 });
 
 test("the test of a fair price: what a venue's middle did next, set against how far each price stood from it; turned round, who follows whom", () => {

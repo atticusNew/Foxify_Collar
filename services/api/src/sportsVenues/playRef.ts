@@ -39,6 +39,26 @@
  *   price that went past and came back short was not its move, and a price from before the
  *   venues' measure opens belongs to the play before.
  *
+ *   WHO WAS FIRST. A book is first of a venue only when its first word came before that venue
+ *   BEGAN to move, not before the venue was past halfway. A venue that hears first and climbs
+ *   in steps (a cent, then the rest eight seconds on) is past halfway late, and set against
+ *   that a book that moved at once, or came off its board, read as leading a venue that had
+ *   moved before it. A venue began at the first reading from which its middle stood a cent or
+ *   more the jump's way from where it was when the measure opened, up to its halfway time.
+ *   (A cent it went that way for something else inside the look-back, and kept, counts as its
+ *   beginning too: in hockey a penalty's cent before the goal. That can hide a true lead.)
+ *   "Ahead of every venue" is ahead of every venue's beginning. And the same the other way: a
+ *   venue is first of a book only when its time is before the book began, which for a book that
+ *   came off its board is when it came off, and for one that moved on its board is the first of
+ *   its prices from which it stood a cent or more its way from where it was. Both can only
+ *   withhold a lead, never make one.
+ *
+ *   A BOOK THAT OWES THE MOVE BEFORE. When a jump's measure opens where the last one's ended
+ *   (two moves back to back, the same way) and a book priced across the last one had not made
+ *   it, the book's move in this window cannot be told from its late answer to the last: a book
+ *   some twenty seconds behind the venues, in a game with a play every twenty seconds, would
+ *   read as ahead of the next play. It is counted as making the move and is not timed.
+ *
  *   A BOOK'S FIRST WORD. What is set against a venue's time is the first thing the book said of
  *   the move: the moment it came off its board when it came off for the move, and otherwise
  *   the moment its price was past halfway. The price it came back with says how long it was
@@ -262,16 +282,34 @@ export interface RefJumpBook {
   spell?: true;
   /** that spell began more than REF_OFF_OWN_MS before the first venue moved: it was off its board already, for something else */
   already?: true;
+  /**
+   * when its price began to move, where that was before `ms`: the first of its prices from which it stood a cent or
+   * more its way from where it was when the measure opened. Null when that price came by a read, so no time is known
+   */
+  begMs?: number | null;
+  /** the jump was back to back with one the same way that the book had not made: its move may be its answer to that one */
+  owed?: true;
 }
 
 /**
  * The first thing a book said of a jump it made, as a time: when it came off its board, when it
  * came off for the move; when its price was past halfway, when it made the move on its board.
- * Null when no time is known, or it was off its board already and said nothing of this move.
+ * Null when no time is known, or it was off its board already and said nothing of this move, or
+ * it owed the move before and what it said cannot be told from its answer to that.
  */
 export function refWordMs(m: RefJumpBook): number | null {
-  if (m.already) return null;
+  if (m.already || m.owed) return null;
   return m.spell ? m.offMs : m.ms;
+}
+
+/**
+ * When a book began to make a jump it made: when it came off its board for it, or the first of
+ * its prices that stood a cent its way. Null when no time is known.
+ */
+export function refBeganMs(m: RefJumpBook): number | null {
+  if (m.already || m.owed) return null;
+  if (m.spell) return m.offMs;
+  return m.begMs === undefined ? m.ms : m.begMs;
 }
 
 /** A spell a book had a game off its board. */
@@ -308,8 +346,12 @@ export interface PlayRefParts {
     /** its price of the away club, margin out, less the venues' middle, where both were there: the middle one, and the middle one's size whichever way */
     vsVenues: { n: number; median: number | null; medianAbs: number | null };
   }>;
-  /** for each jump of the game, in the order of `PlayParts.jumps`: the books that were priced across its window and made the move */
-  jumps: Array<{ seen: string[]; made: RefJumpBook[] }>;
+  /**
+   * for each jump of the game, in the order of `PlayParts.jumps`: the books that were priced across its window and made
+   * the move, and when each venue of the jump's order began to move (in that order; a card made before this has none,
+   * and a venue's halfway time is then used)
+   */
+  jumps: Array<{ seen: string[]; made: RefJumpBook[]; began?: number[] }>;
   offs: RefOff[];
   /** what a venue does in any window that long, in play: how many windows, and how many moved */
   usual: Array<{ venue: Venue; windows: number; moved: number }>;
@@ -397,11 +439,31 @@ export function refOf(game: PlayGame, b: PlayBooks, parts: Pick<PlayParts, "jump
   }
 
   // ---- each jump: the books priced across its window, and when each was past halfway of its own move ----
+  // the jump before: which way it went, and the books priced across it that had not made it
+  let last: { dir: number; owing: Set<string> } | null = null;
   const jumps: PlayRefParts["jumps"] = parts.jumps.map((j: PlayJump) => {
     const dir = j.toCents > j.fromCents ? 1 : -1;
+    const owing = j.follows && last && last.dir === dir ? last.owing : null;
     // a book's move is measured from the moment the venues' is: an earlier price of its own is another move
     const from = j.sinceMs ?? j.ms - play.jumpWithinMs;
     const to = Math.min(toMs, (j.untilMs ?? j.order[j.order.length - 1].ms) + play.settleMs);
+    const size = Math.abs(j.toCents - j.fromCents) * 100;
+    // when each venue began: the first reading from which its middle stood a cent or more the jump's way from where
+    // it was when the measure opened, up to its halfway time
+    const began = j.order.map((o) => {
+      const tr = b.tracks.get(o.venue)?.away;
+      const m0 = midAt(o.venue, from);
+      if (!tr || m0 === null) return o.ms;
+      let at: number | null = null;
+      for (let i = lastAt(tr.ms, from) + 1; i < tr.ms.length && tr.ms[i] <= o.ms; i += 1) {
+        if (!b.isLive(o.venue, tr.ms[i])) continue;
+        const m = playMid({ bid: tr.bid[i], ask: tr.ask[i] });
+        if (m === null) continue;
+        if ((m - m0) * dir >= REF_OFF_MOVE) at ??= tr.ms[i];
+        else at = null;
+      }
+      return at ?? o.ms;
+    });
     const seen: string[] = [];
     const made: RefJumpBook[] = [];
     for (const book of set.books) {
@@ -426,7 +488,8 @@ export function refOf(game: PlayGame, b: PlayBooks, parts: Pick<PlayParts, "jump
       seen.push(book);
       const f0 = line.fair[i0];
       const f1 = line.fair[i1];
-      if ((f1 - f0) * dir < J / 2) continue;
+      // it made the move when it went at least half as far as the venues did
+      if ((f1 - f0) * dir < Math.max(J, size) / 2) continue;
       const half = (f0 + f1) / 2;
       let offMs: number | null = null;
       let off = false;
@@ -434,6 +497,8 @@ export function refOf(game: PlayGame, b: PlayBooks, parts: Pick<PlayParts, "jump
       // its time is where it went past halfway and stayed to the window's end: a price that went past and came back
       // short (a basket answered by a basket) was not its move, and nor was a spell it came back from short
       let word: RefJumpBook | null = null;
+      // where its price began: the first from which it stood a cent or more its way from where it was
+      let beg = -1;
       for (let i = i0 + 1; i <= i1; i += 1) {
         if (Number.isNaN(line.fair[i])) {
           // the start of a spell off the board; one found by a read has no time
@@ -445,8 +510,19 @@ export function refOf(game: PlayGame, b: PlayBooks, parts: Pick<PlayParts, "jump
           continue;
         }
         off = false;
+        if ((line.fair[i] - f0) * dir < REF_OFF_MOVE) beg = -1;
+        else if (beg < 0) beg = i;
         if ((line.fair[i] - half) * dir >= 0) {
-          word ??= { book, ms: line.heard[i] ? line.ms[i] : null, offMs, gapMs: line.gapMs, ...(spell ? { spell: true as const } : {}), ...(offMs !== null && j.ms - offMs > REF_OFF_OWN_MS ? { already: true as const } : {}) };
+          word ??= {
+            book,
+            ms: line.heard[i] ? line.ms[i] : null,
+            offMs,
+            gapMs: line.gapMs,
+            ...(spell ? { spell: true as const } : {}),
+            ...(offMs !== null && j.ms - offMs > REF_OFF_OWN_MS ? { already: true as const } : {}),
+            ...(!spell && beg >= 0 && beg < i ? { begMs: line.heard[beg] ? line.ms[beg] : null } : {}),
+            ...(owing?.has(book) ? { owed: true as const } : {}),
+          };
           continue;
         }
         word = null;
@@ -455,7 +531,8 @@ export function refOf(game: PlayGame, b: PlayBooks, parts: Pick<PlayParts, "jump
       }
       if (word) made.push(word);
     }
-    return { seen, made };
+    last = { dir, owing: new Set(seen.filter((x) => !made.some((m) => m.book === x))) };
+    return { seen, made, began };
   });
 
   // ---- what a venue does in any window that long, in play: the measure a spell off the board is set against ----
@@ -501,12 +578,12 @@ export interface RefBookSum {
     seen: number;
     made: number;
     timed: number;
-    /** its first word ahead of every venue, and ahead of the first venue by more than that venue's read gap */
+    /** its first word before any venue began to move, and before that by more than that venue's read gap */
     first: number;
     firstClear: number;
     /** its first word less the first venue's time, ms, the middle one: below zero is ahead */
     behindFirstMs: number | null;
-    /** it took the bet off its board before the first venue moved, and by how long, the middle one */
+    /** it took the bet off its board before any venue began to move, and by how long, the middle one */
     offFirst: number;
     offAheadMs: number | null;
     /** jumps it came off its board for with a time known, and that time less the first venue's, the middle one: below zero is ahead */
@@ -516,6 +593,8 @@ export interface RefBookSum {
     offForMs: number | null;
     /** jumps it was off its board already, for something else, when the first venue moved */
     offAlready: number;
+    /** jumps back to back with one the same way that it had not made: its move may be its answer to that one, and is not timed */
+    owed: number;
   };
   /** against each venue an order can be placed on, over the jumps both made */
   pairs: Array<{ venue: Venue; both: number; bookFirst: number; venueFirst: number; tooClose: number; venueBehindMs: number | null }>;
@@ -559,7 +638,7 @@ interface RefBookAcc {
   waysApart: number | null;
   vs: number[];
   vsAbs: number[];
-  j: { seen: number; made: number; timed: number; first: number; firstClear: number; offFirst: number; offTimed: number; offAlready: number };
+  j: { seen: number; made: number; timed: number; first: number; firstClear: number; offFirst: number; offTimed: number; offAlready: number; owed: number };
   behind: number[];
   offAhead: number[];
   offBehind: number[];
@@ -589,7 +668,7 @@ export class RefAdder {
   private book(name: string): RefBookAcc {
     let at = this.books.get(name);
     if (!at) {
-      at = { games: 0, prices: 0, stream: 0, gaps: [], onBoard: [], margins: [], waysApart: null, vs: [], vsAbs: [], j: { seen: 0, made: 0, timed: 0, first: 0, firstClear: 0, offFirst: 0, offTimed: 0, offAlready: 0 }, behind: [], offAhead: [], offBehind: [], offFor: [], pair: new Map(), offs: 0, lives: [], cameBack: 0, cameBackMoved: 0, venues: new Map() };
+      at = { games: 0, prices: 0, stream: 0, gaps: [], onBoard: [], margins: [], waysApart: null, vs: [], vsAbs: [], j: { seen: 0, made: 0, timed: 0, first: 0, firstClear: 0, offFirst: 0, offTimed: 0, offAlready: 0, owed: 0 }, behind: [], offAhead: [], offBehind: [], offFor: [], pair: new Map(), offs: 0, lives: [], cameBack: 0, cameBackMoved: 0, venues: new Map() };
       this.books.set(name, at);
     }
     return at;
@@ -629,36 +708,44 @@ export class RefAdder {
         const m = rj.made.find((x) => x.book === name);
         if (!m) continue;
         j.made += 1;
-        if (m.already) j.offAlready += 1;
+        // the first of the venues to begin to move: a book is ahead of every venue when it is ahead of that
+        const began = (k: number): number => rj.began?.[k] ?? jump.order[k].ms;
+        let lead = 0;
+        for (let k = 1; k < jump.order.length; k += 1) if (began(k) < began(lead)) lead = k;
+        if (m.owed) j.owed += 1;
+        else if (m.already) j.offAlready += 1;
         else if (m.offMs !== null) {
           j.offTimed += 1;
           at.offBehind.push(m.offMs - jump.ms);
           if (m.ms !== null) at.offFor.push(m.ms - m.offMs);
-          if (m.offMs < jump.ms) {
+          if (m.offMs < began(lead)) {
             j.offFirst += 1;
-            at.offAhead.push(jump.ms - m.offMs);
+            at.offAhead.push(began(lead) - m.offMs);
           }
         }
         const word = refWordMs(m);
         if (word === null) continue;
         j.timed += 1;
         at.behind.push(word - jump.ms);
-        if (word < jump.ms) {
+        if (word < began(lead)) {
           j.first += 1;
-          if (jump.ms - word > jump.order[0].readGapMs) j.firstClear += 1;
+          if (began(lead) - word > jump.order[lead].readGapMs) j.firstClear += 1;
         }
-        for (const o of jump.order) {
-          if (!this.rules.tradable.includes(o.venue)) continue;
+        jump.order.forEach((o, k) => {
+          if (!this.rules.tradable.includes(o.venue)) return;
           const pair = at.pair.get(o.venue) ?? { both: 0, bookFirst: 0, venueFirst: 0, tooClose: 0, waits: [] };
           pair.both += 1;
           const wait = o.ms - word;
           pair.waits.push(wait);
-          // the book's time is late by up to its gap and the venue's by up to its own: a lead is one longer than the gap that could explain it
-          if (wait > o.readGapMs) pair.bookFirst += 1;
-          else if (-wait > m.gapMs) pair.venueFirst += 1;
+          // the book's time is late by up to its gap and the venue's by up to its own: a lead is one longer than the gap
+          // that could explain it.
+          // And each is first only of one that had not begun to move
+          const mine = refBeganMs(m);
+          if (began(k) - word > o.readGapMs) pair.bookFirst += 1;
+          else if (mine !== null && mine - o.ms > m.gapMs) pair.venueFirst += 1;
           else pair.tooClose += 1;
           at.pair.set(o.venue, pair);
-        }
+        });
       }
     });
     for (const o of ref.offs) {
@@ -760,8 +847,8 @@ export function refView(p: Pick<PlayParts, "jumps"> & { ref?: PlayRefParts | nul
         at: iso(jump.ms),
         fromCents: jump.fromCents,
         toCents: jump.toCents,
-        venues: jump.order.map((o) => ({ venue: o.venue, afterFirstVenueMs: o.ms - jump.ms, readGapMs: o.readGapMs })),
-        books: rj.made.map((m) => ({ book: m.book, firstWordAfterFirstVenueMs: refWordMs(m) === null ? null : (refWordMs(m) as number) - jump.ms, pricedAfterFirstVenueMs: m.ms === null ? null : m.ms - jump.ms, offTheBoardBeforeFirstVenueMs: m.offMs === null ? null : jump.ms - m.offMs, ...(m.already ? { offTheBoardAlready: true } : {}), feedReadsItEveryMs: m.gapMs })),
+        venues: jump.order.map((o, k) => ({ venue: o.venue, afterFirstVenueMs: o.ms - jump.ms, beganAfterFirstVenueMs: (rj.began?.[k] ?? o.ms) - jump.ms, readGapMs: o.readGapMs })),
+        books: rj.made.map((m) => ({ book: m.book, firstWordAfterFirstVenueMs: refWordMs(m) === null ? null : (refWordMs(m) as number) - jump.ms, pricedAfterFirstVenueMs: m.ms === null ? null : m.ms - jump.ms, offTheBoardBeforeFirstVenueMs: m.offMs === null ? null : jump.ms - m.offMs, ...(m.already ? { offTheBoardAlready: true } : {}), ...(m.begMs != null && m.ms !== null && !m.spell ? { priceBeganAfterFirstVenueMs: m.begMs - jump.ms } : {}), ...(m.owed ? { owedTheMoveBefore: true } : {}), feedReadsItEveryMs: m.gapMs })),
         pricedButDidNotMove: rj.seen.filter((book) => !rj.made.some((m) => m.book === book)),
       })),
     offTheBoard: ref.offs.slice(-most).map((o) => ({

@@ -49,14 +49,14 @@ if (ref.books.length) {
     ["book", "games", "prices", "by stream", "feed reads it every ms", "on board", "margin c", "ways apart c", "less venues c", "size c"],
     ref.books.map((b) => [b.book, b.games, b.prices, b.stream, n(b.gapMs, 0), n(b.onBoardShare), n(b.marginCents), n(b.waysApartCents), n(b.vsVenuesCents), n(b.vsVenuesAbsCents)]),
   );
-  console.log("\nWho moved first (a jump is the venues' middle moving and staying moved; a book is timed by its first word of the move: off its board, or its price past halfway; it led only by more than the venue's read gap):");
+  console.log("\nWho moved first (a jump is the venues' middle moving and staying moved; a book is timed by its first word of the move: off its board, or its price past halfway; each is first only of one that had not begun to move, by more than the other's gap):");
   table(
-    ["book", "jumps seen", "made", "first word timed", "ahead of every venue", "by more than the read gap", "first word less the first venue's ms", "off board for the move", "that less the first venue's ms", "off board first", "by ms", "then off board for ms", "off board already"],
-    ref.books.map((b) => [b.book, b.jumps.seen, b.jumps.made, b.jumps.timed, b.jumps.first, b.jumps.firstClear, n(b.jumps.behindFirstMs, 0), b.jumps.offTimed, n(b.jumps.offBehindFirstMs, 0), b.jumps.offFirst, n(b.jumps.offAheadMs, 0), n(b.jumps.offForMs, 0), b.jumps.offAlready]),
+    ["book", "jumps seen", "made", "first word timed", "before any venue began", "by more than the read gap", "first word less the first venue's ms", "off board for the move", "that less the first venue's ms", "off board first", "by ms", "then off board for ms", "off board already", "owing the move before"],
+    ref.books.map((b) => [b.book, b.jumps.seen, b.jumps.made, b.jumps.timed, b.jumps.first, b.jumps.firstClear, n(b.jumps.behindFirstMs, 0), b.jumps.offTimed, n(b.jumps.offBehindFirstMs, 0), b.jumps.offFirst, n(b.jumps.offAheadMs, 0), n(b.jumps.offForMs, 0), b.jumps.offAlready, b.jumps.owed]),
   );
   console.log("");
   table(
-    ["book and venue", "jumps both made", "book first", "venue first", "too close", "venue behind the book's first word ms"],
+    ["book and venue", "jumps both made", "book first (before the venue began)", "venue first (before the book began)", "too close", "venue behind the book's first word ms"],
     ref.books.flatMap((b) => b.pairs.map((p) => [`${b.book} / ${p.venue}`, p.both, p.bookFirst, p.venueFirst, p.tooClose, n(p.venueBehindMs, 0)])),
   );
 }
