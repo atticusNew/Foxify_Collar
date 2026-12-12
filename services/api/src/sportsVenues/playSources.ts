@@ -24,7 +24,12 @@
  *                  against the venue). A game the stream is not holding is read the old way,
  *                  and one it holds is checked against the public copy every 30 seconds: the
  *                  venue numbers nothing it sends, so a change that never arrived would leave
- *                  a stale book looking exactly like a price left behind.
+ *                  a stale book looking exactly like a price left behind. The same
+ *                  connection is asked for each watched market's trades (polyUsStream.ts says
+ *                  what the venue gives of a trade and what is not taken from it). A market
+ *                  there is one instrument, its long side, so a trade is written on the side
+ *                  of the club that is long, at that club's price: bought when the order that
+ *                  took the price bought the long side. No trades without the stream.
  *                  Without a key, GET /v1/markets/{slug}/book: the book with the venue's own
  *                  time on it, but a copy up to 30 seconds old (cache-control: max-age=30). A
  *                  query that is new each time is answered with the book as it stands; that is
@@ -72,7 +77,7 @@ import { matchProphetXEvents, readProphetXBooks, type ProphetXMatch } from "./pr
 import type { PlayScore } from "./playRecord";
 import { moneyCents } from "../btcCurve/polyUsLadders";
 import type { PolyUsRawBook, PolyUsSigner } from "../eventCollar/crossVenue/polymarketUs";
-import { PolyUsPlayStream, type PolyUsStreamOptions } from "./polyUsStream";
+import { PolyUsPlayStream, type PolyUsStreamOptions, type PolyUsStreamTrade } from "./polyUsStream";
 import { etDate, fetchPolyUsBook, findPolyUsMarket, polyUsListingFrom, polyUsTopOf, readNovigListings, type PolyUsMarket } from "./readers";
 import { SIDES, type Game, type Side, type SideQuote, type Venue, type VenueListing } from "./types";
 
@@ -601,11 +606,24 @@ export interface PolyUsPlayOptions extends PolledOptions {
   signer?: PolyUsSigner | null;
   /** why there is no signer though a key was set, in words that carry none of it */
   keyProblem?: string | null;
+  /** false: the stream is not asked for trades. Asked for unless said otherwise. */
+  trades?: boolean;
   /** the time ahead: the least time between two reads of the public address for it, between two reads of one game the stream does not hold, and between two checks of one it holds */
   ahead?: { spacingMs?: number; everyMs?: number; checkMs?: number };
   log?: (line: string) => void;
   /** test seams of the stream */
-  stream?: Pick<PolyUsStreamOptions, "url" | "socket" | "backoffMs" | "silenceMs" | "pingMs" | "refusedMs">;
+  stream?: Pick<PolyUsStreamOptions, "url" | "socket" | "backoffMs" | "silenceMs" | "pingMs" | "refusedMs" | "tradesSoonMs" | "tradesRestMs">;
+}
+
+/**
+ * The club that is a market's long side, the one its book and its trades are priced in: read
+ * off a listing made from a book with a price on one side only, so that it is the listing's
+ * own rule (readers.polyUsListingFrom) and not a second one. Null when the market's long side
+ * is neither club of the game.
+ */
+function polyUsLong(market: PolyUsMarket, g: Game, t: LeagueTemplate): Side | null {
+  const probe = polyUsListingFrom(market, { bidCents: 0, askCents: 1, bidQty: 0, askQty: 1 }, g, t);
+  return probe ? (probe.away.askCents === 1 ? "away" : "home") : null;
 }
 
 /** A market that is not open has no offer that can be taken: its book is written as empty. */
@@ -644,6 +662,7 @@ export class PolyUsPlay extends Polled {
   private checked = 0;
   private unstamped = 0;
   private behind = 0;
+  private tradesWritten = 0;
 
   constructor(opts: PolyUsPlayOptions = {}) {
     const asked = opts.freshMs ?? opts.everyMs;
@@ -658,7 +677,15 @@ export class PolyUsPlay extends Polled {
     this.keyProblem = opts.keyProblem ?? null;
     const log = opts.log ?? ((line: string) => console.log(line));
     this.stream = opts.signer
-      ? new PolyUsPlayStream({ ...(opts.stream ?? {}), signer: opts.signer, now: this.now, log, onBook: (slug, book, atMs) => this.onBook(slug, book, atMs), onHole: (why, atMs) => this.onHole(why, atMs) })
+      ? new PolyUsPlayStream({
+          ...(opts.stream ?? {}),
+          signer: opts.signer,
+          now: this.now,
+          log,
+          onBook: (slug, book, atMs) => this.onBook(slug, book, atMs),
+          onHole: (why, atMs) => this.onHole(why, atMs),
+          ...(opts.trades === false ? {} : { onTrade: (slug: string, trade: PolyUsStreamTrade) => this.onTrade(slug, trade) }),
+        })
       : null;
   }
 
@@ -742,10 +769,8 @@ export class PolyUsPlay extends Polled {
     const t = g ? templateOf(g.league) : null;
     const held = market ? this.stream?.book(market.slug) : null;
     if (!g || !market || !t || !held || !polyUsOpen(held.book)) return null;
-    // which club is long: read off a listing made from a book with a price on one side only
-    const probe = polyUsListingFrom(market, { bidCents: 0, askCents: 1, bidQty: 0, askQty: 1 }, g, t);
-    if (!probe) return null;
-    const long = probe.away.askCents === 1 ? "away" : "home";
+    const long = polyUsLong(market, g, t);
+    if (!long) return null;
     const level = (l: { px?: { value?: string } | null; qty?: string | number | null }): { px: number; qty: number } => ({ px: moneyCents(l.px as never), qty: Number(l.qty) });
     const rows =
       side === long
@@ -868,6 +893,22 @@ export class PolyUsPlay extends Polled {
     for (const g of this.bySlug.values()) this.sink?.hole("polymarket_us", g.key, atMs, why);
   }
 
+  /**
+   * A trade of a watched market: written on the side of the club that is the market's long
+   * side, at the price the venue gives (always the long side's), bought when the order that
+   * took the price bought the long side. The other club's side of it is this line seen from
+   * there, and is not written.
+   */
+  private onTrade(slug: string, trade: PolyUsStreamTrade): void {
+    const g = this.bySlug.get(slug);
+    const market = g ? this.markets.get(g.key)?.market : null;
+    const t = g ? templateOf(g.league) : null;
+    const long = g && market && t ? polyUsLong(market, g, t) : null;
+    if (!g || !long) return;
+    this.tradesWritten += 1;
+    this.sink?.trade("polymarket_us", g.key, long, trade.venueMs, trade.priceCents, trade.qty, trade.takerBoughtLong);
+  }
+
   protected async pass(): Promise<PassResult> {
     const queue = [...this.games];
     let bad = 0;
@@ -929,7 +970,7 @@ export class PolyUsPlay extends Polled {
       ...super.health(),
       stream: this.stream ? this.stream.status() : `off: ${this.keyProblem ?? "no Polymarket US key (POLYMARKET_US_KEY_ID and POLYMARKET_US_SECRET_KEY)"}`,
       ...(this.stream
-        ? { booksPolled: this.polled, streamBooks: this.streamed, booksOfMarketsNotOpen: this.notOpen, streamChecks: { againstThePublicCopy: this.checked, noTimeToCompare: this.unstamped, foundBehind: this.behind } }
+        ? { booksPolled: this.polled, streamBooks: this.streamed, streamTrades: this.tradesWritten, booksOfMarketsNotOpen: this.notOpen, streamChecks: { againstThePublicCopy: this.checked, noTimeToCompare: this.unstamped, foundBehind: this.behind } }
         : {}),
       ...(this.ahead.length || this.aheadPolled || this.aheadFailed
         ? {

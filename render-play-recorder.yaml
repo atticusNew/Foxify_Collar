@@ -148,7 +148,11 @@
 #      the venue. A game it does not hold is read the old way, and each book
 #      it holds is checked against the venue's public copy every 30 seconds
 #      (streamChecks), so nothing is lost if it does not connect or falls
-#      behind.
+#      behind. Its trades are asked of the same stream, and that too has not
+#      been seen against the venue: the stream's "trades" shows what was
+#      asked for, heard and handed on, and an error the venue answered them
+#      with ("lastError" there). If trades put the books at risk, set
+#      SPORTS_PLAY_POLY_TRADES=off.
 #      The sportsbooks, as a reference. Add OPTIC_ODDS_KEY (the key
 #      OpticOdds issued). /healthz shows play.feeds.reference: the books
 #      followed, "found" beside "games" (a game the feed does not list is
@@ -310,6 +314,10 @@ services:
       #   SPORTS_PLAY_SCORES_SEC=5          how often each is read
       #   SPORTS_PLAY_POLY_STREAM=on        Polymarket US's stream when its key is set; off
       #                                     leaves the key alone and reads the 30-second copy
+      #   SPORTS_PLAY_POLY_TRADES=on        Polymarket US's trades, asked of the same stream
+      #                                     and written as "t" lines; off asks for the books
+      #                                     alone. Its /healthz (feeds.polymarket_us.stream
+      #                                     .trades) counts what was asked for and heard
       #   SPORTS_PLAY_POLY_FRESH_SEC        unset: Polymarket US's 30-second copy
       #   SPORTS_PLAY_OPTIC=on              the sportsbooks' prices when OPTIC_ODDS_KEY is set;
       #                                     off leaves the key alone

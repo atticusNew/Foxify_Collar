@@ -294,6 +294,8 @@ export function playAheadFrom(raw: string | undefined): { aheadMs: Record<string
  *                                  (polyUsStream.ts); 0, off, false or no leaves the key alone.
  *                                  The key is not a read-only one: the venue has none. Only the
  *                                  stream's handshake is signed with it here
+ *   SPORTS_PLAY_POLY_TRADES        the same stream is asked for each market's trades, written
+ *                                  as "t" lines; 0, off, false or no asks for the books alone
  *   SPORTS_PLAY_POLY_FRESH_SEC     unset: without the stream, and for a game the stream is not
  *                                  holding, Polymarket US's 30-second copy is read every 30 s.
  *                                  A number of seconds: its book as it stands, that often
@@ -329,7 +331,7 @@ export function playFromEnv(env: NodeJS.ProcessEnv = process.env): PlaySettings 
   return {
     kalshiKey: off(env.SPORTS_PLAY_KALSHI_STREAM) ? null : streamKeyFromEnv(env).key,
     everyMs: { kalshi: sec(env.SPORTS_PLAY_KALSHI_SEC), novig: sec(env.SPORTS_PLAY_NOVIG_SEC), prophetx: sec(env.SPORTS_PLAY_PROPHETX_SEC), scores: sec(env.SPORTS_PLAY_SCORES_SEC) },
-    polyUs: polyUsStreamKeyFromEnv(env),
+    polyUs: { ...polyUsStreamKeyFromEnv(env), ...(off(env.SPORTS_PLAY_POLY_TRADES) ? { trades: false } : {}) },
     optic: opticFromEnv(env),
     polyFreshMs: sec(env.SPORTS_PLAY_POLY_FRESH_SEC),
     ...(lead !== undefined ? { leadMs: lead * 60_000 } : {}),

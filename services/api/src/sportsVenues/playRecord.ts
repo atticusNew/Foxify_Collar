@@ -31,6 +31,20 @@
  *                                               `sizeEveryMs` for each venue and side.
  *   ["t",v,s,venueMs,price,qty,buy]             a trade as the venue stamped it: the order that
  *                                               took the price bought (1) or sold (0) that side.
+ *                                               Kalshi has a market for each club, and a trade
+ *                                               is on the side of the club whose market it was
+ *                                               made in. Polymarket US has one market a game,
+ *                                               priced in the club that is its long side (the
+ *                                               away club as a rule): every trade of it is on
+ *                                               that club's side at that club's price, and a
+ *                                               trade of the other club is the same line seen
+ *                                               from there (bought there is sold here, at a
+ *                                               dollar less the price). Kalshi's trades come
+ *                                               with its stream; Polymarket US's with its
+ *                                               stream, from version 3. No "t" line of a venue
+ *                                               in a file does not say none was made: a stream
+ *                                               that was down, or was not giving trades, leaves
+ *                                               none either.
  *   ["s",ms,away,home,period,clock,status,note,situation]
  *                                               the score as the public scoreboard showed it at
  *                                               `ms`. The scoreboard runs behind the game; the
