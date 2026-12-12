@@ -14,9 +14,9 @@
  *   venue's middle here leaves out a quote pulled: one whose two sides both went apart by more
  *   than a cent about where it stood (at a whistle), or that is crossed, has not moved, and
  *   moves neither the venues' middle nor the venue's time (playStood). Whether there was a
- *   move at all is asked more strictly still: the venues' middle a jump is found in also
- *   leaves out a quote with one side taken away and the other left about where it was, which
- *   is how a goal reaches a venue and also how nothing does. The move that closes the market
+ *   move at all is asked once more, more strictly: a jump must also be a move in the venues'
+ *   middle read with a side taken away left out (the other side left about where it was),
+ *   which is how a goal reaches a venue and also how nothing does. The move that closes the market
  *   (a winner in overtime) has no middle to end at, the venues showing 99 bid and nothing
  *   offered: its end is made of the sides they show (`closed`). The scoreboard's change is
  *   put beside the first jump after which it came that went the scorer's way. A
@@ -660,16 +660,20 @@ export const PLAY_PULLED = 100;
  * (Novig: 63 / 70.5 to 42 / 80) is timed when its quote re-forms, a second or two after its
  * still pulled middle happens to pass halfway.
  *
- * WHETHER THERE WAS A MOVE AT ALL is asked more strictly than who was first in it (`oneSide`).
- * A first tick is how a venue's move begins, and it is also how nothing begins: a bid taken
- * away for two seconds and put back (89.69 / 91.67, then 46.51 / 91.67) has the same shape. So
- * in the venues' middle, in which a jump is found, a venue stays at its standing quote through
- * any reading in which one side went away by more than a cent and the other did not come after
- * it by more than a cent (46.51 / 90.91 against 87.65 / 91.30 is still the bid taken away;
- * 6 / 20 against 40 / 41 is a move). Every other reading is its new quote. Once a jump is
- * found, each venue's own time in it is still read from its first tick. Seen 12 Dec 2026
- * (Rangers at Red Wings, four minutes left, nothing happening): two venues each had one side
- * taken away within ten seconds of the other, and a jump was found.
+ * WHETHER THERE WAS A MOVE AT ALL is asked once more, more strictly (`oneSide`). A first tick
+ * is how a venue's move begins, and it is also how nothing begins: a bid taken away for two
+ * seconds and put back (89.69 / 91.67, then 46.51 / 91.67) has the same shape. Read this way a
+ * venue stays at its standing quote through any reading in which one side went away by more
+ * than a cent and the other did not come after it by more than a cent (46.51 / 90.91 against
+ * 87.65 / 91.30 is still the bid taken away; 6 / 20 against 40 / 41 is a move), and every other
+ * reading is its new quote. A jump found in the venues' middle must also have gone half the
+ * least jump in the middle of these, from where its measure opened to where it ended; when it
+ * did not, there was no move. This reading takes jumps away and does nothing else: where a jump
+ * is, what it went from and to, and each venue's time in it are read as before. (Finding jumps
+ * in it, tried first, moved the halfway of every jump by a fraction of a cent and with it one
+ * venue time in eight.) Seen 12 Dec 2026 (Rangers at Red Wings, four minutes left, nothing
+ * happening): two venues each had one side taken away within ten seconds of the other, and a
+ * jump was found.
  */
 export function playStood(tr: PlayTrack, live: (t: number) => boolean, oneSide = false): Array<number | null> {
   const out: Array<number | null> = [];
@@ -723,19 +727,26 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES, books
   const theta = rules.signalCents * 100;
 
   // ---- one pass: the middle of the away side, the gaps, the signals ----
-  // the middle a jump is found in is made of standing quotes: a quote pulled wide is not a move, and nor, for finding
-  // one, is a side taken away (`found`). Who was first in a jump is read from each venue's first tick (`stood`)
+  // the middle a jump is found in is made of standing quotes: a quote pulled wide is not a move (`stood`). A jump
+  // found there must also be a move in the venues' middle read more strictly, with a side taken away left out
+  // (`held`): that reading only ever takes a jump away. It gives no jump its time, its ends or its venues' times
   const stood = new Map<Venue, Array<number | null>>();
-  const found = new Map<Venue, Array<number | null>>();
+  const held = new Map<Venue, Array<number | null>>();
   for (const v of venues) {
     const tr = (tracks.get(v) as Record<Side, Track>).away;
     stood.set(v, playStood(tr, (t) => isLive(v, t)));
-    found.set(v, playStood(tr, (t) => isLive(v, t), true));
+    held.set(v, playStood(tr, (t) => isLive(v, t), true));
   }
-  const stoodAt = (v: Venue, t: number): number | null => {
+  const readAt = (of: Map<Venue, Array<number | null>>, v: Venue, t: number): number | null => {
     if (!isLive(v, t)) return null;
     const i = lastAt((tracks.get(v) as Record<Side, Track>).away.ms, t);
-    return i < 0 ? null : (found.get(v) as Array<number | null>)[i];
+    return i < 0 ? null : (of.get(v) as Array<number | null>)[i];
+  };
+  const stoodAt = (v: Venue, t: number): number | null => readAt(stood, v, t);
+  /** the venues' middle at `t` with a side taken away left out; null with fewer than two venues */
+  const heldAt = (t: number): number | null => {
+    const ms = venues.map((v) => readAt(held, v, t)).filter((m): m is number => m !== null);
+    return ms.length >= 2 ? (median(ms) as number) : null;
   };
   const consT: number[] = [];
   const consV: Array<number | null> = [];
@@ -876,6 +887,13 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES, books
     }
     // it must still be at least half as far: a price that went and came back is not a move anyone led
     if (end === null || (end - ref) * dir < J / 2) continue;
+    // and it must be as far in quotes that stand. A side taken away for a few seconds on two venues at once moves
+    // the venues' middle and is nothing; a goal's first tick has the same shape, and by now its quote has re-formed
+    if (!closed) {
+      const was = heldAt(since);
+      const is = heldAt(t + rules.settleMs);
+      if (was !== null && is !== null && (is - was) * dir < J / 2) continue;
+    }
     next = t + rules.settleMs;
     const half = (ref + end) / 2;
     const from = Math.max(t - rules.jumpWithinMs - 15_000, measured);
