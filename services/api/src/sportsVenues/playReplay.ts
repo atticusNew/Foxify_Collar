@@ -11,8 +11,8 @@
  *   inside the look-back of the last venue of the one before, is that one's next leg (a goal
  *   moves the venues at once on wide quotes and again some ten seconds on as their books
  *   re-form): the jump's end price is carried on, and who was first stays who was first. A
- *   venue's middle here is the middle of its standing quote: a quote that only widened about
- *   where it stood (bid down and ask up: pulled at a whistle) or is crossed has not moved, and
+ *   venue's middle here leaves out a quote pulled: one whose two sides both went apart by more
+ *   than a cent about where it stood (at a whistle), or that is crossed, has not moved, and
  *   moves neither the venues' middle nor the venue's time (playStood). A
  *   venue's time is its middle's first reading past halfway, unless it took the move back:
  *   within `jumpHoldMs` its whole quote was on the old side of halfway again (in a fall its bid
@@ -619,37 +619,58 @@ export function playFollow(b: PlayBooks, rules: Pick<PlayRules, "delaysMs" | "ho
   });
 }
 
+/** both sides of a quote going apart by more than this, hundredths of a cent, is a quote pulled and not a move */
+export const PLAY_PULLED = 100;
+
 /**
- * A venue's middle as a jump reads it, one for each reading of the track: the middle of its
- * STANDING quote. A reading whose bid is lower than the standing bid and whose ask is higher
- * than the standing ask has only widened about where the venue stood (a quote pulled at a
- * whistle: 32 / 33, then 27.5 / 60), and one whose bid is above its ask says nothing: neither
- * is a move, and the standing quote stays. Any other reading with both sides is the new
- * standing quote. Null where the venue was not being read or a side was missing, and the
- * standing quote is then lost.
+ * A venue's middle as a jump reads it, one for each reading of the track. A venue has a STANDING
+ * quote, and a reading whose bid is lower than the standing bid and whose ask is higher has
+ * widened about where the venue stood. Two things do that, and they are told apart by the side
+ * that gave least:
+ *   - a quote pulled, at a whistle: 32 / 33, then 27.5 / 60. Both sides went apart by more than
+ *     a cent (`PLAY_PULLED`). That is not a move: the middle stays the standing quote's, and the
+ *     venue is pulled until a reading that does not contain the standing quote (27.5 / 57 and
+ *     30.8 / 60.6 are still the pull; 33.5 / 40 is its new quote);
+ *   - a goal's first tick: 11.5 / 12, then 10.5 / 27. One side was taken away and the other
+ *     gave a cent or less. That is a move: the reading's own middle counts. The standing quote
+ *     stays, so that what comes after is still measured from where the venue stood.
+ * A reading whose bid is above its ask says nothing: the standing middle. Any other reading
+ * with both sides is the new standing quote. Null where the venue was not being read or a side
+ * was missing, and the standing quote is then lost.
  *
- * A bid taken away with the ask left where it was is not touched by this (it is a first tick of
- * a fall as often as a pulled bid: the hold rule tells those apart), only both sides going apart.
+ * Seen 12 Dec 2026 (Islanders at Hurricanes, a penalty): two venues of four pulled their quotes,
+ * their middles rose 7 and 11 cents, the venues' middle with them, and a jump was found 29.6 s
+ * before any venue moved. Holding every widened reading, as was tried first, timed 6 of 28 venues
+ * 1 to 5 s late at goals, and one goal 9 s late.
  */
 export function playStood(tr: PlayTrack, live: (t: number) => boolean): Array<number | null> {
   const out: Array<number | null> = [];
   let bid = 0;
   let ask = 0;
   let has = false;
+  let pulled = false;
   for (let i = 0; i < tr.ms.length; i += 1) {
-    if (playMid({ bid: tr.bid[i], ask: tr.ask[i] }) === null || !live(tr.ms[i])) {
+    const m = playMid({ bid: tr.bid[i], ask: tr.ask[i] });
+    if (m === null || !live(tr.ms[i])) {
       has = false;
+      pulled = false;
       out.push(null);
       continue;
     }
-    if (tr.bid[i] > tr.ask[i] || (has && tr.bid[i] < bid && tr.ask[i] > ask)) {
+    if (tr.bid[i] > tr.ask[i]) {
       out.push(has ? (bid + ask) / 2 : null);
+      continue;
+    }
+    if (has && tr.bid[i] < bid && tr.ask[i] > ask) {
+      if (!pulled && bid - tr.bid[i] > PLAY_PULLED && tr.ask[i] - ask > PLAY_PULLED) pulled = true;
+      out.push(pulled ? (bid + ask) / 2 : m);
       continue;
     }
     bid = tr.bid[i];
     ask = tr.ask[i];
     has = true;
-    out.push((bid + ask) / 2);
+    pulled = false;
+    out.push(m);
   }
   return out;
 }

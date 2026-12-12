@@ -17,7 +17,7 @@ import { liveSendsFrom } from "../src/sportsVenues/playKeeper";
 import { PlayLive, type LiveEvent, type LiveSignal } from "../src/sportsVenues/playLive";
 import { parsePlay, type PlayHead } from "../src/sportsVenues/playRecord";
 import { REF_BACK_WAIT_MS, REF_GAP_LEAST_MS, REF_GAP_UNKNOWN_MS, REF_OFF_LATE_MS, REF_RULES, bookLines, noVig, refOf, refView, refWordMs, summariseRef } from "../src/sportsVenues/playRef";
-import { PLAY_RULES, analysePlay, playBooks, playStood } from "../src/sportsVenues/playReplay";
+import { PLAY_PULLED, PLAY_RULES, analysePlay, playBooks, playStood } from "../src/sportsVenues/playReplay";
 import type { Venue } from "../src/sportsVenues/types";
 
 const T0 = Date.parse("2026-12-12T01:00:00Z");
@@ -567,12 +567,20 @@ test("a venue is first of a book when it was ahead at both ends: a move in two s
 });
 
 test("a quote pulled wide is not a venue's move: it moves neither the venues' middle nor the venue's time, and the jump is found where the venues did move", () => {
-  // a venue's standing quote: 32 / 33; pulled to 27.5 / 60 and 27.5 / 57 (bid down and ask up: still 32.5); a crossed
-  // reading (still 32.5); 33.5 / 40 (the bid is up: its new quote, 36.75); 30 / 41 (wider both ways: still 36.75);
-  // 30 / 40 (the bid is down and the ask where it stood: its new quote, 35); not being read (nothing, and the standing quote is lost); 20 / 60
-  // (the first after that: it is the standing quote)
-  const tr = { ms: [0, 1, 2, 3, 4, 5, 6, 7, 8], bid: [3200, 2750, 2750, 3030, 3350, 3000, 3000, 3000, 2000], bidQty: [], ask: [3300, 6000, 5700, 2247, 4000, 4100, 4000, 4000, 6000], askQty: [] };
-  assert.deepEqual(playStood(tr, (t) => t !== 7), [3250, 3250, 3250, 3250, 3675, 3675, 3500, null, 4000]);
+  // a venue's standing quote, reading by reading:
+  //   32 / 33                 its quote: 32.5
+  //   27.5 / 60               both sides apart by more than a cent: pulled, still 32.5
+  //   31.5 / 60               the bid back within a cent, the quote still about where it stood: still pulled, 32.5
+  //   30.3 / 22.47            crossed: says nothing, 32.5
+  //   33.5 / 40               the bid is up: its new quote, 36.75
+  //   33 / 55                 the ask taken away and the bid half a cent down: a first tick, and it counts, 44
+  //   30 / 56                 against 33.5 / 40, which still stands: both sides apart, pulled, 36.75
+  //   (not being read)        nothing, and the standing quote is lost
+  //   20 / 60                 the first after that: its quote, 40
+  //   19 / 75                 the bid down a cent and no more: a first tick, 47
+  const tr = { ms: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9], bid: [3200, 2750, 3150, 3030, 3350, 3300, 3000, 3000, 2000, 1900], bidQty: [], ask: [3300, 6000, 6000, 2247, 4000, 5500, 5600, 5600, 6000, 7500], askQty: [] };
+  assert.equal(PLAY_PULLED, 100);
+  assert.deepEqual(playStood(tr, (t) => t !== 7), [3250, 3250, 3250, 3250, 3675, 4400, 3675, null, 4000, 4700]);
 
   // The shape of a penalty in Islanders at Hurricanes, 12 Dec 2026, 02:16:08. Every venue 32 / 33, every book worth
   // 32.5, at 0. Seconds from the start:
@@ -580,6 +588,7 @@ test("a quote pulled wide is not a venue's move: it moves neither the venues' mi
   //    60.4  DraftKings takes the game off its board
   //    61.0  ProphetX crossed, 30.3 / 22.47; then pulled, 19 / 61 (middle 40), at 64
   //    61.0  Kalshi 30 / 31, then 28 / 31 at 63: the wrong way
+  //    80.0  ProphetX 31.5 / 61: its bid back within a cent of where it stood, its ask still away. Still the pull
   //    88.2  BookMaker takes the game off its board
   //    89.4  DraftKings back at 37.5 and 64.5: worth 36.5
   //    97.9  Kalshi 36 / 37.   98.0  Novig 33.5 / 40.   98.5  ProphetX 36 / 37
@@ -590,7 +599,7 @@ test("a quote pulled wide is not a venue's move: it moves neither the venues' mi
   // Kalshi first at 97.9
   const quotes: Array<[string, number, number, number]> = [
     ["k", 0, 32, 33], ["n", 0, 32, 33], ["x", 0, 32, 33],
-    ["n", 60, 27.5, 60], ["k", 61, 30, 31], ["x", 61, 30.3, 22.47], ["n", 62, 27.5, 57], ["k", 63, 28, 31], ["x", 64, 19, 61],
+    ["n", 60, 27.5, 60], ["k", 61, 30, 31], ["x", 61, 30.3, 22.47], ["n", 62, 27.5, 57], ["k", 63, 28, 31], ["x", 64, 19, 61], ["x", 80, 31.5, 61],
     ["k", 97.9, 36, 37], ["n", 98, 33.5, 40], ["x", 98.5, 36, 37], ["k", 290, 36, 37],
   ];
   const prices: Array<[string, number, number, number]> = [
@@ -612,6 +621,20 @@ test("a quote pulled wide is not a venue's move: it moves neither the venues' mi
   const [bm, dk] = ["bookmaker", "draftkings"].map((name) => sum.books.find((b) => b.book === name)!);
   assert.deepEqual(bm.pairs, [{ venue: "kalshi", both: 1, bookFirst: 1, venueFirst: 0, tooClose: 0, venueBehindMs: 9700 }]);
   assert.deepEqual([dk.jumps.made, dk.jumps.timed, dk.jumps.offAlready], [1, 0, 1]);
+
+  // A goal's first tick has the same shape in small, and is a move. The shape of Islanders at Hurricanes, 00:26:01:
+  // every venue 11 / 12 at 0.
+  //    60.0  Kalshi 13 / 18
+  //    60.5  Novig 10.5 / 27: its ask taken away, its bid half a cent down (middle 18.75)
+  //    61.0  ProphetX 16 / 18
+  //    65.5  Novig 12 / 39.   66.0  Kalshi 16 / 18.   70.0  Novig 16 / 18
+  // Novig's time is its first tick, 60.5. With every widened reading held, as was tried, it was 65.5: five seconds late
+  const goalQuotes: Array<[string, number, number, number]> = [
+    ["k", 0, 11, 12], ["n", 0, 11, 12], ["x", 0, 11, 12],
+    ["k", 60, 13, 18], ["n", 60.5, 10.5, 27], ["x", 61, 16, 18], ["n", 65.5, 12, 39], ["k", 66, 16, 18], ["n", 70, 16, 18], ["k", 290, 16, 18],
+  ];
+  const scored = playWhole(parsePlay(court(goalQuotes, [], "fx-10")), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES });
+  assert.deepEqual(scored.jumps.map((j) => [j.ms, j.fromCents, j.toCents, j.order.map((o) => [o.venue, o.ms])]), [[at(60), 11.5, 17, [["kalshi", at(60)], ["novig", at(60.5)], ["prophetx", at(61)]]]]);
 });
 
 test("a book that owes the move before is not timed: two jumps the same way back to back, and a slow book's answer to the first lands in the window of the second", () => {
