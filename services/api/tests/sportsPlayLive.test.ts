@@ -843,6 +843,9 @@ test("the stream keeps to its limits: a beat when nothing is said, no more liste
   let now = T0;
   const live = new PlayLive({ now: () => now, ...EVERY });
   const stream = new PlayStream(live, { now: () => now, beatMs: 250, maxListeners: 2, maxWaitingBytes: 1024 });
+  // a stream given no clock of its own reads the engine at the engine's clock: with two clocks a price the engine
+  // holds as fresh is stale to the reader whenever the two differ (as they did here once the real date passed T0)
+  assert.equal(new PlayStream(live).state().now, T0);
   const open = (): PassThrough & { status: number; said: string } => {
     const res = new PassThrough({ highWaterMark: 256 }) as PassThrough & { status: number; said: string; writeHead: (status: number) => unknown };
     res.said = "";

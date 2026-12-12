@@ -98,7 +98,7 @@ export class PlayPages {
    * The hedge of the position a request names (playHedge.ts hedgeRequestFrom), worked on the
    * books the live engine holds at this moment. Nothing is kept of the position.
    */
-  hedge(params: URLSearchParams, nowMs = Date.now()): { status: number; error: string | null; plan: HedgePlan | null; game: HedgeView["game"] } {
+  hedge(params: URLSearchParams, nowMs = (this.recorder?.live?.now ?? Date.now)()): { status: number; error: string | null; plan: HedgePlan | null; game: HedgeView["game"] } {
     const live = this.recorder?.live;
     const no = (status: number, error: string) => ({ status, error, plan: null, game: null });
     if (!live) return no(404, "Live signals are off on this service (PLAY_RECORDER_LIVE): no book is held to work a hedge on.");

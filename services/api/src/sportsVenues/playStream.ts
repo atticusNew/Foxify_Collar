@@ -111,7 +111,7 @@ export class PlayStream {
     private readonly live: PlayLive,
     opts: PlayStreamOptions = {},
   ) {
-    this.now = opts.now ?? Date.now;
+    this.now = opts.now ?? live.now;
     this.beatMs = Math.max(250, opts.beatMs ?? STREAM_BEAT_MS);
     this.maxListeners = Math.max(1, opts.maxListeners ?? STREAM_MAX_LISTENERS);
     this.maxWaiting = Math.max(1_024, opts.maxWaitingBytes ?? STREAM_MAX_WAITING_BYTES);
