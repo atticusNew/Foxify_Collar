@@ -239,7 +239,7 @@ test("a card: the game, the rules, every signal of both origins with its marks, 
   assert.equal(card.gaps[1].after.length, PLAY_RULES.delaysMs.length);
 
   // ---- the jumps, as the replay made them, less the key the card already has ----
-  assert.deepEqual(card.jumps, parts.jumps.map(({ key: _key, ...j }) => j));
+  assert.deepEqual(card.jumps, parts.jumps.map(({ key: _key, sinceMs: _since, ...j }) => j));
   assert.deepEqual(card.jumps[1].order, [
     { venue: "kalshi", ms: at(60), readGapMs: 0 },
     { venue: "prophetx", ms: at(60.6), readGapMs: 1000 },

@@ -620,6 +620,8 @@ test("the replay: who moved first and by how much more than a read gap, how long
       ms: at(60),
       fromCents: 50,
       toCents: 56,
+      // found at 60.6 (ProphetX takes the middle of the three to 56): measured from the middle 30 seconds before
+      sinceMs: at(30.6),
       order: [
         { venue: "kalshi", ms: at(60), readGapMs: 0 },
         { venue: "prophetx", ms: at(60.6), readGapMs: 1000 },

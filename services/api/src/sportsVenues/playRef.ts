@@ -33,6 +33,12 @@
  *   price was for something else. A spell that began long before the first venue moved
  *   (`REF_OFF_OWN_MS`) was not for this move either, and is marked as off its board already.
  *
+ *   A BOOK'S OWN MOVE is measured from the moment the venues' is (the jump's `sinceMs`), to
+ *   the price it has at the window's end, and its time is where it went past halfway of that
+ *   and stayed. In basketball a book's price goes three cents and back between readings: a
+ *   price that went past and came back short was not its move, and a price from before the
+ *   venues' measure opens belongs to the play before.
+ *
  *   A BOOK'S FIRST WORD. What is set against a venue's time is the first thing the book said of
  *   the move: the moment it came off its board when it came off for the move, and otherwise
  *   the moment its price was past halfway. The price it came back with says how long it was
@@ -53,8 +59,10 @@
  * and the least but one is safe against one odd pair. (It was the tenth in a hundred of the
  * spacings. In hockey a book's price changes some sixty times a game, and that measured how
  * seldom the price changes: six to eight seconds for Pinnacle, whose closest stamps were under
- * a second apart, so that a venue two seconds ahead of it was too close to call.) What the
- * road adds between the book and the feed is not known and is in no figure here. So:
+ * a second apart, so that a venue two seconds ahead of it was too close to call.) The stamps
+ * show how often the feed looks at a book, not how long it takes to see a change: that is not
+ * known, and `gapMs` is never taken as less than a second (`REF_GAP_LEAST_MS`; Pinnacle's
+ * stamps in basketball stand 0.2 s apart). So:
  *   - a book is said to have led a venue only when it was ahead by more than that venue's read
  *     gap, and a venue to have led a book only when ahead by more than the book's `gapMs`;
  *     the rest are too close to call;
@@ -81,6 +89,8 @@ export const REF_SHARP: readonly string[] = ["pinnacle", "circa_sports", "bookma
 export const REF_QUIET_MS = 20_000;
 /** the feed's reading of a book, where a game holds too few stamps to measure it */
 export const REF_GAP_UNKNOWN_MS = 10_000;
+/** the feed is taken to be at least this far behind a book however close its stamps: they show how often it looks, not how long it takes to see */
+export const REF_GAP_LEAST_MS = 1000;
 /** stamps this close together are one reading of the book */
 const SAME_READ_MS = 200;
 /** stamps a game must hold before the feed's reading of a book is measured from them */
@@ -223,7 +233,7 @@ export function bookLines(game: PlayGame, rules: Pick<RefRules, "how" | "sharp">
     const apart: number[] = [];
     for (let i = 1; i < stamps.length; i += 1) if (stamps[i] - stamps[i - 1] >= SAME_READ_MS) apart.push(stamps[i] - stamps[i - 1]);
     if (apart.length >= GAP_MIN_STAMPS) {
-      line.gapMs = Math.round(apart.sort((a, b) => a - b)[1] / 100) * 100;
+      line.gapMs = Math.max(REF_GAP_LEAST_MS, Math.round(apart.sort((a, b) => a - b)[1] / 100) * 100);
       line.gapKnown = true;
     }
     lines.set(book, line);
@@ -389,7 +399,8 @@ export function refOf(game: PlayGame, b: PlayBooks, parts: Pick<PlayParts, "jump
   // ---- each jump: the books priced across its window, and when each was past halfway of its own move ----
   const jumps: PlayRefParts["jumps"] = parts.jumps.map((j: PlayJump) => {
     const dir = j.toCents > j.fromCents ? 1 : -1;
-    const from = j.ms - play.jumpWithinMs - 15_000;
+    // a book's move is measured from the moment the venues' is: an earlier price of its own is another move
+    const from = j.sinceMs ?? j.ms - play.jumpWithinMs;
     const to = Math.min(toMs, (j.untilMs ?? j.order[j.order.length - 1].ms) + play.settleMs);
     const seen: string[] = [];
     const made: RefJumpBook[] = [];
@@ -420,23 +431,29 @@ export function refOf(game: PlayGame, b: PlayBooks, parts: Pick<PlayParts, "jump
       let offMs: number | null = null;
       let off = false;
       let spell = false;
+      // its time is where it went past halfway and stayed to the window's end: a price that went past and came back
+      // short (a basket answered by a basket) was not its move, and nor was a spell it came back from short
+      let word: RefJumpBook | null = null;
       for (let i = i0 + 1; i <= i1; i += 1) {
         if (Number.isNaN(line.fair[i])) {
           // the start of a spell off the board; one found by a read has no time
-          if (!off) offMs = line.heard[i] ? line.ms[i] : null;
+          if (!off && word === null) {
+            offMs = line.heard[i] ? line.ms[i] : null;
+            spell = true;
+          }
           off = true;
-          spell = true;
           continue;
         }
         off = false;
         if ((line.fair[i] - half) * dir >= 0) {
-          made.push({ book, ms: line.heard[i] ? line.ms[i] : null, offMs, gapMs: line.gapMs, ...(spell ? { spell: true as const } : {}), ...(offMs !== null && j.ms - offMs > REF_OFF_OWN_MS ? { already: true as const } : {}) });
-          break;
+          word ??= { book, ms: line.heard[i] ? line.ms[i] : null, offMs, gapMs: line.gapMs, ...(spell ? { spell: true as const } : {}), ...(offMs !== null && j.ms - offMs > REF_OFF_OWN_MS ? { already: true as const } : {}) };
+          continue;
         }
-        // back on its board short of the move: that spell was for something else
+        word = null;
         offMs = null;
         spell = false;
       }
+      if (word) made.push(word);
     }
     return { seen, made };
   });

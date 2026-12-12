@@ -16,7 +16,7 @@ import { booksSection, fairSection } from "../src/sportsVenues/playFairHtml";
 import { liveSendsFrom } from "../src/sportsVenues/playKeeper";
 import { PlayLive, type LiveEvent, type LiveSignal } from "../src/sportsVenues/playLive";
 import { parsePlay, type PlayHead } from "../src/sportsVenues/playRecord";
-import { REF_BACK_WAIT_MS, REF_GAP_UNKNOWN_MS, REF_OFF_LATE_MS, REF_RULES, bookLines, noVig, refOf, refView, refWordMs, summariseRef } from "../src/sportsVenues/playRef";
+import { REF_BACK_WAIT_MS, REF_GAP_LEAST_MS, REF_GAP_UNKNOWN_MS, REF_OFF_LATE_MS, REF_RULES, bookLines, noVig, refOf, refView, refWordMs, summariseRef } from "../src/sportsVenues/playRef";
 import { PLAY_RULES, analysePlay, playBooks } from "../src/sportsVenues/playReplay";
 import type { Venue } from "../src/sportsVenues/types";
 
@@ -153,21 +153,20 @@ test("how finely the feed reads a book is the least spacing but one between its 
   assert.deepEqual([pin.gapKnown, pin.gapMs], [true, 1000]);
   assert.deepEqual([set.lines.get("draftkings")!.gapKnown, set.lines.get("draftkings")!.gapMs], [false, REF_GAP_UNKNOWN_MS]);
 
-  // a price that changes seldom beside how often the feed looks (as in hockey, scaled down to fit this game): seventy
-  // stamps a second apart, and three times a second stamp 0.3, 0.4 and 0.5 s after one. The feed read the book
-  // twice inside each of those, so it reads it at least that often. The least spacing is 300 ms; the least but one,
-  // safe against one odd pair, is 400. The tenth in a hundred of the spacings, as it was measured, is the second
-  // between changes: how seldom the price changes, not how often the feed looks
-  const slow: unknown[] = [];
-  const stamp = (sec: number, i: number): void => {
-    slow.push(["r", "pinnacle", "a", at(sec), at(sec) - 80, 5700 + (i % 2) * 10]);
-  };
-  for (let i = 0; i < 70; i += 1) stamp(100 + i, i);
-  stamp(110.3, 1);
-  stamp(130.4, 1);
-  stamp(150.5, 1);
-  const seldom = bookLines(parsePlay(game(slow)), ADDITIVE).lines.get("pinnacle")!;
-  assert.deepEqual([seldom.gapKnown, seldom.gapMs], [true, 400]);
+  // a price that changes seldom beside how often the feed looks (as in hockey, scaled down to fit this game):
+  // twenty-three stamps four seconds apart, and three times a second stamp 1.2, 1.5 and 1.7 s after one. The feed read
+  // the book twice inside each of those, so it reads it at least that often. The least spacing is the second between
+  // the game's own two stamps at 57 and 58; the least but one, safe against one odd pair, is 1.2 s. The tenth in a
+  // hundred of the spacings, as it was measured, is over 1.5 s here and in a real game the time between changes:
+  // how seldom the price changes, not how often the feed looks
+  const stamps = (list: number[]): unknown[] => list.map((sec, i) => ["r", "pinnacle", "a", at(sec), at(sec) - 80, 5700 + (i % 2) * 10]);
+  const every = (n: number, step: number): number[] => Array.from({ length: n }, (_, i) => 100 + step * i);
+  const seldom = bookLines(parsePlay(game(stamps([...every(23, 4), 109.2, 129.5, 149.7].sort((a, b) => a - b)))), ADDITIVE).lines.get("pinnacle")!;
+  assert.deepEqual([seldom.gapKnown, seldom.gapMs], [true, 1200]);
+  // stamps 0.3 s apart (Pinnacle in basketball) show the feed looking that often, not seeing that fast: how long it
+  // takes to see a change is in no stamp, and the figure is never taken as under a second
+  const fast = bookLines(parsePlay(game(stamps(every(60, 0.3)))), ADDITIVE).lines.get("pinnacle")!;
+  assert.deepEqual([REF_GAP_LEAST_MS, fast.gapKnown, fast.gapMs], [1000, true, 1000]);
 });
 
 test("each book is timed in a jump by the first thing it said of the move: Pinnacle off its board three seconds ahead of Kalshi and back with its price two ahead, DraftKings too close to call, FanDuel with no time", () => {
@@ -253,6 +252,32 @@ test("a fair price is made of the other venues' middles by the way named, and a 
   assert.deepEqual([fairWayFrom(undefined), fairWayFrom(""), fairWayFrom(" Tight "), fairWayFrom("sharpest")], ["median", "median", "tight", null]);
   assert.deepEqual(fairWeightsFrom("kalshi:3, novig:1,prophetx:0"), { kalshi: 3, novig: 1, prophetx: 0 });
   assert.deepEqual([fairWeightsFrom(""), fairWeightsFrom("pinnacle:1"), fairWeightsFrom("kalshi:-1"), fairWeightsFrom("kalshi"), fairWeightsFrom("kalshi:x")], [{}, null, null, null, null]);
+});
+
+test("a book's own move is measured from where the venues' is and timed where its price stays: a price that went past halfway and came back, and a price from the play before, are not its move", () => {
+  // the game above (the venues 50 to 56, Kalshi first at 60.0, found at 60.6 and so measured from 30.6), and two books
+  // more, in the shape of a basketball game of 11 Dec 2026, where a book's price goes three cents and back between
+  // readings. Both worth 50 at the start.
+  //   BookMaker: 54 at 40 s (a basket), 50 again at 50 s (answered), 56 at 62 s for the move. Halfway of its own move
+  //     is 53: it was past at 40 s and came back, and past to stay at 62 s, two seconds after Kalshi. Timed at its
+  //     first price past halfway it read as 20 s ahead of every venue
+  //   Circa Sports: 56 at 20 s, and there still at the end. That was the play before the venues' measure opens: across
+  //     this jump it is priced and did not move. Measured from 45 s before the first venue it read as 40 s ahead
+  const book = (name: string, sec: number, away: number, home: number): unknown[] => [
+    ["r", name, "a", at(sec), at(sec) - 80, away * 100],
+    ["r", name, "h", at(sec), at(sec) - 80, home * 100],
+  ];
+  const more = [...book("bookmaker", 0, 51, 51), ...book("circa_sports", 0, 51, 51), ...book("circa_sports", 20, 57, 45), ...book("bookmaker", 40, 55, 47), ...book("bookmaker", 50, 51, 51), ...book("bookmaker", 62, 57, 45)];
+  const parts = playWhole(parsePlay(game(more)), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES });
+  assert.deepEqual(parts.jumps.map((j) => [j.ms, j.sinceMs, j.fromCents, j.toCents]), [[at(60), at(30.6), 50, 56]]);
+  const jump = parts.ref!.jumps[0];
+  assert.deepEqual(jump.seen, ["bookmaker", "circa_sports", "draftkings", "fanduel", "pinnacle"]);
+  assert.deepEqual(jump.made.map((m) => [m.book, m.ms]), [["bookmaker", at(62)], ["draftkings", at(66)], ["fanduel", null], ["pinnacle", at(58)]]);
+  const [bm, circa] = ["bookmaker", "circa_sports"].map((name) => summariseRef([parts], ADDITIVE).books.find((b) => b.book === name)!);
+  assert.deepEqual([bm.jumps.seen, bm.jumps.made, bm.jumps.first, bm.jumps.behindFirstMs], [1, 1, 0, 2000]);
+  assert.deepEqual([circa.jumps.seen, circa.jumps.made, circa.jumps.timed, circa.jumps.first], [1, 0, 0, 0]);
+  const view = refView(parts) as { jumps: Array<{ pricedButDidNotMove: string[] }> };
+  assert.deepEqual(view.jumps[0].pricedButDidNotMove, ["circa_sports"]);
 });
 
 /**

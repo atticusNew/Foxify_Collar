@@ -225,6 +225,8 @@ export interface PlayJump {
   order: Array<{ venue: Venue; ms: number; readGapMs: number }>;
   /** when the move went on in a further leg: the last venue of the last leg. `toCents` is then where that leg ended */
   untilMs?: number;
+  /** the moment `fromCents` is the middle of: where the measure of this move opened. Not kept in a card */
+  sinceMs?: number;
   /** the scoreboard's change nearest after it, when there is one within three minutes */
   score?: { away: number; home: number; note: string; boardLagMs: number };
 }
@@ -734,7 +736,8 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES, books
     const t = consT[j];
     const now = consV[j];
     if (now === null || t < next) continue;
-    const ref = consAt(Math.max(t - rules.jumpWithinMs, measured));
+    const since = Math.max(t - rules.jumpWithinMs, measured);
+    const ref = consAt(since);
     if (ref === null || Math.abs(now - ref) < J) continue;
     const dir = now > ref ? 1 : -1;
     const end = t + rules.settleMs > toMs ? null : consAt(t + rules.settleMs);
@@ -795,7 +798,7 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES, books
       }
     }
     const tied = changes.find((c) => c.ms >= first - 15_000 && c.ms <= first + 180_000);
-    jumps.push({ key, ms: first, fromCents: cents(ref), toCents: cents(end), order, ...(tied ? { score: { away: tied.away, home: tied.home, note: tied.note, boardLagMs: tied.ms - first } } : {}) });
+    jumps.push({ key, ms: first, fromCents: cents(ref), toCents: cents(end), order, sinceMs: since, ...(tied ? { score: { away: tied.away, home: tied.home, note: tied.note, boardLagMs: tied.ms - first } } : {}) });
   }
 
   // ---- what was sent as it happened, followed from when it was sent ----
