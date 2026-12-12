@@ -18,6 +18,10 @@
  *   --kelly <percent>    the part of Kelly's share that is staked (default 25)
  *   --keep <percent>     the share of the win the optional second order leaves riding (default 50)
  *   --venues <list>      the venues an order can be placed on, with commas (default kalshi,polymarket_us)
+ *   --taker <list>       what this account pays to take where that is not the published fee, as
+ *                        venue=percent of p(1 - p) with commas: polymarket_us=2.085 is the API's
+ *                        6.95% with 70% of it given back (until 31 December 2026)
+ *   --maker <list>       the same for an order left resting: kalshi=0 where no maker fee is charged
  *   --out <path>         also write the sheet there as <path>.txt and <path>.json, for grading after the games
  *
  *   npx tsx scripts/sportsPlayPrice.ts --league nfl --out /tmp/prices
@@ -32,11 +36,11 @@ import { opticFromEnv } from "../src/sportsVenues/opticOdds";
 import { loadPlayHistoryBars } from "../src/sportsVenues/playHistory";
 import { mergeLines, readEspnLines, readOpticLines, type LinesRead } from "../src/sportsVenues/playLines";
 import { priceSheetOf, priceSheetText } from "../src/sportsVenues/playPrice";
-import { seasonPositions } from "../src/sportsVenues/playSheet";
+import { seasonPositions, type AccountFees } from "../src/sportsVenues/playSheet";
 import { assembleGames, readKalshiGames, readPolyUsListings } from "../src/sportsVenues/readers";
 import { VENUES, type Venue } from "../src/sportsVenues/types";
 
-const FLAGS = ["league", "days", "bankroll", "cap", "min-gap", "kelly", "keep", "venues", "out"];
+const FLAGS = ["league", "days", "bankroll", "cap", "min-gap", "kelly", "keep", "venues", "taker", "maker", "out"];
 const LEAGUES: readonly KalshiLeague[] = ["NFL", "NBA", "NHL", "MLB"];
 
 function flags(argv: string[]): Map<string, string> {
@@ -58,6 +62,15 @@ const within = (name: string, raw: string | undefined, def: number, low: number,
   return n;
 };
 
+/** "venue=percent,venue=percent" as each venue's theta. */
+function feesOf(name: "taker" | "maker", raw: string | undefined, into: AccountFees): void {
+  for (const part of (raw ?? "").split(",").map((p) => p.trim()).filter(Boolean)) {
+    const [venue, percent] = part.split("=");
+    if (!VENUES.includes(venue as Venue)) throw new Error(`--${name}: not a venue: ${venue}`);
+    into[venue as Venue] = { ...into[venue as Venue], [name]: within(name, percent, NaN, 0, 100) / 100 };
+  }
+}
+
 async function main(): Promise<number> {
   const f = flags(process.argv.slice(2));
   const league = (f.get("league") || "nfl").toUpperCase() as KalshiLeague;
@@ -70,6 +83,9 @@ async function main(): Promise<number> {
     cap: Math.round(within("cap", f.get("cap"), 200, 1, 1_000_000) * MICRO_PER_DOLLAR),
     keep: within("keep", f.get("keep"), 50, 1, 99) / 100,
   };
+  const fees: AccountFees = {};
+  feesOf("taker", f.get("taker"), fees);
+  feesOf("maker", f.get("maker"), fees);
   const tradable = (f.get("venues") || "kalshi,polymarket_us").split(",").map((v) => v.trim()) as Venue[];
   for (const v of tradable) if (!VENUES.includes(v)) throw new Error(`not a venue: ${v}`);
   if (tradable.some((v) => v !== "kalshi" && v !== "polymarket_us")) throw new Error("this command reads Kalshi and Polymarket US alone");
@@ -89,7 +105,7 @@ async function main(): Promise<number> {
 
   const bars = loadPlayHistoryBars();
   if (!bars) console.error("The season's bars could not be read: the second order is printed with no season beside it.");
-  const sheet = priceSheetOf(games, read.lines, { nowMs, league, tradable, rule, positions: bars ? seasonPositions(bars.games, league) : undefined });
+  const sheet = priceSheetOf(games, read.lines, { nowMs, league, tradable, rule, fees, positions: bars ? seasonPositions(bars.games, league) : undefined });
   if (!sheet.rows.length) throw new Error(`no ${league} club is offered on ${tradable.join(" or ")}`);
   const text = priceSheetText(sheet);
   console.log(text);

@@ -10,8 +10,11 @@
  *                      (playHedge.ts keepNet). It is on the venue's book from the moment it is
  *                      placed, and the venue fills it.
  *   the stop           a price under the one paid at which everything is sold, so that what
- *                      is lost is about a set share of the stake. No venue here takes a stop
- *                      order: somebody, or something, has to watch the bid and sell.
+ *                      is lost is about a set share of the stake. Neither venue's app takes
+ *                      a stop order. Polymarket US takes one through its FIX connection alone,
+ *                      which this account does not have. So a stop is a sale somebody, or
+ *                      something, makes on seeing the bid there: it pays the taker's fee, and
+ *                      where the price jumps it sells under the stop.
  *
  * Whichever is reached first ends the position's risk: the stake is back, or a share of it is
  * gone. Neither changes what a position is worth on average. A sale at a fair price is worth
@@ -25,6 +28,13 @@
  * order counts as filled when the bid got to it or a trade printed over it in the minute, and
  * the stop is worked at the bid a minute ends on, on a real book alone. A minute that holds
  * both is counted as the stop.
+ *
+ * PRICES STEP by a whole cent on Kalshi and by a quarter of a cent on a Polymarket US game
+ * winner (the market's own orderPriceMinTickSize, carried on its listing): an order is written
+ * on the step of the venue it rests on. FEES are the venue's published ones unless the account
+ * is charged otherwise (`AccountFees`): on Polymarket US the app pays 11% of p(1 - p) to take
+ * and an account trading through the API 6.95%, with 70% of it given back until 31 December
+ * 2026; neither is paid anything for an order left resting at this size.
  *
  * Units as lockMath.ts: hundredths of a contract, hundredths of a cent, micro-dollars. The
  * bars are whole cents. Read-only: nothing here places an order.
@@ -330,38 +340,52 @@ export interface SheetOptions {
   rule?: SheetRule;
   /** the season's clubs of the league (seasonPositions); none when there are no bars to go by */
   positions?: readonly SeasonPosition[];
+  /** the step of a price, hundredths of a cent, in place of each venue's own */
   tick?: number;
   near?: number;
+  /** what this account is charged, where it is not the published fee */
+  fees?: AccountFees;
 }
 
-/** A venue's fees as the sheet uses them: to take now, to take once the game is being played, and to rest. */
-export const sheetFeesOf = (venue: Venue, theta: number, thetaLive: number | undefined): SheetFees => ({ taker: { theta }, live: { theta: thetaLive ?? theta }, maker: HEDGE_MAKER[venue] ?? { theta } });
+/** What one account is charged on a venue where that is not what the venue publishes: the theta of theta x p(1 - p), to take and to rest. */
+export type AccountFees = Partial<Record<Venue, { taker?: number; maker?: number }>>;
+
+/** A venue's fees as the sheet uses them: to take now, to take once the game is being played, and to rest. The account's own, where given, stand in place of the published ones. */
+export function sheetFeesOf(venue: Venue, theta: number, thetaLive: number | undefined, own?: AccountFees): SheetFees {
+  const mine = own?.[venue];
+  const taker = mine?.taker ?? theta;
+  return { taker: { theta: taker }, live: { theta: mine?.taker ?? thetaLive ?? theta }, maker: mine?.maker !== undefined ? { theta: mine.maker } : HEDGE_MAKER[venue] ?? { theta: taker } };
+}
+
+/** The step of a price on a listing's market, hundredths of a cent: the one asked for, else the venue's own, else a whole cent. */
+export const tickOf = (listing: { tick?: number }, asked?: number): number => asked ?? listing.tick ?? HEDGE_TICK;
 
 /** The rows of one game: a row a club that some tradable venue offers. */
 export function sheetRowsOf(game: Game, opts: SheetOptions): SheetRow[] {
   const rule = opts.rule ?? SHEET_RULE;
-  const tick = opts.tick ?? HEDGE_TICK;
   const rows: SheetRow[] = [];
   const listings = game.listings.filter((l) => opts.tradable.includes(l.venue));
   const kalshi = game.listings.find((l) => l.venue === "kalshi");
   for (const side of SIDES) {
-    let best: { venue: Venue; ask: number; bid: number; shown: number; fees: SheetFees; cost: number } | null = null;
-    let rest: { venue: Venue; bid: number; cost: number; fees: SheetFees } | null = null;
+    let best: { venue: Venue; ask: number; bid: number; shown: number; fees: SheetFees; cost: number; tick: number } | null = null;
+    let rest: { venue: Venue; bid: number; cost: number; fees: SheetFees; tick: number } | null = null;
     for (const l of listings) {
       const q = l[side];
-      const fees = sheetFeesOf(l.venue, l.feeTheta, l.feeThetaLive);
+      const fees = sheetFeesOf(l.venue, l.feeTheta, l.feeThetaLive, opts.fees);
+      const tick = tickOf(l, opts.tick);
       const ask = priceOf(q.askCents);
       const bid = priceOf(q.bidCents);
       if (ask > 0 && ask < PAYOUT) {
         const cost = ask + buyFee(fees.taker, ask);
-        if (!best || cost < best.cost) best = { venue: l.venue, ask, bid, shown: Math.round(q.askQty * 100), fees, cost };
+        if (!best || cost < best.cost) best = { venue: l.venue, ask, bid, shown: Math.round(q.askQty * 100), fees, cost, tick };
       }
       if (bid > 0 && bid < PAYOUT) {
         const cost = bid + buyFee(fees.maker, bid);
-        if (!rest || cost < rest.cost) rest = { venue: l.venue, bid, cost, fees };
+        if (!rest || cost < rest.cost) rest = { venue: l.venue, bid, cost, fees, tick };
       }
     }
     if (!best) continue;
+    const tick = best.tick;
     const bracket = bracketOf(best.ask, best.fees, rule, tick, best.bid > 0 ? best.bid - SHEET_STOP_GAP : null);
     const qty = Math.floor(opts.stake / best.cost / 100) * 100;
     if (qty <= 0) continue;
@@ -371,7 +395,7 @@ export function sheetRowsOf(game: Game, opts: SheetOptions): SheetRow[] {
     const riding = qty - sellQty;
     const resting =
       rest && rest.cost < best.cost
-        ? { venue: rest.venue, bid: rest.bid, cost: rest.cost, saves: best.cost - rest.cost, bracket: bracketOf(rest.bid, { ...rest.fees, taker: rest.fees.maker }, rule, tick, rest.bid - SHEET_STOP_GAP) }
+        ? { venue: rest.venue, bid: rest.bid, cost: rest.cost, saves: best.cost - rest.cost, bracket: bracketOf(rest.bid, { ...rest.fees, taker: rest.fees.maker }, rule, rest.tick, rest.bid - SHEET_STOP_GAP) }
         : null;
     const tickers = kalshi ? kalshi.id.split("|") : [];
     rows.push({
@@ -465,7 +489,7 @@ export function sheetOf(games: readonly Game[], opts: SheetOptions): PlaySheet {
   // the venue most clubs are bought on first, then the others an order can be placed on
   const fees = new Map<Venue, SheetFees>();
   const bought = new Map<Venue, number>();
-  for (const g of ahead) for (const l of g.listings) if (opts.tradable.includes(l.venue) && !fees.has(l.venue)) fees.set(l.venue, sheetFeesOf(l.venue, l.feeTheta, l.feeThetaLive));
+  for (const g of ahead) for (const l of g.listings) if (opts.tradable.includes(l.venue) && !fees.has(l.venue)) fees.set(l.venue, sheetFeesOf(l.venue, l.feeTheta, l.feeThetaLive, opts.fees));
   for (const r of rows) bought.set(r.venue, (bought.get(r.venue) ?? 0) + 1);
   const feeList = [...fees].sort((a, b) => (bought.get(b[0]) ?? 0) - (bought.get(a[0]) ?? 0));
   return {
@@ -582,7 +606,10 @@ export function sheetText(s: PlaySheet): string {
     `The bracket on every club: ${dollars(s.stake)} bought where it is cheapest on ${s.tradable.map((v) => VENUE_NAME[v]).join(" or ")}; a second order left resting that brings the whole stake back and leaves ${pct(s.rule.keep)} of the win riding` +
       (s.rule.stop > 0 ? `; and a stop that sells everything when about ${pct(s.rule.stop)} of the stake is gone.` : "; no stop."),
   );
-  out.push("The second order is on the venue's book once placed, and the venue fills it. The stop is not an order any of these venues takes: somebody has to watch the bid and sell.");
+  out.push(
+    "The second order is on the venue's book once placed, and the venue fills it. Kalshi cancels resting orders when a market it paused reopens: one left there has to be looked at and put back. " +
+      "The stop is not an order either venue's app takes (Polymarket US takes one through its FIX connection alone): somebody has to watch the bid and sell, at the taker's fee, and under the stop where the price has jumped.",
+  );
   out.push("Prices move before the start. The levels follow from the price paid, so they are worked again from the fill, or from a later reading of this sheet.");
   out.push("");
   if (s.season && s.forecast) {

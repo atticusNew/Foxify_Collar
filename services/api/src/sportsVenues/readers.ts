@@ -212,12 +212,15 @@ export function polyUsListingFrom(
     bidQty: book.askQty,
     askQty: book.bidQty,
   };
+  // dollars to hundredths of a cent; a step that is not a whole number of those, or over a cent, is not taken
+  const tick = typeof m.orderPriceMinTickSize === "number" ? Math.round(m.orderPriceMinTickSize * 10_000) : 0;
   return {
     venue: "polymarket_us",
     id: m.slug,
     away: longIsAway ? long : short,
     home: longIsAway ? short : long,
     feeTheta: typeof m.feeCoefficient === "number" ? m.feeCoefficient : 0.095,
+    ...(tick >= 1 && tick <= 100 && Math.abs(tick - (m.orderPriceMinTickSize as number) * 10_000) < 1e-6 ? { tick } : {}),
     awayName: (longIsAway ? longSide?.description : shortSide?.description) ?? game.awayCode,
     homeName: (longIsAway ? shortSide?.description : longSide?.description) ?? game.homeCode,
     startsAt: m.gameStartTime,

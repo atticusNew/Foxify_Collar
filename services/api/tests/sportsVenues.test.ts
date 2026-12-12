@@ -81,6 +81,12 @@ test("polymarket us: slugs try the venue's own spelling first, the long side mus
   assert.equal(l.home.bidQty, 245327.23);
   assert.equal(l.home.askQty, 12469.6);
   assert.equal(l.feeTheta, 0.095);
+  // the market's own price step, dollars, is kept in hundredths of a cent; with none said, or one that is no such step, none is kept
+  assert.equal(l.tick, undefined);
+  assert.equal(polyUsListingFrom({ ...m, orderPriceMinTickSize: 0.0025 }, { bidCents: 42.25, askCents: 42.5, bidQty: 1, askQty: 2 }, game([]), NBA)!.tick, 25);
+  assert.equal(polyUsListingFrom({ ...m, orderPriceMinTickSize: 0.01 }, { bidCents: 42, askCents: 43, bidQty: 1, askQty: 2 }, game([]), NBA)!.tick, 100);
+  assert.equal(polyUsListingFrom({ ...m, orderPriceMinTickSize: 0.00003 }, { bidCents: 42, askCents: 43, bidQty: 1, askQty: 2 }, game([]), NBA)!.tick, undefined);
+  assert.equal(polyUsListingFrom({ ...m, orderPriceMinTickSize: 0.05 }, { bidCents: 42, askCents: 43, bidQty: 1, askQty: 2 }, game([]), NBA)!.tick, undefined);
   // long side the home team: sides flip
   const flipped = polyUsListingFrom({ ...m, marketSides: [{ long: true, team: { abbreviation: "cha" } }, { long: false, team: { abbreviation: "cle" } }] }, { bidCents: 24, askCents: 25, bidQty: 1, askQty: 2 }, game([]), NBA)!;
   assert.equal(flipped.away.bidCents, 75);

@@ -111,6 +111,8 @@ export interface PolyUsMarket {
   slug: string;
   sportsMarketType?: string;
   feeCoefficient?: number;
+  /** the least step of an order's price, dollars: 0.0025 on a game's winner, 0.005 or 0.01 on its other markets (read 12 Dec 2026) */
+  orderPriceMinTickSize?: number;
   gameStartTime?: string;
   marketSides?: PolyUsSide[];
   active?: boolean;

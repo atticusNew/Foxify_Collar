@@ -102,6 +102,31 @@ test("a club's row: the cheapest offer and the cheapest bid with their fees, the
   assert.equal(priceRowsOf({ ...GAME, listings: [GAME.listings[2]] }, [EVEN], OPTS).length, 0);
 });
 
+test("the step of a price and the account's own fee: a sale rests on the quarter cent where the venue's market steps by one, and a fee the account is charged stands in place of the published one", () => {
+  // Polymarket US says its market steps by a quarter of a cent: the sale that needs 63.72 rests at 63.75, not 64.
+  const quarter: Game = { ...GAME, listings: [GAME.listings[0], { ...GAME.listings[1], tick: 25 }] };
+  const [den] = priceRowsOf(quarter, [EVEN], OPTS);
+  assert.deepEqual([den.rest?.venue, den.rest?.tick, den.take?.venue, den.take?.tick], ["polymarket_us", 25, "kalshi", 100]);
+  // $106.59 / 0.6375 = 167.2: 168 sold, 60 ride
+  assert.deepEqual([den.second?.bracket.sell, den.second?.sellQty, den.second?.riding], [6375, 16_800, 6000]);
+  // a step asked for stands in place of the venue's own
+  assert.equal(priceRowsOf(quarter, [EVEN], { ...OPTS, tick: 100 })[0].second?.bracket.sell, 6400);
+  // through the API the taker's fee is 6.95% with 70% of it given back, 2.085%: 48.25 + 2.085% x 0.4825 x 0.5175 = 0.5206, up to 0.53: 48.78,
+  // under Kalshi's 49.75 and 1.22 under fair, so the offer is bought there. Kelly: 1.22 / 51.22 = 2.3819%, a quarter 0.5955%: $41.68 buys 85.
+  const [api] = priceRowsOf(quarter, [EVEN], { ...OPTS, fees: { polymarket_us: { taker: 0.02085 } } });
+  assert.deepEqual([api.action, api.take?.venue, api.take?.cost, api.take?.gap, api.stake?.qty], ["buy", "polymarket_us", 4878, 122, 8500]);
+  // a maker's fee of the account's own: Kalshi charging nothing to rest makes its bid 47 flat, still over Polymarket US's 46.75
+  const [free] = priceRowsOf(GAME, [EVEN], { ...OPTS, fees: { kalshi: { maker: 0 }, polymarket_us: { maker: 0.01 } } });
+  // Polymarket US at 1%: 46.75 + 1% x 0.4675 x 0.5325 = 0.2489, up to 0.25: 47; Kalshi 47 comes first of two that cost the same
+  assert.deepEqual([free.rest?.venue, free.rest?.cost], ["kalshi", 4700]);
+
+  const text = priceSheetText(priceSheetOf([quarter], new Map([[GAME.key, [EVEN]]]), { ...OPTS, fees: { polymarket_us: { taker: 0.02085 } } }));
+  assert.match(text, /Fees: this account's own on Polymarket US 2\.085% of p\(1 - p\) to take; the published ones elsewhere\./);
+  assert.match(text, /An order left resting on Kalshi is cancelled when a market it paused reopens/);
+  assert.match(text, /Neither app takes a stop order\./);
+  assert.match(priceSheetText(priceSheetOf([GAME], new Map([[GAME.key, [EVEN]]]), OPTS)), /Fees: as each venue publishes them\./);
+});
+
 const club = (rows: [number, number, number, number][]): ClubBars => ({
   from: 0,
   bid: rows.map((r) => r[0]),

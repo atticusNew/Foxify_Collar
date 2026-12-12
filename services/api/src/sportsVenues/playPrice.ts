@@ -43,10 +43,9 @@
 
 import type { KalshiLeague } from "./kalshiTape";
 import { MICRO_PER_DOLLAR, PAYOUT, buyFee, priceOf } from "./lockMath";
-import { HEDGE_TICK } from "./playHedge";
 import type { BookLine } from "./playLines";
 import { REF_SHARP, noVig } from "./playRef";
-import { SHEET_NEAR_CENTS, bracketOf, seasonCell, sheetFeesOf, type Bracket, type SeasonCell, type SeasonPosition, type SheetFees } from "./playSheet";
+import { SHEET_NEAR_CENTS, bracketOf, seasonCell, sheetFeesOf, tickOf, type AccountFees, type Bracket, type SeasonCell, type SeasonPosition, type SheetFees } from "./playSheet";
 import { SIDES, VENUE_NAME, type Game, type Side, type Venue } from "./types";
 
 export const PLAY_PRICE_VERSION = 1;
@@ -123,6 +122,8 @@ export interface PriceEntry {
   /** hundredths of a contract the offer showed; 0 for a bid */
   shown: number;
   fees: SheetFees;
+  /** the step of a price on that venue's market, hundredths of a cent */
+  tick: number;
   /** the lower fair price less the cost, and the higher less the cost; null with no fair price */
   gap: number | null;
   gapHigh: number | null;
@@ -187,6 +188,8 @@ export interface PriceSheet {
   league: string;
   rule: PriceRule;
   tradable: Venue[];
+  /** what the account is charged where that is not the venue's published fee; null when every fee is the published one */
+  account: AccountFees | null;
   /** the books whose lines were read, and where from */
   books: Array<{ book: string; from: BookLine["from"]; games: number }>;
   /** every club, the widest gap first; those with no fair price last */
@@ -213,8 +216,11 @@ export interface PriceOptions {
   books?: readonly string[];
   /** the season's clubs of the league (playSheet.ts seasonPositions), for the second order */
   positions?: readonly SeasonPosition[];
+  /** the step of a price, hundredths of a cent, in place of each venue's own */
   tick?: number;
   near?: number;
+  /** what this account is charged, where it is not the published fee */
+  fees?: AccountFees;
 }
 
 const round = (x: number, places: number): number => {
@@ -234,27 +240,27 @@ export function stakeOf(entry: PriceEntry, rule: PriceRule): PriceStake | null {
 /** The rows of one game: a row a club that some tradable venue offers. */
 export function priceRowsOf(game: Game, lines: readonly BookLine[], opts: PriceOptions): PriceRow[] {
   const rule = opts.rule ?? PRICE_RULE;
-  const tick = opts.tick ?? HEDGE_TICK;
   const listings = game.listings.filter((l) => opts.tradable.includes(l.venue));
   const tickers = game.listings.find((l) => l.venue === "kalshi")?.id.split("|") ?? [];
   const rows: PriceRow[] = [];
   for (const side of SIDES) {
     const fair = fairOf(lines, side, opts.books);
-    const entry = (venue: Venue, price: number, cost: number, shown: number, fees: SheetFees): PriceEntry => ({ venue, price, cost, shown, fees, gap: fair ? fair.low - cost : null, gapHigh: fair ? fair.high - cost : null });
+    const entry = (venue: Venue, price: number, cost: number, shown: number, fees: SheetFees, tick: number): PriceEntry => ({ venue, price, cost, shown, fees, tick, gap: fair ? fair.low - cost : null, gapHigh: fair ? fair.high - cost : null });
     let take: PriceEntry | null = null;
     let rest: PriceEntry | null = null;
     for (const l of listings) {
       const q = l[side];
-      const fees = sheetFeesOf(l.venue, l.feeTheta, l.feeThetaLive);
+      const fees = sheetFeesOf(l.venue, l.feeTheta, l.feeThetaLive, opts.fees);
+      const tick = tickOf(l, opts.tick);
       const ask = priceOf(q.askCents);
       const bid = priceOf(q.bidCents);
       if (ask > 0 && ask < PAYOUT) {
         const cost = ask + buyFee(fees.taker, ask);
-        if (!take || cost < take.cost) take = entry(l.venue, ask, cost, Math.round(q.askQty * 100), fees);
+        if (!take || cost < take.cost) take = entry(l.venue, ask, cost, Math.round(q.askQty * 100), fees, tick);
       }
       if (bid > 0 && bid < PAYOUT) {
         const cost = bid + buyFee(fees.maker, bid);
-        if (!rest || cost < rest.cost) rest = entry(l.venue, bid, cost, 0, fees);
+        if (!rest || cost < rest.cost) rest = entry(l.venue, bid, cost, 0, fees, tick);
       }
     }
     if (rest && take && rest.cost >= take.cost) rest = null;
@@ -269,7 +275,7 @@ export function priceRowsOf(game: Game, lines: readonly BookLine[], opts: PriceO
       // a bid that fills paid the maker's fee to get in
       const fees = action === "rest" ? { ...chosen.fees, taker: chosen.fees.maker } : chosen.fees;
       const order = { keep: rule.keep, stop: 0 };
-      const bracket = bracketOf(chosen.price, fees, order, tick);
+      const bracket = bracketOf(chosen.price, fees, order, chosen.tick);
       if (bracket.sell !== null) {
         const sellQty = Math.min(stake.qty, Math.ceil(stake.spent / bracket.sellNet / 100 - 1e-9) * 100);
         const riding = stake.qty - sellQty;
@@ -279,7 +285,7 @@ export function priceRowsOf(game: Game, lines: readonly BookLine[], opts: PriceO
           riding,
           win: sellQty * bracket.sellNet - stake.spent + riding * PAYOUT,
           ceiling: round(Math.min(1, fair.high / bracket.sell), 4),
-          season: opts.positions ? seasonCell(opts.positions, Math.round((take ?? chosen).price / 100), fees, order, opts.near ?? SHEET_NEAR_CENTS, tick, action === "rest" ? "bid" : "offer") : null,
+          season: opts.positions ? seasonCell(opts.positions, Math.round((take ?? chosen).price / 100), fees, order, opts.near ?? SHEET_NEAR_CENTS, chosen.tick, action === "rest" ? "bid" : "offer") : null,
         };
       }
     }
@@ -341,6 +347,7 @@ export function priceSheetOf(games: readonly Game[], lines: ReadonlyMap<string, 
     league,
     rule,
     tradable: [...opts.tradable],
+    account: opts.fees && Object.keys(opts.fees).length ? opts.fees : null,
     books: [...books.values()].sort((a, b) => {
       const at = (id: string): number => ((opts.books ?? PRICE_BOOKS).indexOf(id) + 1 || 99);
       return at(a.book) - at(b.book);
@@ -433,6 +440,9 @@ export function priceSheetText(s: PriceSheet): string {
     `The rule: buy at the offer where it costs ${cents(s.rule.minGap)} or more under fair with the fee; else leave a bid resting where that would; else pass. ` +
       `The stake is ${pct(s.rule.kelly)} of the share of a ${dollars(s.rule.bankroll)} bankroll that grows it fastest at that gap, and never over ${dollars(s.rule.cap)} a club. The loss is limited by the size of the stake, not by a stop.`,
   );
+  const own = Object.entries(s.account ?? {}).flatMap(([v, f]) => (f ? [`${VENUE_NAME[v as Venue]} ${[f.taker === undefined ? "" : `${pct(f.taker, 3)} of p(1 - p) to take`, f.maker === undefined ? "" : `${pct(f.maker, 3)} to rest`].filter(Boolean).join(", ")}`] : []));
+  out.push(`Fees: ${own.length ? `this account's own on ${own.join("; ")}; the published ones elsewhere` : "as each venue publishes them"}. A price is written on the step of its venue: a whole cent on Kalshi, a quarter of a cent on a Polymarket US game winner.`);
+  out.push("An order left resting on Kalshi is cancelled when a market it paused reopens: look at it after any halt and put it back. Neither app takes a stop order.");
   out.push("");
   out.push("IN SHORT");
   out.push(
