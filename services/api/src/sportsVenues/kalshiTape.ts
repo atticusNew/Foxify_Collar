@@ -208,9 +208,13 @@ export function kalshiOrdersOf(fills: Iterable<Pick<KalshiFill, "tUs" | "yes" | 
 // the schedule: a game's start, its clubs' names and its result
 // ---------------------------------------------------------------------------
 
-/** Kalshi's code for a club where the schedule writes another, or writes either (Utah's hockey club is UTA on its scoreboard and UTAH in its list of clubs) */
+/**
+ * Kalshi's code for a club where the schedule writes another, or writes either (Utah's hockey
+ * club is UTA on its scoreboard and UTAH in its list of clubs). The Rams are LA in Kalshi's
+ * tickers of the 2025 season and LAR, the schedule's own, from 2026.
+ */
 const SCHEDULE_CODE: Record<KalshiLeague, Record<string, string>> = {
-  NFL: { JAC: "JAX", WAS: "WSH" },
+  NFL: { JAC: "JAX", LA: "LAR", WAS: "WSH" },
   NBA: { GSW: "GS", NOP: "NO", NYK: "NY", SAS: "SA", UTA: "UTAH", WAS: "WSH" },
   NHL: { UTA: "UTAH" },
   MLB: { AZ: "ARI", CWS: "CHW" },

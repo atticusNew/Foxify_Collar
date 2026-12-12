@@ -144,6 +144,12 @@ test("an event matched to the schedule: the same two clubs whichever is written 
   assert.equal(kalshiScheduleMatch(pair("KXNBAGAME-26NOV18GSWNYK", "GSW", "NYK"), days({ "2026-11-18": [on(START, "GS", "NY", "home")] }))?.scheduleId, "401");
   for (const written of ["UTA", "UTAH"]) assert.equal(kalshiScheduleMatch(pair("KXNHLGAME-26NOV18COLUTA", "COL", "UTA"), days({ "2026-11-18": [on(START, "COL", written, "home")] }))?.tickers.home, "KXNHLGAME-26NOV18COLUTA-UTA");
   assert.equal(kalshiScheduleMatch(pair("KXMLBGAME-26OCT282000AZCWS", "AZ", "CWS"), days({ "2026-10-28": [on(START, "ARI", "CHW", "home")] }))?.names.away, "ARI club");
+  // the Rams, LA in the tickers of one season and the schedule's LAR in the next; LA at the head of a pair is not the Chargers
+  assert.equal(kalshiScheduleMatch(pair("KXNFLGAME-25OCT08KCLA", "KC", "LA"), days({ "2025-10-08": [on(START, "KC", "LAR", "home")] }))?.tickers.home, "KXNFLGAME-25OCT08KCLA-LA");
+  assert.equal(kalshiScheduleMatch(pair("KXNFLGAME-26OCT07KCLAR", "KC", "LAR"), days({ "2026-10-07": [on(START, "KC", "LAR", "home")] }))?.tickers.home, "KXNFLGAME-26OCT07KCLAR-LAR");
+  assert.deepEqual(kalshiScheduleMatch(pair("KXNFLGAME-25OCT08LACAR", "LA", "CAR"), days({ "2025-10-08": [on(START, "LAC", "CAR", "home", "7"), on(START, "LAR", "CAR", "away", "8")] }))?.scheduleId, "8");
+  assert.deepEqual([kalshiSymbol("KXNFLGAME-25OCT08LACAR-LA")?.clubs, kalshiSymbol("KXNFLGAME-25OCT08LACNE-LAC")?.clubs], [["LA", "CAR"], ["LAC", "NE"]]);
+  assert.equal(kalshiScheduleMatch(pair("KXNFLGAME-25OCT08LACNE", "LAC", "NE"), days({ "2025-10-08": [on(START, "LAR", "NE", "home")] })), null);
   // an NFL game abroad is on the day either side; the other leagues' games must be on the ticker's day
   assert.deepEqual(kalshiScheduleDays({ league: "NFL", day: "2026-11-16" }), ["2026-11-16", "2026-11-15", "2026-11-17"]);
   assert.deepEqual(kalshiScheduleDays({ league: "NHL", day: "2026-11-16" }), ["2026-11-16"]);
