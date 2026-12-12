@@ -5,12 +5,16 @@
  *   the buy     whether the buy filled. A buy at the offer is taken when it is placed. A bid
  *               left resting is judged on the club's market on Kalshi, minute by minute, from
  *               the sheet's reading to the cancel time before the start: FILLED when the offer
- *               or a trade went UNDER the bid's price, since an order resting there was reached
- *               for certain; MAYBE when a trade printed AT the price and never under, since
- *               the orders ahead in the line may have taken all of it; NOT FILLED otherwise.
+ *               came down to the bid's price (an offer can rest there only once every bid at
+ *               it is gone) or a trade printed UNDER it; MAYBE when a trade printed AT the
+ *               price with the offer still over it, since the orders ahead in the line may
+ *               have taken all of it; NOT FILLED otherwise. How much of the order filled is
+ *               not known from bars: a fill is counted as the whole of it.
  *               For a bid on Polymarket US this is a stand-in: its own book before a game is
  *               not on record, and the grade says so. Where the account's real fills are given
  *               they are used in place of all this.
+ *               The sales and the stop are judged on Kalshi's bars too, whichever venue the
+ *               position is on.
  *   the price   what was paid against the fair price at the last reading before the start
  *               (a later sheet of the same games), and against Kalshi's own price at the start.
  *               This is the one grade that does not wait on who won: a buyer who keeps paying
@@ -142,15 +146,15 @@ const sheetOk = (s: PriceSheet): boolean => s.v === PLAY_PRICE_VERSION;
 
 /**
  * How a bid resting at `price` (hundredths of a cent) fared on a club's bars between the rows
- * after `from` and `to`, and the row it filled at. Under the price is a fill for certain; a
- * trade at the price and never under is a maybe.
+ * after `from` and `to`, and the row it filled at. The offer down to the price, or a trade
+ * under it, is a fill; a trade at the price with the offer still over it is a maybe.
  */
 export function buyOnBars(c: ClubBars, from: number, to: number, price: number): { how: "through" | "touched" | "none"; row: number | null } {
   const p = price / 100;
   let touched: number | null = null;
   for (let j = Math.max(0, from + 1); j <= Math.min(to, c.bid.length - 1); j += 1) {
-    if (c.askLow[j] < p || (c.tradeLow[j] > 0 && c.tradeLow[j] < p)) return { how: "through", row: j };
-    if (touched === null && (c.askLow[j] <= p || (c.tradeLow[j] > 0 && c.tradeLow[j] <= p))) touched = j;
+    if (c.askLow[j] <= p || (c.tradeLow[j] > 0 && c.tradeLow[j] < p)) return { how: "through", row: j };
+    if (touched === null && c.tradeLow[j] > 0 && c.tradeLow[j] <= p) touched = j;
   }
   return touched === null ? { how: "none", row: null } : { how: "touched", row: touched };
 }
@@ -294,8 +298,8 @@ export function playGradeOf(input: GradeInput): PlayGrade | null {
 const BUY_WORD: Record<BuyHow, string> = {
   taken: "TAKEN at the offer when the sheet was read",
   told: "FILLED, as the account's own fills say",
-  through: "FILLED: the price went under the bid",
-  touched: "MAYBE: a trade printed at the bid's price and never under it",
+  through: "FILLED: the offer came down to the bid",
+  touched: "MAYBE: a trade printed at the bid's price and the offer stayed over it",
   none: "NOT FILLED: the price never came down to the bid",
   "no bars": "NOT GRADED: no bars of this market were read",
 };
@@ -352,8 +356,9 @@ export function playGradeText(g: PlayGrade): string {
   lines.push(
     g.told
       ? "The buys are the account's own fills where it gave them."
-      : `No fills of the account's own were given: a bid left resting is judged on Kalshi's market, minute by minute, from the reading to ${g.cancelMin} minutes before the start. Under the price is a fill; a trade at the price and never under is a maybe.`,
+      : `No fills of the account's own were given: a bid left resting is judged on Kalshi's market, minute by minute, from the reading to ${g.cancelMin} minutes before the start. The offer down to the bid's price, or a trade under it, is a fill; a trade at the price with the offer still over it is a maybe.`,
   );
+  if (g.games.some((x) => x.venue !== "kalshi")) lines.push("The sales and the stop of every position are judged on Kalshi's bars for the club: for a position on another venue that is a stand-in, and Kalshi's whole cents make it the stricter one.");
   lines.push("A few games say little about a method. Each total has beside it what the sheet expected and its give or take.");
   lines.push("");
   lines.push("IN SHORT");

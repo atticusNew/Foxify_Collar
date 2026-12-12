@@ -55,19 +55,21 @@ const bar = (m: number, bid: number, ask: number, more: { bidHigh?: number; askL
 });
 const ticker = (away: string, home: string): string => `KXNFLGAME-26DEC11${away}${home}-${away}`;
 
-test("a bid on the bars: under its price is a fill, a trade at its price and never under is a maybe, and only the minutes after the reading and up to the cancel time count", () => {
-  const c = clubBarsOf([bar(0, 46, 47, { askLow: 46 }), bar(1, 47, 48), bar(5, 47, 48, { trade: [47, 48] }), bar(9, 46, 47, { askLow: 46 }), bar(12, 47, 48, { trade: [45, 48] })], NOW / 1000);
+test("a bid on the bars: the offer down to its price or a trade under it is a fill, a trade at its price with the offer over it is a maybe, and only the minutes after the reading and up to the cancel time count", () => {
+  const c = clubBarsOf([bar(0, 46, 47, { askLow: 46 }), bar(1, 47, 48), bar(5, 47, 48, { trade: [47, 48] }), bar(9, 47, 48, { askLow: 46 }), bar(12, 47, 48, { trade: [45, 48] })], NOW / 1000);
   assert.ok(c);
   // the minute that ended as the sheet was read is not after it: the first fill for certain is minute 9, where the offer came to 46
   assert.deepEqual(buyOnBars(c, 0, 20, 4700), { how: "through", row: 9 });
   // cancelled before then, the trade at 47 in minute 5 is all there was: a maybe
   assert.deepEqual(buyOnBars(c, 0, 8, 4700), { how: "touched", row: 5 });
   assert.deepEqual(buyOnBars(c, 0, 4, 4700), { how: "none", row: null });
-  // a trade under the price fills as an offer under it does
+  // a trade under the price fills as an offer down to it does
   assert.deepEqual(buyOnBars(c, 9, 20, 4700), { how: "through", row: 12 });
-  // a bid on a quarter cent, on bars in whole cents: 46 is under 46.75, and 47 is not at it
+  // a bid on a quarter cent, on bars in whole cents: an offer at 46 is under 46.75, and a trade at 47 is not at it
   assert.deepEqual(buyOnBars(c, 0, 20, 4675), { how: "through", row: 9 });
   assert.deepEqual(buyOnBars(c, 0, 8, 4675), { how: "none", row: null });
+  // a bid at 46: the offer came down to it in minute 9, which can only be once every bid at 46 was filled
+  assert.deepEqual(buyOnBars(c, 0, 20, 4600), { how: "through", row: 9 });
   // a bid at 45: touched by the trade at 45 in minute 12 alone
   assert.deepEqual(buyOnBars(c, 0, 20, 4500), { how: "touched", row: 12 });
 });
@@ -142,6 +144,7 @@ test("a sheet graded: each buy as the bars judge it, the price paid against the 
   const text = playGradeText(g);
   assert.match(text, /THE GRADE of the NFL sheet read 2026-12-11T23:00:00\.000Z: 5 games at \$500 a game/);
   assert.match(text, /No fills of the account's own were given: a bid left resting is judged on Kalshi's market, minute by minute, from the reading to 30 minutes before the start\./);
+  assert.match(text, /The sales and the stop of every position are judged on Kalshi's bars for the club: for a position on another venue that is a stand-in/);
   assert.match(text, /Buys: 2 filled, 1 maybe, 2 not filled\./);
   assert.match(text, /The price: of 3 bought with a closing fair price, 3 paid under it; \$57 under in all\./);
   assert.match(text, /The buys that filled for certain: 2 games, 2 of them over\./);
@@ -151,13 +154,13 @@ test("a sheet graded: each buy as the bars judge it, the price paid against the 
   assert.match(text, /By hand {8}\+\$48 made; \+\$\d+ expected, give or take \$\d+: inside what chance alone gives\./);
   assert.match(text, /With the maybes counted as filled: 3 games, 3 of them over\./);
   assert.match(text, / 2\. AAA club \(AAA\) against BBB club/);
-  assert.match(text, /Buy {6}1,053 at 47c on Kalshi\. FILLED: the price went under the bid, 10 min after the reading\./);
+  assert.match(text, /Buy {6}1,053 at 47c on Kalshi\. FILLED: the offer came down to the bid, 10 min after the reading\./);
   assert.match(text, /Price {4}paid 47\.44c with the fee; the closing fair price was 49c: \$16 under it on the stake\. Kalshi's own price at the start: 48\.5c\./);
   assert.match(text, /By hand {2}2 of 3 sales filled, the club lost: -\$167\. The sheet expected \+\$\d+ on average\./);
   assert.match(text, /Engine {3}2 of 3 sales filled, then the stop sold the rest at 30c: -\$35\. The sheet expected \+\$\d+ on average\./);
-  assert.match(text, /Buy {6}1,069 at 46\.75c on Polymarket US\. FILLED: the price went under the bid, 20 min after the reading\. Judged on Kalshi's market for the club, a stand-in\./);
+  assert.match(text, /Buy {6}1,069 at 46\.75c on Polymarket US\. FILLED: the offer came down to the bid, 20 min after the reading\. Judged on Kalshi's market for the club, a stand-in\./);
   assert.match(text, /By hand {2}3 of 3 sales filled, the club won: \+\$215\./);
-  assert.match(text, /MAYBE: a trade printed at the bid's price and never under it, 30 min after the reading\./);
+  assert.match(text, /MAYBE: a trade printed at the bid's price and the offer stayed over it, 30 min after the reading\./);
   assert.match(text, /NOT FILLED: the price never came down to the bid\.\n {4}Price {4}the bid costs 47\.44c with the fee;/);
   assert.match(text, /NOT GRADED: no bars of this market were read\./);
   assert.doesNotMatch(text, /[\u2013\u2014]|undefined|NaN|null/);
