@@ -46,13 +46,15 @@
  *   seconds before it and the ten after, set against what that venue does in any ten seconds.
  *
  * WHAT A BOOK'S TIME MEANS. The time of a book's price is when the feed's stream brought it
- * here. That is late by the feed's own reading of the book (about a second for Pinnacle in
- * play, five to ten for the retail books: `gapMs`, measured in each game as the least spacing
- * between two of the feed's stamps) and by the road, and it is never early. Where a book's
- * price changes rarely (hockey: some sixty stamps a game) the stamps are too far apart to show
- * the feed's reading, and `gapMs` reads high (six to eight seconds for Pinnacle where its
- * closest two stamps are under a second apart): more is then too close to call than need be,
- * and nothing is called that should not be. So:
+ * here. That is late by the feed's own reading of the book (a second or so for Pinnacle in
+ * play, five for the books the feed reads on a beat: `gapMs`) and by the road, and it is never
+ * early. `gapMs` is measured in each game as the least spacing but one between two of the
+ * feed's stamps: the feed cannot read a book less often than two of its stamps stand apart,
+ * and the least but one is safe against one odd pair. (It was the tenth in a hundred of the
+ * spacings. In hockey a book's price changes some sixty times a game, and that measured how
+ * seldom the price changes: six to eight seconds for Pinnacle, whose closest stamps were under
+ * a second apart, so that a venue two seconds ahead of it was too close to call.) What the
+ * road adds between the book and the feed is not known and is in no figure here. So:
  *   - a book is said to have led a venue only when it was ahead by more than that venue's read
  *     gap, and a venue to have led a book only when ahead by more than the book's `gapMs`;
  *     the rest are too close to call;
@@ -67,7 +69,7 @@
  */
 
 import { PLAY_SEEN_EVERY_MS, type PlayGame } from "./playRecord";
-import { lastAt, median, playMid, playScoreFacts, quantile, type PlayBooks, type PlayJump, type PlayParts, type PlayRules } from "./playReplay";
+import { lastAt, median, playMid, playScoreFacts, type PlayBooks, type PlayJump, type PlayParts, type PlayRules } from "./playReplay";
 import { SIDES, type Side, type Venue } from "./types";
 
 export type NoVig = "proportional" | "additive" | "power";
@@ -216,12 +218,12 @@ export function bookLines(game: PlayGame, rules: Pick<RefRules, "how" | "sharp">
       line.fair.push(noVig(away, home, rules.how) ?? NaN);
       line.heard.push(heard);
     }
-    // how finely the feed reads this book: the least spacing between two of its stamps, the tenth in a hundred
+    // how finely the feed reads this book: the least spacing but one between two of its stamps
     const stamps = [...new Set(SIDES.flatMap((s) => (per[s] ?? []).filter((p) => !p.read && p.bookMs > 0).map((p) => p.bookMs)))].sort((a, b) => a - b);
     const apart: number[] = [];
     for (let i = 1; i < stamps.length; i += 1) if (stamps[i] - stamps[i - 1] >= SAME_READ_MS) apart.push(stamps[i] - stamps[i - 1]);
     if (apart.length >= GAP_MIN_STAMPS) {
-      line.gapMs = Math.round((quantile(apart, 0.1) as number) / 100) * 100;
+      line.gapMs = Math.round(apart.sort((a, b) => a - b)[1] / 100) * 100;
       line.gapKnown = true;
     }
     lines.set(book, line);

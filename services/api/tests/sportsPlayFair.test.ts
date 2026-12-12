@@ -139,7 +139,7 @@ test("a game's books set out: a price while both clubs are on the board, nothing
   assert.deepEqual(analysePlay(none), analysePlay(parsePlay(game())));
 });
 
-test("how finely the feed reads a book is the least spacing between its stamps, and without enough of them it is not measured", () => {
+test("how finely the feed reads a book is the least spacing but one between its stamps, however seldom its price changes, and without enough of them it is not measured", () => {
   // Pinnacle stamped every second for 30 seconds, each club a few ms apart (one reading); then every 4 seconds
   const more: unknown[] = [];
   for (let i = 0; i < 30; i += 1) {
@@ -152,6 +152,22 @@ test("how finely the feed reads a book is the least spacing between its stamps, 
   // the two clubs of one reading, 3 ms apart, are one stamp; the least spacing is the second between readings
   assert.deepEqual([pin.gapKnown, pin.gapMs], [true, 1000]);
   assert.deepEqual([set.lines.get("draftkings")!.gapKnown, set.lines.get("draftkings")!.gapMs], [false, REF_GAP_UNKNOWN_MS]);
+
+  // a price that changes seldom beside how often the feed looks (as in hockey, scaled down to fit this game): seventy
+  // stamps a second apart, and three times a second stamp 0.3, 0.4 and 0.5 s after one. The feed read the book
+  // twice inside each of those, so it reads it at least that often. The least spacing is 300 ms; the least but one,
+  // safe against one odd pair, is 400. The tenth in a hundred of the spacings, as it was measured, is the second
+  // between changes: how seldom the price changes, not how often the feed looks
+  const slow: unknown[] = [];
+  const stamp = (sec: number, i: number): void => {
+    slow.push(["r", "pinnacle", "a", at(sec), at(sec) - 80, 5700 + (i % 2) * 10]);
+  };
+  for (let i = 0; i < 70; i += 1) stamp(100 + i, i);
+  stamp(110.3, 1);
+  stamp(130.4, 1);
+  stamp(150.5, 1);
+  const seldom = bookLines(parsePlay(game(slow)), ADDITIVE).lines.get("pinnacle")!;
+  assert.deepEqual([seldom.gapKnown, seldom.gapMs], [true, 400]);
 });
 
 test("each book is timed in a jump by the first thing it said of the move: Pinnacle off its board three seconds ahead of Kalshi and back with its price two ahead, DraftKings too close to call, FanDuel with no time", () => {
