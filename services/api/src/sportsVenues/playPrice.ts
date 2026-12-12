@@ -1,19 +1,21 @@
 /**
  * THE PRICE SHEET: for the games still to start, what each club costs on the venues an order
- * can be placed on against what it is worth, the widest gap first, written down before the
- * games so that it can be graded after them.
+ * can be placed on against what it is worth, written down before the games so that it can be
+ * graded after them (playGrade.ts).
  *
  * What a position is worth on average is decided by the price paid for it. An order placed
  * afterwards at a fair price, a sale or a stop, changes how far a result falls from that
- * average and not the average (playSheet.ts shows it over a season). So this sheet starts
- * from the price:
+ * average and not the average (playPolicy.ts). So the sheet starts from the price:
  *
- *   the fair price   a sportsbook's price of the club with the book's margin taken out
- *                    (playRef.ts noVig), from the sharpest book a line was read of. The margin
- *                    is taken out two ways, by shares and by the power way, which takes more
- *                    of it from the longshot. They differ most where a club is a heavy
- *                    favourite or a long shot. A gap is counted against the LOWER of the two:
- *                    a club is under fair only when it is under by both.
+ *   the fair price   the MIDDLE of the sharp sources read (Pinnacle, Circa Sports, BookMaker,
+ *                    Betfair's exchange, Novig), each one's price of the club with its margin
+ *                    taken out (playRef.ts noVig) by the power way. With it goes a RANGE: the
+ *                    least and the most any of them gives, by the power way or by shares, and
+ *                    how far apart they stand. A gap is counted against the LOWEST: a club is
+ *                    under fair only when it is under every source both ways. Where no sharp
+ *                    source was read a retail book stands in, and the sheet says so. A source
+ *                    that is also a venue an order is placed on is left out: a price is not
+ *                    set against itself.
  *   the offer        the cheapest contract to take now, the taker's fee in.
  *   the bid          a buy left resting at a venue's own bid, the maker's fee in: cheaper, and
  *                    it may not fill. One that fills because the game's news moved the price
@@ -23,13 +25,20 @@
  *                    that would be; else pass. Most clubs are a pass: that is the sheet working.
  *   the stake        the share of the bankroll that grows it fastest at that gap (Kelly's:
  *                    the gap over what the contract can still win), cut to `kelly` of itself
- *                    because the fair price is an estimate, and never over `cap`. The most
- *                    that can be lost is the stake: the loss is limited by size, not by a stop.
- *   the second order optional, as on the play sheet: a sale left resting that brings the stake
- *                    back with `keep` of the win riding. Beside it the most often it can fill
- *                    if the price is fair, which is the chance of the club over the price of
- *                    the sale (a price that ends at $1 or nothing reaches s from p no more
- *                    often than p / s), and how often it did for the season's clubs like it.
+ *                    because the fair price is an estimate, and never over `cap`.
+ *
+ * AT A SET STAKE A GAME (`fixed`). A second part, for an account that is to be in every game:
+ * one club of each game at a set stake, by the cheapest way in, with the orders of a hedge
+ * policy (playPolicy.ts) and what a fair price makes of them. It is NOT the rule speaking, so
+ * beside each club stand the rule's own word (most often "pass") and Kelly's stake, which is
+ * nothing where the price is not under fair. The club taken is the one whose price stands
+ * better against the middle fair price; the games are ranked by the price against the LOWEST
+ * fair price, the best first. Two accounts are worked side by side: by hand (the ladder, no
+ * stop, the app's fees) and with an engine that watches the bid (the same ladder with a stop,
+ * the API's fees). The engine's figures are estimates: its stop is counted as sold at its own
+ * price. With no view of a game's winner the sheet gives the underdog alone at the stake that
+ * carries the same exposure as half the stake on each club, in place of buying both: the pair
+ * inside "both" pays $1 whoever wins and earns nothing but its fees.
  *
  * It also says what both clubs of a game cost together: a pair pays $1 whoever wins, so a pair
  * bought for less is a lock. At the offer that is not there. By two bids left resting it often
@@ -44,73 +53,121 @@
 import type { KalshiLeague } from "./kalshiTape";
 import { MICRO_PER_DOLLAR, PAYOUT, buyFee, priceOf } from "./lockMath";
 import type { BookLine } from "./playLines";
-import { REF_SHARP, noVig } from "./playRef";
-import { SHEET_NEAR_CENTS, bracketOf, seasonCell, sheetFeesOf, tickOf, type AccountFees, type Bracket, type SeasonCell, type SeasonPosition, type SheetFees } from "./playSheet";
+import {
+  POLICY_HOLD,
+  POLICY_LADDER,
+  POLICY_LADDER_STOP,
+  outcomesOf,
+  outcomesSum,
+  planOf,
+  policySeason,
+  polyUsApiTaker,
+  sheetFeesOf,
+  tickOf,
+  type AccountFees,
+  type HedgePolicy,
+  type Plan,
+  type PlanOutcome,
+  type PolicySeason,
+  type SeasonPosition,
+  type SheetFees,
+} from "./playPolicy";
+import { noVig } from "./playRef";
 import { SIDES, VENUE_NAME, type Game, type Side, type Venue } from "./types";
 
-export const PLAY_PRICE_VERSION = 1;
+export const PLAY_PRICE_VERSION = 2;
 
-/** the books a fair price is taken from, the first of them a game holds a line of: the sharp ones, then the retail ones */
-export const PRICE_BOOKS: readonly string[] = [...REF_SHARP, "draftkings", "fanduel"];
-const BOOK_NAME: Record<string, string> = { pinnacle: "Pinnacle", circa_sports: "Circa Sports", bookmaker: "BookMaker", draftkings: "DraftKings", fanduel: "FanDuel" };
+/** the sharp sources a fair price is the middle of */
+export const PRICE_SHARP: readonly string[] = ["pinnacle", "circa_sports", "bookmaker", "betfair_exchange", "novig"];
+/** the retail books that stand in where no sharp source was read: the first of them a game holds a line of */
+export const PRICE_RETAIL: readonly string[] = ["draftkings", "fanduel"];
+/** the sharp sources by the names OpticOdds gives them: five is the most one read of it takes */
+export const PRICE_FEED_BOOKS: readonly string[] = ["Pinnacle", "Circa Sports", "BookMaker", "Betfair Exchange", "Novig"];
+/** sources that stand further apart than this are said to disagree, hundredths of a cent */
+export const PRICE_UNSURE = 240;
+/** a venue as a sportsbook feed names it: such a source is not counted in the fair price of a club that is bought on it */
+export const VENUE_BOOK: Record<Venue, string> = { kalshi: "kalshi", polymarket_us: "polymarket_usa", novig: "novig", prophetx: "prophetx", cryptocom: "crypto_com" };
+const BOOK_NAME: Record<string, string> = { pinnacle: "Pinnacle", circa_sports: "Circa Sports", bookmaker: "BookMaker", betfair_exchange: "Betfair Exchange", novig: "Novig", draftkings: "DraftKings", fanduel: "FanDuel" };
 const bookName = (id: string): string => BOOK_NAME[id] ?? id;
 
 export interface PriceRule {
-  /** a club is bought only where it costs this much under the lower fair price, hundredths of a cent */
+  /** a club is bought only where it costs this much under the lowest fair price, hundredths of a cent */
   minGap: number;
   /** the part of Kelly's share that is staked */
   kelly: number;
   /** micro-dollars: what the shares are shares of, and the most staked on a club */
   bankroll: number;
   cap: number;
-  /** the share of the win the optional second order leaves riding */
-  keep: number;
 }
-export const PRICE_RULE: PriceRule = { minGap: 100, kelly: 0.25, bankroll: 7_000 * MICRO_PER_DOLLAR, cap: 200 * MICRO_PER_DOLLAR, keep: 0.5 };
+export const PRICE_RULE: PriceRule = { minGap: 100, kelly: 0.25, bankroll: 7_000 * MICRO_PER_DOLLAR, cap: 200 * MICRO_PER_DOLLAR };
 
 // ---------------------------------------------------------------------------
 // the fair price
 // ---------------------------------------------------------------------------
 
-export interface FairPrice {
-  /** the book it is taken from, what that book charges for $1 on the club, and for $1 on each of the two clubs together */
+export interface FairSource {
   book: string;
+  /** what the book charges for $1 on the club, and for $1 on each of the two clubs together */
   priced: number;
   both: number;
   /** the club's chance with the margin out, by the power way and by shares */
   power: number;
   shares: number;
-  /** the lesser and the greater of the two */
+}
+
+export interface FairPrice {
+  /** the sources it is the middle of */
+  sources: FairSource[];
+  /** the middle of them by the power way: the middle one of an odd number, half way between the middle two of an even */
+  mid: number;
+  /** the least and the most any of them gives, by either way */
   low: number;
   high: number;
-  /** the other books read, by the power way: how far apart the books stand */
+  /** how far apart they stand by the power way; 0 with one */
+  spread: number;
+  /** no sharp source was read: the one source is a retail book */
+  retail: boolean;
+  /** the retail books read beside the sources, by the power way: not counted */
   others: Array<{ book: string; power: number }>;
 }
 
-/** A club's fair price from the lines of its game: the first book of `books` that holds one. Null with none. */
-export function fairOf(lines: readonly BookLine[], side: Side, books: readonly string[] = PRICE_BOOKS): FairPrice | null {
-  const chance = (l: BookLine, how: "power" | "proportional"): number | null => {
-    const away = noVig(l.away, l.home, how);
-    return away === null ? null : Math.round(side === "away" ? away : PAYOUT - away);
+export interface FairOptions {
+  sharp?: readonly string[];
+  retail?: readonly string[];
+  /** books left out: the venues an order is placed on, as a feed names them */
+  without?: readonly string[];
+}
+
+/** A club's fair price from the lines of its game. Null when no book of either list holds a line of both clubs. */
+export function fairOf(lines: readonly BookLine[], side: Side, opts: FairOptions = {}): FairPrice | null {
+  const source = (book: string): FairSource | null => {
+    const l = (opts.without ?? []).includes(book) ? undefined : lines.find((x) => x.book === book);
+    const power = l ? noVig(l.away, l.home, "power") : null;
+    const shares = l ? noVig(l.away, l.home, "proportional") : null;
+    if (!l || power === null || shares === null) return null;
+    const mine = (away: number): number => Math.round(side === "away" ? away : PAYOUT - away);
+    return { book, priced: l[side], both: l.away + l.home, power: mine(power), shares: mine(shares) };
   };
-  const held = books.map((b) => lines.find((l) => l.book === b)).filter((l): l is BookLine => l !== undefined && chance(l, "power") !== null);
-  if (!held.length) return null;
-  const power = chance(held[0], "power") as number;
-  const shares = chance(held[0], "proportional") as number;
+  const held = (books: readonly string[]): FairSource[] => books.map(source).filter((s): s is FairSource => s !== null);
+  const sharp = held(opts.sharp ?? PRICE_SHARP);
+  const retail = held(opts.retail ?? PRICE_RETAIL);
+  const sources = sharp.length ? sharp : retail.slice(0, 1);
+  if (!sources.length) return null;
+  const powers = sources.map((s) => s.power).sort((a, b) => a - b);
+  const n = powers.length;
   return {
-    book: held[0].book,
-    priced: held[0][side],
-    both: held[0].away + held[0].home,
-    power,
-    shares,
-    low: Math.min(power, shares),
-    high: Math.max(power, shares),
-    others: held.slice(1).map((l) => ({ book: l.book, power: chance(l, "power") as number })),
+    sources,
+    mid: n % 2 ? powers[(n - 1) / 2] : Math.round((powers[n / 2 - 1] + powers[n / 2]) / 2),
+    low: Math.min(...sources.map((s) => Math.min(s.power, s.shares))),
+    high: Math.max(...sources.map((s) => Math.max(s.power, s.shares))),
+    spread: powers[n - 1] - powers[0],
+    retail: !sharp.length,
+    others: (sharp.length ? retail : retail.slice(1)).map((s) => ({ book: s.book, power: s.power })),
   };
 }
 
 // ---------------------------------------------------------------------------
-// the sheet
+// the rule's sheet
 // ---------------------------------------------------------------------------
 
 /** One way in: the offer taken now, or a buy left resting at a venue's own bid. */
@@ -124,8 +181,9 @@ export interface PriceEntry {
   fees: SheetFees;
   /** the step of a price on that venue's market, hundredths of a cent */
   tick: number;
-  /** the lower fair price less the cost, and the higher less the cost; null with no fair price */
+  /** the lowest fair price less the cost, the middle less the cost, and the highest less the cost; null with no fair price */
   gap: number | null;
+  gapMid: number | null;
   gapHigh: number | null;
 }
 
@@ -137,18 +195,6 @@ export interface PriceStake {
   share: number;
   /** the cap held it under that */
   capped: boolean;
-}
-
-export interface PriceSecond {
-  bracket: Bracket;
-  /** hundredths of a contract the sale sells, what rides, and micro-dollars made if it fills and the club wins */
-  sellQty: number;
-  riding: number;
-  win: number;
-  /** the most often the sale can fill if the price is fair: the higher fair price over the sale's price */
-  ceiling: number;
-  /** the same sale on the season's clubs bought near this price */
-  season: SeasonCell | null;
 }
 
 export type PriceAction = "buy" | "rest" | "pass" | "no line";
@@ -169,7 +215,6 @@ export interface PriceRow {
   rest: PriceEntry | null;
   action: PriceAction;
   stake: PriceStake | null;
-  second: PriceSecond | null;
 }
 
 /** Both clubs of a game, one contract of each: what the pair costs at the offer, and by two bids left resting. */
@@ -180,6 +225,82 @@ export interface PricePair {
   take: number | null;
   rest: number | null;
   bids: Array<{ code: string; venue: Venue; price: number }>;
+}
+
+// ---------------------------------------------------------------------------
+// at a set stake a game
+// ---------------------------------------------------------------------------
+
+/** the minutes before a game's start at which a buy that has not filled is cancelled */
+export const FIXED_CANCEL_MIN = 30;
+
+export interface FixedOptions {
+  /** micro-dollars a game */
+  stake: number;
+  /** the policy worked by hand, and the one an engine that watches the bid can work */
+  hand?: HedgePolicy;
+  engine?: HedgePolicy;
+  /** what the engine's account is charged where that is not what the hand's is: by default Polymarket US's API fee */
+  engineFees?: AccountFees;
+}
+
+/** A policy on one position: its orders, and what a fair price makes of them. */
+export interface PlanSide {
+  plan: Plan;
+  outcomes: PlanOutcome[];
+  /** micro-dollars: made on average, how far one result falls from that, and the worst */
+  mean: number;
+  swing: number;
+  worst: number;
+}
+
+export interface GamePlan {
+  game: string;
+  league: string;
+  startsAt: string;
+  side: Side;
+  code: string;
+  name: string;
+  against: string;
+  ticker: string;
+  /** the cheapest way in: a bid left resting where one costs less than the offer, else the offer */
+  entry: PriceEntry;
+  resting: boolean;
+  /** the offer taken now; null when nothing is offered */
+  take: PriceEntry | null;
+  fair: FairPrice | null;
+  /** micro-dollars the contracts are worth over what they cost, at the middle fair price, the lowest and the highest; null with none */
+  check: { mid: number; low: number; high: number } | null;
+  /** the rule's own word for the club, and the stake the rule gives it: null is nothing */
+  rule: PriceAction;
+  kelly: PriceStake | null;
+  /** the chance the outcomes are worked at, hundredths of a cent: the middle fair price, or the price paid where there is none */
+  chance: number;
+  hand: PlanSide;
+  engine: PlanSide;
+  /** with no view of the winner: the underdog alone, at the stake that is half the stake on each club less the pair inside it; null when the two cost the same or that buys nothing */
+  dog: { side: Side; code: string; name: string; entry: PriceEntry; resting: boolean; stake: number; hand: PlanSide } | null;
+}
+
+export interface FixedSeasonRow {
+  policy: string;
+  account: "hand" | "engine";
+  cell: PolicySeason;
+}
+
+export interface FixedSheet {
+  stake: number;
+  cancelMin: number;
+  hand: HedgePolicy;
+  engine: HedgePolicy;
+  engineFees: AccountFees;
+  /** a game each, the best price against the lowest fair price first; those with no fair price last */
+  plans: GamePlan[];
+  /** if every buy fills: micro-dollars made on average over the games, how far a set of them falls from that, and the worst */
+  sum: Record<"hand" | "engine", { mean: number; swing: number; worst: number }>;
+  /** each policy on every club of the season, bought at the bid of its scheduled start on the venue most plans are bought on; empty with no season */
+  season: FixedSeasonRow[];
+  seasonGames: number;
 }
 
 export interface PriceSheet {
@@ -198,14 +319,18 @@ export interface PriceSheet {
   summary: {
     clubs: number;
     priced: number;
-    /** at the offer: clubs under the lower fair price at all, and the mean of the offer's gap */
+    /** at the offer: clubs under the lowest fair price at all, and the mean of the offer's gap */
     underAtOffer: number;
     meanOfferGap: number | null;
     buys: number;
     rests: number;
-    /** micro-dollars the sheet's orders come to if every one fills */
+    /** micro-dollars the rule's orders come to if every one fills */
     staked: number;
+    /** over the clubs with two sources or more: how far apart the sources stand on average, and how many stand further apart than PRICE_UNSURE */
+    meanSpread: number | null;
+    unsure: number;
   };
+  fixed: FixedSheet | null;
 }
 
 export interface PriceOptions {
@@ -213,14 +338,17 @@ export interface PriceOptions {
   league: KalshiLeague;
   tradable: readonly Venue[];
   rule?: PriceRule;
-  books?: readonly string[];
-  /** the season's clubs of the league (playSheet.ts seasonPositions), for the second order */
-  positions?: readonly SeasonPosition[];
+  /** the sources of a fair price, in place of PRICE_SHARP and PRICE_RETAIL */
+  sharp?: readonly string[];
+  retail?: readonly string[];
   /** the step of a price, hundredths of a cent, in place of each venue's own */
   tick?: number;
-  near?: number;
   /** what this account is charged, where it is not the published fee */
   fees?: AccountFees;
+  /** the part at a set stake a game; left out, the sheet is the rule's alone */
+  fixed?: FixedOptions;
+  /** the season's clubs of the league (playPolicy.ts seasonPositions), for the policies' record */
+  positions?: readonly SeasonPosition[];
 }
 
 const round = (x: number, places: number): number => {
@@ -242,10 +370,21 @@ export function priceRowsOf(game: Game, lines: readonly BookLine[], opts: PriceO
   const rule = opts.rule ?? PRICE_RULE;
   const listings = game.listings.filter((l) => opts.tradable.includes(l.venue));
   const tickers = game.listings.find((l) => l.venue === "kalshi")?.id.split("|") ?? [];
+  const without = opts.tradable.map((v) => VENUE_BOOK[v]);
   const rows: PriceRow[] = [];
   for (const side of SIDES) {
-    const fair = fairOf(lines, side, opts.books);
-    const entry = (venue: Venue, price: number, cost: number, shown: number, fees: SheetFees, tick: number): PriceEntry => ({ venue, price, cost, shown, fees, tick, gap: fair ? fair.low - cost : null, gapHigh: fair ? fair.high - cost : null });
+    const fair = fairOf(lines, side, { sharp: opts.sharp, retail: opts.retail, without });
+    const entry = (venue: Venue, price: number, cost: number, shown: number, fees: SheetFees, tick: number): PriceEntry => ({
+      venue,
+      price,
+      cost,
+      shown,
+      fees,
+      tick,
+      gap: fair ? fair.low - cost : null,
+      gapMid: fair ? fair.mid - cost : null,
+      gapHigh: fair ? fair.high - cost : null,
+    });
     let take: PriceEntry | null = null;
     let rest: PriceEntry | null = null;
     for (const l of listings) {
@@ -270,25 +409,6 @@ export function priceRowsOf(game: Game, lines: readonly BookLine[], opts: PriceO
     const chosen = action === "buy" ? take : action === "rest" ? rest : null;
     const stake = chosen ? stakeOf(chosen, rule) : null;
     if (chosen && !stake) action = "pass";
-    let second: PriceSecond | null = null;
-    if (chosen && stake && fair) {
-      // a bid that fills paid the maker's fee to get in
-      const fees = action === "rest" ? { ...chosen.fees, taker: chosen.fees.maker } : chosen.fees;
-      const order = { keep: rule.keep, stop: 0 };
-      const bracket = bracketOf(chosen.price, fees, order, chosen.tick);
-      if (bracket.sell !== null) {
-        const sellQty = Math.min(stake.qty, Math.ceil(stake.spent / bracket.sellNet / 100 - 1e-9) * 100);
-        const riding = stake.qty - sellQty;
-        second = {
-          bracket,
-          sellQty,
-          riding,
-          win: sellQty * bracket.sellNet - stake.spent + riding * PAYOUT,
-          ceiling: round(Math.min(1, fair.high / bracket.sell), 4),
-          season: opts.positions ? seasonCell(opts.positions, Math.round((take ?? chosen).price / 100), fees, order, opts.near ?? SHEET_NEAR_CENTS, chosen.tick, action === "rest" ? "bid" : "offer") : null,
-        };
-      }
-    }
     rows.push({
       game: game.key,
       league: game.league,
@@ -303,14 +423,121 @@ export function priceRowsOf(game: Game, lines: readonly BookLine[], opts: PriceO
       rest,
       action,
       stake,
-      second,
     });
   }
   return rows;
 }
 
+/** A row's cheapest way in. */
+const wayIn = (r: PriceRow): PriceEntry => (r.rest ?? r.take) as PriceEntry;
+
+function planSide(entry: PriceEntry, fees: SheetFees, policy: HedgePolicy, stake: number, chance: number): PlanSide | null {
+  const plan = planOf(entry.price, entry.cost, fees, policy, stake, entry.tick);
+  if (!plan) return null;
+  const outcomes = outcomesOf(plan, chance);
+  return { plan, outcomes, ...outcomesSum(outcomes) };
+}
+
+/** What the engine's account is charged, where the sheet is not told. */
+const engineFeesOf = (opts: PriceOptions & { fixed: FixedOptions }): AccountFees => opts.fixed.engineFees ?? { polymarket_us: { taker: polyUsApiTaker(opts.nowMs) } };
+
+/**
+ * One game at a set stake: the club whose way in stands better against the middle fair price
+ * (with no fair price, the dearer one, which is the favourite), its plan by hand and with an
+ * engine, and the underdog alone for an account with no view. Null when the stake buys nothing.
+ */
+export function gamePlanOf(game: Game, rows: readonly PriceRow[], opts: PriceOptions & { fixed: FixedOptions }): GamePlan | null {
+  const mine = rows.filter((r) => r.game === game.key);
+  if (!mine.length) return null;
+  // a club with a fair price before one with none; among those with none, the dearer
+  const better = (r: PriceRow): number => (r.fair ? (r.fair.mid - wayIn(r).cost) / wayIn(r).cost : wayIn(r).cost / PAYOUT - 9);
+  const pick = [...mine].sort((a, b) => better(b) - better(a) || (a.side < b.side ? -1 : 1))[0];
+  const entry = wayIn(pick);
+  const listing = game.listings.find((l) => l.venue === entry.venue);
+  if (!listing) return null;
+  const handPolicy = opts.fixed.hand ?? POLICY_LADDER;
+  const chance = pick.fair?.mid ?? entry.price;
+  const hand = planSide(entry, entry.fees, handPolicy, opts.fixed.stake, chance);
+  const engine = planSide(entry, sheetFeesOf(listing.venue, listing.feeTheta, listing.feeThetaLive, { ...opts.fees, ...engineFeesOf(opts) }), opts.fixed.engine ?? POLICY_LADDER_STOP, opts.fixed.stake, chance);
+  if (!hand || !engine) return null;
+
+  let dog: GamePlan["dog"] = null;
+  const other = mine.find((r) => r.side !== pick.side);
+  if (other && wayIn(other).cost !== entry.cost) {
+    const [low, high] = wayIn(other).cost < entry.cost ? [other, pick] : [pick, other];
+    const stake = Math.round((opts.fixed.stake / 2) * (1 - wayIn(low).cost / wayIn(high).cost));
+    const side = planSide(wayIn(low), wayIn(low).fees, handPolicy, stake, low.fair?.mid ?? wayIn(low).price);
+    if (side) dog = { side: low.side, code: low.code, name: low.name, entry: wayIn(low), resting: low.rest !== null, stake, hand: side };
+  }
+  return {
+    game: pick.game,
+    league: pick.league,
+    startsAt: pick.startsAt,
+    side: pick.side,
+    code: pick.code,
+    name: pick.name,
+    against: pick.against,
+    ticker: pick.ticker,
+    entry,
+    resting: pick.rest !== null,
+    take: pick.take,
+    fair: pick.fair,
+    check: pick.fair ? { mid: hand.plan.qty * (pick.fair.mid - entry.cost), low: hand.plan.qty * (pick.fair.low - entry.cost), high: hand.plan.qty * (pick.fair.high - entry.cost) } : null,
+    rule: pick.action,
+    kelly: pick.stake,
+    chance,
+    hand,
+    engine,
+    dog,
+  };
+}
+
+function fixedOf(games: readonly Game[], rows: readonly PriceRow[], opts: PriceOptions & { fixed: FixedOptions }): FixedSheet {
+  const hand = opts.fixed.hand ?? POLICY_LADDER;
+  const engine = opts.fixed.engine ?? POLICY_LADDER_STOP;
+  const engineFees = engineFeesOf(opts);
+  const plans = games.flatMap((g) => gamePlanOf(g, rows, opts) ?? []);
+  const later = (a: GamePlan, b: GamePlan): number => (a.startsAt < b.startsAt ? -1 : a.startsAt > b.startsAt ? 1 : a.game < b.game ? -1 : 1);
+  plans.sort((a, b) => (b.check?.low ?? -Infinity) - (a.check?.low ?? -Infinity) || (b.check?.mid ?? -Infinity) - (a.check?.mid ?? -Infinity) || later(a, b));
+  const sum = (which: "hand" | "engine"): { mean: number; swing: number; worst: number } => ({
+    mean: plans.reduce((a, p) => a + p[which].mean, 0),
+    swing: Math.round(Math.sqrt(plans.reduce((a, p) => a + p[which].swing ** 2, 0))),
+    worst: plans.reduce((a, p) => a + p[which].worst, 0),
+  });
+  // the season, at the fees of the venue most plans are bought on, each club bought by a bid that filled
+  const season: FixedSeasonRow[] = [];
+  const bought = new Map<Venue, number>();
+  for (const p of plans) bought.set(p.entry.venue, (bought.get(p.entry.venue) ?? 0) + 1);
+  const most = [...bought].sort((a, b) => b[1] - a[1])[0]?.[0];
+  const listing = most ? games.flatMap((g) => g.listings).find((l) => l.venue === most) : undefined;
+  if (opts.positions && listing) {
+    const filled = (f: SheetFees): SheetFees => ({ ...f, taker: f.maker });
+    const tick = tickOf(listing, opts.tick);
+    const mine = filled(sheetFeesOf(listing.venue, listing.feeTheta, listing.feeThetaLive, opts.fees));
+    const theirs = filled(sheetFeesOf(listing.venue, listing.feeTheta, listing.feeThetaLive, { ...opts.fees, ...engineFees }));
+    const add = (policy: HedgePolicy, account: "hand" | "engine", fees: SheetFees): void => {
+      const cell = season.some((s) => s.policy === policy.name) ? null : policySeason(opts.positions as readonly SeasonPosition[], null, 0, "bid", fees, policy, tick);
+      if (cell) season.push({ policy: policy.name, account, cell });
+    };
+    add(POLICY_HOLD, "hand", mine);
+    add(hand, "hand", mine);
+    add(engine, "engine", theirs);
+  }
+  return {
+    stake: opts.fixed.stake,
+    cancelMin: FIXED_CANCEL_MIN,
+    hand,
+    engine,
+    engineFees,
+    plans,
+    sum: { hand: sum("hand"), engine: sum("engine") },
+    season,
+    seasonGames: opts.positions ? new Set(opts.positions.map((p) => p.key)).size : 0,
+  };
+}
+
 /** The widest gap a club can be bought at: the bid's where there is one, else the offer's; null with no fair price. */
-const bestGap = (r: PriceRow): number | null => (r.rest ?? r.take)?.gap ?? null;
+const bestGap = (r: PriceRow): number | null => wayIn(r).gap;
 
 /** The price sheet of the games of one league still to start. `lines` is each game's books' lines by the game's key. */
 export function priceSheetOf(games: readonly Game[], lines: ReadonlyMap<string, readonly BookLine[]>, opts: PriceOptions): PriceSheet {
@@ -326,21 +553,22 @@ export function priceSheetOf(games: readonly Game[], lines: ReadonlyMap<string, 
     const away = of("away");
     const home = of("home");
     if (!away || !home) continue;
-    const bid = (r: PriceRow): PriceEntry | null => r.rest ?? null;
     const both = (a: PriceEntry | null, b: PriceEntry | null): number | null => (a && b ? a.cost + b.cost : null);
     pairs.push({
       game: g.key,
       startsAt: g.startsAt,
       codes: { away: g.awayCode, home: g.homeCode },
       take: both(away.take, home.take),
-      rest: both(bid(away), bid(home)),
+      rest: both(away.rest, home.rest),
       bids: [away, home].flatMap((r) => (r.rest ? [{ code: r.code, venue: r.rest.venue, price: r.rest.price }] : [])),
     });
   }
   pairs.sort((a, b) => (a.rest ?? Infinity) - (b.rest ?? Infinity) || (a.startsAt < b.startsAt ? -1 : a.startsAt > b.startsAt ? 1 : a.game < b.game ? -1 : 1));
   const books = new Map<string, { book: string; from: BookLine["from"]; games: number }>();
   for (const g of ahead) for (const l of lines.get(g.key) ?? []) books.set(l.book, { book: l.book, from: l.from, games: (books.get(l.book)?.games ?? 0) + 1 });
+  const order = [...(opts.sharp ?? PRICE_SHARP), ...(opts.retail ?? PRICE_RETAIL)];
   const offerGaps = rows.flatMap((r) => (r.take && r.take.gap !== null ? [r.take.gap] : []));
+  const spreads = rows.flatMap((r) => (r.fair && r.fair.sources.length > 1 ? [r.fair.spread] : []));
   return {
     v: PLAY_PRICE_VERSION,
     at: new Date(opts.nowMs).toISOString(),
@@ -348,10 +576,7 @@ export function priceSheetOf(games: readonly Game[], lines: ReadonlyMap<string, 
     rule,
     tradable: [...opts.tradable],
     account: opts.fees && Object.keys(opts.fees).length ? opts.fees : null,
-    books: [...books.values()].sort((a, b) => {
-      const at = (id: string): number => ((opts.books ?? PRICE_BOOKS).indexOf(id) + 1 || 99);
-      return at(a.book) - at(b.book);
-    }),
+    books: [...books.values()].sort((a, b) => (order.indexOf(a.book) + 1 || 99) - (order.indexOf(b.book) + 1 || 99)),
     rows,
     pairs,
     summary: {
@@ -362,7 +587,10 @@ export function priceSheetOf(games: readonly Game[], lines: ReadonlyMap<string, 
       buys: rows.filter((r) => r.action === "buy").length,
       rests: rows.filter((r) => r.action === "rest").length,
       staked: rows.reduce((a, r) => a + (r.stake?.spent ?? 0), 0),
+      meanSpread: spreads.length ? Math.round(spreads.reduce((a, b) => a + b, 0) / spreads.length) : null,
+      unsure: spreads.filter((s) => s > PRICE_UNSURE).length,
     },
+    fixed: opts.fixed ? fixedOf(ahead, rows, { ...opts, rule, fixed: opts.fixed }) : null,
   };
 }
 
@@ -371,31 +599,52 @@ export function priceSheetOf(games: readonly Game[], lines: ReadonlyMap<string, 
 // ---------------------------------------------------------------------------
 
 const cents = (units: number): string => `${round(units / 100, 2)}c`;
-const dollars = (micro: number): string => `${micro < 0 ? "-" : ""}$${(Math.round((Math.abs(micro) * 100) / MICRO_PER_DOLLAR) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-const whole = (qty: number): string => `${round(qty / 100, 2)}`;
+const dollars = (micro: number, places = 2): string =>
+  `${micro < 0 ? "-" : ""}$${(Math.round((Math.abs(micro) * 10 ** places) / MICRO_PER_DOLLAR) / 10 ** places).toLocaleString("en-US", { minimumFractionDigits: places, maximumFractionDigits: places })}`;
+const whole = (qty: number): string => round(qty / 100, 2).toLocaleString("en-US");
 const pct = (x: number, places = 0): string => `${round(x * 100, places)}%`;
 const count = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
-const against = (gap: number, which: string): string => (gap >= 0 ? `${cents(gap)} under the ${which} fair price` : `${cents(-gap)} over the ${which} fair price`);
+const against = (gap: number, which: string): string => (gap >= 0 ? `${cents(gap)} under the ${which}` : `${cents(-gap)} over the ${which}`);
 const easternTime = (iso: string): string =>
   new Date(iso).toLocaleString("en-US", { timeZone: "America/New_York", weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) + " New York";
+
+/** Chances as whole numbers in a hundred that add to a hundred: each rounded down, and the ones left over given to the largest remainders. */
+export function inHundred(chances: readonly number[]): number[] {
+  const all = chances.reduce((a, b) => a + b, 0);
+  if (!(all > 0)) return chances.map(() => 0);
+  const exact = chances.map((c) => (c / all) * 100);
+  const out = exact.map(Math.floor);
+  const order = exact.map((x, i) => [x - Math.floor(x), i]).sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+  for (let left = 100 - out.reduce((a, b) => a + b, 0), i = 0; left > 0; left -= 1, i += 1) out[order[i][1]] += 1;
+  return out;
+}
 
 export const PRICE_LABEL =
   "Paper only: prices as read, after published fees, the best price of each book and the size shown there. No order is placed. No winner is picked: the sheet says where a club costs less than it is worth, and passes where none does.";
 
 function entryWords(e: PriceEntry, bid: boolean): string {
-  const gaps = e.gap === null || e.gapHigh === null ? "" : `: ${against(e.gap, "lower")}, ${against(e.gapHigh, "higher")}`;
+  const gaps = e.gap === null || e.gapMid === null ? "" : `: ${against(e.gap, "lowest fair price")}, ${against(e.gapMid, "middle")}`;
   return `${cents(e.price)} on ${VENUE_NAME[e.venue]}, ${cents(e.cost)} with the fee${bid ? " if it fills" : ""}${gaps}.`;
+}
+
+const span = (low: number, high: number): string => (low === high ? cents(low) : `${cents(low)} to ${cents(high)}`);
+
+function fairWords(f: FairPrice): string {
+  const beside = f.others.length ? ` Beside ${f.sources.length === 1 ? "it" : "them"}, not counted: ${f.others.map((o) => `${bookName(o.book)} ${cents(o.power)}`).join(", ")}.` : "";
+  if (f.sources.length === 1) {
+    const s = f.sources[0];
+    return `${span(f.low, f.high)}. ${bookName(s.book)} charges ${cents(s.priced)} for it and ${cents(s.both)} for the two clubs together.${beside}`;
+  }
+  return (
+    `${cents(f.mid)}, the middle of ${f.sources.length} sources (${f.sources.map((s) => `${bookName(s.book)} ${cents(s.power)}`).join(", ")}); ${span(f.low, f.high)} by either way of taking the margin out.` +
+    (f.spread > PRICE_UNSURE ? ` They stand ${cents(f.spread)} apart: this fair price is unsure.` : "") +
+    beside
+  );
 }
 
 function rowLines(r: PriceRow, rank: number, rule: PriceRule): string[] {
   const lines = [`${String(rank).padStart(2)}. ${r.name} (${r.code}) against ${r.against}, ${easternTime(r.startsAt)}`];
-  const f = r.fair;
-  lines.push(
-    f
-      ? `    Fair    ${cents(f.low)} to ${cents(f.high)}. ${bookName(f.book)} charges ${cents(f.priced)} for it and ${cents(f.both)} for the two clubs together.` +
-          (f.others.length ? ` By the power way at the others: ${f.others.map((o) => `${bookName(o.book)} ${cents(o.power)}`).join(", ")}.` : "")
-      : "    Fair    no book's line of this game was read.",
-  );
+  lines.push(r.fair ? `    Fair    ${fairWords(r.fair)}` : "    Fair    no book's line of this game was read.");
   if (r.take) lines.push(`    Offer   ${entryWords(r.take, false)}`);
   if (r.rest) lines.push(`    Bid     ${entryWords(r.rest, true)}`);
   const chosen = r.action === "buy" ? r.take : r.action === "rest" ? r.rest : null;
@@ -406,18 +655,105 @@ function rowLines(r: PriceRow, rank: number, rule: PriceRule): string[] {
         ? `    Do      BUY ${whole(r.stake.qty)} at the offer of ${cents(chosen.price)} on ${VENUE_NAME[chosen.venue]}: ${size}` + (chosen.shown > 0 && chosen.shown < r.stake.qty ? ` The best offer showed only ${whole(chosen.shown)}: the rest costs more.` : "")
         : `    Do      REST A BID for ${whole(r.stake.qty)} at ${cents(chosen.price)} on ${VENUE_NAME[chosen.venue]}: ${size} Take it down if a later reading puts the fair price under it.`,
     );
-    const s = r.second;
-    if (s && s.bracket.sell !== null) {
-      lines.push(
-        `    Second  optional. Once in, rest a sale of ${whole(s.sellQty)} at ${cents(s.bracket.sell)} on ${VENUE_NAME[chosen.venue]}: filled, the ${dollars(r.stake.spent)} is back and ${whole(s.riding)} ride, ${dollars(s.win)} if ${r.code} wins and nothing lost if not. ` +
-          `At a fair price it fills ${pct(s.ceiling)} of the time at the most` +
-          (s.season ? `; it did for ${pct(s.season.fired)} of the season's ${s.season.clubs} clubs bought near this price.` : "; too few games like it this season to say more."),
-      );
-    }
   } else {
-    lines.push(r.action === "no line" ? "    Do      NO LINE. There is nothing to set the price against." : `    Do      PASS. Nothing here is ${cents(rule.minGap)} under the lower fair price.`);
+    lines.push(r.action === "no line" ? "    Do      NO LINE. There is nothing to set the price against." : `    Do      PASS. Nothing here is ${cents(rule.minGap)} under the lowest fair price.`);
   }
   return lines;
+}
+
+const RULE_WORD: Record<PriceAction, string> = { buy: "BUY AT THE OFFER", rest: "REST A BID", pass: "PASS, no edge", "no line": "NO LINE, nothing to set the price against" };
+
+/** The endings of a plan in words: the win, then each loss, with how many times in a hundred. */
+function outcomeWords(side: PlanSide): string {
+  const n = inHundred(side.outcomes.map((o) => o.chance));
+  const of = (what: PlanOutcome["what"]): Array<[PlanOutcome, number]> => side.outcomes.flatMap((o, i) => (o.what === what ? [[o, n[i]] as [PlanOutcome, number]] : []));
+  const list = (xs: Array<[PlanOutcome, number]>): string => xs.map(([o, k]) => `${dollars(o.made, 0)} (${k})`).join(", ");
+  const parts: string[] = [];
+  for (const [o, k] of of("won")) parts.push(`Wins ${dollars(o.made, 0)} (${k} in 100).`);
+  if (of("stopped").length) parts.push(`Stopped: ${list(of("stopped"))}.`);
+  if (of("lost").length) parts.push(`Loses: ${list(of("lost"))}.`);
+  for (const [, k] of of("back")) parts.push(`Stake back and no more (${k}).`);
+  return parts.join(" ");
+}
+
+const saleList = (plan: Plan): string => plan.sales.map((s) => `${whole(s.qty)} at ${cents(s.price)}`).join(", ");
+
+function salesWords(plan: Plan): string {
+  if (!plan.sales.length) return "none: no price under 97c brings a share of the stake back.";
+  const riding = whole(plan.qty - plan.sales.reduce((a, s) => a + s.qty, 0));
+  return `${saleList(plan)}.` + (plan.whole ? ` All filled, the stake is back and ${riding} ride for nothing.` : ` A further sale would rest over 97c and is left off: ${riding} ride.`);
+}
+
+function planLines(p: GamePlan, rank: number, f: FixedSheet): string[] {
+  const lines = [`${String(rank).padStart(2)}. ${p.name} (${p.code}) against ${p.against}, ${easternTime(p.startsAt)}`];
+  const h = p.hand.plan;
+  const taken = p.take && p.resting ? ` Taken now it costs ${cents(p.take.cost)} on ${VENUE_NAME[p.take.venue]} with the fee.` : "";
+  lines.push(`    Buy      ${whole(h.qty)} at ${cents(p.entry.price)} on ${VENUE_NAME[p.entry.venue]}${p.resting ? " by a bid left resting" : " at the offer"}: ${dollars(h.spent)}${p.entry.cost !== p.entry.price ? " with the fee" : ""}.${taken}`);
+  if (p.fair && p.check) {
+    const range =
+      p.fair.sources.length > 1
+        ? `${cents(p.fair.mid)}, ${span(p.fair.low, p.fair.high)} over ${p.fair.sources.length} sources`
+        : `${span(p.fair.low, p.fair.high)} by ${bookName(p.fair.sources[0].book)}${p.fair.retail ? ", a retail book" : ""}`;
+    const worth = (x: number): string => (x >= 0 ? `${dollars(x, 0)} under` : `${dollars(-x, 0)} over`);
+    lines.push(`    Price    fair ${range}. The stake is ${worth(p.check.mid)} fair at the middle, ${worth(p.check.low)} at the lowest, ${worth(p.check.high)} at the highest.` + (p.fair.spread > PRICE_UNSURE ? " The sources disagree: unsure." : ""));
+  } else {
+    lines.push("    Price    no book's line was read: the price is not checked, and the chances below are those of the price paid.");
+  }
+  lines.push(`    Rule     ${RULE_WORD[p.rule]}. Kelly's stake: ${p.kelly ? dollars(p.kelly.spent, 0) : "nothing"}.`);
+  lines.push(`    Sales    ${salesWords(h)}`);
+  lines.push(`    By hand  ${outcomeWords(p.hand)}`);
+  const stop = p.engine.plan.stop;
+  lines.push(`    Engine   ${stop === null ? (f.engine.stop === null ? "no stop." : "no stop can be set clear of a price this low.") : `stop at ${cents(stop)}.`} ${outcomeWords(p.engine)} An estimate.`);
+  if (p.dog) {
+    const d = p.dog.hand.plan;
+    lines.push(
+      `    No view  in place of ${dollars(f.stake / 2, 0)} on each club, which is this and a pair that pays only its fees: ${whole(d.qty)} of ${p.dog.code} at ${cents(p.dog.entry.price)} on ${VENUE_NAME[p.dog.entry.venue]}, ${dollars(d.spent)}. ` +
+        (d.sales.length ? `Sales ${saleList(d)}. ` : "") +
+        outcomeWords(p.dog.hand),
+    );
+  }
+  return lines;
+}
+
+function fixedLines(f: FixedSheet, league: string): string[] {
+  const out: string[] = [];
+  const stake = dollars(f.stake, 0);
+  out.push(`AT ${stake} A GAME: one club of each game by the cheapest way in, with the sales that go with it`);
+  out.push("This part is not the rule speaking: it always gives a way in. Beside each club is the rule's own word and Kelly's stake, which is nothing where the price is not under fair.");
+  out.push("The club of a game is the one whose price stands better against the middle fair price. The order is by the price against the LOWEST fair price any source gives, the best first.");
+  out.push("");
+  out.push("  BY HAND, on the app:");
+  out.push("    1. Rest a limit buy at the price given. A bid left resting on Polymarket US pays no fee.");
+  out.push("    2. When it fills, rest the sales, good till cancelled. Each stands alone: none needs another to fill.");
+  out.push(`    3. Not filled ${f.cancelMin} minutes before the start: cancel it and skip the game.`);
+  out.push("    4. Once the game is on, do nothing. Never sell at the market.");
+  out.push("    On Kalshi, look at the sales after any halt: it cancels resting orders when a paused market reopens.");
+  if (f.engine.stop !== null) {
+    out.push(`  WITH AN ENGINE that watches the bid: the same buy and sales, and a stop that sells what is left when the bid is ${pct(f.engine.stop)} of the price paid or less. The stop comes down once every sale has filled.`);
+    out.push("    Its figures are ESTIMATES: the stop is counted as sold at its own price at the API's taker fee, and a price that jumps sells lower. Neither app takes a stop order.");
+  }
+  out.push("  The chances are those of a fair price that moves without jumps, at the middle fair price: a sale fills that often at the most, and the whole stake is lost that often at the least.");
+  out.push(
+    `  If every buy fills, over the ${count(f.plans.length, "game")}: by hand ${dollars(f.sum.hand.mean, 0)} on average, a week ${dollars(f.sum.hand.swing, 0)} from that either way, ${dollars(f.sum.hand.worst, 0)} at the worst; ` +
+      `with the engine ${dollars(f.sum.engine.mean, 0)}, ${dollars(f.sum.engine.swing, 0)} either way, ${dollars(f.sum.engine.worst, 0)} at the worst.`,
+  );
+  out.push("");
+  if (f.season.length) {
+    const per = (x: number): string => dollars(x * f.stake, 0);
+    out.push(`  WHAT THE RECORD SHOWS of each shape: every club of ${f.seasonGames} ${league.toUpperCase()} games by the minute on Kalshi, bought at the bid of its scheduled start, per ${stake}`);
+    out.push(`    ${"shape".padEnd(24)} ${"lost it all".padStart(11)} ${"lost part".padStart(9)} ${"no loss".padStart(7)} ${"sales filled".padStart(14)} ${"on average".padStart(18)} ${"one result".padStart(10)} ${"worst".padStart(7)}`);
+    for (const s of f.season) {
+      const c = s.cell;
+      out.push(
+        `    ${s.policy.padEnd(24)} ${pct(c.lostAll).padStart(11)} ${pct(c.lostPart).padStart(9)} ${pct(c.ahead).padStart(7)} ${c.sales.map((x) => pct(x)).join(" ").padStart(14)} ${`${per(c.mean)} (+/- ${per(c.meanSe)})`.padStart(18)} ${`+/- ${per(c.swing)}`.padStart(10)} ${per(c.worst).padStart(7)}`,
+      );
+    }
+    out.push("    No shape's average is told from another's: the give or take of each is larger than the differences. The shapes change how results are spread, not what they come to.");
+    out.push("    A bid is counted as filled at the bid of the scheduled start. How often one fills is not known from these bars.");
+    out.push("");
+  }
+  f.plans.forEach((p, i) => out.push(...planLines(p, i + 1, f), ""));
+  return out;
 }
 
 /** The sheet as plain text, for a person to read and act on. */
@@ -428,16 +764,21 @@ export function priceSheetText(s: PriceSheet): string {
   out.push(`THE PRICE SHEET: ${s.league.toUpperCase()}, ${count(games, "game")} still to start, read ${s.at}`);
   out.push(PRICE_LABEL);
   out.push("");
-  out.push("The fair price of a club is a sportsbook's price of it with the book's margin taken out. That is done two ways, by shares and by the power way, which takes more of the margin from the longshot. A club counts as under fair only against the lower of the two.");
-  const sharp = s.books.some((b) => REF_SHARP.includes(b.book));
+  out.push(
+    "The fair price of a club is the middle of the sharp sources read, each one's price of it with its margin taken out. The margin is taken out two ways, by shares and by the power way, which takes more of it from the longshot; the range is the least and the most any source gives by either. A club counts as under fair only against the lowest.",
+  );
+  const sharp = s.books.some((b) => PRICE_SHARP.includes(b.book));
   out.push(
     s.books.length
       ? `Books read: ${s.books.map((b) => `${bookName(b.book)} (${count(b.games, "game")}, from ${b.from === "espn" ? "ESPN's scoreboard" : "OpticOdds"})`).join(", ")}.` +
-          (sharp ? "" : " None of the sharp books (Pinnacle, Circa Sports, BookMaker) was read: a retail book's line is softer, and its fair price is a looser one.")
+          (sharp ? "" : " None of the sharp sources (Pinnacle, Circa Sports, BookMaker, Betfair Exchange, Novig) was read: a retail book's line is softer, and its fair price is a looser one.")
       : "Books read: none. No club has a fair price, so nothing here can be acted on.",
   );
+  if (sum.meanSpread !== null) {
+    out.push(`Between the sources: ${cents(sum.meanSpread)} apart on average${sum.unsure ? `, and more than ${cents(PRICE_UNSURE)} apart on ${count(sum.unsure, "club")}, marked unsure` : ""}. A gap smaller than that is not a gap.`);
+  }
   out.push(
-    `The rule: buy at the offer where it costs ${cents(s.rule.minGap)} or more under fair with the fee; else leave a bid resting where that would; else pass. ` +
+    `The rule: buy at the offer where it costs ${cents(s.rule.minGap)} or more under the lowest fair price with the fee; else leave a bid resting where that would; else pass. ` +
       `The stake is ${pct(s.rule.kelly)} of the share of a ${dollars(s.rule.bankroll)} bankroll that grows it fastest at that gap, and never over ${dollars(s.rule.cap)} a club. The loss is limited by the size of the stake, not by a stop.`,
   );
   const own = Object.entries(s.account ?? {}).flatMap(([v, f]) => (f ? [`${VENUE_NAME[v as Venue]} ${[f.taker === undefined ? "" : `${pct(f.taker, 3)} of p(1 - p) to take`, f.maker === undefined ? "" : `${pct(f.maker, 3)} to rest`].filter(Boolean).join(", ")}`] : []));
@@ -446,13 +787,14 @@ export function priceSheetText(s: PriceSheet): string {
   out.push("");
   out.push("IN SHORT");
   out.push(
-    `  ${count(sum.clubs, "club")}, ${sum.priced} with a fair price. At the offer ${sum.underAtOffer} cost${sum.underAtOffer === 1 ? "s" : ""} less than the lower fair price` +
-      (sum.meanOfferGap === null ? "." : `; on average a club costs ${against(sum.meanOfferGap, "lower")}.`),
+    `  ${count(sum.clubs, "club")}, ${sum.priced} with a fair price. At the offer ${sum.underAtOffer} cost${sum.underAtOffer === 1 ? "s" : ""} less than the lowest fair price` +
+      (sum.meanOfferGap === null ? "." : `; on average a club costs ${against(sum.meanOfferGap, "lowest fair price")}.`),
   );
   const unpriced = sum.clubs - sum.priced;
-  out.push(`  To buy at the offer: ${sum.buys}. To leave a bid resting: ${sum.rests}. To pass: ${sum.priced - sum.buys - sum.rests}.${unpriced ? ` With no line: ${unpriced}.` : ""} If every order fills: ${dollars(sum.staked)} in all, and that is the most that can be lost.`);
+  out.push(`  The rule: to buy at the offer ${sum.buys}, to leave a bid resting ${sum.rests}, to pass ${sum.priced - sum.buys - sum.rests}.${unpriced ? ` With no line: ${unpriced}.` : ""} If every one of its orders fills: ${dollars(sum.staked)} in all, and that is the most that can be lost.`);
   out.push("");
-  out.push("THE CLUBS, the widest gap first");
+  if (s.fixed) out.push(...fixedLines(s.fixed, s.league));
+  out.push("THE RULE'S OWN SHEET: every club, the widest gap first");
   out.push("");
   s.rows.forEach((r, i) => out.push(...rowLines(r, i + 1, s.rule), ""));
   if (s.pairs.length) {
@@ -477,6 +819,6 @@ export function priceSheetText(s: PriceSheet): string {
     }
     out.push("");
   }
-  out.push("TO BE GRADED after the games, on three things: what was paid against the fair price at the last reading before the start; how many bids filled; and dollars.");
+  out.push("TO BE GRADED after the games (scripts/sportsPlayGrade.ts), on four things: whether each buy filled; what was paid against the fair price at the last reading before the start; which sales filled; and dollars, against the chances written here.");
   return out.join("\n");
 }

@@ -2,21 +2,21 @@
 /**
  * PRICE SHEET, command line: read the games of a league still to start on the venues an order
  * can be placed on, read the sportsbooks' lines of them, and print what each club costs against
- * what it is worth, the widest gap first (src/sportsVenues/playPrice.ts, whose header says what
- * a fair price is and what the rule is). Read-only: public market data, the books' lines, and
- * the season's bars that ship with the code. No order is placed.
+ * what it is worth (src/sportsVenues/playPrice.ts, whose header says what a fair price is, what
+ * the rule is, and what the part at a set stake a game is). Read-only: public market data, the
+ * books' lines, and the season's bars that ship with the code. No order is placed.
  *
- * The lines are read from OpticOdds when OPTIC_ODDS_KEY is set (the sharp books; the key goes
- * in a header and is never printed), and from ESPN's public scoreboard, which carries one
+ * The lines are read from OpticOdds when OPTIC_ODDS_KEY is set (the five sharp sources; the key
+ * goes in a header and is never printed), and from ESPN's public scoreboard, which carries one
  * retail book and needs no key. A book both give is taken from OpticOdds.
  *
  *   --league <name>      nfl, nba, nhl or mlb (default nfl)
  *   --days <n>           games starting within this many days (default 4)
- *   --bankroll <dollars> what the stakes are shares of (default 7000)
- *   --cap <dollars>      the most staked on a club (default 200)
- *   --min-gap <cents>    a club is bought only this far under the lower fair price (default 1)
+ *   --stake <dollars>    the set stake a game of the sheet's second part (default 500); 0 leaves the part out
+ *   --bankroll <dollars> what the rule's stakes are shares of (default 7000)
+ *   --cap <dollars>      the most the rule stakes on a club (default 200)
+ *   --min-gap <cents>    the rule buys a club only this far under the lowest fair price (default 1)
  *   --kelly <percent>    the part of Kelly's share that is staked (default 25)
- *   --keep <percent>     the share of the win the optional second order leaves riding (default 50)
  *   --venues <list>      the venues an order can be placed on, with commas (default kalshi,polymarket_us)
  *   --taker <list>       what this account pays to take where that is not the published fee, as
  *                        venue=percent of p(1 - p) with commas: polymarket_us=2.085 is the API's
@@ -35,12 +35,12 @@ import { MICRO_PER_DOLLAR } from "../src/sportsVenues/lockMath";
 import { opticFromEnv } from "../src/sportsVenues/opticOdds";
 import { loadPlayHistoryBars } from "../src/sportsVenues/playHistory";
 import { mergeLines, readEspnLines, readOpticLines, type LinesRead } from "../src/sportsVenues/playLines";
-import { priceSheetOf, priceSheetText } from "../src/sportsVenues/playPrice";
-import { seasonPositions, type AccountFees } from "../src/sportsVenues/playSheet";
+import { seasonPositions, type AccountFees } from "../src/sportsVenues/playPolicy";
+import { PRICE_FEED_BOOKS, priceSheetOf, priceSheetText } from "../src/sportsVenues/playPrice";
 import { assembleGames, readKalshiGames, readPolyUsListings } from "../src/sportsVenues/readers";
 import { VENUES, type Venue } from "../src/sportsVenues/types";
 
-const FLAGS = ["league", "days", "bankroll", "cap", "min-gap", "kelly", "keep", "venues", "taker", "maker", "out"];
+const FLAGS = ["league", "days", "stake", "bankroll", "cap", "min-gap", "kelly", "venues", "taker", "maker", "out"];
 const LEAGUES: readonly KalshiLeague[] = ["NFL", "NBA", "NHL", "MLB"];
 
 function flags(argv: string[]): Map<string, string> {
@@ -81,8 +81,8 @@ async function main(): Promise<number> {
     kelly: within("kelly", f.get("kelly"), 25, 1, 100) / 100,
     bankroll: Math.round(within("bankroll", f.get("bankroll"), 7_000, 1, 100_000_000) * MICRO_PER_DOLLAR),
     cap: Math.round(within("cap", f.get("cap"), 200, 1, 1_000_000) * MICRO_PER_DOLLAR),
-    keep: within("keep", f.get("keep"), 50, 1, 99) / 100,
   };
+  const stake = Math.round(within("stake", f.get("stake"), 500, 0, 1_000_000) * MICRO_PER_DOLLAR);
   const fees: AccountFees = {};
   feesOf("taker", f.get("taker"), fees);
   feesOf("maker", f.get("maker"), fees);
@@ -97,15 +97,15 @@ async function main(): Promise<number> {
   const games = assembleGames(kalshi, poly);
 
   const optic = opticFromEnv();
-  const none: LinesRead = { lines: new Map(), problems: optic.problem ? [`OpticOdds: ${optic.problem}`] : [] };
-  const [sharp, espn] = await Promise.all([optic.key ? readOpticLines(games, { key: optic.key, books: optic.books }) : none, readEspnLines(games)]);
+  const none: LinesRead = { lines: new Map(), problems: [] };
+  const [sharp, espn] = await Promise.all([optic.key ? readOpticLines(games, { key: optic.key, books: PRICE_FEED_BOOKS }) : none, readEspnLines(games)]);
   const read = mergeLines(sharp, espn);
   for (const p of read.problems) console.error(`Not read: ${p}`);
-  if (!optic.key) console.error("OPTIC_ODDS_KEY is not set: the sharp books were not read, and the fair price is from the book ESPN carries.");
+  if (!optic.key) console.error("OPTIC_ODDS_KEY is not set: the sharp sources were not read, and the fair price is from the book ESPN carries.");
 
   const bars = loadPlayHistoryBars();
-  if (!bars) console.error("The season's bars could not be read: the second order is printed with no season beside it.");
-  const sheet = priceSheetOf(games, read.lines, { nowMs, league, tradable, rule, fees, positions: bars ? seasonPositions(bars.games, league) : undefined });
+  if (!bars) console.error("The season's bars could not be read: the shapes are printed with no record beside them.");
+  const sheet = priceSheetOf(games, read.lines, { nowMs, league, tradable, rule, fees, ...(stake > 0 ? { fixed: { stake } } : {}), positions: bars ? seasonPositions(bars.games, league) : undefined });
   if (!sheet.rows.length) throw new Error(`no ${league} club is offered on ${tradable.join(" or ")}`);
   const text = priceSheetText(sheet);
   console.log(text);
