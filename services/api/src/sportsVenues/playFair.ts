@@ -778,7 +778,16 @@ function readingOf(games: number, rows: FairRow[], trades: FairTradeRow[]): stri
     const a = pick(r);
     const z = back ? pick(back) : undefined;
     if (!a || !z || a.closed === null || z.closed === null) continue;
-    const who = z.closed > a.closed ? `${venue} follows ${book} more than ${book} follows ${venue}` : `${book} follows ${venue} more than ${venue} follows ${book}`;
+    // who follows whom is said only of a difference chance would not give, and of a price that did go toward the other
+    const se = a.closedSe === null || z.closedSe === null ? null : Math.sqrt(a.closedSe ** 2 + z.closedSe ** 2);
+    const who =
+      se === null || Math.abs(z.closed - a.closed) <= 2 * se
+        ? "The two are no further apart than chance would give over these games: neither is shown to follow the other"
+        : Math.max(a.closed, z.closed) <= 0
+          ? "Neither went toward the other's price"
+          : z.closed > a.closed
+            ? `${venue} follows ${book} more than ${book} follows ${venue}`
+            : `${book} follows ${venue} more than ${venue} follows ${book}`;
     out.push(`${book} and ${venue}, in play: in ${a.horizonMs / 1000} seconds ${venue} covered ${pct(z.closed)} of the distance to ${book}, and ${book} covered ${pct(a.closed)} of the distance to ${venue}. ${who}.`);
   }
   const filled = trades.reduce((n, t) => n + (t.byDelay[0]?.filled ?? 0), 0);

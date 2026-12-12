@@ -239,7 +239,7 @@ test("a card: the game, the rules, every signal of both origins with its marks, 
   assert.equal(card.gaps[1].after.length, PLAY_RULES.delaysMs.length);
 
   // ---- the jumps, as the replay made them, less the key the card already has ----
-  assert.deepEqual(card.jumps, parts.jumps.map(({ key: _key, ...j }) => j));
+  assert.deepEqual(card.jumps, parts.jumps.map(({ key: _key, sinceMs: _since, ...j }) => j));
   assert.deepEqual(card.jumps[1].order, [
     { venue: "kalshi", ms: at(60), readGapMs: 0 },
     { venue: "prophetx", ms: at(60.6), readGapMs: 1000 },
@@ -603,8 +603,8 @@ test("the books and the fair price over the season: a card keeps what its game's
   // ---- by hand: six jumps in play in the three games (two in each), and Pinnacle back at the new price 2 s before Kalshi each time ----
   const [pin, dk] = sum.books.books;
   assert.deepEqual([sum.books.games, sum.books.of, pin.book, pin.games, pin.marginCents], [3, 4, "pinnacle", 3, 2]);
-  assert.deepEqual(pin.jumps, { seen: 6, made: 6, timed: 6, first: 6, firstClear: 6, offFirst: 6, behindFirstMs: -2000, offAheadMs: 3000 });
-  assert.deepEqual(pin.pairs, [{ venue: "kalshi", both: 6, bookFirst: 6, venueFirst: 0, tooClose: 0, venueBehindMs: 2000 }]);
+  assert.deepEqual(pin.jumps, { seen: 6, made: 6, timed: 6, first: 6, firstClear: 6, offFirst: 6, offTimed: 6, offAlready: 0, owed: 0, behindFirstMs: -3000, offAheadMs: 3000, offBehindFirstMs: -3000, offForMs: 1000 });
+  assert.deepEqual(pin.pairs, [{ venue: "kalshi", both: 6, bookFirst: 6, venueFirst: 0, tooClose: 0, venueBehindMs: 3000 }]);
   // off its board for a second each time, and back six cents from where it left; Kalshi is read 10 s either side of five of them (the sixth is 8 s from the end of its record)
   assert.deepEqual([pin.off.count, pin.off.lifeMs, pin.off.cameBack, pin.off.cameBackMoved, pin.off.venues.map((v) => [v.venue, v.known, v.movedBefore, v.movedAfter])], [6, 1000, 6, 6, [["kalshi", 5, 0, 5]]]);
   // DraftKings 6 s after Kalshi: how finely the feed reads it was not measured, so that is too close to call
@@ -640,8 +640,8 @@ test("the books and the fair price over the season: a card keeps what its game's
   const page = renderPlayCardHtml({ base: "/lockin", key: "k", nav: "", label: "", days: 30, cards: { onFile: 4, latest: null, madeNow: 0, beingRead: 0 }, scorecard: sum, games: [], show: { origin: null, venues: null } });
   for (const title of ["6 · The sportsbooks beside the venues, over these games", "7 · The fair price, tested over these games", "8 · The games"]) assert.ok(page.includes(title), title);
   assert.match(page, /<b>3<\/b> of 4 games in this window hold the sportsbooks' prices/);
-  assert.match(page, /<td class="lbl">Pinnacle and Kalshi<\/td><td>6<small>too few to read<\/small><\/td><td>6<\/td><td>0<\/td><td>0<\/td><td>2 s<\/td>/);
-  assert.ok(page.includes("Each jump of section 5, with each book timed the same way"));
+  assert.match(page, /<td class="lbl">Pinnacle and Kalshi<\/td><td>6<small>too few to read<\/small><\/td><td>6<\/td><td>0<\/td><td>0<\/td><td>3 s<\/td>/);
+  assert.ok(page.includes("Each jump of section 5, with each book timed by the first thing it said of the move"));
   assert.ok(page.includes("The signal rule of the replay with each way as the fair price"));
   assert.ok(!/[\u2013\u2014]/.test(page));
 });

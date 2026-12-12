@@ -5,7 +5,33 @@
  *   WHO MOVES FIRST. A jump is the middle price across the venues moving by `jumpCents` or more
  *   inside `jumpWithinMs` and staying moved. For each jump, each venue's time is the first
  *   reading at which its own middle was past the halfway point of the move. The venue with the
- *   earliest time led; the others' waits are how long their old price stood.
+ *   earliest time led; the others' waits are how long their old price stood. One move is one
+ *   jump. The next is measured from no earlier than where the last one's measure ended, not
+ *   from a price in the middle of it. A move that goes on the same way, with its first venue
+ *   inside the look-back of the last venue of the one before, is that one's next leg (a goal
+ *   moves the venues at once on wide quotes and again some ten seconds on as their books
+ *   re-form): the jump's end price is carried on, and who was first stays who was first. A
+ *   venue's middle here leaves out a quote pulled: one whose two sides both went apart by more
+ *   than a cent about where it stood (at a whistle), or that is crossed, has not moved, and
+ *   moves neither the venues' middle nor the venue's time (playStood). Whether there was a
+ *   move at all is asked once more, more strictly: a jump must also be a move in the venues'
+ *   middle read with a side taken away left out (the other side left about where it was),
+ *   which is how a goal reaches a venue and also how nothing does. The move that closes the market
+ *   (a winner in overtime) has no middle to end at, the venues showing 99 bid and nothing
+ *   offered: its end is made of the sides they show (`closed`). The scoreboard's change is
+ *   put beside the first jump after which it came that went the scorer's way. A
+ *   venue's time is its middle's first reading past halfway, unless it took the move back:
+ *   within `jumpHoldMs` its whole quote was on the old side of halfway again (in a fall its bid
+ *   above halfway, in a rise its ask below) and its middle was not past halfway again before
+ *   that time was up. A bid pulled for three seconds and put back takes the middle past halfway
+ *   and is not the move. A middle that swings back across halfway is not a move taken back: for
+ *   some ten seconds after a goal a venue's quote is wide (a bid at 17 under an ask at 39) and
+ *   its middle goes where the far side is put, while the side the news took away stays gone.
+ *   Nor is one step back in a climb (69 / 71, then 67 / 69, then 70 / 71 a second on). A venue
+ *   is looked at from fifteen seconds before the measure opens, so that one well ahead of the
+ *   rest is timed where it went; but one whose middle was on the old side of halfway then and
+ *   again as the measure opened is timed from the opening on: what it did between and took back
+ *   (in basketball, a basket answered by a basket) was not this move.
  *
  *   HOW LONG A GAP LIVES. A gap is one club bought on one venue and the other club on another
  *   for less than the $1 the pair pays, after both venues' taker fees in play: the lock the
@@ -95,6 +121,8 @@ export interface PlayRules {
   jumpWithinMs: number;
   /** and still at least half as far this long after */
   settleMs: number;
+  /** a venue past halfway of a move whose whole quote is back on the old side of halfway within this long, and is still short of halfway when it is up, took the move back: that reading was not its move */
+  jumpHoldMs: number;
   /** a gap is a lock worth at least this after fees, cents a contract */
   lockEdgeCents: number;
   /** a signal is an offer this far under the others' middle after its fee, cents */
@@ -119,6 +147,7 @@ export const PLAY_RULES: PlayRules = {
   jumpCents: 3,
   jumpWithinMs: 30_000,
   settleMs: 20_000,
+  jumpHoldMs: 5_000,
   lockEdgeCents: 0.5,
   signalCents: 1,
   delaysMs: [0, 250, 1_000, 2_000, 5_000],
@@ -207,7 +236,15 @@ export interface PlayJump {
   toCents: number;
   /** each venue that made the move, earliest first: when its middle was past halfway, and its read gap */
   order: Array<{ venue: Venue; ms: number; readGapMs: number }>;
-  /** the scoreboard's change nearest after it, when there is one within three minutes */
+  /** when the move went on in a further leg: the last venue of the last leg. `toCents` is then where that leg ended */
+  untilMs?: number;
+  /** the moment `fromCents` is the middle of: where the measure of this move opened. Not kept in a card */
+  sinceMs?: number;
+  /** its measure opened where the last jump's ended: the two moves were back to back. Not kept in a card */
+  follows?: true;
+  /** the venues had stopped quoting both sides when its measure ended: the move that closed the market (a winner in overtime). `toCents` is then made of the sides they still showed. Not kept in a card */
+  closed?: true;
+  /** the scoreboard's change that is this move's: by the club the move went to, within three minutes after it, with no later jump that club's way before the change. `boardLagMs` is the change less the jump, and is under zero for a board that was ahead */
   score?: { away: number; home: number; note: string; boardLagMs: number };
 }
 
@@ -545,8 +582,8 @@ export function playBooks(game: PlayGame, rules: Pick<PlayRules, "liveGapMs"> = 
 export interface PlayScoreFacts {
   /** the scoreboard's readings in time order */
   scores: PlayScore[];
-  /** each reading whose score was not the one before it */
-  changes: Array<{ ms: number; away: number; home: number; note: string }>;
+  /** each reading whose score was not the one before it, and the club that scored (null when both scores changed, or one went down) */
+  changes: Array<{ ms: number; away: number; home: number; note: string; by: Side | null }>;
   /** when the scoreboard first showed the game under way; null when it never did */
   begunMs: number | null;
   /** the club ahead when the scoreboard said FINAL; null until then, and for a tie */
@@ -557,7 +594,9 @@ export function playScoreFacts(game: PlayGame): PlayScoreFacts {
   const scores = [...game.scores].sort((a, b) => a.ms - b.ms);
   const changes: PlayScoreFacts["changes"] = [];
   for (let i = 1; i < scores.length; i += 1) {
-    if (scores[i].away !== scores[i - 1].away || scores[i].home !== scores[i - 1].home) changes.push({ ms: scores[i].ms, away: scores[i].away, home: scores[i].home, note: scores[i].note });
+    const da = scores[i].away - scores[i - 1].away;
+    const dh = scores[i].home - scores[i - 1].home;
+    if (da !== 0 || dh !== 0) changes.push({ ms: scores[i].ms, away: scores[i].away, home: scores[i].home, note: scores[i].note, by: da > 0 && dh === 0 ? "away" : dh > 0 && da === 0 ? "home" : null });
   }
   const begun = scores.find((x) => x.status === "IN_PROGRESS" || (x.period >= 1 && !NOT_BEGUN.test(x.status)));
   const ended = scores[scores.length - 1];
@@ -594,6 +633,94 @@ export function playFollow(b: PlayBooks, rules: Pick<PlayRules, "delaysMs" | "ho
   });
 }
 
+/** both sides of a quote going apart by more than this, hundredths of a cent, is a quote pulled and not a move */
+export const PLAY_PULLED = 100;
+
+/**
+ * A venue's middle as a jump reads it, one for each reading of the track. A venue has a STANDING
+ * quote, and a reading whose bid is lower than the standing bid and whose ask is higher has
+ * widened about where the venue stood. Two things do that, and they are told apart by the side
+ * that gave least:
+ *   - a quote pulled, at a whistle: 32 / 33, then 27.5 / 60. Both sides went apart by more than
+ *     a cent (`PLAY_PULLED`). That is not a move: the middle stays the standing quote's, and the
+ *     venue is pulled until a reading that does not contain the standing quote (27.5 / 57 and
+ *     30.8 / 60.6 are still the pull; 33.5 / 40 is its new quote);
+ *   - a goal's first tick: 11.5 / 12, then 10.5 / 27. One side was taken away and the other
+ *     gave a cent or less. That is a move: the reading's own middle counts. The standing quote
+ *     stays, so that what comes after is still measured from where the venue stood.
+ * A reading whose bid is above its ask, or the same as it, says nothing: the standing middle.
+ * (One venue gives hundreds of such readings a game.) Any other reading with both sides is the
+ * new standing quote. Null where the venue was not being read or a side
+ * was missing, and the standing quote is then lost.
+ *
+ * Seen 12 Dec 2026 (Islanders at Hurricanes, a penalty): two venues of four pulled their quotes,
+ * their middles rose 7 and 11 cents, the venues' middle with them, and a jump was found 29.6 s
+ * before any venue moved. Holding every widened reading, as was tried first, timed 6 of 28 venues
+ * 1 to 5 s late at goals, and one goal 9 s late. A venue that does pull its quote at a goal
+ * (Novig: 63 / 70.5 to 42 / 80) is timed when its quote re-forms, a second or two after its
+ * still pulled middle happens to pass halfway.
+ *
+ * WHETHER THERE WAS A MOVE AT ALL is asked once more, more strictly (`oneSide`). A first tick
+ * is how a venue's move begins, and it is also how nothing begins: a bid taken away for two
+ * seconds and put back (89.69 / 91.67, then 46.51 / 91.67) has the same shape. Read this way a
+ * venue stays at its standing quote through any reading in which one side went away by more
+ * than a cent and the other did not come after it by more than a cent (46.51 / 90.91 against
+ * 87.65 / 91.30 is still the bid taken away; 6 / 20 against 40 / 41 is a move), and every other
+ * reading is its new quote. A jump found in the venues' middle must also have gone half the
+ * least jump in the middle of these, from where its measure opened to where it ended; when it
+ * did not, there was no move. This reading takes jumps away and does nothing else: where a jump
+ * is, what it went from and to, and each venue's time in it are read as before. (Finding jumps
+ * in it, tried first, moved the halfway of every jump by a fraction of a cent and with it one
+ * venue time in eight.) Seen 12 Dec 2026 (Rangers at Red Wings, four minutes left, nothing
+ * happening): two venues each had one side taken away within ten seconds of the other, and a
+ * jump was found.
+ */
+export function playStood(tr: PlayTrack, live: (t: number) => boolean, oneSide = false): Array<number | null> {
+  const out: Array<number | null> = [];
+  let bid = 0;
+  let ask = 0;
+  let has = false;
+  let pulled = false;
+  for (let i = 0; i < tr.ms.length; i += 1) {
+    const m = playMid({ bid: tr.bid[i], ask: tr.ask[i] });
+    if (m === null || !live(tr.ms[i])) {
+      has = false;
+      pulled = false;
+      out.push(null);
+      continue;
+    }
+    // crossed, or locked (bid and ask the same): no quote to stand on. Were a locked reading the standing quote,
+    // every ordinary quote after it would be a widening of it
+    if (tr.bid[i] >= tr.ask[i]) {
+      out.push(has ? (bid + ask) / 2 : null);
+      continue;
+    }
+    // how far each side went away from the standing quote (less than nothing: it came in)
+    const down = bid - tr.bid[i];
+    const up = tr.ask[i] - ask;
+    if (oneSide) {
+      if (has && ((down > PLAY_PULLED && up > -PLAY_PULLED) || (up > PLAY_PULLED && down > -PLAY_PULLED))) {
+        out.push((bid + ask) / 2);
+        continue;
+      }
+    } else if (has && down > 0 && up > 0) {
+      if (!pulled && down > PLAY_PULLED && up > PLAY_PULLED) pulled = true;
+      out.push(pulled ? (bid + ask) / 2 : m);
+      continue;
+    }
+    bid = tr.bid[i];
+    ask = tr.ask[i];
+    has = true;
+    pulled = false;
+    out.push(m);
+  }
+  return out;
+}
+
+/** a scoreboard's change is looked for a jump in the three minutes before it, and failing that in the 15 s after */
+export const SCORE_BEFORE_MS = 180_000;
+export const SCORE_AFTER_MS = 15_000;
+
 /** Work one game's record into its jumps, gaps and signals. `books` is the record set out already, when the caller has it. */
 export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES, books: PlayBooks = playBooks(game, rules)): PlayParts {
   const { key, head, fromMs, toMs, venues, tracks, coverage, times, isLive, quoteAt, middleAt, gapAt, feeOf } = books;
@@ -604,6 +731,27 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES, books
   const theta = rules.signalCents * 100;
 
   // ---- one pass: the middle of the away side, the gaps, the signals ----
+  // the middle a jump is found in is made of standing quotes: a quote pulled wide is not a move (`stood`). A jump
+  // found there must also be a move in the venues' middle read more strictly, with a side taken away left out
+  // (`held`): that reading only ever takes a jump away. It gives no jump its time, its ends or its venues' times
+  const stood = new Map<Venue, Array<number | null>>();
+  const held = new Map<Venue, Array<number | null>>();
+  for (const v of venues) {
+    const tr = (tracks.get(v) as Record<Side, Track>).away;
+    stood.set(v, playStood(tr, (t) => isLive(v, t)));
+    held.set(v, playStood(tr, (t) => isLive(v, t), true));
+  }
+  const readAt = (of: Map<Venue, Array<number | null>>, v: Venue, t: number): number | null => {
+    if (!isLive(v, t)) return null;
+    const i = lastAt((tracks.get(v) as Record<Side, Track>).away.ms, t);
+    return i < 0 ? null : (of.get(v) as Array<number | null>)[i];
+  };
+  const stoodAt = (v: Venue, t: number): number | null => readAt(stood, v, t);
+  /** the venues' middle at `t` with a side taken away left out; null with fewer than two venues */
+  const heldAt = (t: number): number | null => {
+    const ms = venues.map((v) => readAt(held, v, t)).filter((m): m is number => m !== null);
+    return ms.length >= 2 ? (median(ms) as number) : null;
+  };
   const consT: number[] = [];
   const consV: Array<number | null> = [];
   const locks: PlayLock[] = [];
@@ -620,7 +768,8 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES, books
       const m = midOf((q.get(v) as Record<Side, ReturnType<typeof quoteAt>>)[side]);
       if (m !== null) mids[side].push({ v, m });
     }
-    const c = mids.away.length >= 2 ? (median(mids.away.map((x) => x.m)) as number) : null;
+    const standing = venues.map((v) => stoodAt(v, t)).filter((m): m is number => m !== null);
+    const c = standing.length >= 2 ? (median(standing) as number) : null;
     if (!consV.length || consV[consV.length - 1] !== c) {
       consT.push(t);
       consV.push(c);
@@ -710,35 +859,88 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES, books
   const { scores, changes, begunMs, winner } = playScoreFacts(game);
   const jumps: PlayJump[] = [];
   let next = -Infinity;
+  // where the last jump found was measured to: the next is measured from no earlier (one move is one jump)
+  let measured = -Infinity;
   for (let j = 0; j < consT.length; j += 1) {
     const t = consT[j];
     const now = consV[j];
     if (now === null || t < next) continue;
-    const ref = consAt(t - rules.jumpWithinMs);
+    const since = Math.max(t - rules.jumpWithinMs, measured);
+    const follows = since === measured;
+    const ref = consAt(since);
     if (ref === null || Math.abs(now - ref) < J) continue;
     const dir = now > ref ? 1 : -1;
-    const end = t + rules.settleMs > toMs ? null : consAt(t + rules.settleMs);
+    let end = t + rules.settleMs > toMs ? null : consAt(t + rules.settleMs);
+    // The move that closes the market (a winner in overtime) leaves no middle to end at: the venues are still being
+    // read and show one side or none (99 bid and nothing offered). Its end is made of the sides they do show
+    let closed = false;
+    if (end === null && t + rules.settleMs <= toMs) {
+      const sides: number[] = [];
+      for (const v of venues) {
+        const q = quoteAt(v, "away", t + rules.settleMs);
+        if (!q) continue;
+        if (q.bid > 0 && q.ask > q.bid) sides.push((q.bid + q.ask) / 2);
+        else if (q.bid > 0 && q.ask <= 0) sides.push(q.bid);
+        else if (q.ask > 0 && q.bid <= 0) sides.push(q.ask);
+      }
+      if (sides.length >= 2) {
+        end = median(sides) as number;
+        closed = true;
+      }
+    }
     // it must still be at least half as far: a price that went and came back is not a move anyone led
     if (end === null || (end - ref) * dir < J / 2) continue;
+    // and it must be as far in quotes that stand. A side taken away for a few seconds on two venues at once moves
+    // the venues' middle and is nothing; a goal's first tick has the same shape, and by now its quote has re-formed
+    if (!closed) {
+      const was = heldAt(since);
+      const is = heldAt(t + rules.settleMs);
+      if (was !== null && is !== null && (is - was) * dir < J / 2) continue;
+    }
     next = t + rules.settleMs;
     const half = (ref + end) / 2;
-    const from = t - rules.jumpWithinMs - 15_000;
+    const from = Math.max(t - rules.jumpWithinMs - 15_000, measured);
     const order: PlayJump["order"] = [];
     for (const v of venues) {
       const tr = (tracks.get(v) as Record<Side, Track>).away;
+      const st = stood.get(v) as Array<number | null>;
       let i = lastAt(tr.ms, from);
       // where it stood as the window opened: it must have been on the old side to be timed
       let before: boolean | null = null;
       if (i >= 0 && isLive(v, from)) {
-        const m = midOf({ bid: tr.bid[i], ask: tr.ask[i] });
+        const m = st[i];
         if (m !== null) before = (m - half) * dir < 0;
       }
+      // The move is measured from `since`. A venue on the old side of halfway when the look began and again as the
+      // measure opened had not made this move, whatever it did between: a price that went past halfway and came
+      // back (a basket answered by a basket) was something else, and the venue is timed from the opening on. One
+      // that was past halfway when the look began stays untimed, as below: a dip of a few seconds, read half a
+      // minute later as the price the venues came from, makes the way back look like a move, and with no venue
+      // to time it is not one
+      if (since > from && before === true) {
+        const k = lastAt(tr.ms, since);
+        const m = k > i ? st[k] : null;
+        if (m !== null && (m - half) * dir < 0) {
+          i = k;
+          before = true;
+        }
+      }
       for (i += 1; i < tr.ms.length && tr.ms[i] <= t + rules.settleMs; i += 1) {
-        if (!isLive(v, tr.ms[i])) continue;
-        const m = midOf({ bid: tr.bid[i], ask: tr.ask[i] });
+        const m = st[i];
         if (m === null) continue;
         const past = (m - half) * dir >= 0;
         if (past && before === true) {
+          // past halfway, then its whole quote back on the old side and not past halfway again within the hold: a
+          // quote pulled and put back, not its move. The middle alone coming back says nothing (on a wide quote it
+          // goes where the far side is put), and a quote that is back for a reading and past again is a step in a climb
+          let held = true;
+          for (let k = i + 1; k < tr.ms.length && tr.ms[k] <= tr.ms[i] + rules.jumpHoldMs; k += 1) {
+            const mk = st[k];
+            if (mk === null) continue;
+            if (dir < 0 ? tr.bid[k] > half : tr.ask[k] < half) held = false;
+            else if ((mk - half) * dir >= 0) held = true;
+          }
+          if (!held) continue;
           order.push({ venue: v, ms: tr.ms[i], readGapMs: gapAt(v, tr.ms[i]) });
           break;
         }
@@ -750,8 +952,33 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES, books
     if (order.length < 2) continue;
     order.sort((a, b) => a.ms - b.ms);
     const first = order[0].ms;
-    const tied = changes.find((c) => c.ms >= first - 15_000 && c.ms <= first + 180_000);
-    jumps.push({ key, ms: first, fromCents: cents(ref), toCents: cents(end), order, ...(tied ? { score: { away: tied.away, home: tied.home, note: tied.note, boardLagMs: tied.ms - first } } : {}) });
+    measured = t + rules.settleMs;
+    const before = jumps[jumps.length - 1];
+    if (before) {
+      const last = before.untilMs ?? before.order[before.order.length - 1].ms;
+      // the same way, its first venue inside the look-back of the last venue of the one before: that move going on.
+      // Its end is carried on; the venues' times stay those of the first leg, which is when the news reached them
+      if (dir === (before.toCents > before.fromCents ? 1 : -1) && first <= last + rules.jumpWithinMs) {
+        before.toCents = cents(end);
+        before.untilMs = Math.max(last, order[order.length - 1].ms);
+        continue;
+      }
+    }
+    jumps.push({ key, ms: first, fromCents: cents(ref), toCents: cents(end), order, sinceMs: since, ...(follows ? { follows: true as const } : {}), ...(closed ? { closed: true as const } : {}) });
+  }
+
+  // ---- the scoreboard's changes, each given to one jump at the most ----
+  // The board is behind the venues by seconds to minutes, so a change belongs to the LAST jump the scorer's way that
+  // began in the three minutes before it: an earlier, smaller move the same way is not this score. With none, to the
+  // first such jump in the 15 s after it (a board ahead of slow venues). A move made in legs, back to back the same
+  // way, is one score: the change goes to the first leg that has none. A jump keeps the first change it is given.
+  for (const c of changes) {
+    const way = (j: PlayJump): boolean => c.by === null || (c.by === "away") === j.toCents > j.fromCents;
+    let at = -1;
+    for (let i = 0; i < jumps.length && jumps[i].ms <= c.ms; i += 1) if (jumps[i].ms >= c.ms - SCORE_BEFORE_MS && way(jumps[i])) at = i;
+    if (at < 0) at = jumps.findIndex((j) => j.ms > c.ms && j.ms <= c.ms + SCORE_AFTER_MS && way(j));
+    while (at > 0 && jumps[at].follows && !jumps[at - 1].score && way(jumps[at - 1])) at -= 1;
+    if (at >= 0 && !jumps[at].score) jumps[at].score = { away: c.away, home: c.home, note: c.note, boardLagMs: c.ms - jumps[at].ms };
   }
 
   // ---- what was sent as it happened, followed from when it was sent ----
