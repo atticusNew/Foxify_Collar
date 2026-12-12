@@ -154,16 +154,29 @@ test("a sheet graded: each buy as the bars judge it, the price paid against the 
   assert.match(text, /By hand {8}\+\$48 made; \+\$\d+ expected, give or take \$\d+: inside what chance alone gives\./);
   assert.match(text, /With the maybes counted as filled: 3 games, 3 of them over\./);
   assert.match(text, / 2\. AAA club \(AAA\) against BBB club/);
-  assert.match(text, /Buy {6}1,053 at 47c on Kalshi\. FILLED: the offer came down to the bid, 10 min after the reading\./);
+  assert.match(text, /Buy {6}1,053 at 47c on Kalshi\. FILLED: the offer came down to the bid, or a trade printed under it, 10 min after the reading\./);
   assert.match(text, /Price {4}paid 47\.44c with the fee; the closing fair price was 49c: \$16 under it on the stake\. Kalshi's own price at the start: 48\.5c\./);
   assert.match(text, /By hand {2}2 of 3 sales filled, the club lost: -\$167\. The sheet expected \+\$\d+ on average\./);
   assert.match(text, /Engine {3}2 of 3 sales filled, then the stop sold the rest at 30c: -\$35\. The sheet expected \+\$\d+ on average\./);
-  assert.match(text, /Buy {6}1,069 at 46\.75c on Polymarket US\. FILLED: the offer came down to the bid, 20 min after the reading\. Judged on Kalshi's market for the club, a stand-in\./);
+  assert.match(text, /Buy {6}1,069 at 46\.75c on Polymarket US\. FILLED: the offer came down to the bid, or a trade printed under it, 20 min after the reading\. Judged on Kalshi's market for the club, a stand-in\./);
   assert.match(text, /By hand {2}3 of 3 sales filled, the club won: \+\$215\./);
   assert.match(text, /MAYBE: a trade printed at the bid's price and the offer stayed over it, 30 min after the reading\./);
   assert.match(text, /NOT FILLED: the price never came down to the bid\.\n {4}Price {4}the bid costs 47\.44c with the fee;/);
   assert.match(text, /NOT GRADED: no bars of this market were read\./);
   assert.doesNotMatch(text, /[\u2013\u2014]|undefined|NaN|null/);
+  // made with no time given, no bid is said to have time left
+  assert.deepEqual(g.games.map((x) => x.buy.open), [false, false, false, false, false]);
+
+  // the same bars graded 40 minutes after the reading, 50 before the bids are cancelled: a bid not filled for certain still has time.
+  // One that filled for certain does not, and at the cancel time none does.
+  const early = playGradeOf({ sheet: SHEET, bars, won: new Map(), now: NOW + 40 * 60_000 });
+  assert.ok(early);
+  assert.deepEqual(early.games.map((x) => `${x.code} ${x.buy.how} ${x.buy.open}`), ["GGG through false", "AAA through false", "CCC touched true", "EEE none true", "III no bars true"]);
+  const earlyText = playGradeText(early);
+  assert.match(earlyText, /Buys: 2 filled, 1 maybe, 2 not filled\. 3 of the bids not filled for certain still have time\./);
+  assert.match(earlyText, /NOT FILLED so far\. The bid still has time\./);
+  assert.match(earlyText, /MAYBE: a trade printed at the bid's price and the offer stayed over it, 30 min after the reading\. The bid still has time\./);
+  assert.deepEqual(playGradeOf({ sheet: SHEET, bars, won: new Map(), now: NOW + 90 * 60_000 })?.games.map((x) => x.buy.open), [false, false, false, false, false]);
 });
 
 test("the account's own fills, a game not yet over, a buy at the offer, and a sheet that cannot be graded", () => {
@@ -172,7 +185,7 @@ test("the account's own fills, a game not yet over, a buy at the offer, and a sh
   const told = playGradeOf({ sheet: SHEET, fills: [{ code: "AAA", price: 4600, qty: 100_000, at: "2026-12-11T23:50:00.000Z" }], bars, won: new Map() });
   assert.ok(told);
   const a = told.games.find((x) => x.code === "AAA")!;
-  assert.deepEqual([told.told, a.buy, a.filled, a.price, a.cost, a.qty, a.spent], [true, { how: "told", minute: 50, standIn: false }, "yes", 4600, 4644, 100_000, 100_000 * 4644]);
+  assert.deepEqual([told.told, a.buy, a.filled, a.price, a.cost, a.qty, a.spent], [true, { how: "told", minute: 50, standIn: false, open: false }, "yes", 4600, 4644, 100_000, 100_000 * 4644]);
   // its sales are those of the price paid: 46.44 / 0.9 = 51.6 is netted at 53 (52.56). One filled, 80 minutes after the fill.
   assert.deepEqual([a.hand?.plan.sales[0].price, a.hand?.run.sales, a.hand?.run.saleMinutes], [5300, 1, [80]]);
   // the market has not paid: what was made is not known, and the game is in no total
@@ -189,7 +202,7 @@ test("the account's own fills, a game not yet over, a buy at the offer, and a sh
   const noBid: Game = { ...GAMES[0], listings: [{ ...GAMES[0].listings[0], away: quote(0, 48) }] };
   const taken = playGradeOf({ sheet: priceSheetOf([noBid], linesAt(5500), OPTS), bars, won: new Map([[ticker("AAA", "BBB"), true]]) });
   const t = taken?.games[0];
-  assert.deepEqual([t?.code, t?.buy, t?.filled, t?.cost, t?.hand?.plan.sales[0].price, t?.hand?.run.sales, t?.hand?.run.made], ["AAA", { how: "taken", minute: 0, standIn: false }, "yes", 4975, 5600, 0, t?.qty === undefined ? null : t.qty * (10_000 - 4975)]);
+  assert.deepEqual([t?.code, t?.buy, t?.filled, t?.cost, t?.hand?.plan.sales[0].price, t?.hand?.run.sales, t?.hand?.run.made], ["AAA", { how: "taken", minute: 0, standIn: false, open: false }, "yes", 4975, 5600, 0, t?.qty === undefined ? null : t.qty * (10_000 - 4975)]);
 
   // a sheet with no part at a set stake, or of another version, is not graded
   assert.equal(playGradeOf({ sheet: priceSheetOf(GAMES, linesAt(5000), { ...OPTS, fixed: undefined }), bars, won: new Map() }), null);

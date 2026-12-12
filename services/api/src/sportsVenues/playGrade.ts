@@ -29,7 +29,7 @@
  * Units as lockMath.ts. Read-only: public market data and files written earlier.
  */
 
-import { PAYOUT, buyFee } from "./lockMath";
+import { MICRO_PER_DOLLAR, PAYOUT, buyFee } from "./lockMath";
 import { clubBarsOf, type ClubBars, type KalshiBar } from "./playHistory";
 import { outcomesOf, outcomesSum, planOf, runPlan, type HedgePolicy, type Plan, type PlanOutcome, type PlanRun, type SheetFees } from "./playPolicy";
 import { PLAY_PRICE_VERSION, cents, dollars, easternTime, whole, type GamePlan, type PriceSheet } from "./playPrice";
@@ -54,6 +54,8 @@ export interface GradeInput {
   bars: ReadonlyMap<string, readonly KalshiBar[]>;
   /** by Kalshi's ticker: true when the market paid, false when it did not, null or absent while that is not known */
   won: ReadonlyMap<string, boolean | null>;
+  /** when the grade is made, ms: a bid whose cancel time is still ahead is said to have time left */
+  now?: number;
 }
 
 export type BuyHow = "taken" | "told" | "through" | "touched" | "none" | "no bars";
@@ -86,6 +88,8 @@ export interface GameGrade {
     minute: number | null;
     /** judged on Kalshi's bars for an order on another venue */
     standIn: boolean;
+    /** not filled for certain, and its cancel time is still ahead */
+    open: boolean;
   };
   filled: "yes" | "maybe" | "no";
   /** the chance the sheet worked the plan at, hundredths of a cent */
@@ -229,7 +233,12 @@ function gameGrade(input: GradeInput, p: GamePlan, hand: HedgePolicy, engine: He
     cost,
     qty,
     spent: qty * cost,
-    buy: { how, minute: row === null || !c ? null : row + c.from, standIn: p.resting && !fill && p.entry.venue !== "kalshi" },
+    buy: {
+      how,
+      minute: row === null || !c ? null : row + c.from,
+      standIn: p.resting && !fill && p.entry.venue !== "kalshi",
+      open: p.resting && !fill && how !== "through" && input.now !== undefined && input.now < startMs - cancelMin * 60_000,
+    },
     filled,
     chance: p.chance,
     close: { fair, market, under: fair ? qty * (fair.mid - cost) : null, underLow: fair ? qty * (fair.low - cost) : null },
@@ -298,13 +307,13 @@ export function playGradeOf(input: GradeInput): PlayGrade | null {
 const BUY_WORD: Record<BuyHow, string> = {
   taken: "TAKEN at the offer when the sheet was read",
   told: "FILLED, as the account's own fills say",
-  through: "FILLED: the offer came down to the bid",
+  through: "FILLED: the offer came down to the bid, or a trade printed under it",
   touched: "MAYBE: a trade printed at the bid's price and the offer stayed over it",
   none: "NOT FILLED: the price never came down to the bid",
   "no bars": "NOT GRADED: no bars of this market were read",
 };
 
-const signed = (micro: number): string => (micro >= 0 ? `+${dollars(micro, 0)}` : dollars(micro, 0));
+const signed = (micro: number): string => (Math.abs(micro) < MICRO_PER_DOLLAR / 2 ? "$0" : micro >= 0 ? `+${dollars(micro, 0)}` : dollars(micro, 0));
 const span = (minutes: number): string => (minutes < 90 ? `${minutes} min` : `${Math.round(minutes / 6) / 10} h`);
 
 function runWords(s: GradeSide, won: boolean | null): string {
@@ -319,7 +328,8 @@ function runWords(s: GradeSide, won: boolean | null): string {
 function gameLines(g: GameGrade, rank: number): string[] {
   const lines = [`${String(rank).padStart(2)}. ${g.name} (${g.code}) against ${g.against}, ${easternTime(g.startsAt)}`];
   const when = g.buy.minute === null || g.buy.how === "taken" || g.buy.how === "told" ? "" : `, ${span(g.buy.minute)} after the reading`;
-  lines.push(`    Buy      ${whole(g.qty)} at ${cents(g.price)} on ${VENUE_NAME[g.venue]}. ${BUY_WORD[g.buy.how]}${when}.${g.buy.standIn ? " Judged on Kalshi's market for the club, a stand-in." : ""}`);
+  const word = g.buy.open && g.buy.how === "none" ? "NOT FILLED so far" : BUY_WORD[g.buy.how];
+  lines.push(`    Buy      ${whole(g.qty)} at ${cents(g.price)} on ${VENUE_NAME[g.venue]}. ${word}${when}.${g.buy.open ? " The bid still has time." : ""}${g.buy.standIn ? " Judged on Kalshi's market for the club, a stand-in." : ""}`);
   const paid = g.filled === "no" ? `the bid costs ${cents(g.cost)} with the fee` : `paid ${cents(g.cost)} with the fee`;
   const market = g.close.market === null ? "" : ` Kalshi's own price at the start: ${cents(g.close.market)}.`;
   if (g.close.fair) {
@@ -363,7 +373,8 @@ export function playGradeText(g: PlayGrade): string {
   lines.push("");
   lines.push("IN SHORT");
   const count = (what: GameGrade["filled"]): number => g.games.filter((x) => x.filled === what).length;
-  lines.push(`  Buys: ${count("yes")} filled, ${count("maybe")} maybe, ${count("no")} not filled.`);
+  const open = g.games.filter((x) => x.buy.open).length;
+  lines.push(`  Buys: ${count("yes")} filled, ${count("maybe")} maybe, ${count("no")} not filled.${open ? ` ${open} of the bids not filled for certain still ${open === 1 ? "has" : "have"} time.` : ""}`);
   const closed = g.loose.closed;
   lines.push(
     closed

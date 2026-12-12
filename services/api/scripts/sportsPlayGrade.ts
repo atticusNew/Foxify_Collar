@@ -130,7 +130,7 @@ async function main(): Promise<number> {
     console.error(`${p.code}: ${bars.get(p.ticker)?.length ?? 0} minutes read, ${won.get(p.ticker) === null ? "not paid yet" : won.get(p.ticker) ? "won" : "lost"}`);
   }
 
-  const grade = playGradeOf({ sheet, closes, fills, bars, won });
+  const grade = playGradeOf({ sheet, closes, fills, bars, won, now: Date.now() });
   if (!grade) throw new Error("the sheet could not be graded");
   const text = playGradeText(grade);
   console.log(text);
