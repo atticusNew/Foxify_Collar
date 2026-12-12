@@ -91,6 +91,19 @@
  *                                               stream: `ms` is then when it was read, up to a
  *                                               minute after it changed, and no measure of
  *                                               when the book moved.
+ *                                               After an "rh" the feed's stream is opened again
+ *                                               and the prices are read as they stand. The
+ *                                               first such read that holds the game and lists
+ *                                               some price writes a row for each club's price
+ *                                               at a book the recorder has written a row of
+ *                                               for this game since it was started: its price,
+ *                                               or 0 (with the 1) when the read does not list
+ *                                               it, which is the book off its board. A book
+ *                                               the recorder has had no price of for the game
+ *                                               gets no row: it is not known ever to have had
+ *                                               the bet on its board. (In a file of version 1
+ *                                               or 2 a book off its board when the stream came
+ *                                               back has no row until its next price.)
  *                                               A sportsbook is NOT a venue here: it is in no
  *                                               signal, gap or fair price. It is kept so that
  *                                               the replay can ask whether it moved first.

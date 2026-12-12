@@ -109,6 +109,8 @@ async function standIn(): Promise<{
   /** the prices as they stand, as /fixtures/odds lists them under their game */
   standing: Array<Record<string, unknown>>;
   refuse: boolean;
+  /** games the read of the prices leaves out of its answer though they were asked for */
+  omit: Set<string>;
   streams: ServerResponse[];
   say: (event: string, data: unknown, id?: string) => void;
   raw: (text: string) => void;
@@ -123,6 +125,7 @@ async function standIn(): Promise<{
     fixtures: [fixture(FIX, T0)] as Array<Record<string, unknown>>,
     standing: [] as Array<Record<string, unknown>>,
     refuse: false,
+    omit: new Set<string>(),
     streams: [] as ServerResponse[],
     say: (_e: string, _d: unknown, _id?: string): void => {},
     raw: (_t: string): void => {},
@@ -141,7 +144,7 @@ async function standIn(): Promise<{
     if (u.pathname === "/fixtures/active") return json(200, { data: self.fixtures, page: 1, has_more: false });
     if (u.pathname === "/fixtures/odds") {
       const ids = u.searchParams.getAll("fixture_id");
-      return json(200, { data: self.fixtures.filter((f) => ids.includes(String(f.id))).map((f) => ({ ...f, odds: self.standing.map(({ fixture_id: _f, ...rest }) => rest) })) });
+      return json(200, { data: self.fixtures.filter((f) => ids.includes(String(f.id)) && !self.omit.has(String(f.id))).map((f) => ({ ...f, odds: self.standing.map(({ fixture_id: _f, ...rest }) => rest) })) });
     }
     if (u.pathname.startsWith("/stream/odds/")) {
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
@@ -382,6 +385,146 @@ test("a stream that closes or goes silent is a hole and is opened again, with th
   }
 });
 
+test("a book off its board when the stream comes back: the read that follows writes it as off for each club it had a row of, and nothing for a book that has had no row for the game; not of an answer that lists no price, not of a price the stream has given since, and not by a read asked before the stream came back", async () => {
+  const feed = await standIn();
+  const to = catcher();
+  let now = T0 + 60 * S;
+  // the read of the prices can be held back on its way here, to stand for one asked before the stream dropped
+  let gate: Promise<void> | null = null;
+  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const res = await fetch(input, init);
+    if (gate && String(input).includes("/fixtures/odds")) await gate;
+    return res;
+  }) as typeof fetch;
+  const src = new OpticOddsPlay({ key: SECRET, books: ["Pinnacle", "DraftKings", "FanDuel"], to, base: feed.url, fetchImpl, now: () => now, log: () => {}, tickMs: 10, checkMs: 1e9, silenceMs: 1e9, backoffMs: [20] });
+  const holes = (): number => to.got.filter((g) => g[0] === "hole").length;
+  const off = (): number => (src.health() as Record<string, any>).offAtAReopening;
+  const reads = (): number => feed.asked.filter((a) => a.path === "/fixtures/odds").length;
+  const live = (): boolean => (src.health() as Record<string, any>).streams.nba.state === "live";
+  /** the feed closes the stream, and it is opened again */
+  const reopen = async (): Promise<void> => {
+    const [had, streams] = [holes(), feed.streams.length];
+    feed.end();
+    await until("the hole", () => holes() === had + 1);
+    await until("the stream opened again", () => feed.streams.length === streams + 1 && live());
+  };
+  try {
+    // Pinnacle and DraftKings price the game; FanDuel is followed and never does
+    const pinnacle = [odd("Pinnacle", "CLE", -130, now - 5 * S), odd("Pinnacle", "CHA", 115, now - 5 * S)];
+    feed.standing = [...pinnacle, odd("DraftKings", "CLE", -135, now - 9 * S), odd("DraftKings", "CHA", 110, now - 9 * S)];
+    src.watch([GAME]);
+    src.start();
+    await until("the prices as they stood", () => prices(to).length === 4);
+
+    // ---- DraftKings takes the game off its board while the stream is down: the read after it lists Pinnacle alone
+    feed.standing = pinnacle;
+    now += 20 * 60 * S;
+    await reopen();
+    await until("the read after the stream came back", () => prices(to).length === 8);
+    assert.deepEqual(prices(to).slice(4), [
+      // what the read lists, written again though it is the price it was
+      ["pinnacle", "away", T0 + 55 * S, 5652, "read"],
+      ["pinnacle", "home", T0 + 55 * S, 4651, "read"],
+      // what it does not list of a book seen for this game: off its board, with no stamp of the feed's, marked as read
+      ["draftkings", "away", 0, 0, "read"],
+      ["draftkings", "home", 0, 0, "read"],
+      // and FanDuel, which has had no row for this game, gets none: it is not made to look as if it had left
+    ]);
+    assert.deepEqual([off(), (src.health() as Record<string, any>).offTheBoard], [2, 2]);
+    // once: the next read of the same writes nothing
+    await src.check();
+    assert.equal(prices(to).length, 8);
+    // the book posts the game again: an ordinary price of the stream
+    feed.say("odds", { data: [odd("DraftKings", "CLE", -140, now - 100)] }, "3-0");
+    await until("DraftKings back", () => prices(to).length === 9);
+    assert.deepEqual(prices(to)[8], ["draftkings", "away", now - 100, 5833]);
+
+    // ---- an answer that lists no price at all says nothing (it may be one this cannot read): the next read says it
+    feed.standing = [];
+    now += 20 * 60 * S;
+    const asked = reads();
+    await reopen();
+    await until("the read after the stream came back", () => reads() > asked);
+    await src.check();
+    assert.deepEqual([prices(to).length, off()], [9, 2]);
+    // and a price the stream has given since it came back is that book's word, not the read's
+    feed.say("odds", { data: [odd("DraftKings", "CHA", 120, now - 100)] }, "3-1");
+    await until("DraftKings' price of Charlotte", () => prices(to).length === 10);
+    feed.standing = [pinnacle[0]];
+    await src.check();
+    assert.deepEqual(prices(to).slice(10), [
+      ["pinnacle", "away", T0 + 55 * S, 5652, "read"],
+      // each club's price is its own: Pinnacle lists Cleveland and not Charlotte
+      ["pinnacle", "home", 0, 0, "read"],
+      ["draftkings", "away", 0, 0, "read"],
+    ]);
+    assert.equal(off(), 4);
+
+    // ---- a read asked before the stream dropped, answered after it came back: what it lists is written, and it is
+    // not taken to say what is off the board now. The read asked after it came back is
+    feed.standing = pinnacle;
+    feed.say("odds", { data: [odd("DraftKings", "CLE", -150, now - 100)] }, "3-2");
+    await until("DraftKings' price of Cleveland", () => prices(to).length === 14);
+    let release = (): void => {};
+    gate = new Promise<void>((r) => (release = r));
+    const before = reads();
+    const early = src.check();
+    await until("the early read to be asked", () => reads() === before + 1);
+    now += 5 * S;
+    await reopen();
+    now += S;
+    gate = null;
+    release();
+    await early;
+    assert.deepEqual(prices(to).slice(14), [["pinnacle", "away", T0 + 55 * S, 5652, "read"], ["pinnacle", "home", T0 + 55 * S, 4651, "read"]]);
+    await until("the read asked after the stream came back", () => prices(to).length === 18);
+    assert.deepEqual(prices(to).slice(16), [["draftkings", "away", 0, 0, "read"], ["draftkings", "home", 0, 0, "read"]]);
+    assert.deepEqual([off(), prices(to).some((p) => p[0] === "fanduel"), (src.health() as Record<string, any>).checksFailed], [6, false, 0]);
+  } finally {
+    src.stop();
+    await feed.close();
+  }
+});
+
+test("a game the read leaves out of its answer is not taken to be off every board: nothing is written of it until a read holds it", async () => {
+  const feed = await standIn();
+  const to = catcher();
+  let now = T0 + 60 * S;
+  const FIX2 = "B70FB5E75629";
+  const KEY2 = "nba:BOS:NYK:2026-11-09";
+  const GAME2: Game = { ...GAME, key: KEY2, awayCode: "BOS", homeCode: "NYK", awayName: "Boston Celtics", homeName: "New York Knicks" };
+  feed.fixtures.push(fixture(FIX2, T0, "Boston Celtics", "New York Knicks"));
+  const src = new OpticOddsPlay({ key: SECRET, books: ["Pinnacle"], to, base: feed.url, now: () => now, log: () => {}, tickMs: 10, checkMs: 1e9, silenceMs: 1e9, backoffMs: [20] });
+  const of = (key: string): unknown[][] => to.got.filter((g) => g[0] === "price" && g[1] === key).map((g) => g.slice(2));
+  try {
+    feed.standing = [odd("Pinnacle", "CLE", -130, now - 5 * S)];
+    src.watch([GAME, GAME2]);
+    src.start();
+    await until("Cleveland's price as it stood", () => of(KEY).length === 1);
+    // the stream gives Pinnacle's price of Boston in the second game
+    feed.say("odds", { data: [odd("Pinnacle", "CLE", -200, now - 100, { fixture_id: FIX2, team_id: "AAAA00000002", name: "Boston Celtics", selection: "Boston Celtics" })] }, "4-0");
+    await until("Boston's price", () => of(KEY2).length === 1);
+    assert.deepEqual(of(KEY2), [["pinnacle", "away", now - 100, 6667]]);
+
+    // the stream drops and comes back; the read that follows holds the first game and leaves the second out
+    feed.omit.add(FIX2);
+    now += 20 * 60 * S;
+    const asked = feed.asked.filter((a) => a.path === "/fixtures/odds").length;
+    feed.end();
+    await until("the stream opened again and the prices read", () => feed.streams.length === 2 && feed.asked.filter((a) => a.path === "/fixtures/odds").length > asked && of(KEY).length === 2);
+    await src.check();
+    assert.deepEqual([of(KEY).length, of(KEY2).length, (src.health() as Record<string, any>).offAtAReopening], [2, 1, 0]);
+    // a read that holds the second game, with no price of Pinnacle's for it: off its board there
+    feed.omit.clear();
+    await src.check();
+    assert.deepEqual(of(KEY2).slice(1), [["pinnacle", "away", 0, 0, "read"]]);
+    assert.equal((src.health() as Record<string, any>).offAtAReopening, 1);
+  } finally {
+    src.stop();
+    await feed.close();
+  }
+});
+
 function handSource(): PlaySource & { sink: PlaySink | null } {
   const self = { what: "novig" as const, sink: null as PlaySink | null, watch() {}, start(sink: PlaySink) { self.sink = sink; }, stop() {}, health: () => ({ feed: "by hand" }) };
   return self;
@@ -456,6 +599,62 @@ test("the recorder with the reference feed: the books' prices are lines of the g
     assert.equal(health.feeds.reference.found, 1);
     assert.match(health.feeds.reference.feed, /A reference only: in no signal, gap or fair price/);
     assert.ok(!JSON.stringify(health).includes(SECRET));
+  } finally {
+    rec.stop();
+    await feed.close();
+  }
+});
+
+test("on file: a book off its board when the stream came back is a line of its own, off and marked as read, read back as such; it reaches no signal and changes nothing the replay finds", async () => {
+  const feed = await standIn();
+  const dir = tmp("reopened");
+  let now = T0 + 10 * S;
+  const hand = handSource();
+  const rec = new PlayRecorder({ dir, now: () => now, log: () => {}, sources: [hand], live: { tradable: ["kalshi", "polymarket_us"], minUsd: 0 }, optic: { key: SECRET, books: ["Pinnacle", "DraftKings", "FanDuel"], problem: null, base: feed.url } });
+  const events: LiveEvent[] = [];
+  rec.live!.listen((e) => void events.push(e));
+  const file = join(dir, "nba_CLE_CHA_2026-11-09.play.jsonl");
+  const lines = (): string => {
+    rec.record.flush();
+    try {
+      return readFileSync(file, "utf8");
+    } catch {
+      return "";
+    }
+  };
+  try {
+    feed.standing = [odd("Pinnacle", "CLE", -130, now - 5 * S), odd("Pinnacle", "CHA", 115, now - 5 * S), odd("DraftKings", "CLE", -135, now - 9 * S), odd("DraftKings", "CHA", 110, now - 9 * S)];
+    rec.watch([GAME], now);
+    rec.start();
+    for (const v of ["kalshi", "polymarket_us", "novig"] as Venue[]) {
+      hand.sink!.quote(v, KEY, "away", now, 0, { bidCents: 55, bidQty: 100, askCents: 57, askQty: 100 });
+      hand.sink!.quote(v, KEY, "home", now, 0, { bidCents: 43, bidQty: 100, askCents: 45, askQty: 100 });
+      hand.sink!.read(v, KEY, now, 20, "p");
+    }
+    await until("the books' prices on file", () => lines().includes('["r","draftkings","h"'));
+    // DraftKings takes the game off its board while the stream is down
+    feed.standing = feed.standing.slice(0, 2);
+    now += 20 * 60 * S;
+    feed.end();
+    await until("the rows after the stream came back", () => lines().includes(`["r","draftkings","h",${now},0,0,1]`), 8000);
+    rec.stop();
+    const text = lines();
+    const after = text.slice(text.indexOf('["rh",')).split("\n").filter((l) => l.startsWith('["r"'));
+    assert.deepEqual(after, [
+      `["r","pinnacle","a",${now},${T0 + 5 * S},5652,1]`,
+      `["r","pinnacle","h",${now},${T0 + 5 * S},4651,1]`,
+      `["r","draftkings","a",${now},0,0,1]`,
+      `["r","draftkings","h",${now},0,0,1]`,
+    ]);
+    assert.ok(!text.includes("fanduel") && !text.includes(SECRET));
+    const game = parsePlay(text);
+    assert.equal(game.unread, 0);
+    assert.deepEqual([game.ref.prices.draftkings.away.at(-1), game.ref.prices.draftkings.home.at(-1)], [{ ms: now, bookMs: 0, price: 0, read: true }, { ms: now, bookMs: 0, price: 0, read: true }]);
+    assert.deepEqual(Object.keys(game.ref.prices).sort(), ["draftkings", "pinnacle"]);
+    // a sportsbook's row is in no signal or gap, and the replay finds what it finds without the books' lines
+    assert.deepEqual(events.filter((e) => e.type === "signal" || e.type === "gap"), []);
+    const without = parsePlay(text.split("\n").filter((l) => !/^\["r[kh]?",|^\{"k":"r"/.test(l)).join("\n"));
+    assert.deepEqual(analysePlay(game), analysePlay(without));
   } finally {
     rec.stop();
     await feed.close();
