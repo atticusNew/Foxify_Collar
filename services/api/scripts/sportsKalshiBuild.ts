@@ -29,6 +29,17 @@
  * on the one in place (an earlier last day, a later first day or fewer games), which is an
  * error unless --force.
  *
+ * THE OLDER GAMES (--older). The markets Kalshi settled before its list of settled markets
+ * begins are on its older list, /historical/markets. With --older that list is read in place
+ * of the recent one, for the play history (src/sportsVenues/playHistory.ts), which holds
+ * seasons the record does not. The games on it that the games file does not have, with a day
+ * from --from to --to, are asked of the schedule the same way and written to the older games
+ * file (src/sportsVenues/playHistorySeed/olderGames.jsonl). No trade is read and no record is
+ * written: a season's trades are hours of reads, and the play history reads bars, not trades.
+ * The games file and the record are not touched.
+ *
+ *   npx tsx services/api/scripts/sportsKalshiBuild.ts --older --leagues NFL --from 2025-09-01 --to 2026-02-28
+ *
  * Flags (each also as --flag=value):
  *   --cache <path>      where the trades and the schedule's answers go (default /tmp/kalshi-cache)
  *   --leagues <list>    the leagues read, with commas (default NFL,NBA,NHL,MLB)
@@ -39,6 +50,10 @@
  *   --games <path>      the games file (default: the one that ships with the code)
  *   --offline           read the cache and the games file only; a market not in the cache is an error
  *   --force             write a record that goes back on the one in place
+ *   --older             read Kalshi's older list and write the older games file; no trades, no record
+ *   --from <day>        with --older: the first day taken, YYYY-MM-DD as the ticker has it (default: no limit)
+ *   --to <day>          with --older: the last day taken (default: no limit)
+ *   --older-games <path>  with --older: the older games file (default: the one that ships with the code)
  *
  * Exit code 0 with a record written or already up to date, 2 when it could not be.
  */
@@ -71,11 +86,12 @@ import {
   type KalshiSymbol,
 } from "../src/sportsVenues/kalshiTape";
 import { KALSHI_FEES, KALSHI_GAMES_PATH, KALSHI_RECORD_PATH, kalshiFeeOf, kalshiRecordOf, kalshiStepsBack, loadKalshiRecord, sameKalshiRecord, type KalshiRecord } from "../src/sportsVenues/kalshiRecord";
+import { PLAY_HISTORY_OLDER_GAMES_PATH, historyStanding, olderEventsOf } from "../src/sportsVenues/playHistoryGames";
 import { scheduleGamesOf, scheduleUrl, type ScheduleGame } from "../src/sportsVenues/rothera";
 import { openTallyOf } from "../src/sportsVenues/tapeReplay";
 
-const FLAGS = ["cache", "leagues", "width", "per-second", "out", "games", "offline", "force"];
-const SWITCHES = new Set(["offline", "force"]);
+const FLAGS = ["cache", "leagues", "width", "per-second", "out", "games", "offline", "force", "older", "from", "to", "older-games"];
+const SWITCHES = new Set(["offline", "force", "older"]);
 const n = (x: number): string => x.toLocaleString("en-US");
 
 function flags(argv: string[]): Map<string, string> {
@@ -152,12 +168,16 @@ async function inParallel<T>(jobs: readonly T[], width: number, run: (job: T) =>
   );
 }
 
-/** Every settled market of a series that is a game-winner market. */
-async function settledOf(series: string): Promise<KalshiMarket[]> {
+/** The two lists of a series' settled markets: the recent ones, and the ones Kalshi has moved to its older list. */
+const settledList = (series: string): string => `/markets?series_ticker=${series}&status=settled`;
+const olderList = (series: string): string => `/historical/markets?series_ticker=${series}`;
+
+/** Every market of one of those lists that is a game-winner market. */
+async function settledOf(list: string): Promise<KalshiMarket[]> {
   const out: KalshiMarket[] = [];
   let cursor = "";
   for (let page = 0; page < 200; page += 1) {
-    const data = (await getJson(`${kalshiBase()}/markets?series_ticker=${series}&status=settled&limit=1000${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`)) as { markets?: unknown[]; cursor?: string };
+    const data = (await getJson(`${kalshiBase()}${list}&limit=1000${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`)) as { markets?: unknown[]; cursor?: string };
     for (const raw of data.markets ?? []) {
       const m = kalshiMarketOf(raw);
       if (m) out.push(m);
@@ -285,6 +305,73 @@ class Schedule {
   }
 }
 
+/**
+ * The schedule asked about each of these games: from the cache first, and again from the
+ * schedule itself when what the cache has is no game or one not final. How many it gave a game
+ * for that had none.
+ */
+async function askSchedule(ask: readonly KalshiGameFacts[], schedule: Schedule, offline: boolean): Promise<number> {
+  let found = 0;
+  await inParallel(ask, 4, async (g) => {
+    const s = kalshiSymbol(g.markets[0].ticker) as KalshiSymbol;
+    for (const fresh of [false, true]) {
+      for (const day of kalshiScheduleDays(s)) await schedule.load(s.league, day, fresh);
+      const match = kalshiScheduleMatch(g.markets, (d) => schedule.gamesOn(s.league, d));
+      if (match && !g.game) found += 1;
+      if (match) g.game = match;
+      if (match?.final || offline) break;
+    }
+  });
+  return found;
+}
+
+/** --older: the games of Kalshi's older list the games file does not have, with their starts and results from the schedule, to the older games file. */
+async function olderGames(f: Map<string, string>, leagues: readonly KalshiLeague[], cache: string, gamesPath: string, offline: boolean): Promise<number> {
+  const path = f.get("older-games") || PLAY_HISTORY_OLDER_GAMES_PATH;
+  const from = f.get("from") ?? "";
+  const to = f.get("to") ?? "";
+  for (const day of [from, to]) if (day && !/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error(`not a day: ${day}`);
+  const inGamesFile = existsSync(gamesPath) ? kalshiFactsOfGamesFile(readFileSync(gamesPath, "utf8")) : new Map<string, KalshiGameFacts>();
+  const facts = existsSync(path) ? kalshiFactsOfGamesFile(readFileSync(path, "utf8")) : new Map<string, KalshiGameFacts>();
+  const before = kalshiGamesFileOf(facts.values());
+  // a game the games file has come to hold is the record's, and leaves this file
+  for (const event of [...facts.keys()]) if (inGamesFile.has(event)) facts.delete(event);
+  if (!offline) {
+    for (const league of leagues) {
+      const series = KALSHI_SERIES[league];
+      const listed = kalshiEventsOf(await settledOf(olderList(series)));
+      const older = olderEventsOf(listed, (event) => inGamesFile.has(event), from, to);
+      for (const [event, markets] of older.events) facts.set(event, { event, league, markets, game: facts.get(event)?.game ?? null });
+      console.error(`${series}: ${n(listed.size)} games on the older list, ${n(older.inGamesFile)} of them in the games file, ${n(older.outside)} of the rest outside the days asked for, ${n(older.events.size)} taken`);
+    }
+  }
+  const games = [...facts.values()].filter((g) => leagues.includes(g.league));
+  if (!games.length) throw new Error("no older game to read");
+
+  const schedule = new Schedule(join(cache, "schedule"), offline);
+  const ask = games.filter((g) => !g.game?.final);
+  const found = await askSchedule(ask, schedule, offline);
+  if (ask.length) console.error(`${n(ask.length)} games asked of the schedule (${n(schedule.asked)} reads): ${n(found)} new games found`);
+  const after = kalshiGamesFileOf(facts.values());
+  if (after !== before) {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, after);
+  }
+
+  const tally = { asked: 0, noStart: 0, notBorneOut: 0 };
+  for (const g of games) {
+    const standing = historyStanding(g);
+    tally[standing] += 1;
+    if (standing !== "asked") console.error(`${g.event}: ${standing === "noStart" ? "no one game on the schedule" : "the schedule does not bear it out"}`);
+  }
+  console.log(
+    `${after === before ? "Nothing new. " : ""}${n(games.length)} older games: ${n(tally.asked)} with a start and a result the schedule bears out, ` +
+      `${n(tally.noStart)} with no one game on the schedule, ${n(tally.notBorneOut)} the schedule does not bear out.`,
+  );
+  console.log(`${after === before ? "Left as it is" : "Written"}: ${path}`);
+  return 0;
+}
+
 async function main(): Promise<number> {
   const f = flags(process.argv.slice(2));
   const cache = f.get("cache") || "/tmp/kalshi-cache";
@@ -295,6 +382,7 @@ async function main(): Promise<number> {
   gapMs = 1000 / Math.max(1, Math.min(20, Number(f.get("per-second") || 4) || 4));
   const leagues = (f.get("leagues") || KALSHI_LEAGUES.join(",")).split(",").map((l) => l.trim().toUpperCase()) as KalshiLeague[];
   for (const l of leagues) if (!KALSHI_LEAGUES.includes(l)) throw new Error(`not a league read: ${l}`);
+  if (f.has("older")) return olderGames(f, leagues, cache, gamesPath, offline);
   mkdirSync(join(cache, "trades"), { recursive: true });
 
   // the games: what the file has, and Kalshi's settled markets over it
@@ -307,7 +395,7 @@ async function main(): Promise<number> {
       const fee = kalshiFeeOf(await getJson(`${kalshiBase()}/series/${series}`));
       if (fee) fees[league] = fee;
       else console.error(`${series} does not give its fee: counted as ${KALSHI_FEES[league].theta}`);
-      const events = kalshiEventsOf(await settledOf(series));
+      const events = kalshiEventsOf(await settledOf(settledList(series)));
       for (const [event, markets] of events) facts.set(event, { event, league, markets, game: facts.get(event)?.game ?? null });
       console.error(`${series}: ${n(events.size)} settled games listed`);
     }
@@ -319,18 +407,7 @@ async function main(): Promise<number> {
   // the schedule for the games it has not given as final
   const schedule = new Schedule(join(cache, "schedule"), offline);
   const ask = games.filter((g) => !g.game?.final);
-  const symbolOf = (g: KalshiGameFacts): KalshiSymbol => kalshiSymbol(g.markets[0].ticker) as KalshiSymbol;
-  let found = 0;
-  await inParallel(ask, 4, async (g) => {
-    const s = symbolOf(g);
-    for (const fresh of [false, true]) {
-      for (const day of kalshiScheduleDays(s)) await schedule.load(s.league, day, fresh);
-      const match = kalshiScheduleMatch(g.markets, (d) => schedule.gamesOn(s.league, d));
-      if (match && !g.game) found += 1;
-      if (match) g.game = match;
-      if (match?.final || offline) break;
-    }
-  });
+  const found = await askSchedule(ask, schedule, offline);
   if (ask.length) console.error(`${n(ask.length)} games asked of the schedule (${n(schedule.asked)} reads): ${n(found)} new games found`);
   const after = kalshiGamesFileOf(facts.values());
   if (after !== before) {

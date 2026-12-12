@@ -1,7 +1,8 @@
 #!/usr/bin/env tsx
 /**
  * PLAY HISTORY, command line: read Kalshi's public one-minute bars for the game-winner markets
- * of the games file (src/sportsVenues/kalshiSeed/games.jsonl), and write two files:
+ * of the two games files (src/sportsVenues/kalshiSeed/games.jsonl, and the games from before it
+ * begins, src/sportsVenues/playHistorySeed/olderGames.jsonl), and write two files:
  * src/sportsVenues/playHistorySeed/bars.json.gz (every game by the minute, read by this build
  * and the tests) and src/sportsVenues/playHistoryTables.json (what the bars say, small, read by
  * the service for the hedge). What a bar is, how a game is laid out and what each table means
@@ -9,7 +10,7 @@
  *
  * It calls one host, api.elections.kalshi.com (or KALSHI_REST_BASE), with no key, GET only, and
  * writes the cache dir and the two files. It does not read the schedule and does not change the
- * games file: a game's start and result are the ones sportsKalshiBuild.ts wrote there.
+ * games files: a game's start and result are the ones sportsKalshiBuild.ts wrote there.
  *
  *   GET /markets/candlesticks?market_tickers=a,b&start_ts=&end_ts=&period_interval=1
  *       the markets Kalshi still keeps with its recent ones, several games to a read. It
@@ -37,8 +38,8 @@
  *   --leagues <list>    the leagues read, with commas (default NFL,NBA,NHL,MLB)
  *   --per-second <n>    reads started a second (default 4, which is what Kalshi allows)
  *   --out <dir>         a directory for bars.json.gz and tables.json (default: where the code reads them)
- *   --games <path>      the games file (default: the one that ships with the code)
- *   --offline           read the cache and the games file only; a game not in the cache is an error
+ *   --games <list>      the games files, with commas (default: the two that ship with the code)
+ *   --offline           read the cache and the games files only; a game not in the cache is an error
  *   --again             ask again for the markets neither list had bars for
  *   --pull-only         read and keep, write no record
  *   --force             write a record that goes back on the one in place
@@ -51,7 +52,7 @@ import { dirname, join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { kalshiBase } from "../src/eventCollar/kalshiPublic";
 import { KALSHI_GAMES_PATH } from "../src/sportsVenues/kalshiRecord";
-import { KALSHI_LEAGUES, kalshiFactsOfGamesFile, type KalshiGameFacts, type KalshiLeague } from "../src/sportsVenues/kalshiTape";
+import { KALSHI_LEAGUES, type KalshiGameFacts, type KalshiLeague } from "../src/sportsVenues/kalshiTape";
 import {
   HISTORY_LEAD_MIN,
   HISTORY_RUN_MAX_MIN,
@@ -73,7 +74,7 @@ import {
   type PlayHistoryBars,
   type PlayHistoryTables,
 } from "../src/sportsVenues/playHistory";
-import { historyGameOf, historyStanding } from "../src/sportsVenues/playHistoryGames";
+import { PLAY_HISTORY_OLDER_GAMES_PATH, historyFactsOf, historyGameOf, historyStanding } from "../src/sportsVenues/playHistoryGames";
 
 const FLAGS = ["cache", "leagues", "per-second", "out", "games", "offline", "again", "pull-only", "force"];
 const SWITCHES = new Set(["offline", "again", "pull-only", "force"]);
@@ -270,16 +271,16 @@ async function main(): Promise<number> {
   const f = flags(process.argv.slice(2));
   const cache = f.get("cache") || "/tmp/kalshi-bars-cache";
   const out = f.get("out");
-  const gamesPath = f.get("games") || KALSHI_GAMES_PATH;
+  const gamesPaths = (f.get("games") || `${KALSHI_GAMES_PATH},${PLAY_HISTORY_OLDER_GAMES_PATH}`).split(",").map((p) => p.trim()).filter(Boolean);
   const offline = f.has("offline");
   gapMs = 1000 / Math.max(1, Math.min(20, Number(f.get("per-second") || 4) || 4));
   const leagues = (f.get("leagues") || KALSHI_LEAGUES.join(",")).split(",").map((l) => l.trim().toUpperCase()) as KalshiLeague[];
   for (const l of leagues) if (!KALSHI_LEAGUES.includes(l)) throw new Error(`not a league read: ${l}`);
   mkdirSync(join(cache, "bars"), { recursive: true });
 
-  // the games: the file's, less the ones whose start cannot be gone by
-  if (!existsSync(gamesPath)) throw new Error(`no games file at ${gamesPath}: sportsKalshiBuild.ts writes it`);
-  const listed = [...kalshiFactsOfGamesFile(readFileSync(gamesPath, "utf8")).values()].filter((g) => leagues.includes(g.league));
+  // the games: the files', less the ones whose start cannot be gone by
+  for (const p of gamesPaths) if (!existsSync(p)) throw new Error(`no games file at ${p}: sportsKalshiBuild.ts writes it`);
+  const listed = [...historyFactsOf(gamesPaths.map((p) => readFileSync(p, "utf8"))).values()].filter((g) => leagues.includes(g.league));
   if (!listed.length) throw new Error("no game to read");
   const left: HistoryLeft = { noStart: 0, notBorneOut: 0, noBars: 0, ranOn: 0, thin: 0 };
   const asked: Array<{ facts: KalshiGameFacts; startS: number }> = [];
@@ -367,7 +368,7 @@ async function main(): Promise<number> {
     if (c.games) console.log(`  ${l}: ${n(c.games)} games, ${c.firstDay} to ${c.lastDay}${c.noResult ? `, ${n(c.noResult)} with no winner` : ""}`);
   }
   console.log(
-    `${n(listed.length)} games in the games file: ${n(left.noStart)} with no one game on the schedule, ${n(left.notBorneOut)} the schedule does not bear out, ` +
+    `${n(listed.length)} games in the games files: ${n(left.noStart)} with no one game on the schedule, ${n(left.notBorneOut)} the schedule does not bear out, ` +
       `${n(left.noBars)} with a market neither list has bars for, ${n(left.ranOn)} still trading ${HISTORY_RUN_MAX_MIN / 60} hours after the scheduled start, ${n(left.thin)} with no bar after it.`,
   );
   console.log(`Written: ${barsFile} (${kb(barsFile)}) and ${tablesFile} (${kb(tablesFile)}). First game ${easternDay(games[0].startMs)}, last ${easternDay(games[games.length - 1].startMs)}.`);

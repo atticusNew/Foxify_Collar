@@ -1,15 +1,56 @@
 /**
- * A game of Kalshi's games file made into a game of the play history (playHistory.ts): whether
- * its bars are to be read, and the game its two markets' bars make.
+ * A game of Kalshi's games files made into a game of the play history (playHistory.ts): which
+ * games the history reads, whether a game's bars are to be read, and the game its two markets'
+ * bars make.
  *
- * Kept apart from playHistory.ts because it reads the games file's facts (kalshiTape.ts), which
- * only the build (scripts/sportsPlayHistoryBuild.ts) needs. The recorder loads playHistory.ts
- * for the season's tables, and must not come to load kalshiTape.ts by it.
+ * Kept apart from playHistory.ts because it reads the games files' facts (kalshiTape.ts), which
+ * only the builds (scripts/sportsPlayHistoryBuild.ts, scripts/sportsKalshiBuild.ts) need. The
+ * recorder loads playHistory.ts for the history's tables, and must not come to load
+ * kalshiTape.ts by it.
+ *
+ * THE TWO GAMES FILES. kalshiSeed/games.jsonl is the record of tickets' (kalshiRecord.ts):
+ * every game in it has its trades read, and the record counts its lines. The play history
+ * reads bars, not trades, and so can hold seasons that record does not. Those games are in
+ * playHistorySeed/olderGames.jsonl, a line a game in the same shape, with the start and the
+ * result from the same schedule: `sportsKalshiBuild.ts --older` writes it from Kalshi's older
+ * list of markets. It holds no game the games file has.
  */
 
-import { kalshiWinner, type KalshiGameFacts } from "./kalshiTape";
-import { HISTORY_RUN_MAX_MIN, clubBarsOf, type ClubBars, type HistoryGame, type KalshiBar } from "./playHistory";
+import { join } from "node:path";
+import { kalshiFactsOfGamesFile, kalshiSymbol, kalshiWinner, type KalshiGameFacts, type KalshiMarket } from "./kalshiTape";
+import { HISTORY_RUN_MAX_MIN, PLAY_HISTORY_DIR, clubBarsOf, type ClubBars, type HistoryGame, type KalshiBar } from "./playHistory";
 import { SIDES, type Side } from "./types";
+
+/** the games from before the games file begins, which only the play history reads */
+export const PLAY_HISTORY_OLDER_GAMES_PATH = join(PLAY_HISTORY_DIR, "olderGames.jsonl");
+
+/**
+ * The events of Kalshi's older list that go in the older games file: the ones the games file
+ * does not hold whose day, as the ticker has it, is from `from` to `to` (YYYY-MM-DD, both
+ * counted, "" for no limit). The others are counted by why they are not taken.
+ */
+export function olderEventsOf(
+  listed: ReadonlyMap<string, [KalshiMarket, KalshiMarket]>,
+  inGamesFile: (event: string) => boolean,
+  from = "",
+  to = "",
+): { events: Map<string, [KalshiMarket, KalshiMarket]>; inGamesFile: number; outside: number } {
+  const out = { events: new Map<string, [KalshiMarket, KalshiMarket]>(), inGamesFile: 0, outside: 0 };
+  for (const [event, markets] of listed) {
+    const day = kalshiSymbol(markets[0].ticker)?.day ?? "";
+    if (inGamesFile(event)) out.inGamesFile += 1;
+    else if (!day || (from && day < from) || (to && day > to)) out.outside += 1;
+    else out.events.set(event, markets);
+  }
+  return out;
+}
+
+/** The games of several games files as one list. An event two files hold is the first file's. */
+export function historyFactsOf(bodies: readonly string[]): Map<string, KalshiGameFacts> {
+  const out = new Map<string, KalshiGameFacts>();
+  for (const body of bodies) for (const [event, g] of kalshiFactsOfGamesFile(body)) if (!out.has(event)) out.set(event, g);
+  return out;
+}
 
 /**
  * Whether a game of the games file is one to read bars for. A game the schedule has as final

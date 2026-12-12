@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 
 import { KALSHI_GAMES_PATH } from "../src/sportsVenues/kalshiRecord";
-import { KALSHI_LEAGUES, kalshiFactsOfGamesFile, kalshiWinner, type KalshiGameFacts, type KalshiLeague } from "../src/sportsVenues/kalshiTape";
+import { KALSHI_LEAGUES, kalshiFactsOfGamesFile, kalshiGamesFileOf, kalshiWinner, type KalshiGameFacts, type KalshiLeague, type KalshiMarket } from "../src/sportsVenues/kalshiTape";
 import {
   CALIBRATION_MINUTES,
   HISTORY_LEAGUES,
@@ -53,7 +53,7 @@ import {
   type KalshiBar,
   type PlayHistoryBars,
 } from "../src/sportsVenues/playHistory";
-import { historyGameOf, historyStanding } from "../src/sportsVenues/playHistoryGames";
+import { historyFactsOf, historyGameOf, historyStanding, olderEventsOf } from "../src/sportsVenues/playHistoryGames";
 import type { Side } from "../src/sportsVenues/types";
 
 /** Nov 16, 2026, 8:00 PM EST, in seconds */
@@ -177,6 +177,32 @@ test("a game of the games file: read when the schedule bears it out, a tie read 
   // still trading twelve hours after the scheduled start: it was not played when the schedule says
   assert.equal(historyGameOf(facts(), (t) => (t.endsWith("LAL") ? [...of(t), bar(HISTORY_RUN_MAX_MIN, 0, 1)] : of(t))), "ranOn");
   assert.equal(historyGameOf(facts(), (t) => (t.endsWith("BOS") ? [bar(-60, 60, 61), bar(0, 60, 61)] : of(t))), "thin");
+});
+
+test("the older games: the events of the older list the games file does not hold, inside the days asked for, and two games files read as one", () => {
+  const pair = (event: string, a: string, b: string): [KalshiMarket, KalshiMarket] => [
+    { ticker: `${event}-${a}`, won: true, qty: 100 },
+    { ticker: `${event}-${b}`, won: false, qty: 100 },
+  ];
+  const listed = new Map(
+    [pair("KXNFLGAME-25AUG20KCDEN", "KC", "DEN"), pair("KXNFLGAME-25SEP03KCDEN", "KC", "DEN"), pair("KXNFLGAME-26JAN14KCDEN", "KC", "DEN"), pair("KXNFLGAME-26FEB11KCDEN", "KC", "DEN"), pair("KXNFLGAME-26SEP16KCDEN", "KC", "DEN"), pair("KXNFLGAME-26SEP23KCDEN", "KC", "DEN")].map((m) => [m[0].ticker.slice(0, m[0].ticker.lastIndexOf("-")), m] as const),
+  );
+  const inFile = (event: string): boolean => event === "KXNFLGAME-26SEP23KCDEN";
+  // a day at either end is counted; a game the games file holds is its own, whatever its day
+  const taken = olderEventsOf(listed, inFile, "2025-09-03", "2026-01-14");
+  assert.deepEqual([[...taken.events.keys()], taken.inGamesFile, taken.outside], [["KXNFLGAME-25SEP03KCDEN", "KXNFLGAME-26JAN14KCDEN"], 1, 3]);
+  assert.deepEqual(taken.events.get("KXNFLGAME-25SEP03KCDEN"), pair("KXNFLGAME-25SEP03KCDEN", "KC", "DEN"));
+  // no limit at one end, at the other, and at neither
+  assert.deepEqual([...olderEventsOf(listed, inFile, "2026-01-15").events.keys()], ["KXNFLGAME-26FEB11KCDEN", "KXNFLGAME-26SEP16KCDEN"]);
+  assert.deepEqual([...olderEventsOf(listed, inFile, "", "2025-09-02").events.keys()], ["KXNFLGAME-25AUG20KCDEN"]);
+  assert.deepEqual([olderEventsOf(listed, inFile).events.size, olderEventsOf(listed, () => true).events.size, olderEventsOf(new Map(), inFile).outside], [5, 0, 0]);
+
+  // two games files as one: every game once, and an event both hold is the first file's
+  const line = (event: string, scheduleId: string): KalshiGameFacts => ({ event, league: "NFL", markets: pair(event, "KC", "DEN"), game: { scheduleId, startMs: START_S * 1000, tickers: { away: `${event}-KC`, home: `${event}-DEN` }, names: { away: "Kansas City", home: "Denver" }, final: true, winner: "away" } });
+  const games = kalshiGamesFileOf([line("KXNFLGAME-26SEP23KCDEN", "1"), line("KXNFLGAME-26SEP30KCDEN", "2")]);
+  const older = kalshiGamesFileOf([line("KXNFLGAME-25SEP03KCDEN", "3"), line("KXNFLGAME-26SEP23KCDEN", "4")]);
+  assert.deepEqual([...historyFactsOf([games, older]).values()].map((g) => [g.event, g.game?.scheduleId]), [["KXNFLGAME-26SEP23KCDEN", "1"], ["KXNFLGAME-26SEP30KCDEN", "2"], ["KXNFLGAME-25SEP03KCDEN", "3"]]);
+  assert.deepEqual([historyFactsOf([]).size, historyFactsOf([games]).size, historyFactsOf([older, games]).get("KXNFLGAME-26SEP23KCDEN")?.game?.scheduleId], [0, 2, "4"]);
 });
 
 test("the level a rule sets: the lowest whole cent that brings the stake back and leaves the share, and none where an order cannot rest", () => {
