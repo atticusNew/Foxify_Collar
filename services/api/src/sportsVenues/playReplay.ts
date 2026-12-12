@@ -6,8 +6,13 @@
  *   inside `jumpWithinMs` and staying moved. For each jump, each venue's time is the first
  *   reading at which its own middle was past the halfway point of the move. The venue with the
  *   earliest time led; the others' waits are how long their old price stood. One move is one
- *   jump: the next is looked for only once the look-back is clear of it (`jumpApartMs`), and a
- *   jump whose first venue moved no later than the last venue of the one before is that one.
+ *   jump. The next is measured from no earlier than where the last one's measure ended, not
+ *   from a price in the middle of it. A move that goes on the same way, with its first venue
+ *   inside the look-back of the last venue of the one before, is that one's next leg (a goal
+ *   moves the venues at once on wide quotes and again some ten seconds on as their books
+ *   re-form): the jump's end price is carried on, and who was first stays who was first. A
+ *   venue is past halfway only when it stays there (`jumpHoldMs`): a bid pulled for three
+ *   seconds and put back takes the middle past halfway and is not the move.
  *
  *   HOW LONG A GAP LIVES. A gap is one club bought on one venue and the other club on another
  *   for less than the $1 the pair pays, after both venues' taker fees in play: the lock the
@@ -97,11 +102,8 @@ export interface PlayRules {
   jumpWithinMs: number;
   /** and still at least half as far this long after */
   settleMs: number;
-  /**
-   * one move is one jump: the next is looked for no sooner than this after one is found, and
-   * never sooner than the look-back, inside which the same move would be found again
-   */
-  jumpApartMs: number;
+  /** a venue's middle is past halfway of a move when it stays past for this long */
+  jumpHoldMs: number;
   /** a gap is a lock worth at least this after fees, cents a contract */
   lockEdgeCents: number;
   /** a signal is an offer this far under the others' middle after its fee, cents */
@@ -126,7 +128,7 @@ export const PLAY_RULES: PlayRules = {
   jumpCents: 3,
   jumpWithinMs: 30_000,
   settleMs: 20_000,
-  jumpApartMs: 30_000,
+  jumpHoldMs: 5_000,
   lockEdgeCents: 0.5,
   signalCents: 1,
   delaysMs: [0, 250, 1_000, 2_000, 5_000],
@@ -215,6 +217,8 @@ export interface PlayJump {
   toCents: number;
   /** each venue that made the move, earliest first: when its middle was past halfway, and its read gap */
   order: Array<{ venue: Venue; ms: number; readGapMs: number }>;
+  /** when the move went on in a further leg: the last venue of the last leg. `toCents` is then where that leg ended */
+  untilMs?: number;
   /** the scoreboard's change nearest after it, when there is one within three minutes */
   score?: { away: number; home: number; note: string; boardLagMs: number };
 }
@@ -718,19 +722,21 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES, books
   const { scores, changes, begunMs, winner } = playScoreFacts(game);
   const jumps: PlayJump[] = [];
   let next = -Infinity;
+  // where the last jump found was measured to: the next is measured from no earlier (one move is one jump)
+  let measured = -Infinity;
   for (let j = 0; j < consT.length; j += 1) {
     const t = consT[j];
     const now = consV[j];
     if (now === null || t < next) continue;
-    const ref = consAt(t - rules.jumpWithinMs);
+    const ref = consAt(Math.max(t - rules.jumpWithinMs, measured));
     if (ref === null || Math.abs(now - ref) < J) continue;
     const dir = now > ref ? 1 : -1;
     const end = t + rules.settleMs > toMs ? null : consAt(t + rules.settleMs);
     // it must still be at least half as far: a price that went and came back is not a move anyone led
     if (end === null || (end - ref) * dir < J / 2) continue;
-    next = t + Math.max(rules.jumpApartMs, rules.jumpWithinMs, rules.settleMs);
+    next = t + rules.settleMs;
     const half = (ref + end) / 2;
-    const from = t - rules.jumpWithinMs - 15_000;
+    const from = Math.max(t - rules.jumpWithinMs - 15_000, measured);
     const order: PlayJump["order"] = [];
     for (const v of venues) {
       const tr = (tracks.get(v) as Record<Side, Track>).away;
@@ -747,6 +753,14 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES, books
         if (m === null) continue;
         const past = (m - half) * dir >= 0;
         if (past && before === true) {
+          // past halfway, and back short of it within the hold: a flicker (a quote pulled and put back), not its move
+          let held = true;
+          for (let k = i + 1; held && k < tr.ms.length && tr.ms[k] <= tr.ms[i] + rules.jumpHoldMs; k += 1) {
+            if (!isLive(v, tr.ms[k])) continue;
+            const mk = midOf({ bid: tr.bid[k], ask: tr.ask[k] });
+            if (mk !== null && (mk - half) * dir < 0) held = false;
+          }
+          if (!held) continue;
           order.push({ venue: v, ms: tr.ms[i], readGapMs: gapAt(v, tr.ms[i]) });
           break;
         }
@@ -758,10 +772,18 @@ export function analysePlay(game: PlayGame, rules: PlayRules = PLAY_RULES, books
     if (order.length < 2) continue;
     order.sort((a, b) => a.ms - b.ms);
     const first = order[0].ms;
-    // a move that goes on past the look-back is found a second time, with the venues crossing where they already
-    // had: a jump whose first venue moved no later than the last venue of the one before is that one again
+    measured = t + rules.settleMs;
     const before = jumps[jumps.length - 1];
-    if (before && first <= before.order[before.order.length - 1].ms) continue;
+    if (before) {
+      const last = before.untilMs ?? before.order[before.order.length - 1].ms;
+      // the same way, its first venue inside the look-back of the last venue of the one before: that move going on.
+      // Its end is carried on; the venues' times stay those of the first leg, which is when the news reached them
+      if (dir === (before.toCents > before.fromCents ? 1 : -1) && first <= last + rules.jumpWithinMs) {
+        before.toCents = cents(end);
+        before.untilMs = Math.max(last, order[order.length - 1].ms);
+        continue;
+      }
+    }
     const tied = changes.find((c) => c.ms >= first - 15_000 && c.ms <= first + 180_000);
     jumps.push({ key, ms: first, fromCents: cents(ref), toCents: cents(end), order, ...(tied ? { score: { away: tied.away, home: tied.home, note: tied.note, boardLagMs: tied.ms - first } } : {}) });
   }
