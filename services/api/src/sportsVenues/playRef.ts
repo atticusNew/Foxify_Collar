@@ -101,14 +101,16 @@
  *   - a price that came from the read of the prices as they stand (not from the stream) says
  *     what the price was, never when it changed: it moves the book's price and times nothing;
  *   - where the stream was not being heard, or a hole was said, the book's price is not known
- *     until it is given again, and nothing is counted on it.
+ *     until it is given again, and nothing is counted on it. One thing proves a price stood
+ *     through a hole: the book's first price after it carrying the very stamp of its last
+ *     price before it. For that book the hole is no hole.
  *
  * Units inside: hundredths of a cent. Figures in a view are cents and milliseconds.
  *
  * Read-only: this reads a file. Nothing here can place an order or a bet.
  */
 
-import { PLAY_SEEN_EVERY_MS, type PlayGame } from "./playRecord";
+import { PLAY_SEEN_EVERY_MS, type PlayGame, type PlayRefPrice } from "./playRecord";
 import { lastAt, median, playMid, playScoreFacts, playStood, type PlayBooks, type PlayJump, type PlayParts, type PlayRules } from "./playReplay";
 import { SIDES, type Side, type Venue } from "./types";
 
@@ -229,7 +231,20 @@ export function bookLines(game: PlayGame, rules: Pick<RefRules, "how" | "sharp">
     for (const side of SIDES) for (const p of per[side] ?? []) rows.push({ ms: p.ms, side, price: p.price, read: p.read === true, n: (n += 1) });
     if (!rows.length) continue;
     const first = rows.reduce((m, r) => Math.min(m, r.ms), Infinity);
-    for (const ms of holes) if (ms >= first) rows.push({ ms, side: null, price: -1, read: false, n: -1 });
+    // a hole this book's price stood through: its first price after the hole carries the very stamp of its last
+    // price before it, on both clubs. The book had not changed its price, so for this book the hole is no hole
+    const stood = (hole: number): boolean =>
+      SIDES.every((side) => {
+        let before: PlayRefPrice | null = null;
+        let after: PlayRefPrice | null = null;
+        for (const p of per[side] ?? []) {
+          if (p.ms < hole) {
+            if (!before || p.ms >= before.ms) before = p;
+          } else if (!after || p.ms < after.ms) after = p;
+        }
+        return before !== null && after !== null && before.bookMs > 0 && after.bookMs === before.bookMs && after.price === before.price;
+      });
+    for (const ms of holes) if (ms >= first && !stood(ms)) rows.push({ ms, side: null, price: -1, read: false, n: -1 });
     // a hole at the same moment as a price comes first: the price after it is the price given again
     rows.sort((a, b) => a.ms - b.ms || a.n - b.n);
     const line: BookLine = { book, ms: [], away: [], home: [], fair: [], heard: [], gapMs: REF_GAP_UNKNOWN_MS, gapKnown: false, stream: 0, read: 0 };
@@ -495,6 +510,13 @@ export function refOf(game: PlayGame, b: PlayBooks, parts: Pick<PlayParts, "jump
       // gives, if that comes in time
       let o = i1 >= 0 && offAt(i1) ? i1 : -1;
       for (let k = i1 + 1; i1 >= 0 && o < 0 && k < line.ms.length && line.ms[k] <= to + REF_OFF_LATE_MS; k += 1) if (offAt(k)) o = k;
+      // at a move that closed the market the feed may have stopped saying before the window ended: a book off its
+      // board when it stopped is off its board still, as far as is known
+      if (j.closed && o < 0) {
+        let k = i1;
+        while (k >= 0 && Number.isNaN(line.fair[k]) && !offAt(k)) k -= 1;
+        if (k >= 0 && k < i1 && offAt(k)) o = k;
+      }
       if (o >= 0) {
         let k = o + 1;
         while (k < line.ms.length && offAt(k)) k += 1;

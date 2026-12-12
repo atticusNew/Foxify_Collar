@@ -772,13 +772,43 @@ test("the move that closes the market is a jump: the venues stop quoting both si
   //   199.0  the stream closes.   201.0  both books read as they stand, at their old prices
   //   201.6  FanDuel takes the game off its board.   202.0  Pinnacle does
   //   230.0  the stream closes again.   232.0  Pinnacle is read back on its board at its old price
+  //   196.0  BookMaker, worth 49.5 at 0 too, takes the game off its board, and is not read again
   // FanDuel was on its board at 201 and off it at 201.6, for good: timed there, though what it did between 199 and
-  // 201 is not known. Pinnacle gave a price again inside the wait: what it did is not known, and it is not counted
-  const broke: Array<[string, number, number, number]> = [["fanduel", 0, 50.5, 51.5], ["pinnacle", 0, 50.5, 51.5], ["fanduel", 201.6, 0, 0], ["pinnacle", 202, 0, 0]];
+  // 201 is not known. Pinnacle gave a price again inside the wait: what it did is not known, and it is not counted.
+  // BookMaker's last word before the feed stopped saying was that it was off its board: timed there
+  const broke: Array<[string, number, number, number]> = [["fanduel", 0, 50.5, 51.5], ["pinnacle", 0, 50.5, 51.5], ["bookmaker", 0, 50.5, 51.5], ["bookmaker", 196, 0, 0], ["fanduel", 201.6, 0, 0], ["pinnacle", 202, 0, 0]];
   const read = (book: string, sec: number): unknown[] => [["r", book, "a", at(sec), at(sec) - 80, 5050, 1], ["r", book, "h", at(sec), at(sec) - 80, 5150, 1]];
   const lines = [["rh", at(199), "the stream closed"], ...read("fanduel", 201), ...read("pinnacle", 201), ["rh", at(230), "the stream closed"], ...read("pinnacle", 232)];
   const cut = playWhole(parsePlay(court(quotes, broke, "fx-18", undefined, lines)), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES });
-  assert.deepEqual([cut.ref!.jumps[0].seen, cut.ref!.jumps[0].made], [["fanduel"], [{ book: "fanduel", ms: null, offMs: at(201.6), gapMs: REF_GAP_UNKNOWN_MS, spell: true }]]);
+  assert.deepEqual([cut.ref!.jumps[0].seen, cut.ref!.jumps[0].made], [
+    ["bookmaker", "fanduel"],
+    [
+      { book: "bookmaker", ms: null, offMs: at(196), gapMs: REF_GAP_UNKNOWN_MS, spell: true },
+      { book: "fanduel", ms: null, offMs: at(201.6), gapMs: REF_GAP_UNKNOWN_MS, spell: true },
+    ],
+  ]);
+});
+
+test("a hole a book's price stood through is no hole for that book: its first price after it carries the stamp of its last price before it", () => {
+  // The shape of Spurs at Celtics, 12 Dec 2026, 02:10:22: the feed's stream broke, and the read that followed gave
+  // every book's price with the stamp it had before. Every venue 57 / 59, both books worth 58, at 0.
+  //    55.0  the stream closes
+  //    57.0  both books are read as they stand, at their old prices: Pinnacle with the stamp its price had at 0,
+  //          DraftKings with a new one
+  //    60.0  the venues go to 53 / 55
+  //    61.0  Pinnacle 55 and 47: worth 54.   62.0  DraftKings the same
+  // Pinnacle's price at 57 is the price it gave at 0, never changed: it is priced across the window and timed at 61.
+  // DraftKings' new stamp says it gave a price again in the hole: what it did there is not known, and it is not counted
+  const quotes: Array<[string, number, number, number]> = [["k", 0, 57, 59], ["n", 0, 57, 59], ["x", 0, 57, 59], ["k", 60, 53, 55], ["n", 60.5, 53, 55], ["x", 61, 53, 55], ["k", 290, 53, 55]];
+  const prices: Array<[string, number, number, number]> = [["pinnacle", 0, 59, 43], ["draftkings", 0, 59, 43], ["pinnacle", 61, 55, 47], ["draftkings", 62, 55, 47]];
+  const read = (book: string, sec: number, stamp: number): unknown[] => [["r", book, "a", at(sec), stamp, 5900, 1], ["r", book, "h", at(sec), stamp, 4300, 1]];
+  const lines = [["rh", at(55), "the stream closed"], ...read("pinnacle", 57, at(0) - 80), ...read("draftkings", 57, at(57) - 80)];
+  const parts = playWhole(parsePlay(court(quotes, prices, "fx-23", undefined, lines)), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES });
+  assert.deepEqual(parts.jumps.map((j) => [j.ms, j.fromCents, j.toCents]), [[at(60), 58, 54]]);
+  assert.deepEqual([parts.ref!.jumps[0].seen, parts.ref!.jumps[0].made.map((m) => [m.book, m.ms])], [["pinnacle"], [["pinnacle", at(61)]]]);
+  // the same record with the stamp of Pinnacle's read a new one: it is not counted either
+  const both = [["rh", at(55), "the stream closed"], ...read("pinnacle", 57, at(57) - 80), ...read("draftkings", 57, at(57) - 80)];
+  assert.deepEqual(playWhole(parsePlay(court(quotes, prices, "fx-24", undefined, both)), PLAY_RULES, { ref: ADDITIVE, fair: FAIR_RULES }).ref!.jumps[0].seen, []);
 });
 
 test("the scoreboard's change is given to the jump that went the scorer's way, and to one jump only", () => {
